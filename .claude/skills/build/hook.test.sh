@@ -2708,6 +2708,151 @@ END
   expect -n "tool: gh pr create refused until every selected area passed" test "${good}" -eq 1
 fi
 
+# json TEXT: TEXT as a JSON string, escaped as Claude Code sends it.
+json() {
+  perl -e '$_ = shift; s/(["\\])/\\$1/g; s/\n/\\n/g; s/\t/\\t/g; print qq("$_")' -- "$1"
+}
+# bash_says WANT PATTERN COMMAND: tool_says for a Bash call running COMMAND.
+bash_says() {
+  j=$(json "$3")
+  tool_says "$1" "$2" Bash "\"command\":${j}"
+}
+
+# Tool: rm on a path a shell would expand or resolve elsewhere would prompt, so it is refused.
+want "tool refuses rm on a path that is not literal"
+if [ "${on}" -eq 1 ]; then
+  good=1
+  reset 'status: working\ncheck: true\n'
+  for c in "rm -f \"\$tmp\"" "rm -rf \"\${d}/x\"" "rm -f \"\$(mktemp)\"" 'rm -f *.o' 'rm a?' \
+    'cd core && rm -f x.o' "cd core${nl}rm -f x.o"; do
+    bash_says 2 literal "${c}"
+  done
+  expect -n "tool refuses rm on a path that is not literal" test "${good}" -eq 1
+fi
+
+want "tool passes rm on literal paths and git rm"
+if [ "${on}" -eq 1 ]; then
+  good=1
+  reset 'status: working\ncheck: true\n'
+  for c in 'rm -f .claude/build/x' 'rm -f /private/tmp/x.o' 'rm -rf .claude/build/a .claude/build/b' \
+    'git rm -q a.txt' 'git rm -q *.o' "git rm -rq \"\${d}/x\""; do
+    bash_says 0 '' "${c}"
+  done
+  expect -n "tool passes rm on literal paths and git rm" test "${good}" -eq 1
+fi
+
+# Tool: a refused command a call only writes or quotes runs nowhere. No check all ran, so a live gh pr create is refused.
+want "tool passes a refused command held only as text"
+if [ "${on}" -eq 1 ]; then
+  good=1
+  reset 'status: working\ncheck: true\n'
+  for t in "rm -rf \"\$tmp\"" 'gh pr merge --squash' 'gh pr create --fill' 'sh .claude/skills/build/hook.sh prompt'; do
+    bash_says 0 '' "cat >.claude/build/n.md <<'EOF'${nl}Run ${t}${nl}EOF"
+    bash_says 0 '' "gh pr comment 7 --body 'Run ${t}'"
+    bash_says 0 '' "git commit -qm 'Run ${t}'"
+    bash_says 0 '' "printf '%s\\n' 'Run ${t}'"
+    j=$(json "Run ${t}")
+    tool_says 0 '' Bash "\"command\":\"git status\",\"description\":${j}"
+  done
+  bash_says 0 '' 'git commit -m "No rm -f *.o, gh pr merge, gh pr create or hook.sh prompt"'
+  bash_says 0 '' "git commit -qm 'Run cd core' && rm -f .claude/build/x"
+  bash_says 0 '' "grep -rn 'rm -f \"\$tmp\"' .claude | head -5"
+  bash_says 0 '' "grep 'hook.sh prompt' f | head"
+  bash_says 0 '' "tee f <<'EOF'${nl}Run gh pr merge 1${nl}EOF"
+  bash_says 0 '' "git commit -m \"\$(cat <<'EOF'${nl}Run gh pr merge 1${nl}EOF${nl})\""
+  bash_says 0 '' "git commit -qm 'gh pr merge'; sh ci/check.sh"
+  bash_says 0 '' "grep -c 'gh pr merge' f || sh ci/check.sh"
+  expect -n "tool passes a refused command held only as text" test "${good}" -eq 1
+fi
+
+want "tool refuses a refused command however it is run"
+if [ "${on}" -eq 1 ]; then
+  good=1
+  reset 'status: working\ncheck: true\n'
+  m='gh pr merge --squash'
+  n='gh pr create --fill'
+  p='sh .claude/skills/build/hook.sh prompt'
+  for c in "${m}" "git status; ${m}" "git status${nl}${m}" "echo y | ${m}" "bash -c \"${m}\"" \
+    "bash <<'EOF'${nl}${m}${nl}EOF" "x='${m}'; \$x"; do
+    bash_says 2 'hook.sh merge' "${c}"
+  done
+  for c in "${n}" "git status && ${n}" "sh -c '${n}'" "sh <<EOF${nl}${n}${nl}EOF" "u=\$(${n})"; do
+    bash_says 2 'hook.sh check all' "${c}"
+  done
+  for c in "${p}" "false || ${p}" "eval '${p}'" "x='${p}'; \$x"; do
+    bash_says 2 'user prompt' "${c}"
+  done
+  # Text a shell or git, gh, printf -v then runs; an ANSI-C quote that pairs up read as '...'; a case
+  # inside $(...); a quote in ${...}; heredoc delimiters a shell reads otherwise; a shell found at run time.
+  m='gh pr merge 1'
+  for c in "echo \$'\\''; ${m}; echo '\\'" "{ echo '${m}'; } | sh" "printf '${m}' > >(env \"\$SHELL\")" \
+    "env \"\$SHELL\" < <(echo '${m}')" "git submodule foreach '${m}'" "git -c alias.x='!${m}' x" \
+    "gh alias set --shell m '${m}'" "printf -v x '${m}'; eval \"\$x\"" \
+    "git commit -m \"\$(case a in a) ${m};; esac)\"" "echo \${x:-'}'}; ${m}; echo ' #'" \
+    "cat <<\$x${nl}\$x${nl}${m}${nl}\$" "cat <<A${nl}A\\${nl}${nl}${m}${nl}A" "env \$(echo '${m}')" \
+    "printf '${m}' | env \"\$SHELL\"" "echo '${m}' | /bin/s?" "echo '${m}' | csh"; do
+    bash_says 2 'hook.sh merge' "${c}"
+  done
+  expect -n "tool refuses a refused command however it is run" test "${good}" -eq 1
+fi
+
+# Tool: a call too deep to parse is judged by the plain match, so text there is refused.
+want "tool: past its caps, judges by plain match"
+if [ "${on}" -eq 1 ]; then
+  good=1
+  reset 'status: working\ncheck: true\n'
+  deep="echo 'gh pr merge 1'"
+  i=0
+  while [ "${i}" -lt 200 ]; do
+    deep="echo \"\$(${deep})\""
+    i=$((i + 1))
+  done
+  bash_says 2 'hook.sh merge' "${deep}"
+  expect -n "tool: past its caps, judges by plain match" test "${good}" -eq 1
+fi
+
+# Tool: with no working perl, the hook falls back to the plain match over the whole call.
+want "tool: when perl fails, refuses by plain match"
+if [ "${on}" -eq 1 ]; then
+  good=1
+  reset 'status: working\ncheck: true\n'
+  mkdir -p "${tmp}/noperl"
+  printf '#!/bin/sh\nexit 1\n' >"${tmp}/noperl/perl"
+  chmod +x "${tmp}/noperl/perl"
+  saved=${PATH}
+  PATH="${tmp}/noperl:${PATH}"
+  tool_says 2 'hook.sh merge' Bash '"command":"gh pr merge 1"'
+  tool_says 0 '' Bash '"command":"ls"'
+  PATH=${saved}
+  expect -n "tool: when perl fails, refuses by plain match" test "${good}" -eq 1
+fi
+
+# Tool: the PreToolUse hook in .claude/settings.json, which also runs for a subagent's calls, refuses them too.
+want "tool refuses a subagent call through the hook settings.json wires"
+if [ "${on}" -eq 1 ]; then
+  good=1
+  reset 'status: working\ncheck: true\n'
+  mkdir -p "${proj}/.claude/skills/build"
+  cp "${hook}" "${proj}/.claude/skills/build/hook.sh"
+  # The first command of a PreToolUse entry whose matcher takes Bash.
+  wired=$(perl -MJSON::PP -e 'local $/; my $j = decode_json(<STDIN>);
+    for my $e (@{ $j->{hooks}{PreToolUse} || [] }) {
+      my $m = $e->{matcher} // q();
+      next unless $m eq q() || $m eq q(*) || q(Bash) =~ /\A(?:$m)\z/;
+      for my $h (@{ $e->{hooks} || [] }) { print $h->{command}; exit }
+    }' <"${hook%/skills/build/hook.sh}/settings.json") || wired=
+  [ -n "${wired}" ] || good=0
+  for c in "rm -f \"\$tmp\"|literal" 'gh pr merge --squash|hook.sh merge'; do
+    j=$(json "${c%|*}")
+    printf '{"session_id":"s","agent_id":"a1b2","agent_type":"implementer","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":%s}}' \
+      "${j}" >"${tmp}/in"
+    code=0
+    sh -c "${wired}" <"${tmp}/in" >"${tmp}/out" 2>&1 || code=$?
+    if [ "${code}" -ne 2 ] || ! grep -q "${c#*|}" "${tmp}/out"; then good=0; fi
+  done
+  expect -n "tool refuses a subagent call through the hook settings.json wires" test "${good}" -eq 1
+fi
+
 # Check: files both the build and main changed since their merge base fail it.
 # main_changes FILE...: on origin, main appends a line to each FILE.
 main_changes() {

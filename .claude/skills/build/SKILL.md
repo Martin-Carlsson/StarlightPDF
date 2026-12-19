@@ -8,10 +8,6 @@ hooks:
     - hooks:
         - type: command
           command: sh "$CLAUDE_PROJECT_DIR/.claude/skills/build/hook.sh" stop
-  PreToolUse:
-    - hooks:
-        - type: command
-          command: sh "$CLAUDE_PROJECT_DIR/.claude/skills/build/hook.sh" tool
 ---
 
 Build issue $ARGUMENTS. With a number, first run `sh .claude/skills/build/hook.sh start <number>`. With no number, run `sh .claude/skills/build/hook.sh next` and build the issue it prints. Both switch to the build's branch and run `ci/setup.sh`; if either exits non-zero, say what it printed and stop. Do not stop until its Definition of done is met and the pull request is open, its CI is green, the retro comment is posted and the merge command has run.
@@ -61,7 +57,7 @@ A Stop hook lets a stop through while a subagent or your background `hook.sh che
 
 - **Decisions in the issue are constraints.** Record one in `.architecture-decisions/` only if it is hard to reverse, surprising without context and a real trade-off; follow the rest without recording them. Deviate only from one that does not work, as a decision made by the build.
 - **No questions.** Ask only under **Ask, don't loop**. Where the repository, its issues and its pull requests lack a fact you need, or a choice is hard to reverse, surprising without context and a real trade-off, make the choice you would recommend and record it in a comment on the issue and under **Decisions made by the build** in the pull request body. Make every other choice yourself, unrecorded.
-- **No prompts.** No `rm` through a variable, `cd` or glob; temporary files only under the scratchpad or `.claude/build/`, by literal path; no download beyond what `ci/setup.sh` installs.
+- **No prompts.** Temporary files only under the scratchpad or `.claude/build/`, by literal path; no download beyond what `ci/setup.sh` installs.
 - **Dependencies:** one the issue does not name is added without asking when Rule 1 is met. Where no imported audit covers it, a subagent reviews its source and runs `cargo vet certify`; never an exemption.
 - **API change:** `none`, `additive` or `breaking`.
   Implementing an operation that returned `NotImplemented` with no public name, type or signature added, removed or changed is `none`, as is a binding crate exposing an operation the core crate already declares.

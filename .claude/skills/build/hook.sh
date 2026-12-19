@@ -5,8 +5,9 @@
 #       Passes, uncounted, while its input lists a running or pending subagent, a subagent's running shell, or a running shell of hook.sh check while a live process holds the check lock, and while paused.
 # 72 hours without the user pause the build: the state reads status: paused.
 # subagent: refuse a subagent's stop while a running or pending shell it started runs; gives way once after 30 refusals of that subagent in a row.
-# tool: refuse tool calls while paused, Agent or SendMessage calls holding a Co-Authored-By: line, Bash calls running gh pr merge or hook.sh prompt,
-#       and gh pr create or new until check all passed on the current files.
+# tool: refuse tool calls while paused, Agent or SendMessage calls holding a Co-Authored-By: line, Bash commands running gh pr merge or hook.sh prompt,
+#       gh pr create or new until check all passed on the current files, or rm on a path not literal or after cd. gh and hook.sh text passes only quoted
+#       or in a heredoc of cat, echo, grep, printf, tee, git commit or log, or gh pr or issue, piped into readers at most, in plain shell syntax.
 # prompt: on a user prompt (UserPromptSubmit JSON on stdin; a task notification is not one), restart the clock and end a pause.
 # check [all]: refuse while another check runs; else fetch origin main, mark new files git does not ignore intent-to-add, run every check (with all, also each area ci/areas.sh selects), the mods type-check if mods changed and the changed files' lints as their areas run them (a .rs file's: its crate's cargo fmt and clippy lines); fail each file main also changed since the merge base; record the results. Only this mode runs the state file's commands.
 #       Without all, a check whose files after "# inputs: " (all if none) are unchanged since its last pass keeps it, unless another in its group reruns.
@@ -1092,24 +1093,210 @@ if [ "$1" = tool ]; then
     fi
   fi
   printf '%s\n' "${input}" | LC_ALL=C awk '/"tool_name"[[:space:]]*:[[:space:]]*"Bash"/ { f = 1 } END { exit !f }' || exit 0
-  case ${input} in
-    *'hook.sh prompt'* | *'hook.sh\" prompt'* | *"hook.sh' prompt"*)
+  # Flags: ok, then what the command runs: prompt, merge, create, rm. Outside a strict subset of shell, or when perl
+  # fails, the plain match runs over the whole command; inside it, over all but text. rm is judged on any full parse.
+  f=$(printf '%s\n' "${input}" | perl -MJSON::PP -e 'use strict; use warnings;
+    my %allow = map { $_ => 1 } qw(cat echo grep printf tee);
+    my %sub = (git => { map { $_ => 1 } qw(commit log) }, gh => { map { $_ => 1 } qw(pr issue) });
+    my %read = map { $_ => 1 } qw(head tail grep wc sort uniq cut cat tee);
+    # Keywords, and commands that redefine others.
+    my %odd = map { $_ => 1 } qw(! if then else elif fi do done while until for in case esac select function coproc time
+      repeat foreach end always nocorrect noglob eval alias hash trap);
+    our ($s, $depth) = ("", 0);
+    # ok: the command stays in the subset; open: heredocs whose body is unread.
+    my ($ok, $open, $rm, $cd) = (1, 0);
+    sub flags { my $t = shift; return ($t =~ /hook\.sh["\x27]? prompt/ ? "prompt" : (), $t =~ /gh pr merge/ ? "merge" : (), $t =~ /gh pr (?:create|new)/ ? "create" : ()) }
+    # judge(WORDS, HEREDOCS): a simple command; returns its record. A word: value v, quoted ranges q, texts t of its
+    # substitutions, expands x, holds $( sub, unquoted glob g, brace or tilde e.
+    sub judge {
+      my ($w, $h) = @_;
+      my @c = @$w;
+      shift @c while @c && $c[0]{v} =~ /^[A-Za-z_][A-Za-z0-9_]*\+?=/;
+      my $n = @c ? $c[0]{v} : "";
+      $ok = 0 if $odd{$n} || @c && ($c[0]{g} || $c[0]{e});
+      my $k = $allow{$n} ? 1 : @c > 1 && $sub{$n} && $sub{$n}{ $c[1]{v} } ? 2 : 0;
+      $k = 0 if $n eq "printf" && @c > 1 && $c[1]{v} =~ /^-v/;
+      if ($k) { $_->{arg} = 1 for @c[$k .. $#c] }
+      $ok = 0 if grep { $_->{sub} && !$_->{arg} } @$w;
+      my $r = { allow => $k, read => $read{$n} && !($n eq "sort" && grep { $_->{v} =~ /^--c/ } @c),
+        t => [map { @{ $_->{q} }, @{ $_->{t} } } grep { $_->{arg} } @c] };
+      $_->{c} = $r for @$h;
+      $rm ||= $n eq "rm" && ($cd || grep { $_->{x} || $_->{g} } @c[1 .. $#c]);
+      $cd ||= $n eq "cd";
+      return $r;
+    }
+    # expand(WORD, QUOTED): at $ or a backtick; true unless a plain $.
+    sub expand {
+      my ($x, $inq) = @_;
+      if ($s =~ /\G`/gc) { $ok = 0; $s =~ /\G(?:[^`\\]|\\.)*+`/sgc or die; return 1 }
+      $s =~ /\G\$/gc;
+      if ($s =~ /\G\(/gc) {
+        $ok = 0 if !$inq || $open || $s =~ /\G\(/;
+        push @{ $x->{t} }, @{ script(")") };
+        $x->{sub} = 1;
+      }
+      elsif ($s =~ /\G\{/gc) { $ok = 0 if $s !~ /\G[A-Za-z_][A-Za-z0-9_]*\}/; $s =~ /\G[^}]*\}/gc or die }
+      elsif ($s =~ /\G[A-Za-z_][A-Za-z0-9_]*/gc) {}
+      else { $ok = 0; return $s =~ /\G[0-9\@*#?\$!-]/gc }
+      return 1;
+    }
+    # dq(WORD): the double-quoted text after its quote. Its ranges skip expansions.
+    sub dq {
+      my ($x) = @_;
+      my $a = pos($s) - 1;
+      while (1) {
+        if ($s =~ /\G([^"\\\$`]+)/gc) { $x->{v} .= $1 }
+        elsif ($s =~ /\G\\(.)/sgc) { $x->{v} .= $1 =~ /^[\$`"\\]$/ ? $1 : $1 eq "\n" ? "" : "\\$1" }
+        elsif ($s =~ /\G"/gc) { push @{ $x->{q} }, [$a, pos $s]; return }
+        elsif ($s =~ /\G(?=[\$`])/gc) { my $b = pos $s; if (expand($x, 1)) { push @{ $x->{q} }, [$a, $b]; $a = pos $s; $x->{x} = 1 } $x->{v} .= "\$" }
+        else { die }
+      }
+    }
+    sub word {
+      my %x = (v => "", q => [], t => [], a => pos $s);
+      while (1) {
+        if ($s =~ /\G([^ \t\n;&|()<>\x27"\\\$`*?[{}~]+)/gc) { $x{v} .= $1 }
+        elsif ($s =~ /\G([*?[])/gc) { $x{v} .= $1; $x{g} = 1 }
+        elsif ($s =~ /\G([{}~])/gc) { $x{v} .= $1; $x{e} = 1 }
+        elsif ($s =~ /\G\\(.?)/sgc) { $ok = 0; $x{v} .= $1 }
+        elsif ($s =~ /\G\x27/gc) {
+          my $a = pos($s) - 1;
+          my $e = index $s, "\x27", $a + 1;
+          die if $e < 0;
+          $x{v} .= substr $s, $a + 1, $e - $a - 1;
+          push @{ $x{q} }, [$a, $e + 1];
+          pos($s) = $e + 1;
+        }
+        elsif ($s =~ /\G"/gc) { dq(\%x) }
+        elsif ($s =~ /\G(?=[\$`])/gc) { $x{x} = 1 if expand(\%x, 0); $x{v} .= "\$" }
+        else { return \%x }
+      }
+    }
+    # body(HEREDOCS): read the bodies after a line break; each is text of its command.
+    sub body {
+      for my $d (@{ $_[0] }) {
+        my ($a, $e) = (pos $s);
+        while (!defined $e) {
+          die if pos($s) >= length $s;
+          my $b = pos $s;
+          $s =~ /\G([^\n]*)\n?/gc;
+          my $l = $1;
+          $l =~ s/^\t+// if $d->{strip};
+          if ($l eq $d->{d}) { $e = $b }
+          elsif (index($l, $d->{d}) == 0) { $ok = 0 }
+        }
+        $open--;
+        $ok = 0 if !$d->{quoted} && substr($s, $a, $e - $a) =~ /[`\\]|\$(?![A-Za-z_]|\{[A-Za-z_][A-Za-z0-9_]*\})/;
+        push @{ $d->{c}{t} }, [$a, $e];
+      }
+    }
+    # texts(PIPELINES): the texts of allowed commands piped into nothing but readers.
+    sub texts {
+      my @t;
+      for my $p (@{ $_[0] }) {
+        for my $i (0 .. $#$p) { push @t, @{ $p->[$i]{t} } if $p->[$i]{allow} && !grep { !$_->{read} } @$p[$i + 1 .. $#$p] }
+      }
+      return \@t;
+    }
+    # script(CLOSE): judge the commands up to an unmatched CLOSE, or the end; returns their texts.
+    sub script {
+      my ($close) = @_;
+      local $depth = $depth + 1;
+      die if $depth > 50;
+      my (@w, @h, @here, @pipes, $join);
+      my $paren = 0;
+      my $cut = sub {
+        if (@w || @h) {
+          my $r = judge(\@w, \@h);
+          if ($join) { push @{ $pipes[-1] }, $r } else { push @pipes, [$r] }
+          push @here, @h;
+          $join = ($_[0] // "") eq "|";
+          @w = ();
+          @h = ();
+        }
+      };
+      while (1) {
+        if ($s =~ /\G(?:[ \t]+|\\\n)/gc) {}
+        elsif ($s =~ /\G#[^\n]*/gc) { $ok = 0 }
+        elsif ($s =~ /\G\n/gc) { $cut->(); body(\@here); @here = () }
+        elsif ($s =~ /\G[0-9]*(<<<|<<-?|[<>]&|<>|>>|>\||&>>?|[<>])[ \t]*/gc) {
+          my ($op, $x) = ($1, word());
+          $ok = 0 if $x->{v} eq "";
+          if ($op =~ /^<<-?$/) {
+            my $raw = substr $s, $x->{a}, pos($s) - $x->{a};
+            $ok = 0 if $raw !~ /\A(["\x27]?)[\w.-]+\1\z/;
+            $open++;
+            push @h, { d => $x->{v}, quoted => scalar $raw =~ /["\x27\\]/, strip => $op eq "<<-" };
+          }
+        }
+        elsif ($s =~ /\G(&&|\|\||;;|\|&|[;&|])/gc) { $ok = 0 if $1 eq ";;" || $1 eq "|&"; $cut->($1) }
+        elsif ($s =~ /\G\(/gc) { $ok = 0; $cut->(); $paren++ }
+        elsif ($s =~ /\G\)/gc) {
+          $cut->();
+          if ($paren) { $paren-- }
+          elsif (defined $close) { die if @here; return texts(\@pipes) }
+        }
+        elsif ($s =~ /\G\z/gc) { last }
+        else { push @w, word() }
+      }
+      $cut->();
+      return texts(\@pipes);
+    }
+    my $c = eval { decode_json(<STDIN>)->{tool_input}{command} };
+    exit 1 if !defined $c || ref $c;
+    my @f = flags($c);
+    if ((@f || $c =~ /\brm\b/) && length $c <= 65536) {
+      $s = $c;
+      if (my $t = eval { script() }) {
+        my $live = $s;
+        if ($ok) { substr($live, $_->[0], $_->[1] - $_->[0]) = "\n" x ($_->[1] - $_->[0]) for @$t }
+        @f = (flags($live), $rm ? "rm" : ());
+      }
+    }
+    print "ok @f\n";' 2>/dev/null) || f=
+  case " ${f} " in
+    *' ok '*) ;;
+    *)
+      case ${input} in
+        *'hook.sh prompt'* | *'hook.sh\" prompt'* | *"hook.sh' prompt"*) f=prompt ;;
+        *) ;;
+      esac
+      case ${input} in
+        *'gh pr merge'*) f="${f} merge" ;;
+        *) ;;
+      esac
+      case ${input} in
+        *'gh pr create'* | *'gh pr new'*) f="${f} create" ;;
+        *) ;;
+      esac
+      ;;
+  esac
+  f=" ${f} "
+  case ${f} in
+    *' prompt '*)
       echo 'build: only a user prompt restarts the clock' >&2
       exit 2
       ;;
-    *'gh pr merge'*)
+    *' merge '*)
       echo "build: only the merge command merges during a build: ${merge}" >&2
       exit 2
       ;;
     *) ;;
   esac
-  case ${input} in
-    *'gh pr create'* | *'gh pr new'*)
+  case ${f} in
+    *' create '*)
       w=$(tree)
       if ! grep -qxF "all ${w}" "${ran}" 2>/dev/null; then
         echo 'build: every check and selected area must pass, or also fail on main, on the current files first: sh .claude/skills/build/hook.sh check all' >&2
         exit 2
       fi
+      ;;
+    *) ;;
+  esac
+  case ${f} in
+    *' rm '*)
+      echo 'build: rm prompts unless each path is literal: name it, with no variable, substitution, glob or earlier cd in the call' >&2
+      exit 2
       ;;
     *) ;;
   esac
