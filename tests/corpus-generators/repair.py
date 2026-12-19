@@ -174,6 +174,33 @@ def deep() -> bytes:
     return (head + nested + end + rows).replace(b"\nstartxref", trailer)
 
 
+def generation_wide() -> bytes:
+    """Return a file whose stream 6 of /W [1 4 4] gives annotation 4 generation 65536.
+
+    Past 65535 (7.5.8.3); stream 5 fills 48 KiB, so a rebuild reads what opening did
+    not.
+    """
+    out = bytearray(b"%PDF-2.0\n")
+    bodies: list[str | bytes] = [
+        *TREE[:2],
+        page(" /Annots [4 0 R]"),
+        NOTE,
+        stream("<< ", bytes(3 << 14)),
+    ]
+    offsets = objects(out, bodies)
+    start = len(out)
+
+    def row(kind: int, offset: int, generation: int) -> bytes:
+        return bytes([kind]) + offset.to_bytes(4, "big") + generation.to_bytes(4, "big")
+
+    rows = [row(0, 0, 65535), *(row(1, at, 0) for at in offsets), row(1, start, 0)]
+    rows[4] = row(1, offsets[3], 1 << 16)
+    keys = "<< /Type /XRef /Size 7 /W [1 4 4] /Root 1 0 R "
+    numbered(out, [(6, stream(keys, b"".join(rows)))])
+    out += f"startxref\n{start}\n%%EOF\n".encode()
+    return bytes(out)
+
+
 def stream_startxref_wrong() -> bytes:
     """Return a file whose only cross-reference data is stream 4, and startxref 123.
 
@@ -221,4 +248,5 @@ def files() -> dict[str, bytes]:
         "repair/scan-false-matches.pdf": false_matches(),
         "repair/xref-stream-deep.pdf": deep(),
         "repair/xref-stream-startxref-wrong.pdf": stream_startxref_wrong(),
+        "repair/xref-stream-generation-wide.pdf": generation_wide(),
     }

@@ -5,6 +5,7 @@ import gc
 import io
 import itertools
 import pathlib
+import re
 import tempfile
 import threading
 import time
@@ -19,6 +20,8 @@ import starlightpdf
 CORPUS = pathlib.Path(__file__).resolve().parents[3] / "tests" / "corpus"
 PAGES = CORPUS / "images" / "pages.pdf"
 BOXES = CORPUS / "pages" / "box-elements.pdf"
+# Annotation 4's row in the cross-reference stream gives a generation past 65535.
+WIDE = CORPUS / "repair" / "xref-stream-generation-wide.pdf"
 LARGE = 64 << 20
 THREADS = 4
 WINDOW = 16 << 10
@@ -109,6 +112,55 @@ def padded() -> bytes:
             filler,
         ]
     )
+
+
+def two_pages() -> bytes:
+    """Return a two-page PDF whose stream 3 is longer than a reader source keeps."""
+    page = b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] >>"
+    return pdf(
+        [
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [4 0 R 5 0 R] /Count 2 >>",
+            stream(bytes(KEPT + WINDOW)),
+            page,
+            page,
+        ]
+    )
+
+
+def page_rendered(document: starlightpdf.Document) -> Callable[[], object]:
+    """Return a call rendering page 0, which reads its content."""
+    return lambda: rendered(document, 0)
+
+
+def dropped(document: starlightpdf.Document) -> None:
+    """Drop the windows kept of `two_pages`, reading its stream 3."""
+    document.stream_data(starlightpdf.Sink.in_memory(), starlightpdf.ObjectId(3, 0))
+
+
+def bookmark_target(document: starlightpdf.Document) -> Callable[[], object]:
+    """Return a call giving an added bookmark's target, which reads the page tree."""
+    # Added, so the bookmark is not read from the source.
+    document.add_bookmark(title="A", target="#page=2")
+    bookmark = next(document.bookmarks)
+    dropped(document)
+    return lambda: bookmark.info.target
+
+
+def part_root(document: starlightpdf.Document) -> Callable[[], object]:
+    """Return a call giving the second split part's root, which reads its kids."""
+    parts = document.split(count=1)
+    next(parts)
+    part = next(parts)
+    found = re.search(r"/Pages (\d+) 0 R", part.object(part.catalog))
+    root = starlightpdf.ObjectId(int(found[1]) if found else 0, 0)
+    dropped(document)
+    return lambda: part.object(root)
+
+
+def annotation_object(document: starlightpdf.Document) -> Callable[[], object]:
+    """Return a call giving `WIDE`'s object 4, which rebuilds its table."""
+    return lambda: document.object(starlightpdf.ObjectId(4, 0))
 
 
 def packed(size: int) -> bytes:
@@ -451,20 +503,32 @@ class Reader(unittest.TestCase):
         self.assert_inner_busy(reader, count, count, expected)
 
     def test_call_on_document_from_its_own_read_fails_busy(self) -> None:
-        """A call on a document from a read it caused fails `Busy`."""
-        data = padded()
-        expected = rendered(
-            starlightpdf.Document.open(starlightpdf.Source.from_bytes(bytes=data)), 0
-        )
-        reader = FileObject(data)
-        document = starlightpdf.Document.open(starlightpdf.Source.from_reader(reader))
-        # The content lies in a window opening did not read.
-        self.assert_inner_busy(
-            reader,
-            lambda: rendered(document, 0),
-            lambda: rendered(document, 0),
-            expected,
-        )
+        """A call on a document from a read it caused fails `Busy`.
+
+        Each reads a window not kept; but for render, under a lock the inner call needs.
+        """
+        cases: dict[
+            str,
+            tuple[bytes, Callable[[starlightpdf.Document], Callable[[], object]]],
+        ] = {
+            "render": (padded(), page_rendered),
+            # ISO 32000-2:2020, 12.3.3.
+            "outline pages": (two_pages(), bookmark_target),
+            # ISO 32000-2:2020, 7.7.3.
+            "part node": (two_pages(), part_root),
+            # ISO 32000-2:2020, 7.5.8.3, 7.5.4: the row kept fails without a read.
+            "rebuild": (WIDE.read_bytes(), annotation_object),
+        }
+        for name, (data, call) in cases.items():
+            with self.subTest(name):
+                source = starlightpdf.Source.from_bytes(bytes=data)
+                expected = call(starlightpdf.Document.open(source))()
+                reader = FileObject(data)
+                document = starlightpdf.Document.open(
+                    starlightpdf.Source.from_reader(reader)
+                )
+                made = call(document)
+                self.assert_inner_busy(reader, made, made, expected)
 
     def test_read_raising_base_exception_propagates(self) -> None:
         """A read raising what `Exception` does not cover raises it unchanged."""
