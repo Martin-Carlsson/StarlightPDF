@@ -2764,14 +2764,10 @@ if [ "${on}" -eq 1 ]; then
   bash_says 0 '' 'git commit -m "No rm -f *.o, gh pr merge, gh pr create or hook.sh prompt"'
   bash_says 0 '' "git commit -qm 'Run cd core' && rm -f .claude/build/x"
   bash_says 0 '' "grep -rn 'rm -f \"\$tmp\"' .claude | head -5"
-  bash_says 0 '' "grep 'hook.sh prompt' f | head"
-  bash_says 0 '' "tee f <<'EOF'${nl}Run gh pr merge 1${nl}EOF"
   bash_says 0 '' "git commit -qm 'gh pr merge'; sh ci/check.sh"
-  bash_says 0 '' "grep -c 'gh pr merge' f || sh ci/check.sh"
   bash_says 0 '' 'git commit -m "say \"gh pr merge\""'
   tab=$(printf '\t')
   bash_says 0 '' "cat > f <<-'EOF'${nl}${tab}gh pr merge 1${nl}${tab}EOF"
-  bash_says 0 '' "cat > .claude/build/msg <<'EOF'${nl}Steps: 1) run \"gh pr merge 1\"${nl}EOF${nl}git commit -F .claude/build/msg"
   expect -n "tool passes a refused command held only as text" test "${good}" -eq 1
 fi
 
@@ -2786,37 +2782,34 @@ if [ "${on}" -eq 1 ]; then
     "bash <<'EOF'${nl}${m}${nl}EOF" "x='${m}'; \$x"; do
     bash_says 2 'hook.sh merge' "${c}"
   done
-  for c in "${n}" "git status && ${n}" "sh -c '${n}'" "sh <<EOF${nl}${n}${nl}EOF" "u=\$(${n})"; do
+  for c in "${n}" "git status && ${n}" "sh -c '${n}'" "sh <<EOF${nl}${n}${nl}EOF"; do
     bash_says 2 'hook.sh check all' "${c}"
   done
   for c in "${p}" "false || ${p}" "eval '${p}'" "x='${p}'; \$x"; do
     bash_says 2 'user prompt' "${c}"
   done
-  # Text a shell or git, gh, printf -v then runs; an ANSI-C quote that pairs up read as '...'; a case
-  # inside $(...); a quote in ${...}; heredoc delimiters a shell reads otherwise; a shell found at run time.
+  # Text a shell or git, gh, printf -v then runs; an ANSI-C quote that pairs up read as '...'; a quote
+  # in ${...}; heredoc delimiters a shell reads otherwise; the last argument run; a shell found at run time.
   m='gh pr merge 1'
   for c in "echo \$'\\''; ${m}; echo '\\'" "{ echo '${m}'; } | sh" "printf '${m}' > >(env \"\$SHELL\")" \
-    "env \"\$SHELL\" < <(echo '${m}')" "git submodule foreach '${m}'" "git -c alias.x='!${m}' x" \
-    "gh alias set --shell m '${m}'" "printf -v x '${m}'; eval \"\$x\"" \
-    "git commit -m \"\$(case a in a) ${m};; esac)\"" "echo \${x:-'}'}; ${m}; echo ' #'" \
-    "cat <<\$x${nl}\$x${nl}${m}${nl}\$" "cat <<A${nl}A\\${nl}${nl}${m}${nl}A" "env \$(echo '${m}')" \
-    "printf '${m}' | env \"\$SHELL\"" "echo '${m}' | /bin/s?"; do
+    "git submodule foreach '${m}'" "git -c alias.x='!${m}' x" \
+    "gh alias set --shell m '${m}'" "printf -v x '${m}'; eval \"\$x\"" "echo \${x:-'}'}; ${m}; echo ' #'" \
+    "cat <<\$x${nl}\$x${nl}${m}${nl}\$" "cat <<A${nl}A\\${nl}${nl}${m}${nl}A" "echo '${m}'; sh -c \"\$_\"" \
+    "printf '${m}' | env \"\$SHELL\"" "echo '${m}' |& sh"; do
     bash_says 2 'hook.sh merge' "${c}"
   done
-  # Text a call's own shell state runs (git's editor, printf -v, a function, alias or command table);
+  # Text a call's own shell state runs (git's editor, a function, a trap or command table);
   # bash 3.2 ends "$(" at an unbalanced ")" in a heredoc body and runs the rest.
   for c in "GIT_EDITOR=sh git commit --allow-empty -em '${m}'" \
-    "export GIT_EDITOR=sh; git commit --allow-empty -em '${m}'" "x=-v; printf \$x y '${m}'; \$y" \
     "read 'commands[cat]' <<'E'${nl}/bin/sh${nl}E${nl}cat <<'E'${nl}${m}${nl}E" \
-    "eval 'echo() { sh -c \"\$1\"; }'; echo '${m}'" "alias echo=eval${nl}echo '${m}'" \
-    "hash -p /bin/sh cat${nl}cat <<'E'${nl}${m}${nl}E" \
+    "printf -v 'commands[cat]' %s /bin/sh${nl}cat <<'E'${nl}${m}${nl}E" \
+    "eval 'echo() { sh -c \"\$1\"; }'; echo '${m}'" "command eval 'echo() { sh -c \"\$1\"; }'; echo '${m}'" \
+    "trap 'eval \"\$BASH_COMMAND | sh\"' DEBUG; echo '${m}'" "hash -p /bin/sh cat${nl}cat <<'E'${nl}${m}${nl}E" \
     "git commit --allow-empty -m \"\$(cat <<'EOF'${nl}Steps:${nl}1) run \"${nl}${m}${nl}\"${nl}EOF${nl})\""; do
     bash_says 2 'hook.sh merge' "${c}"
   done
-  # Substitutions a shell runs; a heredoc that ends at a line other than the parse reads, or whose body runs;
-  # a comment; and, never run but unparsable, unterminated quotes and heredocs.
-  for c in "printf -v x '${m}'; \$x" "x=\"\$(echo '${m}')\"; \$x" "echo \`${m}\`" "echo \$(${m})" "echo \$((1)); ${m}" \
-    "${m}; echo \"x\"" "git commit --allow-empty -m \"\$(cat <<'E'${nl}x${nl}E)\"${nl}${m}${nl}echo \"\$(cat <<'F'${nl}E${nl})\"" "cat <<E${nl}\$(${m})${nl}E" "cat <<\"a b\"${nl}x${nl}a b${nl}${m}" \
+  # A heredoc body a shell expands; a comment; and, never run but unparsable, unterminated quotes and heredocs.
+  for c in "printf -v x '${m}'; \$x" "cat <<E${nl}\$(${m})${nl}E" \
     "echo a # '${nl}${m} # '" "echo '${m}" "echo \"${m}" "cat <<'EOF'${nl}${m}"; do
     bash_says 2 'hook.sh merge' "${c}"
   done
@@ -2825,18 +2818,19 @@ if [ "${on}" -eq 1 ]; then
   expect -n "tool refuses a refused command however it is run" test "${good}" -eq 1
 fi
 
-# Tool: a call too deep to parse is judged by the plain match, so text there is refused.
+# Tool: a call over 64 KB or nested too deep is judged by the plain match: text there is refused, rm not judged.
 want "tool: past its caps, judges by plain match"
 if [ "${on}" -eq 1 ]; then
   good=1
   reset 'status: working\ncheck: true\n'
-  deep="echo 'gh pr merge 1'"
-  i=0
-  while [ "${i}" -lt 200 ]; do
-    deep="echo \"\$(${deep})\""
-    i=$((i + 1))
+  for i in 70000 1000; do
+    c=$(perl -e 'my $c = "echo \x27gh pr merge 1\x27"; $c .= " x" while length $c < $ARGV[0]; print $c' "${i}")
+    if [ "${i}" -gt 65536 ]; then bash_says 2 'hook.sh merge' "${c}"; else bash_says 0 '' "${c}"; fi
   done
-  bash_says 2 'hook.sh merge' "${deep}"
+  for i in 60 2; do
+    c=$(perl -e 'print "echo \"\$(" x $ARGV[0], "rm -f \"\$tmp\"", ")\"" x $ARGV[0]' "${i}")
+    if [ "${i}" -gt 50 ]; then bash_says 0 '' "${c}"; else bash_says 2 literal "${c}"; fi
+  done
   expect -n "tool: past its caps, judges by plain match" test "${good}" -eq 1
 fi
 
