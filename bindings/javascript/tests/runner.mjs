@@ -1634,7 +1634,7 @@ async function check(api, environment, operation, args, expected) {
 }
 
 /**
- * Runs every case of the named suites, or only the one at `only` (`file:line`), announcing each position first;
+ * Runs every case of the named suites, or only those `only` names by `file:line` or path, announcing each position first;
  * one line per bad case or disagreeing pair, by `file:line`.
  * @param {Api} api
  * @param {Environment} environment
@@ -1656,7 +1656,7 @@ export async function run(api, environment, suites, only) {
     for (const [index, raw] of lines.entries()) {
       const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
       const position = `${name}:${index + 1}`;
-      if (line.startsWith("#") || (only !== undefined && only !== position)) {
+      if (line.startsWith("#") || (only !== undefined && only !== position && only !== line.split("\t")[1])) {
         continue;
       }
       found = true;
