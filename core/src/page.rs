@@ -10,6 +10,8 @@ pub(crate) mod display;
 mod image;
 pub(crate) mod tree;
 
+use alloc::collections::BTreeMap;
+use alloc::collections::btree_map::Entry;
 use alloc::sync::Arc;
 
 use crate::annotations::{self, AddAnnotationOptions, Annotation, Annotations};
@@ -21,6 +23,7 @@ use crate::forms::{AddFieldOptions, Field};
 use crate::images::Images;
 use crate::input::Source;
 use crate::layers::Layer;
+use crate::limits::mapped;
 use crate::names::names;
 use crate::objects::ObjectId;
 use crate::output::Sink;
@@ -30,12 +33,16 @@ use crate::progress::Progress;
 use crate::render::{self, Subject};
 use crate::rendering::{ExportVectorOptions, RenderOptions};
 use crate::shapes::Shapes;
-use crate::store::{Bounds, Descent, Objects, Store};
+use crate::store::{Bounds, Descent, Held, Objects, Store};
 use crate::syntax::{At, Located, Reader, Token, Value};
 use crate::{ErrorCode, PdfError};
 
 /// The media box of a page without one: US Letter, as viewers show it.
 const LETTER: [f64; 4] = [0.0, 0.0, 612.0, 792.0];
+
+/// The kids of a node page lookups keep no [`Ladders`] entry for: scanning them is bounded work,
+/// so trees of ordinary fan-out keep nothing.
+const UNLADDERED: usize = 64;
 
 /// A page boundary (ISO 32000-2:2020, 14.11.2).
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -203,20 +210,100 @@ impl<'store> Kids<'store> {
         Ok(Self::Stored(node, kids, Box::new(reader), 0))
     }
 
-    /// Goes on from the kid `stop` took.
+    /// Goes on from kid `index`, at `place` as [`Self::place`] gives it.
     ///
     /// # Errors
     ///
     /// For kids read in place, as [`Objects::reader`]: [`ErrorCode::Malformed`] for a damaged object stream, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Unsupported`] for one in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory.
-    fn seek(&mut self, objects: Objects<'store>, stop: &Stop) -> Result<(), PdfError> {
+    fn seek(
+        &mut self,
+        objects: Objects<'store>,
+        (index, place): (usize, u64),
+    ) -> Result<(), PdfError> {
         match *self {
-            Self::Direct(_, ref mut at) | Self::Held(_, ref mut at) => *at = stop.index,
+            Self::Direct(_, ref mut at) | Self::Held(_, ref mut at) => *at = index,
             Self::Stored(_, kids, ref mut reader, ref mut at) => {
-                **reader = objects.reader(At::new(stop.place, kids.packed()))?;
-                *at = stop.index;
+                **reader = objects.reader(At::new(place, kids.packed()))?;
+                *at = index;
             }
         }
         Ok(())
+    }
+}
+
+/// What page lookups keep so that each reads few kids again (ISO 32000-2:2020, 7.7.3.2).
+///
+/// Per node, for each kid past the first [`UNLADDERED`] to the furthest read, where it is, from
+/// where [`Node::start`] gives, and the pages of the kids before it; their bytes taken from the
+/// memory budget.
+#[derive(Debug)]
+pub(crate) struct Ladders {
+    /// The ladders, by node.
+    kept: BTreeMap<Node, Vec<(u32, u32)>>,
+    /// The bytes of `kept`; after it, so given back once it is freed.
+    taken: Held,
+}
+
+impl Ladders {
+    /// Where to go on in `node`'s kids, `left` pages on: the last kid kept with no more pages
+    /// before it, by place, those pages and its index.
+    fn from(&self, node: Node, left: u64) -> Option<(u64, u64, usize)> {
+        let steps = self.kept.get(&node)?;
+        let index = steps
+            .partition_point(|&(_, before)| u64::from(before) <= left)
+            .checked_sub(1)?;
+        let &(place, before) = steps.get(index)?;
+        let start = node.start().saturating_add(u64::from(place));
+        Some((start, u64::from(before), index.saturating_add(UNLADDERED)))
+    }
+
+    /// Keeps in `ladders`, made of `store`'s budget where none, that kid `index` of `node` is at
+    /// `place` with `before` pages before it, where it is the next of its node to keep and both
+    /// fit 32 bits.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::BudgetExceeded`] where it does not fit.
+    fn keep(
+        (ladders, store): (&mut Option<Self>, &Arc<Store>),
+        (node, index, place, before): (Node, usize, u64, u64),
+        operation: &'static str,
+    ) -> Result<(), PdfError> {
+        let next = ladders
+            .as_ref()
+            .and_then(|kept| kept.kept.get(&node))
+            .map_or(UNLADDERED, |steps| steps.len().saturating_add(UNLADDERED));
+        if index == next
+            && let (Ok(at), Ok(pages)) = (
+                u32::try_from(place.saturating_sub(node.start())),
+                u32::try_from(before),
+            )
+        {
+            let ladder = match *ladders {
+                Some(ref mut found) => found,
+                None => ladders.insert(Self::new(store.hold(0, operation)?)),
+            };
+            let steps = match ladder.kept.entry(node) {
+                Entry::Occupied(found) => found.into_mut(),
+                Entry::Vacant(empty) => {
+                    ladder
+                        .taken
+                        .take(mapped::<Node, Vec<(u32, u32)>>(1), operation)?;
+                    empty.insert(Vec::new())
+                }
+            };
+            ladder.taken.reserve(steps, 1, operation)?;
+            steps.push((at, pages));
+        }
+        Ok(())
+    }
+
+    /// None kept, their bytes held by `taken`.
+    const fn new(taken: Held) -> Self {
+        Self {
+            kept: BTreeMap::new(),
+            taken,
+        }
     }
 }
 
@@ -238,9 +325,9 @@ pub struct Matrix {
     pub m22: f64,
 }
 
-/// A page tree node a lookup through the overlay read: the catalog's root written there, one the
-/// overlay holds, by number, or one read in place, by its `Kids` array.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// A page tree node a lookup read: the catalog's root written there, one the overlay holds, by
+/// number, or one read in place, by its `Kids` array.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) enum Node {
     /// The root written in the catalog.
     Direct,
@@ -248,6 +335,16 @@ pub(crate) enum Node {
     Held(u32),
     /// A node read in place, and its `Kids` array.
     Stored(At, At),
+}
+
+impl Node {
+    /// Where its kids' places count from: its `Kids` array's start where read in place, else 0.
+    const fn start(self) -> u64 {
+        match self {
+            Self::Direct | Self::Held(_) => 0,
+            Self::Stored(_, kids) => kids.offset(),
+        }
+    }
 }
 
 /// A page; it follows the page when others move, and fails with [`ErrorCode::StaleHandle`] once deleted.
@@ -982,25 +1079,32 @@ fn by_count(
     (store, overlay): (&Arc<Store>, &Arc<Overlay>),
     index: u32,
 ) -> Result<Page, PdfError> {
-    if overlay.is_changed() {
-        let (changes, rebuilt) = (overlay.changes(), objects.rebuilt());
-        descend(objects, overlay, u64::from(index)).map(|(page, stops)| {
+    let key = (overlay.changes(), objects.rebuilt());
+    let mut ladders = overlay.ladders(key.1);
+    let found = if overlay.is_changed() {
+        descend(objects, (store, overlay), &mut ladders, u64::from(index)).map(|(page, stops)| {
             // Not where reading recorded a deviation, as reading again records it again.
             if let Some(kept) = stops
                 && bounds.warned.borrow().is_empty()
             {
-                overlay.keep_descent(changes, rebuilt, kept);
+                overlay.keep_descent(key.0, key.1, kept);
             }
             Page::new(page, store, overlay)
         })
     } else {
-        find_stored(objects, (store, overlay), index).map(|(page, kept)| {
+        find_stored(objects, (store, overlay), &mut ladders, index).map(|(page, kept)| {
             if let Some((rebuilt, root, descent)) = kept {
                 objects.keep_descent(rebuilt, root, descent);
             }
             page
         })
+    };
+    if let Some(kept) = ladders
+        && bounds.warned.borrow().is_empty()
+    {
+        overlay.keep_ladders(key, kept);
     }
+    found
 }
 
 /// `rectangle`, normalized, reduced to its intersection with `media` (ISO 32000-2:2020, 14.11.2).
@@ -1025,10 +1129,11 @@ const fn clip(rectangle: [f64; 4], media: [f64; 4]) -> [f64; 4] {
 /// [`ErrorCode::InvalidArgument`] past the last page, [`ErrorCode::Malformed`] for a damaged object or page tree or, under strict, a wrong `Count`, [`ErrorCode::LimitExceeded`] past a limit or for a tree deeper than the depth limit, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::StaleHandle`] for a part of a document since changed.
 fn descend(
     objects: Objects<'_>,
-    overlay: &Overlay,
+    (store, overlay): (&Arc<Store>, &Overlay),
+    ladders: &mut Option<Ladders>,
     index: u64,
 ) -> Result<(ObjectId, Option<Vec<Stop>>), PdfError> {
-    match descend_once(objects, overlay, index)? {
+    match descend_once(objects, (store, overlay), ladders, index)? {
         Reached::Found((page, stops)) => Ok((page, Some(stops))),
         Reached::Doubt => doubted(objects, overlay, index).map(|page| (page, None)),
     }
@@ -1037,17 +1142,18 @@ fn descend(
 /// The page at `index` through `overlay` and where it stopped in each node, by each kid's pages as
 /// [`tree::taken`] takes them.
 ///
-/// Kids before where the last lookup kept stopped are not read again while the overlay does not
-/// change, as they give what they gave then. A node the overlay does not hold is read in place,
-/// one it holds an item of `Kids` at a time, and of each kid only `Kids` and `Count`
-/// (ISO 32000-2:2020, 7.7.3).
+/// Kids before where the last lookup kept stopped, or the last `ladders` keep with no more pages
+/// before them, are not read again while the overlay does not change, as they give what they gave
+/// then. A node the overlay does not hold is read in place, one it holds an item of `Kids` at a
+/// time, and of each kid only `Kids` and `Count` (ISO 32000-2:2020, 7.7.3).
 ///
 /// # Errors
 ///
 /// [`ErrorCode::Malformed`] for a damaged object or page tree, [`ErrorCode::LimitExceeded`] past a limit or for a tree deeper than the depth limit, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::StaleHandle`] for a part of a document since changed.
 fn descend_once(
     objects: Objects<'_>,
-    overlay: &Overlay,
+    (store, overlay): (&Arc<Store>, &Overlay),
+    ladders: &mut Option<Ladders>,
     index: u64,
 ) -> Result<Reached<(ObjectId, Vec<Stop>)>, PdfError> {
     let kept = overlay.descent(objects.rebuilt());
@@ -1085,15 +1191,16 @@ fn descend_once(
             | Object::String(_) => return Err(objects.malformed()),
         };
         let node = kids.node();
-        // Kept stops hold only while every node above is the one kept.
-        let mut before = if let Some(stop) = kept.get(level)
-            && stop.node == node
-            && kept.get(..level) == Some(stops.as_slice())
-            && left >= stop.before
-        {
-            kids.seek(objects, stop)?;
-            left = left.saturating_sub(stop.before);
-            stop.before
+        // A stop counts only its node's kids, so holds whichever path reached the node.
+        let last = kept
+            .get(level)
+            .filter(|stop| stop.node == node)
+            .map(|stop| (stop.place, stop.before, stop.index));
+        let from = resume(ladders.as_ref(), (node, last), left);
+        let mut before = if let Some((place, pages, at)) = from {
+            kids.seek(objects, (at, place))?;
+            left = left.saturating_sub(pages);
+            pages
         } else {
             0
         };
@@ -1109,6 +1216,11 @@ fn descend_once(
             let Some((branch, pages)) = tree::taken(objects, overlay, kid)? else {
                 return Ok(Reached::Doubt);
             };
+            Ladders::keep(
+                (ladders, store),
+                (node, at, place, before),
+                objects.operation(),
+            )?;
             let stop = Stop {
                 before,
                 index: at,
@@ -1200,9 +1312,10 @@ pub(crate) fn find(
 fn find_stored(
     objects: Objects<'_>,
     (store, overlay): (&Arc<Store>, &Arc<Overlay>),
+    ladders: &mut Option<Ladders>,
     index: u32,
 ) -> Result<(Page, Option<Kept>), PdfError> {
-    match find_stored_once(objects, (store, overlay), index)? {
+    match find_stored_once(objects, (store, overlay), ladders, index)? {
         Reached::Found((page, kept)) => Ok((page, Some(kept))),
         Reached::Doubt => doubted(objects, overlay, u64::from(index))
             .map(|page| (Page::new(page, store, overlay), None)),
@@ -1211,8 +1324,9 @@ fn find_stored(
 
 /// [`find_stored`] by each kid's pages as [`tree::taken`] takes them (ISO 32000-2:2020, 7.7.3).
 ///
-/// Kids before where the last lookup kept stopped are not read again while the store is not
-/// rebuilt, as they give what they gave then.
+/// Kids before where the last lookup kept stopped, or the last `ladders` keep with no more pages
+/// before them, are not read again while the store is not rebuilt, as they give what they gave
+/// then.
 ///
 /// # Errors
 ///
@@ -1220,6 +1334,7 @@ fn find_stored(
 fn find_stored_once(
     objects: Objects<'_>,
     (store, overlay): (&Arc<Store>, &Arc<Overlay>),
+    ladders: &mut Option<Ladders>,
     index: u32,
 ) -> Result<Reached<(Page, Kept)>, PdfError> {
     let (rebuilt, kept_root, last) = objects.descent();
@@ -1252,19 +1367,27 @@ fn find_stored_once(
                 .and_then(Value::array)
                 .ok_or_else(|| objects.malformed())?,
         };
-        let (mut reader, mut before) = match kept {
-            Some((node, _, place, pages)) if node == dictionary && left >= pages => {
-                left = left.saturating_sub(pages);
-                (objects.reader(At::new(place, kids.packed()))?, pages)
-            }
-            Some(_) | None => {
-                let mut reader = objects.reader(kids)?;
-                drop(reader.token()?);
-                (reader, 0)
-            }
+        let stored = Node::Stored(dictionary, kids);
+        let stopped = kept.filter(|stop| stop.0 == dictionary).map(|stop| {
+            let at = usize::try_from(stop.4).unwrap_or(usize::MAX);
+            (stop.2, u64::from(stop.3), at)
+        });
+        let from = resume(ladders.as_ref(), (stored, stopped), left);
+        let (mut reader, mut before, mut at) = if let Some((place, pages, at)) = from {
+            left = left.saturating_sub(pages);
+            (objects.reader(At::new(place, kids.packed()))?, pages, at)
+        } else {
+            let mut reader = objects.reader(kids)?;
+            drop(reader.token()?);
+            (reader, 0, 0)
         };
         loop {
             let place = reader.position();
+            Ladders::keep(
+                (ladders, store),
+                (stored, at, place, before),
+                objects.operation(),
+            )?;
             let kid = match reader.item()? {
                 Token::Reference(kid) => kid,
                 Token::ArrayEnd => return Ok(Reached::Doubt),
@@ -1286,13 +1409,15 @@ fn find_stored_once(
             let child = objects
                 .dictionary(Some(Value::Reference(kid)))
                 .map_err(numbered)?;
+            // The pages before, at most the index looked up, and the index, saturated.
+            let stop = (dictionary, kids, place, saturated(before), saturated(at));
             let pages = if objects.get(child, b"Kids").map_err(numbered)?.is_some() {
                 let Some((_, pages)) = tree::taken(objects, overlay, kid)? else {
                     return Ok(Reached::Doubt);
                 };
                 pages
             } else if left == 0 {
-                descent.push((dictionary, kids, place, before));
+                descent.push(stop);
                 return Ok(Reached::Found((
                     Page::new(kid, store, overlay),
                     (rebuilt, root, descent),
@@ -1305,12 +1430,13 @@ fn find_stored_once(
                     return Err(numbered(objects.malformed()));
                 }
                 path.push(kid);
-                descent.push((dictionary, kids, place, before));
+                descent.push(stop);
                 dictionary = child;
                 break;
             }
             left = left.saturating_sub(pages);
             before = before.saturating_add(pages);
+            at = at.saturating_add(1);
         }
     }
 }
@@ -1381,6 +1507,25 @@ fn rect(rectangle: [f64; 4]) -> Rect {
         x: left,
         y: bottom,
     }
+}
+
+/// Where a lookup `left` pages on goes on in `node`'s kids, by place, pages before and index:
+/// the nearer of `last`, where the last lookup stopped there, unless before it, and where
+/// `ladders` lead.
+fn resume(
+    ladders: Option<&Ladders>,
+    (node, last): (Node, Option<(u64, u64, usize)>),
+    left: u64,
+) -> Option<(u64, u64, usize)> {
+    last.filter(|&(_, before, _)| left >= before)
+        .into_iter()
+        .chain(ladders.and_then(|kept| kept.from(node, left)))
+        .max_by_key(|&(_, before, _)| before)
+}
+
+/// `value`, or [`u32::MAX`] past it.
+fn saturated(value: impl TryInto<u32>) -> u32 {
+    value.try_into().unwrap_or(u32::MAX)
 }
 
 /// `high` less `low`, not above it, exact from their shortest decimals and then rounded once.

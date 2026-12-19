@@ -30,7 +30,7 @@ const RUN_LIMIT: usize = 255;
 const WORD: usize = 8;
 
 /// Where a direct object starts, in the source or in an object stream's decoded data.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) struct At {
     /// The offset of its first byte.
     offset: u64,

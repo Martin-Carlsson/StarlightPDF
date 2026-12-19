@@ -2,8 +2,13 @@
 
 extern crate alloc;
 
+#[path = "support/pdf.rs"]
+pub mod pdf;
+
 use alloc::sync::Arc;
 use core::error::Error;
+use core::iter;
+use core::ops::Range;
 use std::path::PathBuf;
 
 use starlightpdf::arrange::{InsertBlankPageOptions, SplitBy, SplitOptions};
@@ -26,11 +31,20 @@ const FILE: &str = concat!(
     "/../tests/corpus/redact/annotations.pdf"
 );
 
+/// Kids of the root whose pages are looked up between inserts, each a node of `PAGES` pages.
+const KIDS: u32 = 100;
+
 /// Six pages under nodes nested unevenly: objects 3, 5, 7, 8, 9 and 10 in page order.
 const NESTED: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../tests/corpus/pages/nested-tree.pdf"
 );
+
+/// Pages of each of the `KIDS` nodes.
+const PAGES: u32 = 5;
+
+/// The xorshift seed of the lookup orders.
+const SEED: u32 = 0x2545_F491;
 
 /// The deviations `document` recorded.
 ///
@@ -258,4 +272,81 @@ fn pages_by_kids_between_edits() -> Result<(), Box<dyn Error>> {
     } else {
         Err(format!("{order:?}").into())
     }
+}
+
+/// Pages under `KIDS` nodes looked up in random order are those their `Kids` put there, before
+/// and after an insert at the start, the middle and the end (ISO 32000-2:2020, 7.7.3.2).
+///
+/// # Errors
+///
+/// If a call fails or a page differs.
+#[test]
+fn random_order_lookups_between_inserts_give_in_order_pages() -> Result<(), Box<dyn Error>> {
+    let first = KIDS.saturating_add(3);
+    let references = |numbers: Range<u32>| {
+        numbers
+            .map(|number| format!("{number} 0 R"))
+            .collect::<Vec<String>>()
+            .join(" ")
+    };
+    let mut objects = vec![
+        String::from("<< /Type /Catalog /Pages 2 0 R >>"),
+        format!(
+            "<< /Type /Pages /Kids [{}] /Count {} /MediaBox [0 0 612 792] >>",
+            references(3..first),
+            KIDS.saturating_mul(PAGES)
+        ),
+    ];
+    let mut pages = Vec::new();
+    for node in 3..first {
+        let start = first.saturating_add(u32::try_from(pages.len())?);
+        objects.push(format!(
+            "<< /Type /Pages /Parent 2 0 R /Kids [{}] /Count {PAGES} >>",
+            references(start..start.saturating_add(PAGES))
+        ));
+        pages.extend(iter::repeat_n(
+            format!("<< /Type /Page /Parent {node} 0 R >>"),
+            usize::try_from(PAGES)?,
+        ));
+    }
+    let end = first.saturating_add(u32::try_from(pages.len())?);
+    objects.extend(pages);
+    let mut bytes = BytesSourceOptions::default();
+    bytes.bytes = Arc::new(pdf::file("1.7", " \n", &objects));
+    let document = Document::open(&Source::from_bytes(&bytes)?, None, &OpenOptions::default())?;
+    let mut expected: Vec<u32> = (first..end).collect();
+    let mut state = SEED;
+    // At 0, 1 and 2 halves of the pages.
+    for halves in 0..3 {
+        let mut order: Vec<u32> = (0..u32::try_from(expected.len())?).collect();
+        for last in (1..order.len()).rev() {
+            state ^= state.wrapping_shl(13);
+            state ^= state.wrapping_shr(17);
+            state ^= state.wrapping_shl(5);
+            let pick = usize::try_from(state)?
+                .checked_rem(last.saturating_add(1))
+                .ok_or("no pick")?;
+            order.swap(last, pick);
+        }
+        let index = expected.len().saturating_mul(halves) >> 1_u32;
+        for (part, indices) in order.chunks(order.len().div_ceil(2)).enumerate() {
+            if part == 1 {
+                let mut insert = InsertBlankPageOptions::default();
+                insert.index = Some(u32::try_from(index)?);
+                expected.insert(index, document.insert_blank_page(&insert)?.id()?.number);
+            }
+            let wanted = indices
+                .iter()
+                .map(|&at| expected.get(usize::try_from(at).ok()?).copied())
+                .collect::<Option<Vec<u32>>>()
+                .ok_or("no page")?;
+            let found = numbers(&document, indices)?;
+            if found != wanted {
+                return Err(
+                    format!("insert at {index}, part {part}: {found:?}, not {wanted:?}").into(),
+                );
+            }
+        }
+    }
+    Ok(())
 }

@@ -12,8 +12,8 @@ use crate::insert::Import;
 use crate::limits::{mapped, reserved};
 use crate::object_stream::Sequences;
 use crate::objects::{ObjectId, XrefKind};
-use crate::page::Stop;
 use crate::page::tree::Cursor;
+use crate::page::{Ladders, Stop};
 use crate::pull::Pull;
 use crate::store::{Held, Objects, Store};
 #[cfg(feature = "rendering")]
@@ -665,6 +665,12 @@ impl Overlay {
         self.walk(|walked| walked.descent = Some((changes, rebuilt, stops)));
     }
 
+    /// Keeps the ladders of page lookups begun after `changes` changes with the store's rebuilt
+    /// state `rebuilt`, for [`Self::ladders`].
+    pub(crate) fn keep_ladders(&self, (changes, rebuilt): (u64, bool), ladders: Ladders) {
+        self.walk(|walked| walked.ladders = Some((changes, rebuilt, ladders)));
+    }
+
     /// Keeps the values `entries` of `key` and `Parent` of the page tree node `id`, read from the
     /// source while the store's rebuilt state was `rebuilt`, for [`Self::kept_node`].
     pub(crate) fn keep_node(
@@ -791,6 +797,22 @@ impl Overlay {
             | Object::Stream(..)
             | Object::String(_) => Err(objects.malformed()),
         }
+    }
+
+    /// The ladders page lookups keep, taken for one to use and keep again, unless the overlay
+    /// changed or the store's rebuilt state is no longer `rebuilt` since they were kept.
+    pub(crate) fn ladders(&self, rebuilt: bool) -> Option<Ladders> {
+        if !self.walking.load(Ordering::Acquire) {
+            return None;
+        }
+        let changes = self.changes();
+        self.walked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_mut()
+            .and_then(|walked| walked.ladders.take())
+            .filter(|kept| kept.0 == changes && kept.1 == rebuilt)
+            .map(|kept| kept.2)
     }
 
     /// An overlay whose first added object gets `next`, its entries charged to `held`.
@@ -1257,6 +1279,9 @@ struct Walked {
     /// Where the last page lookup stopped, with the changes and whether the store was rebuilt
     /// when it began.
     descent: Option<(u64, bool, Vec<Stop>)>,
+    /// The ladders page lookups keep, with the changes and whether the store was rebuilt when the
+    /// last began.
+    ladders: Option<(u64, bool, Ladders)>,
     /// The values of a key and `Parent` of page tree nodes read from the source, the last read
     /// first, and whether the store was rebuilt when they were read.
     nodes: (bool, VecDeque<Node>),
