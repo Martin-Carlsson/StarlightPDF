@@ -69,7 +69,7 @@ case ${area} in
   ci-*)
     name=$(echo "${area#ci-}" | tr - _)
     py=$(python_311)
-    "${py}" -W error -X dev -bb -m unittest discover -s tests/ci -p "test_${name}.py"
+    "${py}" -W error -X dev -bb ci/unit.py -s tests/ci -p "test_${name}.py"
     ;;
   *)
     need cargo-fuzz "${area}"
