@@ -274,7 +274,7 @@ fn open_forward_only_without_policy_fails_not_seekable() {
 }
 
 /// A read may open other sources, nested three deep; opening one whose read is in progress on
-/// this thread fails `Busy`, as it would wait for itself.
+/// this thread fails `Busy`, as it would wait for itself, also after a nested read returned.
 ///
 /// # Panics
 ///
@@ -295,7 +295,7 @@ fn open_from_a_read_fails_busy_only_for_sources_being_read() {
             Source::from_read_at(&read_at, &ReadAtSourceOptions::default()).ok()
         })
         .collect::<Vec<_>>();
-    let opens = [vec![1], vec![2], vec![0, 1]];
+    let opens = [vec![1], vec![2, 0], vec![0, 1]];
     for (level, indexes) in levels.iter().zip(opens) {
         let picked = indexes
             .iter()
@@ -317,7 +317,7 @@ fn open_from_a_read_fails_busy_only_for_sources_being_read() {
         levels.map(|level| level.outcomes.lock().map(|held| held.clone()).ok()),
         [
             Some(vec![Ok(())]),
-            Some(vec![Ok(())]),
+            Some(vec![Ok(()), Err(ErrorCode::Busy)]),
             Some(vec![Err(ErrorCode::Busy), Err(ErrorCode::Busy)])
         ],
         "outcomes"
