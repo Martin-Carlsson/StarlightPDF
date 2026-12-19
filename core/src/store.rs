@@ -3067,23 +3067,35 @@ impl<'store> Objects<'store> {
         if self.store.is_rebuilt() {
             return Ok(());
         }
+        if held.1 {
+            return Err(PdfError::new(ErrorCode::LimitExceeded, self.operation));
+        }
         // Recorded before the scan, once, though a scan cut short is done again.
-        if !*held {
+        if !held.0 {
             self.deviation(
                 "7.5.4",
                 "cross-reference table damaged or missing",
                 cause.object_number(),
                 cause.offset(),
             )?;
-            *held = true;
+            held.0 = true;
         }
-        let mut found = repair::scan(
+        let found = repair::scan(
             objects,
             self.store.policy.charge(),
             self.store.policy.object_limit(),
-        )?;
-        let left = Cell::new(self.decoded_limit());
-        objects.with_members(&mut found, (&left, &mut BTreeMap::new()))?;
+        )
+        .and_then(|mut found| {
+            let left = Cell::new(self.decoded_limit());
+            objects.with_members(&mut found, (&left, &mut BTreeMap::new()))?;
+            Ok(found)
+        })
+        .inspect_err(|error| {
+            // Past a policy limit, not the operation's own work or room: fails again.
+            held.1 = error.code() == ErrorCode::LimitExceeded
+                && self.bounds.is_none()
+                && !self.work().is_some_and(Meter::exhausted);
+        })?;
         self.store.set_rebuilt(found);
         drop(held);
         Ok(())
@@ -3888,8 +3900,9 @@ pub(crate) struct Store {
     rebuilt: RwLock<Option<Vec<XrefEntry>>>,
     /// The entry looked up last, so reading it again needs no new lookup.
     recent: Mutex<Option<XrefEntry>>,
-    /// Held while [`Objects::repair`] runs; whether it recorded the table damaged.
-    repairing: Mutex<bool>,
+    /// Held while [`Objects::repair`] runs; whether it recorded the table damaged, and whether it
+    /// failed past a policy limit.
+    repairing: Mutex<(bool, bool)>,
     /// Cross-reference streams' sections held, as [`Objects::keep_section`] keeps them.
     sections: Mutex<Sections>,
     /// The security handler, when encrypted.
