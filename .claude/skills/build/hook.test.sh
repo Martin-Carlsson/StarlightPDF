@@ -2724,7 +2724,7 @@ if [ "${on}" -eq 1 ]; then
   good=1
   reset 'status: working\ncheck: true\n'
   for c in "rm -f \"\$tmp\"" "rm -rf \"\${d}/x\"" "rm -f \"\$(mktemp)\"" 'rm -f *.o' 'rm a?' \
-    'cd core && rm -f x.o' "cd core${nl}rm -f x.o"; do
+    'cd core && rm -f x.o' "cd core${nl}rm -f x.o" "TMPDIR=x rm -f \"\$tmp\"" '(cd core) && rm -f x'; do
     bash_says 2 literal "${c}"
   done
   expect -n "tool refuses rm on a path that is not literal" test "${good}" -eq 1
@@ -2735,7 +2735,7 @@ if [ "${on}" -eq 1 ]; then
   good=1
   reset 'status: working\ncheck: true\n'
   for c in 'rm -f .claude/build/x' 'rm -f /private/tmp/x.o' 'rm -rf .claude/build/a .claude/build/b' \
-    'git rm -q a.txt' 'git rm -q *.o' "git rm -rq \"\${d}/x\""; do
+    'git rm -q a.txt' 'git rm -q *.o' "git rm -rq \"\${d}/x\"" 'rm -f a\ b'; do
     bash_says 0 '' "${c}"
   done
   expect -n "tool passes rm on literal paths and git rm" test "${good}" -eq 1
@@ -2762,6 +2762,10 @@ if [ "${on}" -eq 1 ]; then
   bash_says 0 '' "git commit -m \"\$(cat <<'EOF'${nl}Run gh pr merge 1${nl}EOF${nl})\""
   bash_says 0 '' "git commit -qm 'gh pr merge'; sh ci/check.sh"
   bash_says 0 '' "grep -c 'gh pr merge' f || sh ci/check.sh"
+  bash_says 0 '' 'git commit -m "say \"gh pr merge\""'
+  tab=$(printf '\t')
+  bash_says 0 '' "cat > f <<-'EOF'${nl}${tab}gh pr merge 1${nl}${tab}EOF"
+  bash_says 0 '' "cat > f <<'EOF'${nl}gh pr merge 1${nl}EOF${nl}git commit -m \"\$(cat <<'EOF2'${nl}gh pr merge 1${nl}EOF2${nl})\""
   expect -n "tool passes a refused command held only as text" test "${good}" -eq 1
 fi
 
@@ -2793,6 +2797,15 @@ if [ "${on}" -eq 1 ]; then
     "printf '${m}' | env \"\$SHELL\"" "echo '${m}' | /bin/s?" "echo '${m}' | csh"; do
     bash_says 2 'hook.sh merge' "${c}"
   done
+  # Substitutions a shell runs; a heredoc that ends at a line other than the parse reads, or whose body runs;
+  # a comment; and, never run but unparsable, unterminated quotes and heredocs.
+  for c in "printf -v x '${m}'; \$x" "x=\"\$(echo '${m}')\"; \$x" "echo \`${m}\`" "echo \$(${m})" "echo \$((1)); ${m}" \
+    "${m}; echo \"x\"" "cat <<'E'${nl}E)${nl}E${nl}${m}" "cat <<E${nl}\$(${m})${nl}E" "cat <<\"a b\"${nl}x${nl}a b${nl}${m}" \
+    "echo a # '${nl}${m} # '" "echo '${m}" "echo \"${m}" "cat <<'EOF'${nl}${m}"; do
+    bash_says 2 'hook.sh merge' "${c}"
+  done
+  # Input that is no JSON: the plain match over all of it.
+  tool_says 2 'hook.sh merge' Bash "\"command\":\"${m}\"}"
   expect -n "tool refuses a refused command however it is run" test "${good}" -eq 1
 fi
 
@@ -2822,6 +2835,8 @@ if [ "${on}" -eq 1 ]; then
   saved=${PATH}
   PATH="${tmp}/noperl:${PATH}"
   tool_says 2 'hook.sh merge' Bash '"command":"gh pr merge 1"'
+  tool_says 2 'user prompt' Bash '"command":"sh .claude/skills/build/hook.sh prompt"'
+  tool_says 2 'hook.sh check all' Bash "${create}"
   tool_says 0 '' Bash '"command":"ls"'
   PATH=${saved}
   expect -n "tool: when perl fails, refuses by plain match" test "${good}" -eq 1
