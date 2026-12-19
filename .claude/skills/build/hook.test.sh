@@ -221,13 +221,19 @@ root=$(git -C "${origin}" mktree </dev/null)
 first=$(git -C "${origin}" -c user.name=t -c user.email=t@example.test commit-tree -m init "${root}")
 git -C "${origin}" update-ref refs/heads/main "${first}"
 
-# reset STATE_TEXT: a fresh repository on that origin, and that state file if given.
+# A repository on that origin, made once; no case writes to the origin.
+mkdir -p "${dir}"
+git init -q -b main "${proj}"
+echo '.claude/build/' >"${proj}/.gitignore"
+git -C "${proj}" remote add origin "${origin}"
+git -C "${proj}" fetch -q origin main
+git -C "${proj}" update-ref refs/heads/main origin/main
+mv "${proj}" "${tmp}/fresh"
+
+# reset STATE_TEXT: a copy of that repository, and that state file if given.
 reset() {
   rm -rf "${proj}" "${tmp}"/gh.*
-  mkdir -p "${dir}"
-  git init -q -b main "${proj}"
-  echo '.claude/build/' >"${proj}/.gitignore"
-  git -C "${proj}" remote add origin "${origin}"
+  cp -R "${tmp}/fresh" "${proj}"
   if [ $# -gt 0 ]; then printf %b "$1" >"${state}"; fi
 }
 
@@ -237,8 +243,9 @@ check() {
   mode=stop
 }
 
-# reviewed: record a clean review of the current files.
+# reviewed: finish an unneeded run, then record a clean review of the current files.
 reviewed() {
+  sh "${hook}" unneeded true </dev/null >/dev/null 2>&1 || true
   sh "${hook}" reviewed </dev/null >/dev/null 2>&1 || true
 }
 
@@ -2940,7 +2947,7 @@ if [ "${on}" -eq 1 ]; then
   lints "check: names Prettier and the changed file it would reformat" prettier bindings/javascript/spacing.js 'const a = {b:1}\n' - \
     '[warn] bindings/javascript/spacing.js'
 fi
-# A changed shell file sourcing an unchanged one passes, as in the shell area.
+# A changed shell file sourcing an unchanged one passes, as in the shell area; ci/licenses.sh unchanged, ruff.sh does not run.
 want "check: passes a changed shell file sourcing an unchanged one"
 if [ "${on}" -eq 1 ]; then
   lint_base
@@ -2948,7 +2955,10 @@ if [ "${on}" -eq 1 ]; then
   printf '#!/bin/sh\n# shellcheck source=ci/lib.sh\n. ci/lib.sh\n' >"${proj}/tools/sources.sh"
   code=0
   sh "${hook}" check </dev/null >"${tmp}/out" 2>&1 || code=$?
-  expect -n "check: passes a changed shell file sourcing an unchanged one" test "${code}" -eq 0
+  good=1
+  [ "${code}" -eq 0 ] || good=0
+  ! grep -qF ci/check/ruff.sh "${results}" || good=0
+  expect -n "check: passes a changed shell file sourcing an unchanged one" test "${good}" -eq 1
 fi
 # The Python ci/licenses.sh holds, as the ruff area checks it: an import not at the top (E402).
 want "check: names ruff and the Python of a changed ci/licenses.sh"
@@ -3038,16 +3048,19 @@ if [ "${on}" -eq 1 ]; then
   expect -n "check: a clippy finding under any feature set or target of the area fails naming clippy and the crate" test "${good}" -eq 1
 fi
 
-# A branch changing no .rs file calls no cargo.
-want "check: no changed .rs file runs no Rust lint"
+# A branch changing no .rs file of a crate an area lints calls no cargo and passes.
+want "check: no changed .rs file of a linted crate runs no Rust lint"
 if [ "${on}" -eq 1 ]; then
   rust_base
   echo more >>"${proj}/README.md"
+  mkdir -p "${proj}/unlinted/src"
+  printf '[package]\nname = "unlinted"\n' >"${proj}/unlinted/Cargo.toml"
+  echo 'fn a() {}' >"${proj}/unlinted/src/a.rs"
   rust_check
   good=1
   [ "${code}" -eq 0 ] || good=0
   [ ! -e "${tmp}/cargo.log" ] || good=0
-  expect -n "check: no changed .rs file runs no Rust lint" test "${good}" -eq 1
+  expect -n "check: no changed .rs file of a linted crate runs no Rust lint" test "${good}" -eq 1
 fi
 
 # Check: a command still running after CHECK_LIMIT seconds is ended with every process it started, fails and is named on stderr.
@@ -3444,8 +3457,9 @@ review_refused() {
   grep -q 'check all' "${tmp}/out" || good=0
   [ ! -e "${dir}/reviewed" ] || good=0
 }
-# review_taken: good=0 unless reviewed exits 0 and records the current files.
+# review_taken: good=0 unless reviewed, after a finished unneeded run, exits 0 and records the current files.
 review_taken() {
+  sh "${hook}" unneeded true </dev/null >/dev/null 2>&1 || true
   code=0
   sh "${hook}" reviewed </dev/null >/dev/null 2>&1 || code=$?
   [ "${code}" -eq 0 ] || good=0
@@ -3501,7 +3515,7 @@ worktree() {
   )
 }
 
-# Committed and uncommitted lines count; untracked files do not.
+# Committed, uncommitted and untracked lines count.
 want "unneeded prints each line the tests pass without and fails"
 if [ "${on}" -eq 1 ]; then
   pr_base
@@ -3510,10 +3524,17 @@ if [ "${on}" -eq 1 ]; then
   printf 'keep2\nextra2\n' >>"${proj}/lib.txt"
   echo extra >"${proj}/new.txt"
   rm -rf "${dir}"
-  unneeded "mkdir -p \"\${CARGO_TARGET_DIR}\" && test -d target && grep -qx keep1 lib.txt && grep -qx keep2 lib.txt"
+  # A mkdir succeeding on an existing directory (uutils can) must not let two workers judge one line.
+  mkdir -p "${u}/lax"
+  m=$(command -v mkdir)
+  printf '#!/bin/sh\nexec '\''%s'\'' -p "$@"\n' "${m}" >"${u}/lax/mkdir"
+  chmod +x "${u}/lax/mkdir"
+  code=0
+  PATH="${u}/lax:${PATH}" sh "${hook}" unneeded "[ \"\${CARGO_TARGET_DIR}\" = \"\${PWD}/target\" ] && mkdir -p \"\${CARGO_TARGET_DIR}\" && test -d target && grep -qx keep1 lib.txt && grep -qx keep2 lib.txt" \
+    </dev/null >"${tmp}/out" 2>"${tmp}/err" || code=$?
   good=1
   [ "${code}" -ne 0 ] || good=0
-  printed 'lib.txt:2: extra1\nlib.txt:4: extra2\n'
+  printed 'lib.txt:2: extra1\nlib.txt:4: extra2\nnew.txt:1: extra\n'
   expect -n "unneeded prints each line the tests pass without and fails" test "${good}" -eq 1
 fi
 
@@ -3587,30 +3608,31 @@ if [ "${on}" -eq 1 ]; then
   expect -n "unneeded restores the tree" test "${good}" -eq 1
 fi
 
-# Once extra is removed, the test command signals the hook, its parent, and fails after 5 seconds.
+# perl -e "${dfl}" CMD...: run CMD with the signals at their default action. A shell cannot trap one ignored at its start (POSIX trap), as CI ignores INT.
+dfl='@SIG{qw(HUP INT PIPE TERM)} = ("DEFAULT") x 4; exec @ARGV or die'
+# Once extra is removed, the test command signals the hook (unneeded.pid) and fails after 5 seconds.
 want "unneeded restores the tree when interrupted"
 if [ "${on}" -eq 1 ]; then
   pr_base
   printf 'keep\nextra\n' >"${proj}/lib.txt"
   commit lib
   worktree >"${tmp}/before"
-  # perl -e "${dfl}" CMD...: run CMD with the signals at their default action. A shell cannot trap one ignored at its start (POSIX trap), as CI ignores INT.
-  dfl='@SIG{qw(HUP INT PIPE TERM)} = ("DEFAULT") x 4; exec @ARGV or die'
   good=1
   for sig in HUP INT PIPE TERM; do
     rm -f "${u}/pid"
     code=0
-    perl -e "${dfl}" sh "${hook}" unneeded "if ! grep -qx extra lib.txt; then echo \$\$ >\"${u}/pid\"; kill -s ${sig} \$PPID; sleep 5; exit 1; fi" \
+    perl -e "${dfl}" sh "${hook}" unneeded "if ! grep -qx extra lib.txt; then echo \$\$ >\"${u}/pid\"; kill -s ${sig} \"\$(cat '${dir}/unneeded.pid')\"; sleep 5; exit 1; fi" \
       </dev/null >/dev/null 2>&1 || code=$?
     [ "${code}" -gt 128 ] || good=0
     [ -s "${u}/pid" ] && ! xargs kill -0 <"${u}/pid" 2>/dev/null || good=0
     worktree >"${tmp}/after"
     cmp -s "${tmp}/before" "${tmp}/after" || good=0
-    # The hook's TERM to the test command answers with a second signal.
+    # The hook's TERM to the test command answers, after a pause the hook waits out, with a second signal.
+    rm -f "${u}/termed"
     code=0
-    perl -e "${dfl}" sh "${hook}" unneeded "if ! grep -qx extra lib.txt; then trap 'kill -s ${sig} \$PPID; exit 1' TERM; kill -s ${sig} \$PPID; sleep 5 & wait; fi" \
+    perl -e "${dfl}" sh "${hook}" unneeded "if ! grep -qx extra lib.txt; then h=\$(cat '${dir}/unneeded.pid'); trap 'sleep 0.5; : >\"${u}/termed\"; kill -s ${sig} \$h; exit 1' TERM; kill -s ${sig} \$h; sleep 5 & wait; fi" \
       </dev/null >/dev/null 2>&1 || code=$?
-    [ "${code}" -gt 128 ] || good=0
+    [ "${code}" -gt 128 ] && [ -e "${u}/termed" ] || good=0
     worktree >"${tmp}/after"
     cmp -s "${tmp}/before" "${tmp}/after" || good=0
   done
@@ -3699,9 +3721,10 @@ if [ "${on}" -eq 1 ]; then
   rm -f "${u}/deaf"
   code=0
   UNNEEDED_LIMIT=1 sh "${hook}" unneeded "grep -qx slow lib.txt || { (trap '' TERM; exec sleep 30) & echo \$! >\"${u}/deaf\"; wait; }" \
-    </dev/null >"${tmp}/out" 2>/dev/null || code=$?
+    </dev/null >"${tmp}/out" 2>"${tmp}/err" || code=$?
   good=1
   printed 'lib.txt:1: a\nlib.txt:3: c\n'
+  [ ! -s "${tmp}/err" ] || good=0
   await sh -c "${gone}" _ "${u}/deaf"
   xargs kill -s KILL <"${u}/deaf" 2>/dev/null || true
   expect -n "unneeded: a line over the time limit is needed and the run goes on" test "${good}" -eq 1
@@ -3754,7 +3777,13 @@ if [ "${on}" -eq 1 ]; then
   unneeded "${cmd}"
   [ "${code}" -eq 1 ] || good=0
   printed 'lib.txt:2: b\nlib.txt:3: C\nlib.txt:4: a\n'
-  printf 'a,b,C,a\na,C,a\na,b,a\na,b,C\n' | cmp -s - "${u}/seen" || good=0
+  printf 'a,b,C,a\na,C,a\na,b,a\na,b,C\n' | LC_ALL=C sort >"${tmp}/want"
+  LC_ALL=C sort "${u}/seen" | cmp -s "${tmp}/want" - || good=0
+  # Unchanged: the first a, needed, and the second, not, keep their verdicts.
+  : >"${u}/seen"
+  unneeded "${cmd}"
+  printed 'lib.txt:2: b\nlib.txt:3: C\nlib.txt:4: a\n'
+  [ ! -s "${u}/seen" ] || good=0
   expect -n "unneeded: a rerun tries only lines changed since" test "${good}" -eq 1
 fi
 
@@ -3803,26 +3832,26 @@ if [ "${on}" -eq 1 ]; then
   expect -n "unneeded: tries no line in a .pyi file or under core/data/" test "${good}" -eq 1
 fi
 
-# keep is needed, extra and fn a() are not; then only Markdown and comment lines change; then a rename, which
+# keep is needed, extra && more and fn a() are not; then only Markdown and comment lines change; then a rename, which
 # counts, and a comment in the renamed one-line file, which does not; then a code file renamed to Markdown, which counts.
 want "unneeded: after only Markdown and comment changes judges no line again and reprints the unneeded ones"
 if [ "${on}" -eq 1 ]; then
   pr_base
-  printf 'keep\nextra\n# c1\n' >"${proj}/lib.txt"
+  printf 'keep\nextra && more\n# c1\n' >"${proj}/lib.txt"
   printf 'fn a() {}\n// note\n' >"${proj}/x.rs"
   commit lib
   cmd="echo >>\"${u}/runs\"; grep -qx keep lib.txt"
   unneeded "${cmd}"
   first=${code}
   good=1
-  printed 'lib.txt:2: extra\nx.rs:1: fn a() {}\n'
+  printed 'lib.txt:2: extra && more\nx.rs:1: fn a() {}\n'
   echo more >>"${proj}/README.md"
-  printf 'keep\nextra\n# c2\n  # c3\n' >"${proj}/lib.txt"
+  printf 'keep\nextra && more\n# c2\n  # c3\n' >"${proj}/lib.txt"
   printf 'fn a() {}\n// other\n/* c */\n' >"${proj}/x.rs"
   : >"${u}/runs"
   unneeded "${cmd}"
   [ "${code}" -eq "${first}" ] || good=0
-  printed 'lib.txt:2: extra\nx.rs:1: fn a() {}\n'
+  printed 'lib.txt:2: extra && more\nx.rs:1: fn a() {}\n'
   runs_are "${u}/runs" 0
   git -C "${proj}" mv .claude/mods/typecheck.sh tests/c.txt
   : >"${u}/runs"
@@ -3831,7 +3860,7 @@ if [ "${on}" -eq 1 ]; then
   echo '# c' >>"${proj}/tests/c.txt"
   : >"${u}/runs"
   unneeded "${cmd}"
-  printed 'lib.txt:2: extra\nx.rs:1: fn a() {}\n'
+  printed 'lib.txt:2: extra && more\nx.rs:1: fn a() {}\n'
   runs_are "${u}/runs" 0
   git -C "${proj}" mv core/tests/a.rs core/tests/a.md
   : >"${u}/runs"
@@ -3889,6 +3918,668 @@ if [ "${on}" -eq 1 ]; then
     runs_are "${u}/runs" 2
   done
   expect -n "unneeded: runs the command again after a binary file changes" test "${good}" -eq 1
+fi
+
+# reviews: run reviewed, through a mktemp that adds each path it makes to u/made; sets code, its output in out.
+mkdir "${u}/mk"
+m=$(command -v mktemp)
+cat >"${u}/mk/mktemp" <<END
+#!/bin/sh
+p=\$('${m}' "\$@") || exit 1
+echo "\${p}" >>'${u}/made'
+echo "\${p}"
+END
+chmod +x "${u}/mk/mktemp"
+reviews() {
+  code=0
+  PATH="${u}/mk:${PATH}" sh "${hook}" reviewed </dev/null >"${tmp}/out" 2>&1 || code=$?
+}
+# recorded 1|0: good=0 unless a review of the current files is recorded (1) or not (0).
+recorded() {
+  tw=$(sh "${hook}" tree)
+  rec=0
+  if grep -qxF "${tw}" "${dir}/reviewed" 2>/dev/null; then rec=1; fi
+  [ "${rec}" -eq "$1" ] || good=0
+}
+
+want "reviewed: fails until unneeded has finished on the current code"
+if [ "${on}" -eq 1 ]; then
+  pr_base
+  printf 'keep\nextra\n' >"${proj}/lib.txt"
+  commit lib
+  : >"${u}/made"
+  reviews
+  good=1
+  [ "${code}" -ne 0 ] || good=0
+  grep -qF 'hook.sh unneeded' "${tmp}/out" || good=0
+  recorded 0
+  unneeded true nothing
+  reviews
+  [ "${code}" -ne 0 ] || good=0
+  unneeded 'grep -qx keep lib.txt'
+  [ "${code}" -eq 1 ] || good=0
+  reviews
+  [ "${code}" -eq 0 ] || good=0
+  recorded 1
+  echo more >>"${proj}/lib.txt"
+  reviews
+  [ "${code}" -ne 0 ] || good=0
+  recorded 0
+  unneeded 'grep -qx keep lib.txt'
+  reviews
+  [ "${code}" -eq 0 ] || good=0
+  # Another command's run keeps it; a new merge base needs a new run.
+  unneeded true nothing
+  reviews
+  [ "${code}" -eq 0 ] || good=0
+  main_moves other.txt
+  git -C "${proj}" fetch -q origin main
+  git -C "${proj}" -c user.name=t -c user.email=t@t merge -q --no-edit origin/main
+  reviews
+  [ "${code}" -ne 0 ] || good=0
+  unneeded 'grep -qx keep lib.txt'
+  reviews
+  [ "${code}" -eq 0 ] || good=0
+  echo 'v=1' >"${proj}/new.txt"
+  reviews
+  [ "${code}" -ne 0 ] || good=0
+  # The printed lines removed, a rerun finishes.
+  printf 'keep\n' >"${proj}/lib.txt"
+  rm "${proj}/new.txt"
+  unneeded 'grep -qx keep lib.txt'
+  reviews
+  [ "${code}" -eq 0 ] || good=0
+  git -C "${proj}" update-ref -d refs/remotes/origin/main
+  reviews
+  [ "${code}" -ne 0 ] || good=0
+  # Every exit leaves no temporary file.
+  [ -s "${u}/made" ] || good=0
+  while IFS= read -r p; do [ ! -e "${p}" ] || good=0; done <"${u}/made"
+  expect -n "reviewed: fails until unneeded has finished on the current code" test "${good}" -eq 1
+fi
+
+# hold: wait until the hook stops it or u/ended exists, at most 60 s, however slow the hook is under load; at 60 s, u/capped.
+hold="w=0; until [ -e '${u}/ended' ] || [ \$w -ge 600 ]; do sleep 0.1; w=\$((w + 1)); done; [ -e '${u}/ended' ] || : >'${u}/capped'"
+# waitfor FILE: until FILE exists; at 60 s the case fails.
+waitfor() {
+  w=0
+  until [ -e "$1" ]; do
+    if [ "${w}" -ge 600 ]; then
+      good=0
+      return
+    fi
+    sleep 0.1
+    w=$((w + 1))
+  done
+}
+# u/napping PID: exit 0 if PID sleeps (ps state S, or I: macOS, over 20 s) or is gone, 1 if not, 2 if the probe fails. Where ps cannot
+# run (setuid: not under CI's macOS sandbox), on macOS if none of its threads runs (proc_info, PROC_PIDTASKINFO's pti_numrunning; the
+# system perl, as Homebrew's lacks syscall), gone on ESRCH; elsewhere the probe fails.
+cat >"${u}/napping" <<'END'
+s=$(ps -o stat= -p "$1" 2>/dev/null) && case ${s} in [SI]*) exit 0 ;; *) exit 1 ;; esac
+case $? in 126 | 127) [ "$(uname)" = Darwin ] || exit 2 ;; *) exit 0 ;; esac
+exec /usr/bin/perl -e '$b = "\0" x 96; $r = syscall(336, 2, $ARGV[0] + 0, 4, 0, $b, 96);
+exit($r >= 0 ? (unpack("L", substr($b, 88, 4)) ? 1 : 0) : $! == 3 ? 0 : 2)' "$1"
+END
+# asleep PID: until PID sleeps or is gone; if the probe fails or at 60 s, the case fails. Once the case has failed, returns at once.
+asleep() {
+  [ "${good}" -eq 1 ] || return 0
+  w=0
+  until sh "${u}/napping" "$1"; do
+    if [ $? -ne 1 ] || [ "${w}" -ge 600 ]; then
+      good=0
+      return
+    fi
+    sleep 0.1
+    w=$((w + 1))
+  done
+}
+# Each trial TERMs the hook before any line is judged: all 7 are left untried.
+want "unneeded: a run ended early does not count and prints the lines left untried"
+if [ "${on}" -eq 1 ]; then
+  pr_base
+  printf 'l1\nl2\nl3\nl4\nl5\nl6\nl7\n' >"${proj}/lib.txt"
+  commit lib
+  rm -f "${u}/ended" "${u}/capped"
+  code=0
+  perl -e "${dfl}" sh "${hook}" unneeded "[ \"\$(grep -c . lib.txt)\" -eq 7 ] || { kill -s TERM \"\$(cat '${dir}/unneeded.pid')\"; ${hold}; exit 1; }" \
+    </dev/null >"${tmp}/out" 2>"${tmp}/err" || code=$?
+  : >"${u}/ended"
+  good=1
+  [ "${code}" -gt 128 ] && [ ! -e "${dir}/unneeded.pid" ] || good=0
+  grep -Eq '(^|[^0-9])7([^0-9]|$)' "${tmp}/out" "${tmp}/err" || good=0
+  reviews
+  [ "${code}" -ne 0 ] || good=0
+  # A TERM, then a pause, as perl starts the script beginning with at: as the lines are picked, as the first trial starts (before
+  # its process group exists) and as the lines are read (all 3 left untried).
+  pr_base
+  printf 'a && b\nc\nd\n' >"${proj}/lib.sh"
+  commit lib
+  mkdir -p "${u}/perl"
+  p=$(command -v perl)
+  cat >"${u}/perl/perl" <<END
+#!/bin/sh
+case "\$2" in "\${at}"*) kill -s TERM "\$(cat '${dir}/unneeded.pid')"; sleep 1 ;; esac
+exec '${p}' "\$@"
+END
+  chmod +x "${u}/perl/perl"
+  for at in 'sub docs' setpgrp 'my ('; do
+    code=0
+    at=${at} PATH="${u}/perl:${PATH}" perl -e "${dfl}" sh "${hook}" unneeded true </dev/null >"${tmp}/out" 2>"${tmp}/err" || code=$?
+    [ "${code}" -gt 128 ] && [ ! -e "${dir}/unneeded.pid" ] || good=0
+  done
+  grep -Eq '(^|[^0-9])3([^0-9]|$)' "${tmp}/out" "${tmp}/err" || good=0
+  # A line its copy lacks (export-ignore) is left untried and fails the run; the one worker (getconf stub) goes on to keep.
+  pr_base
+  printf 'keep\n' >"${proj}/lib.txt"
+  echo g >"${proj}/gone.txt"
+  commit lib
+  echo 'gone.txt export-ignore' >>"${proj}/.git/info/attributes"
+  mkdir -p "${u}/one"
+  printf '#!/bin/sh\necho 1\n' >"${u}/one/getconf"
+  chmod +x "${u}/one/getconf"
+  : >"${u}/runs"
+  code=0
+  PATH="${u}/one:${PATH}" sh "${hook}" unneeded "echo >>\"${u}/runs\"; grep -qx keep lib.txt" </dev/null >"${tmp}/out" 2>"${tmp}/err" || code=$?
+  [ "${code}" -eq 1 ] && [ ! -s "${tmp}/out" ] || good=0
+  runs_are "${u}/runs" 2
+  grep -Eq '(^|[^0-9])1([^0-9]|$)' "${tmp}/err" || good=0
+  reviews
+  [ "${code}" -ne 0 ] || good=0
+  # Verdicts reach the record as found: without b, the command waits for a's.
+  pr_base
+  printf 'a\nb\n' >"${proj}/lib.txt"
+  commit lib
+  a="grep -q '^needed.lib.txt.a\$' '${dir}/unneeded'"
+  unneeded "grep -qx b lib.txt || { w=0; until ${a} || [ \$w -ge 600 ]; do sleep 0.1; w=\$((w + 1)); done; ! ${a}; } && grep -qx a lib.txt"
+  [ "${code}" -eq 0 ] && [ ! -s "${tmp}/out" ] || good=0
+  # Ended between a line's operands, stderr closed: it cleans up; the rerun prints the operand found once.
+  pr_base
+  printf 'x && y\n' >"${proj}/lib.txt"
+  commit lib
+  rm -f "${u}/once" "${u}/ended"
+  cmd="grep -q y lib.txt || { grep -q x lib.txt && [ ! -e '${u}/once' ] && : >'${u}/once' && kill -s TERM \"\$(cat '${dir}/unneeded.pid')\" && { ${hold}; }; exit 1; }"
+  code=0
+  perl -e "${dfl}" sh "${hook}" unneeded "${cmd}" </dev/null >/dev/null 2>&- || code=$?
+  : >"${u}/ended"
+  [ "${code}" -gt 128 ] && [ ! -e "${dir}/unneeded.pid" ] || good=0
+  unneeded "${cmd}"
+  printed 'lib.txt:1: operand x: x && y\n'
+  # Started with TERM ignored, the worker outlives finish's TERM; a later HUP kills its trial, which then records nothing.
+  pr_base
+  printf 'l1\n' >"${proj}/lib.txt"
+  commit lib
+  rm -f "${u}/started"
+  perl -e '@SIG{qw(HUP INT PIPE)} = ("DEFAULT") x 3; $SIG{TERM} = "IGNORE"; exec @ARGV or die' sh "${hook}" unneeded \
+    "grep -qx l1 lib.txt || { : >'${u}/started'; sleep 30; exit 1; }" </dev/null >"${tmp}/out" 2>"${tmp}/err" &
+  h=$!
+  waitfor "${u}/started"
+  p=$(cat "${dir}/unneeded.pid" 2>/dev/null) || p=
+  w=0
+  while [ -e "${dir}/unneeded.pid" ] && [ "${w}" -lt 300 ]; do
+    kill -s HUP "${p}" 2>/dev/null || true
+    sleep 0.2
+    w=$((w + 1))
+  done
+  code=0
+  wait "${h}" || code=$?
+  [ "${code}" -eq 129 ] && [ ! -e "${dir}/unneeded.pid" ] && ! grep -q '^needed' "${dir}/unneeded" || good=0
+  grep -Eq '(^|[^0-9])1([^0-9]|$)' "${tmp}/err" || good=0
+  # A trial outlasts end's TERM; once its worker waits on it, a second TERM: stop kills it, and stderr holds only the count.
+  rm -f "${u}/started" "${u}/termed"
+  perl -e "${dfl}" sh "${hook}" unneeded "grep -qx l1 lib.txt || { trap 'until sh \"${u}/napping\" \$PPID; do [ \$? -eq 1 ] || { : >\"${u}/capped\"; break; }; sleep 0.1; done; \
+  : >\"${u}/termed\"' TERM; (trap '' TERM; exec sleep 30) & : >'${u}/started'; wait \$!; wait \$!; exit 1; }" </dev/null >"${tmp}/out" 2>"${tmp}/err" &
+  h=$!
+  waitfor "${u}/started"
+  p=$(cat "${dir}/unneeded.pid" 2>/dev/null) || p=
+  kill -s TERM "${p}" 2>/dev/null || true
+  waitfor "${u}/termed"
+  kill -s TERM "${p}" 2>/dev/null || true
+  code=0
+  wait "${h}" || code=$?
+  m=$(grep -c "" "${tmp}/err") || true
+  [ "${code}" -eq 143 ] && [ "${m}" -eq 1 ] || good=0
+  # A TERM to a worker, then, once it waits on its trial, one to the run (as one TERM to the group may arrive): the trial's TERM
+  # handler still ends.
+  rm -f "${u}/started" "${u}/got" "${u}/ended" "${u}/termed"
+  perl -e "${dfl}" sh "${hook}" unneeded "grep -qx l1 lib.txt || { t() { : >'${u}/got'; ${hold}; : >'${u}/termed'; exit 1; }; \
+  trap t TERM; echo \$PPID >'${u}/worker'; : >'${u}/started'; sleep 30 & wait; exit 1; }" </dev/null >/dev/null 2>&1 &
+  h=$!
+  waitfor "${u}/started"
+  wk=$(cat "${u}/worker" 2>/dev/null) || wk=
+  kill -s TERM "${wk}" 2>/dev/null || true
+  waitfor "${u}/got"
+  asleep "${wk}"
+  kill -s TERM "${h}" 2>/dev/null || true
+  asleep "${h}"
+  asleep "${wk}"
+  : >"${u}/ended"
+  wait "${h}" || true
+  [ -e "${u}/termed" ] || good=0
+  # A HUP as a finished run's finish reads a trial's PID file, another as it removes the pid file: it still cleans up, status kept.
+  pr_base
+  printf 'keep\n' >"${proj}/lib.txt"
+  commit lib
+  mkdir -p "${u}/sig"
+  rm -rf "${u}/sig.once"
+  q=$(command -v cat)
+  qr=$(command -v rm)
+  cat >"${u}/sig/cat" <<END
+#!/bin/sh
+case "\$1" in */p.*) if mkdir '${u}/sig.once' 2>/dev/null; then kill -s HUP "\$('${q}' '${dir}/unneeded.pid')"; fi ;; esac
+exec '${q}' "\$@"
+END
+  cat >"${u}/sig/rm" <<END
+#!/bin/sh
+case "\$*" in *unneeded.pid*) kill -s HUP "\$('${q}' '${dir}/unneeded.pid')" ;; esac
+exec '${qr}' "\$@"
+END
+  chmod +x "${u}/sig/cat" "${u}/sig/rm"
+  code=0
+  PATH="${u}/sig:${PATH}" perl -e "${dfl}" sh "${hook}" unneeded 'grep -qx keep lib.txt' </dev/null >"${tmp}/out" 2>"${tmp}/err" || code=$?
+  [ "${code}" -eq 0 ] && [ -d "${u}/sig.once" ] && [ ! -e "${dir}/unneeded.pid" ] && [ ! -s "${tmp}/err" ] || good=0
+  [ ! -e "${u}/capped" ] || good=0
+  expect -n "unneeded: a run ended early does not count and prints the lines left untried" test "${good}" -eq 1
+fi
+
+want "reviewed: Markdown and comment changes need no new run"
+if [ "${on}" -eq 1 ]; then
+  pr_base
+  printf 'keep\nextra\n' >"${proj}/lib.txt"
+  printf 'fn a() {}\n' >"${proj}/x.rs"
+  commit lib
+  unneeded 'grep -qx keep lib.txt'
+  reviews
+  good=1
+  [ "${code}" -eq 0 ] || good=0
+  echo more >>"${proj}/README.md"
+  echo '# x' >>"${proj}/lib.txt"
+  echo '// x' >>"${proj}/x.rs"
+  reviews
+  [ "${code}" -eq 0 ] || good=0
+  recorded 1
+  echo '/// x' >>"${proj}/x.rs"
+  reviews
+  [ "${code}" -ne 0 ] || good=0
+  recorded 0
+  expect -n "reviewed: Markdown and comment changes need no new run" test "${good}" -eq 1
+fi
+
+# Then one code line needs a run.
+want "reviewed: a diff with no code line needs no run"
+if [ "${on}" -eq 1 ]; then
+  pr_base
+  echo more >>"${proj}/README.md"
+  echo '# c' >"${proj}/lib.txt"
+  echo '// c' >"${proj}/x.rs"
+  echo x >>"${proj}/tests/b.txt"
+  commit docs
+  reviews
+  good=1
+  [ "${code}" -eq 0 ] || good=0
+  recorded 1
+  echo 'v=1' >>"${proj}/lib.txt"
+  reviews
+  [ "${code}" -ne 0 ] || good=0
+  expect -n "reviewed: a diff with no code line needs no run" test "${good}" -eq 1
+fi
+
+# 32 lines, 16 needed (k), 16 not (x); one line at a time takes over 64 s.
+want "unneeded: judges 32 lines of a 2 s command within 30 s"
+if [ "${on}" -eq 1 ]; then
+  pr_base
+  i=0
+  while [ "${i}" -lt 16 ]; do
+    i=$((i + 1))
+    printf 'k%02d\nx%02d\n' "${i}" "${i}"
+  done >"${proj}/lib.txt"
+  commit lib
+  awk '/^x/ { print "lib.txt:" NR ": " $0 }' "${proj}/lib.txt" | LC_ALL=C sort >"${u}/want"
+  cat >"${u}/slow.sh" <<'END'
+echo >>"$(dirname "$0")/runs"
+sleep 2
+[ "$(grep -c '^k' lib.txt)" -eq 16 ]
+END
+  : >"${u}/runs"
+  s=$(date +%s)
+  unneeded "sh '${u}/slow.sh'"
+  t=$(($(date +%s) - s))
+  good=1
+  [ "${code}" -eq 1 ] || good=0
+  LC_ALL=C sort "${tmp}/out" | cmp -s "${u}/want" - || good=0
+  runs_are "${u}/runs" 33
+  cpus=$(getconf _NPROCESSORS_ONLN)
+  if [ "${cpus}" -ge 4 ] && [ "${t}" -gt 30 ]; then good=0; fi
+  expect -n "unneeded: judges 32 lines of a 2 s command within 30 s" test "${good}" -eq 1
+fi
+
+# Docstrings: module (multi-line, after a comment), class, function (multi-line) and a line added inside main's; X, strings after
+# a one-line def or in an if, and one with code after it are values; z.py has no docstring.
+want "unneeded: skips Python docstrings and tries triple-quoted values"
+if [ "${on}" -eq 1 ]; then
+  pr_base
+  mkdir -p "${proj}/pkg"
+  printf '"""Old module."""\n\n\ndef g():\n    """Old.\n\n    End.\n    """\n    return 1\n' >"${proj}/pkg/old.py"
+  commit old
+  git -C "${proj}" push -q origin HEAD:main
+  git -C "${proj}" fetch -q origin main
+  printf '"""Old module."""\n\n\ndef g():\n    """Old.\n\n    Added.\n    End.\n    """\n    return 1\n' >"${proj}/pkg/old.py"
+  cat >"${proj}/pkg/new.py" <<'END'
+# c
+"""Module doc.
+
+More.
+"""
+
+X = """value
+text
+"""
+
+
+class C:
+    """Class doc."""
+
+
+def f():
+    """First line.
+
+    Middle line.
+    """
+    return X
+def h(): ...
+"""After a one-line def."""
+if X:
+    """In an if."""
+def k():
+    """v""".strip()
+END
+  echo 'Z = 1' >"${proj}/pkg/z.py"
+  commit doc
+  cat >"${u}/py.sh" <<'END'
+echo >>"$(dirname "$0")/runs"
+[ "$(grep -cxF '"""' pkg/new.py)" -eq 2 ] || exit 1
+for l in 'X = """value' 'class C:' 'def f():' '    return X'; do
+  grep -qxF -- "${l}" pkg/new.py || exit 1
+done
+END
+  : >"${u}/runs"
+  unneeded "sh '${u}/py.sh'"
+  good=1
+  printed 'pkg/new.py:22: def h(): ...\npkg/new.py:23: """After a one-line def."""\npkg/new.py:24: if X:\npkg/new.py:25:     """In an if."""\npkg/new.py:26: def k():\npkg/new.py:27:     """v""".strip()\npkg/new.py:8: text\npkg/z.py:1: Z = 1\n'
+  runs_are "${u}/runs" 14
+  expect -n "unneeded: skips Python docstrings and tries triple-quoted values" test "${good}" -eq 1
+fi
+
+# A stub cargo: clippy for demo-pkg fails without #[must_use], with --broken (run first) always; anything else, fmt included, fails.
+# ruff.sh, a formatter, fails without x=1; shell.sh, missing, always.
+want "unneeded: a line a lint requires is needed"
+if [ "${on}" -eq 1 ]; then
+  pr_base
+  mkdir -p "${proj}/ci/check" "${proj}/demo/src" "${u}/cargo"
+  printf '[package]\nname = "demo-pkg"\nversion = "0.1.0"\n' >"${proj}/demo/Cargo.toml"
+  printf '#!/bin/sh\ncargo fmt --check\ncargo clippy --locked -p demo-pkg --broken\ncargo clippy --all-targets --locked -p demo-pkg -- -D warnings\ncargo clippy --all-targets --locked -p other\n' \
+    >"${proj}/ci/check/rust.sh"
+  echo 'grep -qx x=1 ci/licenses.sh' >"${proj}/ci/check/ruff.sh"
+  commit crate
+  git -C "${proj}" push -q origin HEAD:main
+  git -C "${proj}" fetch -q origin main
+  cat >"${u}/cargo/cargo" <<'END'
+#!/bin/sh
+case "$*" in
+  *' --broken') exit 1 ;;
+  'clippy '*'-p demo-pkg '*) grep -qxF '#[must_use]' demo/src/lib.rs ;;
+  *) exit 1 ;;
+esac
+END
+  chmod +x "${u}/cargo/cargo"
+  printf '#[must_use]\npub fn a() -> u8 { 1 }\npub fn b() -> u8 { 2 }\n' >"${proj}/demo/src/lib.rs"
+  echo x=1 >"${proj}/ci/licenses.sh"
+  printf 'fn z() {}\n' >"${proj}/z.rs"
+  commit lib
+  code=0
+  PATH="${u}/cargo:${PATH}" sh "${hook}" unneeded 'grep -q "fn a" demo/src/lib.rs' </dev/null >"${tmp}/out" 2>"${tmp}/err" || code=$?
+  good=1
+  printed 'ci/licenses.sh:1: x=1\ndemo/src/lib.rs:3: pub fn b() -> u8 { 2 }\nz.rs:1: fn z() {}\n'
+  # A real lint: without export X, shellcheck reports X unused (SC2034).
+  lint_base
+  mkdir -p "${proj}/tools"
+  printf '#!/bin/sh\nX=1\nexport X\necho hi\n' >"${proj}/tools/e.sh"
+  commit shell
+  unneeded 'grep -qx X=1 tools/e.sh'
+  printed 'tools/e.sh:4: echo hi\n'
+  expect -n "unneeded: a line a lint requires is needed" test "${good}" -eq 1
+fi
+
+# Operands: judge.sh passes run.sh, m.rs and m.ts as they are or with one line as allow gives it; ops/seen gets each changed line.
+mkdir "${u}/ops"
+cat >"${u}/ops/judge.sh" <<'END'
+o=$(dirname "$0")
+echo >>"${o}/runs"
+diff "${o}/sh.0" run.sh | sed -n 's/^> //p' >>"${o}/seen"
+diff "${o}/rs.0" m.rs | sed -n 's/^> //p' >>"${o}/seen"
+diff "${o}/ts.0" m.ts | sed -n 's/^> //p' >>"${o}/seen"
+ok() {
+  for f in "${o}/$1".*; do
+    if cmp -s "${f}" "$2"; then return 0; fi
+  done
+  return 1
+}
+ok sh run.sh && ok rs m.rs && ok ts m.ts
+END
+# allow NAME FILE [N TEXT]...: judge.sh passes FILE as it is now or with line N reading TEXT.
+allow() {
+  a=${u}/ops/$1
+  rm -f "${a}".*
+  cp "${proj}/$2" "${a}.0"
+  shift 2
+  k=0
+  while [ $# -gt 1 ]; do
+    k=$((k + 1))
+    T=$2 awk -v n="$1" 'NR == n { $0 = ENVIRON["T"] } 1' "${a}.0" >"${a}.${k}"
+    shift 2
+  done
+}
+want "unneeded: tries each operand left out alone" "unneeded: does not try a judged operand again"
+if [ "${on}" -eq 1 ]; then
+  pr_base
+  cat >"${proj}/run.sh" <<'END'
+#!/bin/sh
+[ -f a ] && [ -f b ]
+cd d || exit 1
+grep -Eq 'red|blue' f
+case $1 in
+  start|stop) echo go ;;
+esac
+ls | wc -l
+cd d || exit 1
+printf '%s|%s\n' a b
+echo x # a && b
+echo "it's" && echo 'x || y'
+echo "a\" && b"
+echo 'a\' && b
+x='a && b
+true && true
+if [ -f a ] && [ -f b ]; then :; fi
+[ -f e ]&&[ -f g ]
+  && [ -f h ]
+grep -Pq '(?:x|y)z' f
+grep -Eq '[a|b]|c' f
+sed -E 's/d|e/f/' f
+grep -Eq 'g)|h' f
+grep -Eq 'i|j\' f
+grep -Eq 'k|l
+a=1 && b=2
+[ -f m ] && [ -f n ]; [ -f p ] || [ -f q ]
+awk '{ print $1 | "sort" }' f
+grep -Eq 'r\|s|t' f
+grep -Eq '[^]|]|v' f
+[ -f r ] || [ -f s ] && [ -f t ]
+[ $# -gt 0 ] && [ -f a ]
+grep -Eq '(a/b|c)' f
+[ -f a ] && { b; } || c
+END
+  cat >"${proj}/m.rs" <<'END'
+fn f(a: bool, b: bool, c: u8) -> bool {
+    let x = a || b;
+    match c {
+        1 | 2 => x,
+        _ => false,
+    }
+}
+    let g = || a && b;
+    if let Some(y) = o && y > 0 {}
+        3 if a || b => x,
+    let y = (a || b) && c;
+    if a && b {
+    if f(a) && g(b,
+    let s = r#"a" || b"# || c;
+    let t = r#"a && b
+        '|' | 'x' => x,
+    let v = a || b; // c && d
+    }) || b
+    let w = if a && b { c } else { d };
+    let k = v.iter().any(|y| y == a || y == b);
+    let z = a == b || c != d;
+        Some(1 | 2) => x,
+        5 | 6 if a => x,
+        7 | 8 => f(x)),
+    a | b)
+    let w = if a || b { c } else { d } || e;
+    let q = a || b && c;
+    let r: &'a u8 = if a && b { x } else { y };
+(a || b) && c)
+    let u = a &&(b || c);
+END
+  # Not split: a | before => outside Rust.
+  printf 'const f = (x: number): A | B => x;\n' >"${proj}/m.ts"
+  commit ops
+  allow sh run.sh 2 '[ -f b ]' 4 "grep -Eq 'red' f" 6 '  start) echo go ;;' 8 ls 9 'cd d' 16 true
+  allow rs m.rs 2 '    let x = a;' 4 '        1 => x,'
+  allow ts m.ts
+  ops="m.rs:2: operand b:     let x = a || b;\nm.rs:4: operand 2:         1 | 2 => x,\n"
+  ops="${ops}run.sh:16: operand true: true && true\nrun.sh:2: operand [ -f a ]: [ -f a ] && [ -f b ]\n"
+  ops="${ops}run.sh:4: operand blue: grep -Eq 'red|blue' f\nrun.sh:6: operand stop:   start|stop) echo go ;;\n"
+  ops="${ops}run.sh:9: operand exit 1: cd d || exit 1\n"
+  : >"${u}/ops/seen"
+  unneeded "sh '${u}/ops/judge.sh'"
+  good=1
+  printed "${ops}"
+  # Each line as each operand left out alone gives it, worked out by hand.
+  LC_ALL=C sort -u >"${u}/ops/want" <<'END'
+[ -f a ]
+[ -f b ]
+exit 1
+cd d
+grep -Eq 'blue' f
+grep -Eq 'red' f
+  stop) echo go ;;
+  start) echo go ;;
+echo 'x || y'
+echo "it's"
+b
+echo 'a\'
+true
+if [ -f b ]; then :; fi
+if [ -f a ]; then :; fi
+[ -f g ]
+[ -f e ]
+grep -Pq '(?:y)z' f
+grep -Pq '(?:x)z' f
+grep -Eq 'c' f
+grep -Eq '[a|b]' f
+sed -E 's/e/f/' f
+sed -E 's/d/f/' f
+grep -Eq 'j\' f
+grep -Eq 'i' f
+b=2
+a=1
+[ -f n ]; [ -f p ] || [ -f q ]
+[ -f m ]; [ -f p ] || [ -f q ]
+[ -f m ] && [ -f n ]; [ -f q ]
+[ -f m ] && [ -f n ]; [ -f p ]
+grep -Eq 't' f
+grep -Eq 'r\|s' f
+grep -Eq 'v' f
+grep -Eq '[^]|]' f
+[ -f s ] && [ -f t ]
+[ -f r ] && [ -f t ]
+[ -f r ] || [ -f s ]
+[ $# -gt 0 ]
+grep -Eq '(c)' f
+grep -Eq '(a/b)' f
+{ b; } || c
+[ -f a ] || c
+[ -f a ] && { b; }
+    let x = b;
+    let x = a;
+        2 => x,
+        1 => x,
+    let g = || b;
+    let g = || a;
+    if y > 0 {}
+    if let Some(y) = o {}
+        3 if b => x,
+        3 if a => x,
+    let y = (b) && c;
+    let y = (a) && c;
+    let y = c;
+    let y = (a || b);
+    if b {
+    if a {
+    let s = c;
+    let s = r#"a" || b"#;
+        'x' => x,
+        '|' => x,
+    let v = b; // c && d
+    let v = a; // c && d
+    let w = if b { c } else { d };
+    let w = if a { c } else { d };
+    let k = v.iter().any(|y| y == b);
+    let k = v.iter().any(|y| y == a);
+    let z = c != d;
+    let z = a == b;
+        Some(2) => x,
+        Some(1) => x,
+        6 if a => x,
+        5 if a => x,
+        8 => f(x)),
+        7 => f(x)),
+    let w = if b { c } else { d } || e;
+    let w = if a { c } else { d } || e;
+    let r: &'a u8 = if b { x } else { y };
+    let r: &'a u8 = if a { x } else { y };
+(b) && c)
+(a) && c)
+c)
+(a || b))
+    let u = a &&(c);
+    let u = a &&(b);
+    let u = (b || c);
+    let u = a;
+END
+  LC_ALL=C sort -u "${u}/ops/seen" | cmp -s "${u}/ops/want" - || good=0
+  expect -n "unneeded: tries each operand left out alone" test "${good}" -eq 1
+
+  # The same files again, then run.sh's line 2 changed.
+  : >"${u}/ops/runs"
+  unneeded "sh '${u}/ops/judge.sh'"
+  good=1
+  runs_are "${u}/ops/runs" 0
+  printed "${ops}"
+  awk 'NR == 2 { $0 = "[ -f a ] && [ -f c ]" } 1' "${proj}/run.sh" >"${u}/ops/new"
+  cat "${u}/ops/new" >"${proj}/run.sh"
+  allow sh run.sh 2 '[ -f c ]' 4 "grep -Eq 'red' f" 6 '  start) echo go ;;' 8 ls 9 'cd d' 16 true
+  : >"${u}/ops/seen"
+  unneeded "sh '${u}/ops/judge.sh'"
+  ops=$(printf %s "${ops}" | sed 's/\[ -f b \]\\n/[ -f c ]\\n/')
+  printed "${ops}"
+  grep -qxF '[ -f a ]' "${u}/ops/seen" || good=0
+  grep -qxF '[ -f c ]' "${u}/ops/seen" || good=0
+  # Needed operands of unchanged lines are not tried again.
+  for v in 'exit 1' "grep -Eq 'blue' f" '  stop) echo go ;;' '    let x = b;' '        2 => x,'; do
+    ! grep -qxF -- "${v}" "${u}/ops/seen" || good=0
+  done
+  expect -n "unneeded: does not try a judged operand again" test "${good}" -eq 1
 fi
 
 # Copy: the working tree's current files, uncommitted and untracked included, outside it; changing them changes nothing here.
