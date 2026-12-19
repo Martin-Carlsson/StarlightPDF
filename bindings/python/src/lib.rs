@@ -736,7 +736,7 @@ impl Document {
         });
         let from = source.get();
         let result = py.detach(|| self.inner.insert_pages(&from.inner, &options));
-        if result.is_ok() && !ptr::eq(self, from) {
+        if !ptr::eq(self, from) {
             self.kept
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
