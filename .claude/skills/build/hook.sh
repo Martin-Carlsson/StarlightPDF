@@ -30,7 +30,8 @@
 #          Exiting 0, they print main's latest CI result on stderr unless it is success, and run ci/setup.sh, printing only a failure's
 #          log path and last 20 lines.
 # merge: label and squash-merge the PR if every condition holds; else name each failed one and exit 1.
-#        tests fails on a test line main has, changed or removed, whose file the body does not name; threads on an unresolved review thread;
+#        tests fails on a test line main has, changed or removed, whose file the body does not name or, an assertion line, whose text it
+#        does not quote; threads on an unresolved review thread;
 #        api and dependencies on a dependency, or an API line its labels disagree with; decisions only on no single Decisions line;
 #        up to date on a file main also changed since the merge base.
 # copy: print the path of a new directory outside the working tree holding its files git does not ignore, a .git listing the files git ls-files lists, and target/python and target/bin linked.
@@ -346,12 +347,56 @@ if [ "$1" = merge ]; then
       (*) echo "${f}" ;;
     esac
   done)
+  # Assertion lines main has that the diff removes, not added again (leading whitespace aside), as "q FILE: LINE" if a body
+  # line is LINE (outer whitespace aside), else "- FILE: LINE". Assertion: from a call or macro named assert* or expect, or a
+  # line whose first word is expect or starts with assert, to where its brackets, strings aside, balance, a following line ending
+  # one in a backslash or starting with "."; a line, not a comment, setting good=0 or failed=1; a .tsv row.
+  asserts=$(git -c core.quotePath=false diff -U99999999 --no-color --no-ext-diff --no-textconv --no-renames --diff-filter=a \
+    --src-prefix=a/ --dst-prefix=b/ "${base}" -- "${t}" ':(glob)**/*.test.*' ':(glob)**/test_*' \
+    ':(glob,exclude)tests/corpus/**' ':(glob,exclude)tests/corpus-generators/**' |
+    B="${body}" LC_ALL=C awk '
+      BEGIN {
+        k = split(ENVIRON["B"], b, "\n")
+        for (i = 1; i <= k; i++) { gsub(/^[[:space:]]+|[[:space:]]+$/, "", b[i]); body[b[i]] }
+      }
+      /^diff --git / { h = 1; d = 0; next }
+      h && /^(--- a|\+\+\+ b)\// { f = substr($0, 7); sub(/\t$/, "", f); next }
+      /^@@ / { h = 0; next }
+      { t = substr($0, 2); s = t; sub(/^[[:space:]]+/, "", s) }
+      /^\+/ { back[f, s]++; next }
+      {
+        a = d > 0 || e || p && s ~ /^\./
+        r = t
+        if (!a && match(t, /(^|[^[:alnum:]_])(assert[[:alnum:]_.]*!?|expect)[[:space:]]*\(/)) r = substr(t, RSTART)
+        if (a || RSTART || s ~ /^(assert[[:alnum:]_]*|expect)[[:space:]]/) {
+          a = 1
+          gsub(/"([^"\\]|\\.)*"|\047([^\047\\]|\\.)*\047/, "", r)
+          d += gsub(/[([{]/, "&", r) - gsub(/[])}]/, "&", r)
+          if (d < 0) d = 0
+        } else
+          a = f ~ /\.tsv$/ ? t !~ /^#/ && s != "" : s !~ /^#/ && t ~ /(^|[^[:alnum:]_])(good=0|failed=1)([^[:alnum:]_]|$)/
+        p = a
+        e = a && t ~ /\\$/
+        if (a && /^-/) { n++; fl[n] = f; tx[n] = s }
+      }
+      END {
+        for (i = 1; i <= n; i++) {
+          if (back[fl[i], tx[i]] > 0) { back[fl[i], tx[i]]--; continue }
+          q = tx[i]
+          sub(/[[:space:]]+$/, "", q)
+          if (q != "") print (q in body ? "q " : "- ") fl[i] ": " q
+        }
+      }')
+  unquoted=$(printf '%s\n' "${asserts}" | sed -n 's/^- //p')
+  quoted=$(printf '%s\n' "${asserts}" | sed -n 's/^q //p')
   if [ -n "${gone}" ]; then
     no tests "deleted or renamed: ${gone}"
   elif [ -n "${unnamed}" ]; then
     no tests "losing lines, unnamed in the body: ${unnamed}"
+  elif [ -n "${unquoted}" ]; then
+    no tests "assertion lines removed or changed, unquoted in the body: ${unquoted}"
   else
-    ok tests "no file under tests/ deleted or renamed${less:+; losing lines: ${less}}"
+    ok tests "no file under tests/ deleted or renamed${less:+; losing lines: ${less}}${quoted:+; quoted assertions: ${quoted}}"
   fi
 
   q="query(\$u: URI!, \$endCursor: String) { resource(url: \$u) { ... on PullRequest {

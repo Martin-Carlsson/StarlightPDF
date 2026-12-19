@@ -2287,6 +2287,7 @@ if [ "${on}" -eq 1 ]; then
   pr_ready
   stops tests
   body_names tests/conformance/c.tsv
+  printf 'r1\t1\r\n' >>"${tmp}/gh.body"
   merges
   pr_tests
   echo x >"${proj}/src/a.test.js"
@@ -2310,14 +2311,16 @@ fi
 # pr_asserts: pr_tests, main's test files holding assertion lines of each kind.
 pr_asserts() {
   pr_tests
-  printf '%s\n' 'fn t() {' '    let doc = open();' '    assert_page_count(&doc, 2);' '    assert_eq!(' \
+  printf '%s\n' 'fn t() {' '    let doc = open();' '    assert_page_count(&doc, 2); ' '    assert_eq!(' \
     '        parse("x"),' '        Some(Name("old")),' '    );' '    assert_eq!(f(), 1);' '    assert_eq!(g(), 2);' \
-    '}' >"${proj}/core/tests/a.rs"
-  printf '%s\n' 'test("g", () => {' '  expect(g()).toBe(3);' '  assert.equal(h(), 4);' '});' >"${proj}/src/a.test.js"
+    '    drop(doc);' '}' >"${proj}/core/tests/a.rs"
+  printf '%s\n' 'test("g", () => {' '  expect(g()).toBe(3);' '  assert.equal(h(), 4);' '  expect(v)' '    .toBe(5);' \
+    '  run(() => expect(w).toBe(0));' '  assert.equal(' "    f(\")\", ')')," '    3,' '  );' '});' >"${proj}/src/a.test.js"
   printf '%s\n' 'class T(unittest.TestCase):' '    def test_x(self):' '        assert x == 5' \
-    '        self.assertEqual(y, 6)' >"${proj}/src/test_x.py"
-  printf '%s\n' 'good=1' 'grep -q seven out || good=0' '[ -s out ] || failed=1' >"${proj}/tests/run.sh"
-  printf 'case\twant\nr1\t8\n' >"${proj}/tests/conformance/c.tsv"
+    '        self.assertEqual(y, 6)' "        assert z == \\" '            7' >"${proj}/src/test_x.py"
+  printf '%s\n' 'good=1' 'grep -q seven out || good=0' '[ -s out ] || failed=1' \
+    'expect -n "has out" test -s out' >"${proj}/tests/run.sh"
+  printf 'case\twant\nr1\t8\n #r2\t1\n' >"${proj}/tests/conformance/c.tsv"
   commit asserts
   git -C "${proj}" push -q origin HEAD:main
   git -C "${proj}" fetch -q origin main
@@ -2327,12 +2330,12 @@ edit() {
   sed "$2" "${proj}/$1" >"${tmp}/edit"
   mv "${tmp}/edit" "${proj}/$1"
 }
-# asserted: on the branch, remove or change one assertion line of each kind and name each file in the body.
+# asserted: on the branch, remove or change one assertion line of each kind and a plain line, and name each file in the body.
 asserted() {
-  edit core/tests/a.rs '/page_count/d'
+  edit core/tests/a.rs '/page_count/d; /drop/d'
   edit src/a.test.js 's/toBe(3)/toBe(4)/; /h(), 4/d'
   edit src/test_x.py 's/x == 5/x != 5/; /assertEqual/d'
-  edit tests/run.sh '/seven/d; /failed=1/d'
+  edit tests/run.sh '/seven/d; /failed=1/d; /has out/d'
   printf 'case\twant\nr1\t9\n' >"${proj}/tests/conformance/c.tsv"
   pr_ready
   for f in core/tests/a.rs src/a.test.js src/test_x.py tests/run.sh tests/conformance/c.tsv; do body_names "${f}"; done
@@ -2340,7 +2343,8 @@ asserted() {
 # lost COMMAND...: run COMMAND with each line asserted removes or changes, stripped, as further arguments.
 lost() {
   "$@" 'assert_page_count(&doc, 2);' 'expect(g()).toBe(3);' 'assert.equal(h(), 4);' 'assert x == 5' \
-    'self.assertEqual(y, 6)' 'grep -q seven out || good=0' '[ -s out ] || failed=1' "$(printf 'r1\t8')"
+    'self.assertEqual(y, 6)' 'grep -q seven out || good=0' '[ -s out ] || failed=1' \
+    'expect -n "has out" test -s out' "$(printf 'r1\t8')" "$(printf '#r2\t1')"
 }
 # quotes TEXT...: the pull request body quotes each TEXT.
 quotes() {
@@ -2371,11 +2375,14 @@ if [ "${on}" -eq 1 ]; then
   good=1
   pr_asserts
   edit core/tests/a.rs 's/"old"/"new"/'
+  edit src/a.test.js 's/toBe(5)/toBe(6)/; s/^    3,/    4,/'
+  edit src/test_x.py 's/^            7/            8/'
   pr_ready
-  body_names core/tests/a.rs
+  for f in core/tests/a.rs src/a.test.js src/test_x.py; do body_names "${f}"; done
+  quotes 'Fixes #263, more'
   stops tests
-  holds tests core/tests/a.rs 'Some(Name("old")),'
-  quotes 'Some(Name("old")),'
+  holds tests core/tests/a.rs src/a.test.js src/test_x.py 'Some(Name("old")),' '.toBe(5);' '3,' '7'
+  quotes 'Some(Name("old")),' '.toBe(5);' '3,' '7'
   merges
   expect -n "merge tests counts every line of an assertion spanning several lines" test "${good}" -eq 1
 fi
