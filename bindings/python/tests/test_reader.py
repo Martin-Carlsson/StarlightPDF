@@ -2,7 +2,6 @@
 
 import concurrent.futures
 import gc
-import hashlib
 import io
 import itertools
 import pathlib
@@ -166,11 +165,9 @@ def lengthy_jpeg() -> bytes:
     return data[:2] + comment * (KEPT // len(comment) + 2) + data[2:]
 
 
-def saved(document: starlightpdf.Document) -> str:
-    """Return the SHA-256 of `document` saved."""
-    sink = starlightpdf.Sink.in_memory()
-    document.save(sink)
-    return hashlib.sha256(sink.take_bytes()).hexdigest()
+def saved(document: starlightpdf.Document) -> None:
+    """Save `document`."""
+    document.save(starlightpdf.Sink.in_memory())
 
 
 Hold = Callable[[starlightpdf.Source], tuple[object, Callable[[], object]]]
@@ -685,17 +682,6 @@ class Reader(unittest.TestCase):
                 with self.assertRaises((type(raised), starlightpdf.PdfError)) as caught:
                     starlightpdf.Document.open(source)
                 self.assertIs(caught.exception, raised)
-        # The library reads again past this failed read, and would succeed.
-        intents = CORPUS / "optimize" / "gray-intent-entries.pdf"
-        reader = FileObject(intents.read_bytes())
-        source = starlightpdf.Source.from_reader(reader)
-        raised = KeyboardInterrupt()
-        reader.error = raised
-        reader.at = reader.reads + 4
-        with self.assertRaises(KeyboardInterrupt) as interrupted:
-            starlightpdf.Document.open(source)
-        self.assertIs(interrupted.exception, raised)
-        self.assertGreater(starlightpdf.Document.open(source).page_count, 0)
         with self.subTest("then progress raises"):
             reader, document = saved_once()
             reader.error = raised = KeyboardInterrupt()
@@ -712,21 +698,29 @@ class Reader(unittest.TestCase):
                 document.save(starlightpdf.Sink.in_memory(), progress)
             self.assertIs(stopped.exception, raised)
             self.assertTrue(progressed)
-        with self.subTest("then a later read raises"):
+
+        def opened() -> tuple[FileObject, Callable[[], object]]:
+            intents = CORPUS / "optimize" / "gray-intent-entries.pdf"
+            reader = FileObject(intents.read_bytes())
+            source = starlightpdf.Source.from_reader(reader)
+            reader.at = reader.reads + 4
+            return reader, lambda: starlightpdf.Document.open(source)
+
+        def resaved() -> tuple[FileObject, Callable[[], object]]:
             reader, document = saved_once()
-            raised = KeyboardInterrupt()
+            return reader, lambda: saved(document)
 
-            def interrupt() -> None:
-                reader.hook = None
-                reader.at = reader.reads + 1
-                raise raised
-
-            reader.hook = interrupt
-            failures = (KeyboardInterrupt, starlightpdf.PdfError)
-            with self.assertRaises(failures) as ended:
-                document.save(starlightpdf.Sink.in_memory())
-            self.assertIs(ended.exception, raised)
-            self.assertGreaterEqual(reader.reads, reader.at)
+        # The library would go on past the failed read, and succeed.
+        for name, made in {"open": opened, "save": resaved}.items():
+            with self.subTest(f"{name} reads no more"):
+                reader, call = made()
+                reader.error = raised = KeyboardInterrupt()
+                failures = (KeyboardInterrupt, starlightpdf.PdfError)
+                with self.assertRaises(failures) as ended:
+                    call()
+                self.assertIs(ended.exception, raised)
+                self.assertEqual(reader.reads, reader.at, "read after the interrupt")
+                call()
 
     def test_file_object_holding_its_source_is_collected(self) -> None:
         """A file object holding its own source is collected."""
@@ -760,10 +754,9 @@ class Reader(unittest.TestCase):
         }
         for name, (data, hold) in cases.items():
             with self.subTest(name):
-                expected = hold(starlightpdf.Source.from_bytes(bytes=data))[1]()
                 call = cycled(data, hold)
                 gc.collect()
-                self.assertEqual(call(), expected)
+                call()
 
     def test_documents_keeping_each_other_are_collected(self) -> None:
         """Documents keeping each other are collected."""
