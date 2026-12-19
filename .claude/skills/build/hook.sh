@@ -354,30 +354,32 @@ if [ "$1" = merge ]; then
       (*) echo "${f}" ;;
     esac
   done)
-  # Assertion lines main has that the diff removes, not added again (leading whitespace aside), as "q FILE: LINE" if a body
-  # line is LINE (outer whitespace aside), else "- FILE: LINE". Assertion: from a call or macro named assert* or expect, or a
-  # line whose first word is expect or starts with assert, to where its brackets, strings aside, balance, a following line ending
-  # one in a backslash or starting with "."; a line, not a comment, setting good=0 or failed=1; a .tsv row.
-  asserts=$(git -c core.quotePath=false diff -U99999999 --no-color --no-ext-diff --no-textconv --no-renames --diff-filter=a \
-    --src-prefix=a/ --dst-prefix=b/ "${base}" -- "${t}" ':(glob)**/*.test.*' ':(glob)**/test_*' \
-    ':(glob,exclude)tests/corpus/**' ':(glob,exclude)tests/corpus-generators/**' |
-    B="${body}" LC_ALL=C awk '
-      BEGIN {
-        k = split(ENVIRON["B"], b, "\n")
-        for (i = 1; i <= k; i++) { gsub(/^[[:space:]]+|[[:space:]]+$/, "", b[i]); body[b[i]] }
-      }
-      /^diff --git / { h = 1; d = 0; next }
-      h && /^(--- a|\+\+\+ b)\// { f = substr($0, 7); sub(/\t$/, "", f); next }
-      /^@@ / { h = 0; next }
+  # Assertion lines main has that the diff removes and does not add again (leading whitespace aside): "q FILE: LINE" if a body
+  # line is LINE (outer whitespace aside), else "- FILE: LINE". Assertion: a line with a call or macro named assert* or expect,
+  # or whose first word is expect or starts with assert, and the lines after while its brackets or a string (in .rs, "...")
+  # stay open, a line ends in a backslash or the next starts with "."; a line, not a comment, setting good=0 or failed=1; a
+  # .tsv row, not blank or a comment.
+  asserts=$({
+    printf '%s\n' "${body}" | sed 's/^/>/'
+    git -c core.quotePath=false diff -U99999999 --no-color --no-ext-diff --no-textconv --no-renames --diff-filter=a \
+      --src-prefix=a/ --dst-prefix=b/ "${base}" -- "${t}" ':(glob)**/*.test.*' ':(glob)**/test_*' \
+      ':(glob,exclude)tests/corpus/**' ':(glob,exclude)tests/corpus-generators/**'
+  } | LC_ALL=C awk '
+      sub(/^>/, "") { gsub(/^[[:space:]]+|[[:space:]]+$/, ""); body[$0]; next }
+      /^diff --git / { h = 1; d = 0; o = "" }
+      h { if (/^(--- a|\+\+\+ b)\//) { f = substr($0, 7); sub(/\t$/, "", f) }; h = !/^@@ /; next }
       { t = substr($0, 2); s = t; sub(/^[[:space:]]+/, "", s) }
       /^\+/ { back[f, s]++; next }
       {
-        a = d > 0 || e || p && s ~ /^\./
-        r = t
+        a = d > 0 || e || o || p && s ~ /^\./
+        r = o t
         if (!a && match(t, /(^|[^[:alnum:]_])(assert[[:alnum:]_.]*!?|expect)[[:space:]]*\(/)) r = substr(t, RSTART)
         if (a || RSTART || s ~ /^(assert[[:alnum:]_]*|expect)[[:space:]]/) {
           a = 1
           gsub(/"([^"\\]|\\.)*"|\047([^\047\\]|\\.)*\047/, "", r)
+          if (f ~ /\.rs$/) gsub(/\047/, "", r)
+          o = ""
+          if (match(r, /["\047]/)) { o = substr(r, RSTART, 1); r = substr(r, 1, RSTART - 1) }
           d += gsub(/[([{]/, "&", r) - gsub(/[])}]/, "&", r)
           if (d < 0) d = 0
         } else

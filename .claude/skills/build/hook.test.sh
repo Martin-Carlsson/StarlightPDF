@@ -2320,13 +2320,15 @@ pr_asserts() {
   pr_tests
   printf '%s\n' 'fn t() {' '    let doc = open();' '    assert_page_count(&doc, 2); ' '    assert_eq!(' \
     '        parse("x"),' '        Some(Name("old")),' '    );' '    assert_eq!(f(), 1);' '    assert_eq!(g(), 2);' \
-    '    drop(doc);' '}' >"${proj}/core/tests/a.rs"
+    "    assert_eq!(kind::<'static>(), 1);" '    assert!(ok(' '        1)); assert!(t());' '    assert_eq!(' \
+    '        out, "a)' 'b",' '        3);' '    drop(doc);' '}' >"${proj}/core/tests/a.rs"
   printf '%s\n' 'test("g", () => {' '  expect(g()).toBe(3);' '  assert.equal(h(), 4);' '  expect(v)' '    .toBe(5);' \
     '  run(() => expect(w).toBe(0));' '  assert.equal(' "    f(\")\", ')')," '    3,' '  );' '});' >"${proj}/src/a.test.js"
   printf '%s\n' 'class T(unittest.TestCase):' '    def test_x(self):' '        assert x == 5' \
     '        self.assertEqual(y, 6)' "        assert z == \\" '            7' >"${proj}/src/test_x.py"
   printf '%s\n' 'good=1' 'grep -q seven out || good=0' '[ -s out ] || failed=1' \
-    'expect -n "has out" test -s out' >"${proj}/tests/run.sh"
+    'expect -n "has out" test -s out' "expect -n \"runs\" sh -c '[ -s out ] &&" '  grep -q a out &&' \
+    "  grep -q b out'" >"${proj}/tests/run.sh"
   printf 'case\twant\nr1\t8\n #r2\t1\n' >"${proj}/tests/conformance/c.tsv"
   commit asserts
   git -C "${proj}" push -q origin HEAD:main
@@ -2371,6 +2373,7 @@ if [ "${on}" -eq 1 ]; then
   good=1
   pr_asserts
   asserted
+  awk 'BEGIN { for (i = 0; i < 30000; i++) printf "Filler line %d, making the body longer than ARG_MAX.\r\n", i }' >>"${tmp}/gh.body"
   stops tests
   holds tests core/tests/a.rs src/a.test.js src/test_x.py tests/run.sh tests/conformance/c.tsv
   lost holds tests
@@ -2384,12 +2387,15 @@ if [ "${on}" -eq 1 ]; then
   edit core/tests/a.rs 's/"old"/"new"/'
   edit src/a.test.js 's/toBe(5)/toBe(6)/; s/^    3,/    4,/'
   edit src/test_x.py 's/^            7/            8/'
+  edit core/tests/a.rs 's/^        3);/        4);/'
+  edit tests/run.sh 's/q b out/q c out/'
   pr_ready
-  for f in core/tests/a.rs src/a.test.js src/test_x.py; do body_names "${f}"; done
+  for f in core/tests/a.rs src/a.test.js src/test_x.py tests/run.sh; do body_names "${f}"; done
   quotes 'Fixes #263, more'
   stops tests
-  holds tests core/tests/a.rs src/a.test.js src/test_x.py 'Some(Name("old")),' '.toBe(5);' '3,' '7'
-  quotes 'Some(Name("old")),' '.toBe(5);' '3,' '7'
+  holds tests core/tests/a.rs src/a.test.js src/test_x.py tests/run.sh 'Some(Name("old")),' '.toBe(5);' '3,' '7' '3);' \
+    "grep -q b out'"
+  quotes 'Some(Name("old")),' '.toBe(5);' '3,' '7' '3);' "grep -q b out'"
   merges
   expect -n "merge tests counts every line of an assertion spanning several lines" test "${good}" -eq 1
 fi
