@@ -1,10 +1,12 @@
 #!/bin/sh
-# Hooks for the build skill. Usage: hook.sh stop|tool|prompt|check|reviewed|tree|ci|ready|next|start N|merge|copy|unneeded CMD [PATH...]
+# Hooks for the build skill. Usage: hook.sh stop|subagent|tool|prompt|check|reviewed|tree|ci|ready|next|start N|merge|copy|unneeded CMD [PATH...]
 # stop: refuse until every check passes (an area may instead read also fails on main) on the current files, a clean review of them is recorded, a PR is recorded, its CI is green but for a code scanning alert, a comment is recorded and merge has run on the current head and, for the first three heads behind main, found it up to date.
 #       Gives way once after 30 refusals with no check run in between.
 #       Passes, uncounted, while its input lists a running or pending subagent, a subagent's running shell, or a running shell of hook.sh check while a live process holds the check lock, and while paused.
 # 72 hours without the user pause the build: the state reads status: paused.
-# tool: refuse tool calls while paused, Bash calls running gh pr merge or hook.sh prompt, and gh pr create or new until check all passed on the current files.
+# subagent: refuse a subagent's stop while a running or pending shell it started runs; gives way once after 30 refusals of that subagent in a row.
+# tool: refuse tool calls while paused, Agent or SendMessage calls holding a Co-Authored-By: line, Bash calls running gh pr merge or hook.sh prompt,
+#       and gh pr create or new until check all passed on the current files.
 # prompt: on a user prompt (UserPromptSubmit JSON on stdin; a task notification is not one), restart the clock and end a pause.
 # check [all]: refuse while another check runs; else fetch origin main, run every check (with all, also each area ci/areas.sh selects), the mods type-check if mods changed and the changed files' lints as their areas run them; fail each file main also changed since the merge base; record the results. Only this mode runs the state file's commands.
 #       Without all, a check whose files after "# inputs: " (all if none) are unchanged since its last run keeps its result, unless another in its group reruns.
@@ -836,6 +838,16 @@ input=
 [ -t 0 ] || input=$(cat | LC_ALL=C tr '\n' ' ')
 
 if [ "$1" = tool ]; then
+  if printf '%s\n' "${input}" | LC_ALL=C awk '/"tool_name"[[:space:]]*:[[:space:]]*"(Agent|SendMessage)"/ { f = 1 } END { exit !f }'; then
+    # Escaped backslashes and quotes are set aside, so lines split only on line breaks and string ends.
+    l=$(printf '%s\n' "${input}" |
+      LC_ALL=C awk '{ gsub(/\\\\/, "\003"); gsub(/\\"/, "\004"); n = split($0, a, /\\n|"/); for (i = 1; i <= n; i++) if (tolower(a[i]) ~ /co-authored-by:/) { print a[i]; break } }' |
+      LC_ALL=C tr '\003\004' '\\"')
+    if [ -n "${l}" ]; then
+      printf 'build: no Co-Authored-By trailer in a brief or message; each agent adds its own: %s\n' "${l}" >&2
+      exit 2
+    fi
+  fi
   printf '%s\n' "${input}" | LC_ALL=C awk '/"tool_name"[[:space:]]*:[[:space:]]*"Bash"/ { f = 1 } END { exit !f }' || exit 0
   case ${input} in
     *'hook.sh prompt'* | *'hook.sh\" prompt'* | *"hook.sh' prompt"*)
@@ -860,14 +872,13 @@ if [ "$1" = tool ]; then
   esac
   exit 0
 fi
-[ "$1" = stop ] || exit 0
+# Each string's quotes become o and c (control characters never occur raw in JSON).
+o=$(printf '\001')
+c=$(printf '\002')
+p=$(printf '%s\n' "${input}" | LC_ALL=C sed -E "s/\"(([^\"\\\\]|\\\\.)*)\"/${o}\\1${c}/g") || p=
 case ${input} in
   *'"background_tasks"'*)
-    # Strings are paired first (control characters never occur raw in JSON), then
-    # keywords, ids and whether a command runs hook.sh check are kept and the rest blanked, so no text can split an entry.
-    o=$(printf '\001')
-    c=$(printf '\002')
-    p=$(printf '%s\n' "${input}" | LC_ALL=C sed -E "s/\"(([^\"\\\\]|\\\\.)*)\"/${o}\\1${c}/g") || p=
+    # Keywords, ids and whether a command runs hook.sh check are kept and the rest blanked, so no text can split an entry.
     b=$(printf '%s\n' "${p}" | LC_ALL=C sed -E "
       s/${o}id${c}[[:space:]]*:[[:space:]]*${o}([A-Za-z0-9_-]+)${c}/@id@:%\\1%/g
       s/${o}command${c}[[:space:]]*:[[:space:]]*${o}[^${c}]*hook\\.sh(\\\\\"|')? check[^${c}]*${c}/@command@:@check@/g
@@ -877,6 +888,35 @@ case ${input} in
       *@background_tasks@*)
         b=${b#*@background_tasks@}
         e=$(printf '%s\n' "${b%%]*}" | tr '}' '\n')
+        if [ "$1" = subagent ]; then
+          a=$(printf '%s\n' "${p}" | LC_ALL=C sed -nE "s/.*${o}agent_id${c}[[:space:]]*:[[:space:]]*${o}([A-Za-z0-9_-]+)${c}.*/\\1/p")
+          t=$(printf '%s\n' "${p}" | LC_ALL=C sed -nE "s/.*${o}agent_transcript_path${c}[[:space:]]*:[[:space:]]*${o}([^${c}\\\\]+)${c}.*/\\1/p")
+          [ -n "${a}" ] || exit 0
+          count=${dir}/refusals.${a}
+          ids=$(printf '%s\n' "${e}" | sed -n '/@type@[[:space:]]*:[[:space:]]*@shell@/p' |
+            sed -nE '/@status@[[:space:]]*:[[:space:]]*@(running|pending)@/s/.*@id@:%([A-Za-z0-9_-]*)%.*/\1/p' | tr '\n' ' ')
+          i=
+          if [ -n "${ids}" ]; then
+            g=$(LC_ALL=C grep -oE 'Command running in background with ID: [A-Za-z0-9_-]+\.' -- "${t}" 2>/dev/null) || g=
+            for k in ${ids}; do
+              case ${g} in
+                *"ID: ${k}."*)
+                  i=${k}
+                  break
+                  ;;
+                *) ;;
+              esac
+            done
+          fi
+          if [ -n "${i}" ]; then
+            x=$(printf '%s\n' "${p}" |
+              LC_ALL=C sed -nE "s/.*\\{(([^{}${o}]|${o}[^${c}]*${c})*${o}id${c}[[:space:]]*:[[:space:]]*${o}${i}${c}([^{}${o}]|${o}[^${c}]*${c})*)\\}.*/\\1/p" |
+              LC_ALL=C sed -nE "s/.*${o}command${c}[[:space:]]*:[[:space:]]*${o}([^${c}]*)${c}.*/\\1/p")
+            refuse "your background command ends when you stop; wait for it: ${x}"
+          fi
+          rm -f "${count}"
+          exit 0
+        fi
         if printf '%s\n' "${e}" |
           awk '/@type@[[:space:]]*:[[:space:]]*@subagent@/ && /@status@[[:space:]]*:[[:space:]]*@(running|pending)@/ { f = 1 } END { exit !f }'; then
           exit 0
@@ -906,6 +946,7 @@ case ${input} in
     ;;
   *) ;;
 esac
+[ "$1" = stop ] || exit 0
 
 grep -q '^check: .' "${state}" || refuse "no check: lines in ${state}"
 [ -f "${results}" ] || refuse "the checks have not run; ${again}"
