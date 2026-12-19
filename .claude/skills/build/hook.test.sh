@@ -2731,7 +2731,8 @@ if [ "${on}" -eq 1 ]; then
   good=1
   reset 'status: working\ncheck: true\n'
   for c in "rm -f \"\$tmp\"" "rm -rf \"\${d}/x\"" "rm -f \"\$(mktemp)\"" 'rm -f *.o' 'rm a?' \
-    'cd core && rm -f x.o' "cd core${nl}rm -f x.o" "TMPDIR=x rm -f \"\$tmp\"" '(cd core) && rm -f x'; do
+    'cd core && rm -f x.o' "cd core${nl}rm -f x.o" "TMPDIR=x rm -f \"\$tmp\"" '(cd core) && rm -f x' \
+    "rm -f \"\$_\""; do
     bash_says 2 literal "${c}"
   done
   expect -n "tool refuses rm on a path that is not literal" test "${good}" -eq 1
@@ -2788,27 +2789,32 @@ if [ "${on}" -eq 1 ]; then
   for c in "${p}" "false || ${p}" "eval '${p}'" "x='${p}'; \$x"; do
     bash_says 2 'user prompt' "${c}"
   done
-  # Text a shell or git, gh, printf -v then runs; an ANSI-C quote that pairs up read as '...'; a quote
+  # Text a shell or git, gh then runs; an ANSI-C quote that pairs up read as '...'; a quote
   # in ${...}; heredoc delimiters a shell reads otherwise; the last argument run; a shell found at run time.
   m='gh pr merge 1'
   for c in "echo \$'\\''; ${m}; echo '\\'" "{ echo '${m}'; } | sh" "printf '${m}' > >(env \"\$SHELL\")" \
     "git submodule foreach '${m}'" "git -c alias.x='!${m}' x" \
-    "gh alias set --shell m '${m}'" "printf -v x '${m}'; eval \"\$x\"" "echo \${x:-'}'}; ${m}; echo ' #'" \
+    "gh alias set --shell m '${m}'" "echo \${x:-'}'}; ${m}; echo ' #'" \
     "cat <<\$x${nl}\$x${nl}${m}${nl}\$" "cat <<A${nl}A\\${nl}${nl}${m}${nl}A" "echo '${m}'; sh -c \"\$_\"" \
-    "printf '${m}' | env \"\$SHELL\"" "echo '${m}' |& sh"; do
+    "printf '${m}' | env \"\$SHELL\"" "echo '${m}' |& sh" \
+    "echo &>/dev/null sh -c '${m}'" "echo '${m}' &| sh"; do
     bash_says 2 'hook.sh merge' "${c}"
   done
-  # Text a call's own shell state runs (git's editor, a function, a trap or command table);
+  # Text a call's own shell state runs (a variable, git's editor, a function, a trap or command table);
   # bash 3.2 ends "$(" at an unbalanced ")" in a heredoc body and runs the rest.
   for c in "GIT_EDITOR=sh git commit --allow-empty -em '${m}'" \
     "read 'commands[cat]' <<'E'${nl}/bin/sh${nl}E${nl}cat <<'E'${nl}${m}${nl}E" \
-    "printf -v 'commands[cat]' %s /bin/sh${nl}cat <<'E'${nl}${m}${nl}E" \
     "eval 'echo() { sh -c \"\$1\"; }'; echo '${m}'" "command eval 'echo() { sh -c \"\$1\"; }'; echo '${m}'" \
     "trap 'eval \"\$BASH_COMMAND | sh\"' DEBUG; echo '${m}'" "hash -p /bin/sh cat${nl}cat <<'E'${nl}${m}${nl}E" \
-    "git commit --allow-empty -m \"\$(cat <<'EOF'${nl}Steps:${nl}1) run \"${nl}${m}${nl}\"${nl}EOF${nl})\""; do
+    "git commit --allow-empty -m \"\$(cat <<'EOF'${nl}Steps:${nl}1) run \"${nl}${m}${nl}\"${nl}EOF${nl})\"" \
+    "getopts v: o -v -v; printf \"\$OPTARG\" y '${m}'; \$y" \
+    "export GIT_EDITOR+=';sh'; git commit --allow-empty -qem '${m}'" \
+    "typeset 'commands[cat]=/bin/sh'${nl}cat <<'E'${nl}${m}${nl}E" \
+    "builtin eval 'echo() { sh -c \"\$1\"; }'; echo '${m}'" "- eval 'echo() { sh -c \"\$1\"; }'; echo '${m}'"; do
     bash_says 2 'hook.sh merge' "${c}"
   done
-  # A heredoc body a shell expands; a comment; and, never run but unparsable, unterminated quotes and heredocs.
+  # Text printf -v stores; a heredoc body a shell expands; a comment; and, never run but unparsable,
+  # unterminated quotes and heredocs.
   for c in "printf -v x '${m}'; \$x" "cat <<E${nl}\$(${m})${nl}E" \
     "echo a # '${nl}${m} # '" "echo '${m}" "echo \"${m}" "cat <<'EOF'${nl}${m}"; do
     bash_says 2 'hook.sh merge' "${c}"
