@@ -32,6 +32,7 @@ use alloc::sync::Arc;
 use core::cell::Cell;
 use core::str::FromStr;
 use core::sync::atomic::{AtomicBool, Ordering};
+use core::{mem, ptr};
 use std::io;
 use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
@@ -90,13 +91,18 @@ const WINDOW: usize = 0x4000;
 const WINDOWS: usize = 32;
 
 thread_local! {
-    /// What a [`Reader`] raised on this thread, for the call it was in.
+    /// What a [`Reader`] raised on this thread, for the call it was in; a non-`Exception` one is never replaced.
     static RAISED: Cell<Option<PyErr>> = const { Cell::new(None) };
 }
 
 /// An annotation on a page.
 #[pyclass(frozen, module = "starlightpdf")]
-struct Annotation(annotations::Annotation);
+struct Annotation {
+    /// Its document, kept.
+    _document: Py<Document>,
+    /// The annotation.
+    annotation: annotations::Annotation,
+}
 
 #[pymethods]
 impl Annotation {
@@ -106,7 +112,7 @@ impl Annotation {
     ///
     /// A `PdfError` from [`annotations::Annotation::delete`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     fn delete(&self, py: Python<'_>) -> PyResult<()> {
-        py.detach(|| self.0.delete(&DeleteAnnotationOptions::default()))
+        py.detach(|| self.annotation.delete(&DeleteAnnotationOptions::default()))
             .into_py_result()
     }
 
@@ -117,7 +123,7 @@ impl Annotation {
     /// A `PdfError` from [`annotations::Annotation::info`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     #[getter]
     fn info(&self, py: Python<'_>) -> PyResult<AnnotationInfo> {
-        let found = py.detach(|| self.0.info()).into_py_result()?;
+        let found = py.detach(|| self.annotation.info()).into_py_result()?;
         Ok(AnnotationInfo {
             color: found.color,
             height: found.height,
@@ -173,9 +179,9 @@ impl AnnotationInfo {
     }
 }
 
-/// A page's annotations, iterated.
+/// A page's annotations, iterated, and their document.
 #[pyclass(frozen, module = "starlightpdf")]
-struct Annotations(annotations::Annotations);
+struct Annotations(annotations::Annotations, Py<Document>);
 
 #[pymethods]
 impl Annotations {
@@ -191,14 +197,19 @@ impl Annotations {
     /// A `PdfError` from [`annotations::Annotations::next`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     fn __next__(&self, py: Python<'_>) -> PyResult<Option<Annotation>> {
         py.detach(|| self.0.next())
-            .map(|found| found.map(Annotation))
+            .map(|found| {
+                found.map(|each| Annotation {
+                    _document: self.1.clone_ref(py),
+                    annotation: each,
+                })
+            })
             .into_py_result()
     }
 }
 
-/// A bookmark (outline item).
+/// A bookmark (outline item), and its document.
 #[pyclass(frozen, module = "starlightpdf")]
-struct Bookmark(navigation::Bookmark);
+struct Bookmark(navigation::Bookmark, Py<Document>);
 
 #[pymethods]
 impl Bookmark {
@@ -210,7 +221,7 @@ impl Bookmark {
     #[getter]
     fn children(&self, py: Python<'_>) -> PyResult<Bookmarks> {
         py.detach(|| self.0.children())
-            .map(Bookmarks)
+            .map(|found| Bookmarks(found, self.1.clone_ref(py)))
             .into_py_result()
     }
 
@@ -278,9 +289,9 @@ impl BookmarkInfo {
     }
 }
 
-/// Bookmarks at one level, iterated.
+/// Bookmarks at one level, iterated, and their document.
 #[pyclass(frozen, module = "starlightpdf")]
-struct Bookmarks(navigation::Bookmarks);
+struct Bookmarks(navigation::Bookmarks, Py<Document>);
 
 #[pymethods]
 impl Bookmarks {
@@ -296,7 +307,7 @@ impl Bookmarks {
     /// A `PdfError` from [`navigation::Bookmarks::next`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
     fn __next__(&self, py: Python<'_>) -> PyResult<Option<Bookmark>> {
         py.detach(|| self.0.next())
-            .map(|found| found.map(Bookmark))
+            .map(|found| found.map(|each| Bookmark(each, self.1.clone_ref(py))))
             .into_py_result()
     }
 }
@@ -461,7 +472,9 @@ impl Deviations {
 #[pyclass(frozen, module = "starlightpdf")]
 struct Document {
     /// The open document.
-    document: document::Document,
+    inner: document::Document,
+    /// The sources and documents the core reads besides `source`, for the cycle collector.
+    kept: Mutex<Vec<Py<PyAny>>>,
     /// The source `open` was given, for the cycle collector.
     source: Option<Py<Source>>,
 }
@@ -497,7 +510,7 @@ impl Document {
     /// A `TypeError` for an unknown keyword or a value of the wrong type; else a `PdfError` from [`document::Document::add_bookmark`]: [`ErrorCode::InvalidArgument`] for a colour, `index` or target not valid, also for an integer out of range, [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
     #[pyo3(signature = (parent = None, **keywords))]
     fn add_bookmark(
-        &self,
+        slf: &Bound<'_, Self>,
         py: Python<'_>,
         parent: Option<&Bookmark>,
         keywords: Option<Bound<'_, PyDict>>,
@@ -511,12 +524,10 @@ impl Document {
             target: given.get(key, String::new())?,
             title: given.get(key, String::new())?,
         });
-        py.detach(|| {
-            self.document
-                .add_bookmark(parent.map(|each| &each.0), &options)
-        })
-        .map(Bookmark)
-        .into_py_result()
+        let document = &slf.get().inner;
+        py.detach(|| document.add_bookmark(parent.map(|each| &each.0), &options))
+            .map(|found| Bookmark(found, slf.clone().unbind()))
+            .into_py_result()
     }
 
     /// Removes the content under redaction marks, then the marks; `pages` `None` all, empty none;
@@ -539,7 +550,7 @@ impl Document {
         });
         let callback = progress.map(Callback::new);
         let result = py.detach(|| {
-            self.document.apply_redactions(
+            self.inner.apply_redactions(
                 callback.as_ref().map::<&dyn Progress, _>(|each| each),
                 &options,
             )
@@ -553,9 +564,10 @@ impl Document {
     ///
     /// A `PdfError` from [`document::Document::bookmarks`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`].
     #[getter]
-    fn bookmarks(&self, py: Python<'_>) -> PyResult<Bookmarks> {
-        py.detach(|| self.document.bookmarks())
-            .map(Bookmarks)
+    fn bookmarks(slf: &Bound<'_, Self>, py: Python<'_>) -> PyResult<Bookmarks> {
+        let document = &slf.get().inner;
+        py.detach(|| document.bookmarks())
+            .map(|found| Bookmarks(found, slf.clone().unbind()))
             .into_py_result()
     }
 
@@ -566,9 +578,16 @@ impl Document {
     /// A `PdfError` from [`document::Document::catalog`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     #[getter]
     fn catalog(&self, py: Python<'_>) -> PyResult<ObjectId> {
-        py.detach(|| self.document.catalog())
+        py.detach(|| self.inner.catalog())
             .map(ObjectId)
             .into_py_result()
+    }
+
+    /// Drops what it keeps, for the cycle collector.
+    #[pyo3(name = "__clear__")]
+    fn clear(&self) {
+        let dropped = mem::take(&mut *self.kept.lock().unwrap_or_else(PoisonError::into_inner));
+        drop(dropped);
     }
 
     /// Closes the document: later calls on it and its pages fail `DocumentClosed`.
@@ -577,7 +596,7 @@ impl Document {
     ///
     /// None: [`document::Document::close`] never fails.
     fn close(&self, py: Python<'_>) -> PyResult<()> {
-        py.detach(|| self.document.close(&document::CloseOptions::default()))
+        py.detach(|| self.inner.close(&document::CloseOptions::default()))
             .into_py_result()
     }
 
@@ -600,7 +619,8 @@ impl Document {
         });
         py.detach(|| document::Document::create(policy.map(|given| &given.0), &options))
             .map(|document| Self {
-                document,
+                inner: document,
+                kept: Mutex::new(Vec::new()),
                 source: None,
             })
             .into_py_result()
@@ -613,8 +633,7 @@ impl Document {
     /// A `PdfError` from [`document::Document::dropped_warnings`]: [`ErrorCode::DocumentClosed`].
     #[getter]
     fn dropped_warnings(&self, py: Python<'_>) -> PyResult<u64> {
-        py.detach(|| self.document.dropped_warnings())
-            .into_py_result()
+        py.detach(|| self.inner.dropped_warnings()).into_py_result()
     }
 
     /// How the document is protected.
@@ -624,7 +643,7 @@ impl Document {
     /// A `PdfError` from [`document::Document::encryption`]: [`ErrorCode::DocumentClosed`].
     #[getter]
     fn encryption(&self, py: Python<'_>) -> PyResult<Encryption> {
-        let found = py.detach(|| self.document.encryption()).into_py_result()?;
+        let found = py.detach(|| self.inner.encryption()).into_py_result()?;
         Ok(Encryption {
             certificate: found.certificate,
             cipher: found.cipher.name(),
@@ -643,7 +662,7 @@ impl Document {
     /// A `PdfError` from [`document::Document::has_changes`]: [`ErrorCode::DocumentClosed`].
     #[getter]
     fn has_changes(&self, py: Python<'_>) -> PyResult<bool> {
-        py.detach(|| self.document.has_changes()).into_py_result()
+        py.detach(|| self.inner.has_changes()).into_py_result()
     }
 
     /// The document information dictionary.
@@ -653,7 +672,7 @@ impl Document {
     /// A `PdfError` from [`document::Document::info_dictionary`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     #[getter]
     fn info_dictionary(&self, py: Python<'_>) -> PyResult<InfoDictionary> {
-        py.detach(|| self.document.info_dictionary())
+        py.detach(|| self.inner.info_dictionary())
             .map(|found| InfoDictionary {
                 author: found.author,
                 created: found.created,
@@ -674,7 +693,7 @@ impl Document {
     /// A `TypeError` unless `index` is an integer; else a `PdfError` from [`document::Document::insert_blank_page`]: [`ErrorCode::InvalidArgument`] for a side not positive or an `index` past the end or out of range, [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     #[pyo3(signature = (*, width = None, height = None, index = None))]
     fn insert_blank_page(
-        &self,
+        slf: &Bound<'_, Self>,
         py: Python<'_>,
         width: Option<f64>,
         height: Option<f64>,
@@ -685,8 +704,9 @@ impl Document {
             index: maybe_whole(index, "Document.insert_blank_page", "index")?,
             width: width,
         });
-        py.detach(|| self.document.insert_blank_page(&options))
-            .map(Page)
+        let document = &slf.get().inner;
+        py.detach(|| document.insert_blank_page(&options))
+            .map(|found| Page(found, slf.clone().unbind()))
             .into_py_result()
     }
 
@@ -700,7 +720,7 @@ impl Document {
     fn insert_pages(
         &self,
         py: Python<'_>,
-        source: &Self,
+        source: &Bound<'_, Self>,
         pages: Option<&Bound<'_, PyAny>>,
         index: Option<&Bound<'_, PyAny>>,
         allow_loss: bool,
@@ -714,8 +734,15 @@ impl Document {
                 .map(|given| wholes(given, INSERT, "pages"))
                 .transpose()?,
         });
-        py.detach(|| self.document.insert_pages(&source.document, &options))
-            .into_py_result()
+        let from = source.get();
+        let result = py.detach(|| self.inner.insert_pages(&from.inner, &options));
+        if result.is_ok() && !ptr::eq(self, from) {
+            self.kept
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(source.clone().into_any().unbind());
+        }
+        result.into_py_result()
     }
 
     /// The object `object_id` as PDF syntax; a stream's dictionary only.
@@ -726,8 +753,7 @@ impl Document {
     #[pyo3(signature = (object_id, /))]
     fn object(&self, py: Python<'_>, object_id: &ObjectId) -> PyResult<String> {
         let options = record!(ObjectOptions { id: object_id.0 });
-        py.detach(|| self.document.object(&options))
-            .into_py_result()
+        py.detach(|| self.inner.object(&options)).into_py_result()
     }
 
     /// Opens `source`.
@@ -751,7 +777,8 @@ impl Document {
         let core = &source.get().0;
         py.detach(|| document::Document::open(core, policy.map(|given| &given.0), &options))
             .map(|document| Self {
-                document,
+                inner: document,
+                kept: Mutex::new(Vec::new()),
                 source: Some(source.clone().unbind()),
             })
             .into_py_result()
@@ -763,12 +790,13 @@ impl Document {
     ///
     /// A `TypeError` unless `index` is an integer; else a `PdfError` from [`document::Document::page`]: [`ErrorCode::InvalidArgument`], also for `index` out of range, [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     #[pyo3(signature = (*, index))]
-    fn page(&self, py: Python<'_>, index: &Bound<'_, PyAny>) -> PyResult<Page> {
+    fn page(slf: &Bound<'_, Self>, py: Python<'_>, index: &Bound<'_, PyAny>) -> PyResult<Page> {
         let options = record!(PageOptions {
             index: whole(index, "Document.page", "index")?,
         });
-        py.detach(|| self.document.page(&options))
-            .map(Page)
+        let document = &slf.get().inner;
+        py.detach(|| document.page(&options))
+            .map(|found| Page(found, slf.clone().unbind()))
             .into_py_result()
     }
 
@@ -779,7 +807,7 @@ impl Document {
     /// A `PdfError` from [`document::Document::page_count`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     #[getter]
     fn page_count(&self, py: Python<'_>) -> PyResult<u32> {
-        py.detach(|| self.document.page_count()).into_py_result()
+        py.detach(|| self.inner.page_count()).into_py_result()
     }
 
     /// Writes the document to `sink`; `progress(done, total)` returns `True` to go on; anything
@@ -827,7 +855,7 @@ impl Document {
         let _in_use = taken(sink, SAVE)?;
         let (target, raising) = target(py, sink)?;
         let result = py.detach(|| {
-            self.document.save(
+            self.inner.save(
                 &target,
                 callback.as_ref().map::<&dyn Progress, _>(|each| each),
                 &options,
@@ -860,7 +888,7 @@ impl Document {
             subject: given.get(key, None)?,
             title: given.get(key, None)?,
         });
-        py.detach(|| self.document.set_info_dictionary(&options))
+        py.detach(|| self.inner.set_info_dictionary(&options))
             .into_py_result()
     }
 
@@ -871,7 +899,11 @@ impl Document {
     ///
     /// A `TypeError` for an unknown keyword or a value of the wrong type; a `ValueError` for an unknown name; else a `PdfError` from [`document::Document::split`]: [`ErrorCode::InvalidArgument`], also for an integer out of range, [`ErrorCode::NotImplemented`] for `by` `"Bookmarks"` or `"Size"`, [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::LossRefused`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     #[pyo3(signature = (**keywords))]
-    fn split(&self, py: Python<'_>, keywords: Option<Bound<'_, PyDict>>) -> PyResult<Documents> {
+    fn split(
+        slf: &Bound<'_, Self>,
+        py: Python<'_>,
+        keywords: Option<Bound<'_, PyDict>>,
+    ) -> PyResult<Documents> {
         /// The operation.
         const SPLIT: &str = "Document.split";
         let options = keywords!(keywords, |given, key| SplitOptions {
@@ -884,8 +916,9 @@ impl Document {
                 .transpose()?
                 .unwrap_or_default(),
         });
-        py.detach(|| self.document.split(&options))
-            .map(Documents)
+        let document = &slf.get().inner;
+        py.detach(|| document.split(&options))
+            .map(|found| Documents(found, slf.clone().unbind()))
             .into_py_result()
     }
 
@@ -909,19 +942,26 @@ impl Document {
         let _in_use = taken(sink, "Document.stream_data")?;
         let (target, raising) = target(py, sink)?;
         checked(
-            py.detach(|| self.document.stream_data(&target, &options)),
+            py.detach(|| self.inner.stream_data(&target, &options)),
             &[raising.as_deref()],
         )
     }
 
-    /// Visits the source `open` was given.
+    /// Visits the source `open` was given and what it keeps; pushes hold the GIL, so the lock is free, and were it
+    /// not, what it keeps would stay uncollected.
     ///
     /// # Errors
     ///
-    /// What the visit gives.
+    /// What a visit gives.
     #[pyo3(name = "__traverse__")]
     fn traverse(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
-        visit.call(&self.source)
+        visit.call(&self.source)?;
+        if let Ok(kept) = self.kept.try_lock() {
+            for each in kept.iter() {
+                visit.call(each)?;
+            }
+        }
+        Ok(())
     }
 
     /// The effective version, `(major, minor)`: the header's, or the catalog's when later.
@@ -931,7 +971,7 @@ impl Document {
     /// A `PdfError` from [`document::Document::version`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     #[getter]
     fn version(&self, py: Python<'_>) -> PyResult<(u8, u8)> {
-        py.detach(|| self.document.version())
+        py.detach(|| self.inner.version())
             .map(|found| (found.major, found.minor))
             .into_py_result()
     }
@@ -943,15 +983,15 @@ impl Document {
     /// A `PdfError` from [`document::Document::warnings`]: [`ErrorCode::DocumentClosed`].
     #[getter]
     fn warnings(&self, py: Python<'_>) -> PyResult<Deviations> {
-        py.detach(|| self.document.warnings())
+        py.detach(|| self.inner.warnings())
             .map(Deviations)
             .into_py_result()
     }
 }
 
-/// Documents, iterated.
+/// Documents, iterated, and the document split.
 #[pyclass(frozen, module = "starlightpdf")]
-struct Documents(document::Documents);
+struct Documents(document::Documents, Py<Document>);
 
 #[pymethods]
 impl Documents {
@@ -969,7 +1009,8 @@ impl Documents {
         py.detach(|| self.0.next())
             .map(|found| {
                 found.map(|document| Document {
-                    document,
+                    inner: document,
+                    kept: Mutex::new(vec![self.1.clone_ref(py).into_any()]),
                     source: None,
                 })
             })
@@ -1185,9 +1226,9 @@ impl ObjectId {
     }
 }
 
-/// A page.
+/// A page, and its document.
 #[pyclass(frozen, module = "starlightpdf")]
-struct Page(page::Page);
+struct Page(page::Page, Py<Document>);
 
 #[pymethods]
 impl Page {
@@ -1213,7 +1254,10 @@ impl Page {
             y: given.get(key, 0.0_f64)?,
         });
         py.detach(|| self.0.add_annotation(data.map(|each| &each.0), &options))
-            .map(Annotation)
+            .map(|found| Annotation {
+                _document: self.1.clone_ref(py),
+                annotation: found,
+            })
             .into_py_result()
     }
 
@@ -1225,7 +1269,7 @@ impl Page {
     #[getter]
     fn annotations(&self, py: Python<'_>) -> PyResult<Annotations> {
         py.detach(|| self.0.annotations())
-            .map(Annotations)
+            .map(|found| Annotations(found, self.1.clone_ref(py)))
             .into_py_result()
     }
 
@@ -1257,7 +1301,7 @@ impl Page {
     fn draw_image(
         &self,
         py: Python<'_>,
-        image: &Source,
+        image: &Bound<'_, Source>,
         mask: Option<&Source>,
         layer: Option<&Bound<'_, PyNone>>,
         keywords: Option<Bound<'_, PyDict>>,
@@ -1276,11 +1320,20 @@ impl Page {
             x: given.get(key, 0.0_f64)?,
             y: given.get(key, 0.0_f64)?,
         });
-        py.detach(|| {
+        let drawn = &image.get().0;
+        let result = py.detach(|| {
             self.0
-                .draw_image(&image.0, mask.map(|each| &each.0), None, &options)
-        })
-        .into_py_result()
+                .draw_image(drawn, mask.map(|each| &each.0), None, &options)
+        });
+        if result.is_ok() {
+            self.1
+                .get()
+                .kept
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(image.clone().into_any().unbind());
+        }
+        result.into_py_result()
     }
 
     /// The page object's id.
@@ -1424,11 +1477,14 @@ impl ReadAt for Reader {
                 drop(windows);
                 Ok(count)
             })
-        })
-        .map_err(|error: PyErr| {
-            RAISED.set(Some(error));
-            // `Other`, which no other failure reaching `into_py_result` has.
-            io::Error::other("the file object raised")
+            .map_err(|error: PyErr| {
+                let kept = RAISED
+                    .take()
+                    .filter(|base| !base.is_instance_of::<PyException>(py));
+                RAISED.set(Some(kept.unwrap_or(error)));
+                // `Other`, which no other failure reaching `into_py_result` has.
+                io::Error::other("the file object raised")
+            })
         })
     }
 
@@ -1729,20 +1785,24 @@ fn capabilities() -> Vec<&'static str> {
 ///
 /// # Errors
 ///
-/// The first exception a callback raised; else `result`'s error as a `PdfError`.
+/// What a [`Reader`] raised unless an `Exception`; else the first exception a callback raised; else `result`'s
+/// error as a `PdfError`.
 fn checked<T>(
     result: Result<T, starlightpdf::PdfError>,
     callbacks: &[Option<&Callback>],
 ) -> PyResult<T> {
     let converted = result.into_py_result();
-    callbacks
+    let first = callbacks
         .iter()
         .flatten()
         .fold(None, |first: Option<PyErr>, callback| {
             let taken = callback.take();
             first.or(taken)
-        })
-        .map_or(converted, Err)
+        });
+    Python::attach(|py| match converted {
+        Err(base) if !base.is_instance_of::<PyException>(py) => Err(base),
+        other => first.map_or(other, Err),
+    })
 }
 
 /// The hash of the tuple of `slf`'s `fields`.

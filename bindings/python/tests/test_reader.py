@@ -2,6 +2,7 @@
 
 import concurrent.futures
 import gc
+import hashlib
 import io
 import itertools
 import pathlib
@@ -128,6 +129,122 @@ def two_pages() -> bytes:
     )
 
 
+def annotated() -> bytes:
+    """Return `two_pages` with an annotation on each page."""
+    page = b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] /Annots [%d 0 R] >>"
+    note = b"<< /Type /Annot /Subtype /Square /Rect [1 1 8 8] >>"
+    return pdf(
+        [
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [4 0 R 5 0 R] /Count 2 >>",
+            stream(bytes(KEPT + WINDOW)),
+            page % 6,
+            page % 7,
+            note,
+            note,
+        ]
+    )
+
+
+def lengthy() -> bytes:
+    """Return a one-page PDF whose content is longer than a reader source keeps."""
+    return pdf(
+        [
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] /Contents 4 0 R >>",
+            stream(b"0 0 9 9 re f\n" + bytes(KEPT + WINDOW)),
+        ]
+    )
+
+
+def lengthy_jpeg() -> bytes:
+    """Return a JPEG longer than a reader source keeps."""
+    data = (CORPUS / "images" / "baseline-rgb.jpg").read_bytes()
+    # A comment segment of 65533 bytes, its length counting itself.
+    comment = b"\xff\xfe\xff\xff" + bytes(0xFFFD)
+    return data[:2] + comment * (KEPT // len(comment) + 2) + data[2:]
+
+
+def saved(document: starlightpdf.Document) -> str:
+    """Return the SHA-256 of `document` saved."""
+    sink = starlightpdf.Sink.in_memory()
+    document.save(sink)
+    return hashlib.sha256(sink.take_bytes()).hexdigest()
+
+
+Hold = Callable[[starlightpdf.Source], tuple[object, Callable[[], object]]]
+
+
+def cycled(data: bytes, hold: Hold) -> Callable[[], object]:
+    """Return `hold`'s call over a file object of `data` holding what `hold` gives.
+
+    Nothing else refers to the file object.
+    """
+    reader = FileObject(data)
+    reader.held, call = hold(starlightpdf.Source.from_reader(reader))
+    return call
+
+
+def inserting_each_other() -> set[int]:
+    """Return the ids of two documents inserting each other's pages."""
+    first, second = (
+        starlightpdf.Document.open(
+            starlightpdf.Source.from_reader(FileObject(BOXES.read_bytes()))
+        )
+        for _ in range(2)
+    )
+    first.insert_pages(second)
+    second.insert_pages(first)
+    return {id(first), id(second)}
+
+
+def inserting_own_part() -> set[int]:
+    """Return the ids of a document inserting its split part's pages, and the part."""
+    document = starlightpdf.Document.open(
+        starlightpdf.Source.from_reader(FileObject(BOXES.read_bytes()))
+    )
+    part = next(document.split(count=1))
+    document.insert_pages(part)
+    return {id(document), id(part)}
+
+
+def split_next(source: starlightpdf.Source) -> tuple[object, Callable[[], object]]:
+    """Return a document over `source` and a call rendering its next split part."""
+    document = starlightpdf.Document.open(source)
+    parts = document.split(count=1)
+    return document, lambda: rendered(next(parts), 0)
+
+
+def split_part(source: starlightpdf.Source) -> tuple[object, Callable[[], object]]:
+    """Return a document over `source` and a call rendering a split part of it."""
+    document = starlightpdf.Document.open(source)
+    part = next(document.split(count=1))
+    return document, lambda: rendered(part, 0)
+
+
+def page_held(source: starlightpdf.Source) -> tuple[object, Callable[[], object]]:
+    """Return a document over `source` and a call rendering a page of it."""
+    document = starlightpdf.Document.open(source)
+    page = document.page(index=0)
+    return document, lambda: drawn(page)
+
+
+def pages_inserted(source: starlightpdf.Source) -> tuple[object, Callable[[], object]]:
+    """Return a document over `source` and a call saving another holding its pages."""
+    document = starlightpdf.Document.open(source)
+    other = starlightpdf.Document.create()
+    other.insert_pages(document)
+    return document, lambda: saved(other)
+
+
+def image_drawn(source: starlightpdf.Source) -> tuple[object, Callable[[], object]]:
+    """Return `source` and a call saving a document drawing it, which reads it again."""
+    other = starlightpdf.Document.create()
+    other.insert_blank_page().draw_image(source)
+    return source, lambda: saved(other)
+
+
 def page_rendered(document: starlightpdf.Document) -> Callable[[], object]:
     """Return a call rendering page 0, which reads its content."""
     return lambda: rendered(document, 0)
@@ -156,6 +273,13 @@ def part_root(document: starlightpdf.Document) -> Callable[[], object]:
     root = starlightpdf.ObjectId(int(found[1]) if found else 0, 0)
     dropped(document)
     return lambda: part.object(root)
+
+
+def part_taken(document: starlightpdf.Document) -> Callable[[], object]:
+    """Return a call taking the first split part, which reads its annotation."""
+    parts = document.split(count=1)
+    dropped(document)
+    return lambda: next(parts).page_count
 
 
 def annotation_object(document: starlightpdf.Document) -> Callable[[], object]:
@@ -206,11 +330,29 @@ def packed(size: int) -> bytes:
     return bytes(data)
 
 
+def drawn(page: starlightpdf.Page) -> bytes:
+    """Return `page` rendered."""
+    sink = starlightpdf.Sink.in_memory()
+    page.render(sink)
+    return sink.take_bytes()
+
+
 def rendered(document: starlightpdf.Document, index: int) -> bytes:
     """Return page `index` rendered."""
-    sink = starlightpdf.Sink.in_memory()
-    document.page(index=index).render(sink)
-    return sink.take_bytes()
+    return drawn(document.page(index=index))
+
+
+def saved_once() -> tuple[FileObject, starlightpdf.Document]:
+    """Return a file object and a document over it, saved once.
+
+    That save drops every window kept, so the next goes on past its first read failing,
+    the file object's `at`.
+    """
+    reader = FileObject(packed(2 * KEPT))
+    document = starlightpdf.Document.open(starlightpdf.Source.from_reader(reader))
+    document.save(starlightpdf.Sink.in_memory())
+    reader.at = reader.reads + 1
+    return reader, document
 
 
 def pages_of(source: starlightpdf.Source) -> tuple[int, list[bytes]]:
@@ -505,7 +647,7 @@ class Reader(unittest.TestCase):
     def test_call_on_document_from_its_own_read_fails_busy(self) -> None:
         """A call on a document from a read it caused fails `Busy`.
 
-        Each reads a window not kept; but for render, under a lock the inner call needs.
+        Each reads a window not kept.
         """
         cases: dict[
             str,
@@ -518,6 +660,7 @@ class Reader(unittest.TestCase):
             "part node": (two_pages(), part_root),
             # ISO 32000-2:2020, 7.5.8.3, 7.5.4: the row kept fails without a read.
             "rebuild": (WIDE.read_bytes(), annotation_object),
+            "split next": (annotated(), part_taken),
         }
         for name, (data, call) in cases.items():
             with self.subTest(name):
@@ -553,6 +696,37 @@ class Reader(unittest.TestCase):
             starlightpdf.Document.open(source)
         self.assertIs(interrupted.exception, raised)
         self.assertGreater(starlightpdf.Document.open(source).page_count, 0)
+        with self.subTest("then progress raises"):
+            reader, document = saved_once()
+            reader.error = raised = KeyboardInterrupt()
+            failed = reader.at
+            progressed: list[int] = []
+
+            def progress(done: int, _total: int) -> bool:
+                if reader.reads < failed:
+                    return True
+                progressed.append(done)
+                raise ValueError
+
+            with self.assertRaises((KeyboardInterrupt, ValueError)) as stopped:
+                document.save(starlightpdf.Sink.in_memory(), progress)
+            self.assertIs(stopped.exception, raised)
+            self.assertTrue(progressed)
+        with self.subTest("then a later read raises"):
+            reader, document = saved_once()
+            raised = KeyboardInterrupt()
+
+            def interrupt() -> None:
+                reader.hook = None
+                reader.at = reader.reads + 1
+                raise raised
+
+            reader.hook = interrupt
+            failures = (KeyboardInterrupt, starlightpdf.PdfError)
+            with self.assertRaises(failures) as ended:
+                document.save(starlightpdf.Sink.in_memory())
+            self.assertIs(ended.exception, raised)
+            self.assertGreaterEqual(reader.reads, reader.at)
 
     def test_file_object_holding_its_source_is_collected(self) -> None:
         """A file object holding its own source is collected."""
@@ -573,6 +747,43 @@ class Reader(unittest.TestCase):
         del reader
         gc.collect()
         self.assertIsNone(collected())
+
+    def test_collection_spares_file_object_still_read(self) -> None:
+        """Collecting a file object's cycle spares what still reads through it."""
+        long = lengthy()
+        cases: dict[str, tuple[bytes, Hold]] = {
+            "split iterator": (long, split_next),
+            "split part": (long, split_part),
+            "page": (long, page_held),
+            "inserted pages": (long, pages_inserted),
+            "image": (lengthy_jpeg(), image_drawn),
+        }
+        for name, (data, hold) in cases.items():
+            with self.subTest(name):
+                expected = hold(starlightpdf.Source.from_bytes(bytes=data))[1]()
+                call = cycled(data, hold)
+                gc.collect()
+                self.assertEqual(call(), expected)
+
+    def test_documents_keeping_each_other_are_collected(self) -> None:
+        """Documents keeping each other are collected."""
+        cases = {
+            "each other's pages": inserting_each_other,
+            "own part's pages": inserting_own_part,
+        }
+        for name, made in cases.items():
+            with self.subTest(name):
+                made_ids = made()
+                gc.collect()
+                # Not weak references: a collection clears them also for a cycle it
+                # cannot free.
+                objects: list[object] = gc.get_objects()
+                left = [
+                    each
+                    for each in objects
+                    if isinstance(each, starlightpdf.Document) and id(each) in made_ids
+                ]
+                self.assertFalse(left)
 
     def test_from_reader_leaves_position(self) -> None:
         """Making a source leaves the file object where it was."""

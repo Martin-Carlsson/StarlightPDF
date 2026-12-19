@@ -32,6 +32,14 @@ LINED: list[str | bytes] = [
 UNSIZED: list[str | bytes] = [*LINED[:3], misstated(stream("<< ", LINE), "")]
 # Object 4 to misplace, and object 5 after it.
 ANSWER = [*TREE[:2], page(), "<< /Answer 42 >>", "<< /Producer (StarlightPDF tests) >>"]
+# Annotation 4 on page 3; stream 5 fills 48 KiB, so a rebuild reads what opening did
+# not.
+ANNOTATED: list[str | bytes] = [
+    *TREE[:2],
+    page(" /Annots [4 0 R]"),
+    NOTE,
+    stream("<< ", bytes(3 << 14)),
+]
 
 
 def entry(data: bytes, number: int, text: bytes) -> bytes:
@@ -177,17 +185,10 @@ def deep() -> bytes:
 def generation_wide() -> bytes:
     """Return a file whose stream 6 of /W [1 4 4] gives annotation 4 generation 65536.
 
-    Past 65535 (7.5.8.3); stream 5 fills 48 KiB, so a rebuild reads what opening did
-    not.
+    Past 65535 (7.5.8.3).
     """
     out = bytearray(b"%PDF-2.0\n")
-    bodies: list[str | bytes] = [
-        *TREE[:2],
-        page(" /Annots [4 0 R]"),
-        NOTE,
-        stream("<< ", bytes(3 << 14)),
-    ]
-    offsets = objects(out, bodies)
+    offsets = objects(out, ANNOTATED)
     start = len(out)
 
     def row(kind: int, offset: int, generation: int) -> bytes:
@@ -215,10 +216,7 @@ def files() -> dict[str, bytes]:
     """Return each file by its path under tests/corpus."""
     lined = write(LINED)
     answer = write(ANSWER)
-    # Object 5 fills 48 KiB, so a rebuild reads what opening did not.
-    annotated = write(
-        [*TREE[:2], page(" /Annots [4 0 R]"), NOTE, stream("<< ", bytes(3 << 14))]
-    )
+    annotated = write(ANNOTATED)
     return {
         # Offsets count from the first byte, 33 before %PDF- (7.5.2).
         "repair/leading-bytes.pdf": write(LINED, header=HTTP + V17),

@@ -19,6 +19,9 @@ BLANK = CORPUS / "render" / "output-blank.pdf"
 MARKLESS = CORPUS / "redact" / "no-marks.pdf"
 STREAMS = CORPUS / "streams" / "filters.pdf"
 ANNOTATED = CORPUS / "redact" / "annotations.pdf"
+# Its first annotation, by its generator: Link, Rect [60 110 90 130] on a page 200
+# high, y down.
+ANNOTATED_LINK = "Link 60 70 30 20"
 # Annotation 4's table entry gives page 3's offset.
 REBUILT = CORPUS / "repair" / "xref-entry-wrong-annotation.pdf"
 # Its annotation, by its generator: Text, Rect [10 20 30 40] on a page 792 high, in
@@ -228,8 +231,7 @@ class Threads(unittest.TestCase):
 
     def test_two_threads_each_take_first_annotation(self) -> None:
         """Two threads each get the first annotation through a cursor of their own."""
-        expected = described(next(opened(ANNOTATED).page(index=0).annotations))
-        self.assert_both_take(ANNOTATED, expected, blocks=False)
+        self.assert_both_take(ANNOTATED, ANNOTATED_LINK, blocks=False)
 
     def test_two_threads_take_annotation_through_rebuild_while_read_blocks(
         self,
