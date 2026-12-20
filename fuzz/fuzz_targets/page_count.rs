@@ -4,22 +4,23 @@
 
 extern crate alloc;
 
-use alloc::sync::Arc;
+mod reads;
 
 use starlightpdf::document::{Document, OpenOptions};
-use starlightpdf::input::{BytesSourceOptions, Source};
+
+use reads::Counting;
 
 libfuzzer_sys::fuzz_target!(|data: &[u8]| {
-    let mut options = BytesSourceOptions::default();
-    options.bytes = Arc::new(data.to_vec());
+    let counting = Counting::new(data);
     let modes = if data.len().is_multiple_of(5) { 2 } else { 1 };
     for strict in [false, true].into_iter().take(modes) {
         let mut opening = OpenOptions::default();
         opening.strict = strict;
         drop(
-            Source::from_bytes(&options)
+            Counting::source(&counting)
                 .and_then(|source| Document::open(&source, None, &opening))
                 .and_then(|document| document.page_count()),
         );
     }
+    counting.bound();
 });
