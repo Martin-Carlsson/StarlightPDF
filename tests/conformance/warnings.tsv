@@ -142,6 +142,9 @@ warnings_file	tests/corpus/repair/endstream-missing.pdf	id=5 0	ISO 32000-2:2020,
 # 7.3.8.1: so, in a file of a usable table
 warnings_bytes	tests/corpus/repair/endstream-missing-with-table.pdf	id=3 0	ISO 32000-2:2020, 7.3.8.1
 warnings_file	tests/corpus/repair/endstream-missing-with-table.pdf	id=3 0	ISO 32000-2:2020, 7.3.8.1
+# 7.3.8.1: so, and a space after stream; read twice, two warnings of one clause on stream 3, its data at 142
+warnings_bytes	tests/corpus/repair/endstream-missing-keyword-space.pdf	id=3 0,3 0	details	ISO 32000-2:2020, 7.3.8.1 object=3 offset=142;ISO 32000-2:2020, 7.3.8.1 object=3 offset=142
+warnings_file	tests/corpus/repair/endstream-missing-keyword-space.pdf	id=3 0,3 0	details	ISO 32000-2:2020, 7.3.8.1 object=3 offset=142;ISO 32000-2:2020, 7.3.8.1 object=3 offset=142
 # 7.5.7 then 7.5.4: object stream 5, which the rebuild on open cannot read, then the rebuild, of no one object
 warnings_bytes	tests/corpus/repair/object-stream-unreadable.pdf	details	ISO 32000-2:2020, 7.5.7 object=5;ISO 32000-2:2020, 7.5.4
 warnings_file	tests/corpus/repair/object-stream-unreadable.pdf	details	ISO 32000-2:2020, 7.5.7 object=5;ISO 32000-2:2020, 7.5.4

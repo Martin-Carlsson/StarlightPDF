@@ -1076,11 +1076,10 @@ impl<'store> Objects<'store> {
             .unwrap_or_else(PoisonError::into_inner);
         // A repeat of one kept that names an object is not.
         if object_number.is_some()
-            && warnings.kept.iter().any(|found| {
-                found.object_number == object_number
-                    && found.message == message
-                    && found.clause.strip_prefix("ISO 32000-2:2020, ") == Some(clause)
-            })
+            && warnings
+                .kept
+                .iter()
+                .any(|found| found.object_number == object_number && found.message == message)
         {
             return Ok(());
         }
