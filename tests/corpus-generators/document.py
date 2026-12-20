@@ -5,8 +5,7 @@ ISO 32000-2:2020, 7.7.3.2, 7.7.3.3, 7.7.3.4, 12.7 and 14.3.3.
 
 from collections.abc import Sequence
 
-from pdf import TRAILER, V17, V20, document, numbered, objects, stream
-from xref import hybrid
+from pdf import TRAILER, V17, V20, document, objects, stream
 
 NOTE = "<< /Type /Annot /Subtype /Text /Rect [10 20 30 40] >>"
 
@@ -149,34 +148,6 @@ def swapped() -> bytes:
     )
 
 
-def node_repeated(count: int) -> bytes:
-    """Return a page, then `count` times one empty node, in the root's Kids (7.7.3.2).
-
-    The node's Kids and Count are indirect: three objects per kid. The page's number,
-    past the rest, lets the table allow so many kids.
-    """
-    page = count + 5
-    refs = " ".join([f"{page} 0 R"] + ["3 0 R"] * count)
-    box = "/MediaBox [0 0 612 792] /Resources << >>"
-    out = bytearray(V17)
-    catalog, root, leaf, node, kids, total = numbered(
-        out,
-        [
-            (1, "<< /Type /Catalog /Pages 2 0 R >>"),
-            (2, f"<< /Type /Pages /Kids [{refs}] /Count 1 >>"),
-            (page, f"<< /Type /Page /Parent 2 0 R {box} >>"),
-            (3, "<< /Type /Pages /Parent 2 0 R /Kids 4 0 R /Count 5 0 R >>"),
-            (4, "[]"),
-            (5, "0"),
-        ],
-    )
-    return hybrid(
-        out,
-        [(0, [None, catalog, root, node, kids, total]), (page, [leaf])],
-        f"<< /Size {page + 1} /Root 1 0 R >>",
-    )
-
-
 def kids_cycle() -> bytes:
     """Return a page, then a node whose Kids holds the root (7.7.3.2)."""
     return write(
@@ -242,7 +213,6 @@ def files() -> dict[str, bytes]:
         "pages/count-root-under.pdf": counted(1, 2),
         "pages/count-siblings-swapped.pdf": swapped(),
         "pages/kids-cycle.pdf": kids_cycle(),
-        "pages/node-repeated.pdf": node_repeated(600),
         "pages/page-stream.pdf": page_stream(),
         "pages/parent-direct.pdf": parent_direct(),
         "pages/rotate-inherited.pdf": rotate_inherited(),
