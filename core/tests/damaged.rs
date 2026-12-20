@@ -14,7 +14,7 @@ use std::{fs, io};
 use starlightpdf::document::{Document, OpenOptions, PageOptions, SaveOptions};
 use starlightpdf::input::{BytesSourceOptions, ReadAt, ReadAtSourceOptions, Source};
 use starlightpdf::limits::{ResourcePolicy, ResourcePolicyOptions};
-use starlightpdf::objects::ObjectOptions;
+use starlightpdf::objects::{ObjectOptions, StreamDataOptions};
 use starlightpdf::output::{MemorySinkOptions, Sink};
 use starlightpdf::rendering::RenderOptions;
 use starlightpdf::{ErrorCode, PdfError};
@@ -229,6 +229,48 @@ fn a_rebuild_after_open_reads_unended_object_stream_dictionaries_linearly() {
     );
 }
 
+/// A rebuild finds the embedded files again (ISO 32000-2:2020, 7.5.4, 7.6.6, 7.11.4).
+///
+/// `EFF` decrypts untyped stream 6, which the table's file specification names, to `Attached
+/// file`; reading object 8, whose table entry is wrong, rebuilds the table, which takes the later
+/// file specification, naming untyped stream 7: `EFF` then decrypts it to `Later file`.
+///
+/// # Panics
+///
+/// If a call fails or a read differs.
+#[test]
+fn a_rebuild_finds_the_embedded_files_again() {
+    let read = || -> Result<[Vec<u8>; 3], Box<dyn Error>> {
+        let mut source = BytesSourceOptions::default();
+        source.bytes = Arc::new(fs::read(format!(
+            "{}/../tests/corpus/encryption/r4-aes-128-eff-rebuilt.pdf",
+            env!("CARGO_MANIFEST_DIR")
+        ))?);
+        let mut options = OpenOptions::default();
+        options.password = String::from("user");
+        let document = Document::open(&Source::from_bytes(&source)?, None, &options)?;
+        let data = |number| -> Result<Vec<u8>, PdfError> {
+            let sink = Sink::in_memory(&MemorySinkOptions::default())?;
+            let mut stream = StreamDataOptions::default();
+            stream.id.number = number;
+            stream.decode = true;
+            document.stream_data(&sink, &stream)?;
+            sink.take_bytes()
+        };
+        let mut eight = ObjectOptions::default();
+        eight.id.number = 8;
+        Ok([data(6)?, document.object(&eight)?.into_bytes(), data(7)?])
+    };
+    assert_eq!(
+        read().map_err(|error| error.to_string()),
+        Ok([
+            b"Attached file".to_vec(),
+            b"(Eight)".to_vec(),
+            b"Later file".to_vec()
+        ])
+    );
+}
+
 /// A rebuild refused past the decoded limit is not done again (ISO 32000-2:2020, 7.5.4, 7.5.7).
 ///
 /// Object 4's entry gives object 1's offset; object stream 5 decodes to 256 KiB, past a decoded
@@ -314,6 +356,59 @@ fn a_rebuild_that_failed_io_is_done_again() {
         found,
         Ok([Err(ErrorCode::Io), Ok(String::from("(four)"))]),
         "failing, then reading"
+    );
+}
+
+/// A walk of the embedded files that failed is done again once the table is rebuilt (ISO
+/// 32000-2:2020, 7.5.4, 7.6.6, 7.9.6, 7.11.4).
+///
+/// The table's name tree is six nodes deep, past a depth limit of 4, so reading untyped stream 6
+/// fails `LimitExceeded`; reading object 7, whose table entry is wrong, rebuilds the table, which
+/// takes the later root, a leaf: `EFF` then decrypts stream 6 to `Attached file`.
+///
+/// # Panics
+///
+/// If a call differs.
+#[test]
+fn a_rebuild_walks_the_embedded_files_again_after_a_failure() {
+    /// The first read's failure, object 7, the second read.
+    type Found = (Option<ErrorCode>, Vec<u8>, Vec<u8>);
+    let read = || -> Result<Found, Box<dyn Error>> {
+        let mut limits = ResourcePolicyOptions::default();
+        limits.depth_limit = Some(4);
+        let mut source = BytesSourceOptions::default();
+        source.bytes = Arc::new(fs::read(format!(
+            "{}/../tests/corpus/encryption/r4-aes-128-eff-rebuilt-tree.pdf",
+            env!("CARGO_MANIFEST_DIR")
+        ))?);
+        let mut options = OpenOptions::default();
+        options.password = String::from("user");
+        let document = Document::open(
+            &Source::from_bytes(&source)?,
+            Some(&ResourcePolicy::new(&limits)?),
+            &options,
+        )?;
+        let data = || -> Result<Vec<u8>, PdfError> {
+            let sink = Sink::in_memory(&MemorySinkOptions::default())?;
+            let mut stream = StreamDataOptions::default();
+            stream.id.number = 6;
+            stream.decode = true;
+            document.stream_data(&sink, &stream)?;
+            sink.take_bytes()
+        };
+        let failed = data().err().map(|error| error.code());
+        let mut seven = ObjectOptions::default();
+        seven.id.number = 7;
+        let object = document.object(&seven)?.into_bytes();
+        Ok((failed, object, data()?))
+    };
+    assert_eq!(
+        read().map_err(|error| error.to_string()),
+        Ok((
+            Some(ErrorCode::LimitExceeded),
+            b"(Seven)".to_vec(),
+            b"Attached file".to_vec()
+        ))
     );
 }
 

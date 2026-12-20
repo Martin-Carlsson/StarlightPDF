@@ -133,9 +133,12 @@ impl Chunk {
             let offset = out.at()?;
             let stream = numbers.reserve(offset | DONE)?;
             let cipher = match out.handler {
-                Some(handler) => {
-                    handler.stream_encryptor(numbers.run.objects, (stream, out.ivs), &[], None)?
-                }
+                Some(handler) => handler.stream_encryptor(
+                    numbers.run.objects,
+                    (stream, out.ivs),
+                    &[],
+                    (None, false),
+                )?,
                 None => None,
             };
             if let Some(mut found) = cipher {
