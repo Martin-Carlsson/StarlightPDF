@@ -8,10 +8,12 @@ import { tmpdir } from "node:os";
 import { extname, join, resolve, sep } from "node:path";
 import { it } from "node:test";
 import { chrome, SWITCHES } from "../../bindings/javascript/tests/chrome.mts";
+import { absent, components, noticesAt, npmPackages, servedCrates } from "./notices.mts";
 
 const SITE = resolve(import.meta.dirname, "..", "build");
 const CARGO = resolve(import.meta.dirname, "..", "..", "Cargo.toml");
 const LICENSE = resolve(import.meta.dirname, "..", "..", "LICENSE");
+const STD = /^Rust standard library /mu;
 const LIMIT = 60_000;
 const REPORT_LIMIT = 30_000;
 const STDERR_LIMIT = 4096;
@@ -337,4 +339,45 @@ it("the site serves StarlightPDF's licence and the third-party notices", { timeo
   } finally {
     await site.close();
   }
+});
+
+/** The served /THIRD-PARTY-NOTICES.txt, normalised. */
+async function servedNotices(): Promise<string> {
+  const site = await serve("");
+  try {
+    return await noticesAt(site.origin);
+  } finally {
+    await site.close();
+  }
+}
+
+it("site notices give the version, licence text and NOTICE of each served npm package", {
+  timeout: LIMIT,
+}, async () => {
+  const [notices, packages] = await Promise.all([servedNotices(), npmPackages()]);
+  for (const { directory, id, licences, texts } of packages) {
+    assert.ok(
+      notices.split("\n").some((line) => line.startsWith(`${id}: `)),
+      `the notices have no line "${id}: "`,
+    );
+    assert.ok(licences > 0, `${directory} has no licence file`);
+    for (const { name, text } of texts) {
+      assert.ok(notices.includes(text), `the notices lack the text of ${id}'s ${name}`);
+    }
+  }
+});
+
+it("site notices name the standard library and nothing of the rendering feature", { timeout: LIMIT }, async () => {
+  const notices = await servedNotices();
+  assert.ok(STD.test(notices), "the notices have no line starting `Rust standard library `");
+  for (const left of ["hayro-ccitt", "hayro-jbig2", "hayro-jpeg2000", "Foxit"]) {
+    assert.ok(!notices.includes(left), `the notices name ${left}`);
+  }
+});
+
+it("site notices name exactly what the site serves", { timeout: LIMIT }, async () => {
+  const [notices, crates, packages] = await Promise.all([servedNotices(), servedCrates(), npmPackages()]);
+  const named = components(notices);
+  const served = [...crates, ...packages.map(({ id }) => id)];
+  assert.deepEqual({ extra: absent(named, served), missing: absent(served, named) }, { extra: [], missing: [] });
 });
