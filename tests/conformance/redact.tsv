@@ -515,7 +515,7 @@ redact_bytes	tests/corpus/redact/standard-face-bbox.pdf	marks=0@15,50,85,6	stric
 redact_bytes	tests/corpus/redact/standard-face-bbox.pdf	marks=0@15,50,85,6	strict	read=text	bytes=4b454550	present
 # A glyph the face lacks, Ccaron, has no width there, so where the text after it lies is not known (9.6.2.2).
 redact_bytes	tests/corpus/redact/standard-missing-glyph.pdf	marks=0@15,101,81,29	read=ok	Unsupported
-# Text of glyphs no bundled face holds, placed by Widths, redacts without failing: alpha, afii10017, Ccaron; a symbolic
+# Text of glyphs its bundled face lacks, placed by Widths, redacts without failing: alpha, afii10017, Ccaron; a symbolic
 #   font's (9.8, 9.6.5.4).
 redact_bytes	tests/corpus/render/fallback-missing-scripts.pdf	marks=0@5,20,90,60	read=ok	ok
 redact_bytes	tests/corpus/render/bundled-symbolic.pdf	marks=0@5,20,90,60	read=ok	ok
@@ -525,12 +525,19 @@ redact_bytes	tests/corpus/redact/fallback-not-embedded.pdf	marks=0@15,90,60,30	r
 redact_bytes	tests/corpus/redact/fallback-not-embedded.pdf	marks=0@15,90,60,30	read=text	bytes=4b454550	present
 redact_bytes	tests/corpus/redact/fallback-without-widths.pdf	marks=0@15,90,60,30	read=ok	Unsupported
 # As do malformed Widths, and an embedded or Type 3 font without them, whose glyphs other readers place by the program
-#   (9.6.2.1, 9.6.4); an embedded standard font without them advances by its own widths: Helvetica's A is 667 (9.6.2.2).
+#   (9.6.2.1, 9.6.4); an embedded standard font without them advances by its program's widths (9.6.2.2): its A, a square
+#   from x 100 to 900, is 1000 wide there, not Helvetica's 667, so at size 10 from 20 KEEP's P spans 50 to 60, which a
+#   mark from 50 meets.
 redact_bytes	tests/corpus/redact/text-widths-malformed.pdf	marks=0@58,90,70,30	read=ok	Unsupported
 redact_bytes	tests/corpus/redact/text-widths-absent.pdf	marks=0@58,90,70,30	read=ok	Unsupported
 redact_bytes	tests/corpus/redact/text-type3-widths-absent.pdf	marks=0@58,90,70,30	read=ok	Unsupported
 redact_bytes	tests/corpus/redact/text-widths-standard.pdf	marks=0@50,90,50,30	read=text	bytes=534543524554	absent
-redact_bytes	tests/corpus/redact/text-widths-standard.pdf	marks=0@50,90,50,30	read=text	bytes=4b454550	present
+redact_bytes	tests/corpus/redact/text-widths-standard.pdf	marks=0@50,90,50,30	read=text	bytes=4b454550	absent
+#   So does a glyph the bundled face lacks: SECRETKEEP as the program's Gcaron, 1000 wide, puts SECRET at 20 to 80 and
+#   KEEP at 80 to 120; a mark from 15 to 77 takes SECRET's T, 70 to 80, but not KEEP, which Helvetica's 778 for Gcaron
+#   would put from 66.68 (12.5.6.23).
+redact_bytes	tests/corpus/redact/standard-program-widths.pdf	marks=0@15,90,62,30	read=text	bytes=534543524554	absent
+redact_bytes	tests/corpus/redact/standard-program-widths.pdf	marks=0@15,90,62,30	read=text	bytes=4b454550	present
 # By the glyph its program selects, here by its own encoding: W, 944; a code whose glyph has no standard width fails (9.6.2.2,
 #   9.6.5.2).
 redact_bytes	tests/corpus/redact/standard-built-in.pdf	marks=0@58,90,70,30	read=text	bytes=4b45455053	absent

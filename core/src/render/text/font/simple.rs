@@ -180,8 +180,8 @@ impl Standard {
     }
 }
 
-/// The advance of `glyph` in `face`, its steps taken from the work; none where it gives none, and
-/// for `.notdef`, which stands for no character.
+/// The advance of `glyph` in `face`, in its units, its steps taken from the work; none where it
+/// gives none, and for `.notdef`, which stands for no character.
 ///
 /// # Errors
 ///
@@ -271,8 +271,10 @@ fn glyphs(program: &Program, encoding: &Encoding, symbolic: Option<bool>) -> Vec
         .collect()
 }
 
-/// Each code's advance: the width in the standard font's `face` of the names `program` gives the
-/// glyph `glyphs` gives it; none where they have no width, or more than one (9.6.2.2).
+/// Each code's advance: the width `program` gives the glyph `glyphs` gives it (9.6.2.2).
+///
+/// Else that in the standard font's `face` of the names `program` gives the glyph; none where they
+/// have no width, or more than one.
 ///
 /// # Errors
 ///
@@ -296,7 +298,7 @@ fn metered(
     }
     named.sort_unstable();
     named.dedup();
-    Ok(glyphs
+    let mut made: Vec<Option<Fixed>> = glyphs
         .iter()
         .map(|glyph| {
             let wanted = (*glyph)?;
@@ -310,7 +312,17 @@ fn metered(
                 _ => None,
             }
         })
-        .collect())
+        .collect();
+    for (slot, glyph) in made.iter_mut().zip(glyphs) {
+        if let Some(found) = *glyph
+            && let Some(width) = advance(job, program, found)?
+        {
+            // From glyph space to thousandths of text space.
+            let scale = Fixed::from_bits(program.matrix(found)[0]).times(Fixed::from_i64(1000));
+            *slot = Some(width.times(scale));
+        }
+    }
+    Ok(made)
 }
 
 /// The `MissingWidth` of the descriptor of `owner`, 0 without one (9.8.1).
@@ -322,6 +334,27 @@ pub(super) fn missing(job: &Job<'_>, owner: &Object) -> Result<Fixed, PdfError> 
     let descriptor = data::entry(job, owner, b"FontDescriptor")?;
     let found = data::entry(job, descriptor.value(), b"MissingWidth")?;
     Ok(Fixed::from_object(found.value()).unwrap_or_default())
+}
+
+/// The faces searched for a glyph `face` lacks: the families in its style, then Symbol and Dingbats.
+fn others(face: Face) -> impl Iterator<Item = Face> {
+    let family = match face {
+        Face::Dingbats | Face::Fixed | Face::Sans | Face::Serif | Face::Symbol => {
+            [Face::Sans, Face::Serif, Face::Fixed]
+        }
+        Face::FixedBold | Face::SansBold | Face::SerifBold => {
+            [Face::SansBold, Face::SerifBold, Face::FixedBold]
+        }
+        Face::FixedBoldItalic | Face::SansBoldItalic | Face::SerifBoldItalic => [
+            Face::SansBoldItalic,
+            Face::SerifBoldItalic,
+            Face::FixedBoldItalic,
+        ],
+        Face::FixedItalic | Face::SansItalic | Face::SerifItalic => {
+            [Face::SansItalic, Face::SerifItalic, Face::FixedItalic]
+        }
+    };
+    family.into_iter().chain([Face::Symbol, Face::Dingbats])
 }
 
 /// The fallback face of a font fixed pitch, serif, italic and bold as `style` gives (9.8.2).
@@ -454,8 +487,9 @@ pub(super) fn simple(
 /// Takes the glyphs of a simple font not embedded, `name` of `descriptor`, TrueType or not, or the
 /// standard font `standard`, from a fallback face where its advances are known.
 ///
-/// Its codes are named by its encoding, else the built-in one (9.6.5.2, 9.8.2). Gives the face; a
-/// standard font takes its `FontBBox` too.
+/// Its codes are named by its encoding, else the built-in one (9.6.5.2, 9.8.2); with `Widths`, a
+/// glyph the face lacks comes from another (9.8). Gives the face; a standard font takes its
+/// `FontBBox` too.
 ///
 /// # Errors
 ///
@@ -521,6 +555,38 @@ fn substituted(
         tables.glyphs = (0..=u8::MAX)
             .map(|code| held.program.named(named(code)?))
             .collect();
+    }
+    if tables.stand_in == StandIn::Faced {
+        return Ok(program);
+    }
+    // A glyph the face lacks comes from the first other that holds it, as `Widths` places it.
+    let mut wanted: Vec<u8> = (0..=u8::MAX)
+        .filter(|code| {
+            let slot = tables.glyphs.get(usize::from(*code));
+            slot.is_some_and(Option::is_none) && named(*code).is_some()
+        })
+        .collect();
+    for other in others(face) {
+        if wanted.is_empty() {
+            break;
+        }
+        let Some(lender) = run.caches.fonts.loaded.face(job, other)? else {
+            continue;
+        };
+        looked_up(job)?;
+        wanted.retain(|code| {
+            let at = usize::from(*code);
+            let found = named(*code).and_then(|given| lender.program.named(given));
+            if let (Some(glyph), Some(slot)) = (found, tables.glyphs.get_mut(at)) {
+                tables.lent.resize(256, None);
+                if let Some(lent) = tables.lent.get_mut(at) {
+                    *lent = Some(other);
+                }
+                *slot = Some(glyph);
+                return false;
+            }
+            true
+        });
     }
     Ok(program)
 }

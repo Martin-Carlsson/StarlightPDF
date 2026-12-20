@@ -138,7 +138,7 @@ impl Font {
             font: self,
             routines: group.routines,
         };
-        let (found, steps) = charstring::width(&view, code)?;
+        let (found, steps) = charstring::width(Dialect::Two, &view, code)?;
         let [default, nominal] = group.widths;
         let width = found.map_or(default, |given| nominal.saturating_add(given));
         Ok((width, steps))

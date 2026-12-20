@@ -1,7 +1,7 @@
 """Corpus files of tests/corpus/redact."""
 
 import struct
-from collections.abc import Iterable, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from fractions import Fraction
 
 import security
@@ -59,12 +59,13 @@ def encrypt(data: bytes, key: int) -> bytes:
 def program(
     *,
     encoding: bytes = b"StandardEncoding",
-    glyph: str = "A",
-    advance: bytes = b"\xfa\x7c",
+    glyphs: Sequence[tuple[str, bytes]] = (("A", b"\xfa\x7c"),),
+    sbw: Collection[str] = (),
 ) -> bytes:
-    """Return the font file of SLTest, whose glyph `glyph` is a square.
+    """Return the font file of SLTest, whose `glyphs`, names and advances, are squares.
 
-    Its advance is `advance`, a charstring number (Adobe Type 1 Font Format 6.2).
+    Each advance is a charstring number (Adobe Type 1 Font Format 6.2), given by hsbw,
+    or by sbw for glyphs named in `sbw`.
     """
     clear = (
         b"%!PS-AdobeFont-1.0: SLTest 001\n12 dict begin\n/FontName /SLTest def\n"
@@ -75,23 +76,31 @@ def program(
     )
     # Four zero bytes, then: 0 1000 hsbw endchar.
     notdef = encrypt(b"\0\0\0\0\x8b\xfa\x7c\x0d\x0e", 4330)
-    # 100 advance hsbw 0 vmoveto 800 hlineto 800 vlineto -800 hlineto closepath endchar
-    square = encrypt(
-        b"\0\0\0\0\xef"
-        + advance
-        + b"\x0d\x8b\x04\xf9\xb4\x06\xf9\xb4\x07\xfd\xb4\x06\x09\x0e",
-        4330,
-    )
+    # 100 advance hsbw, or 100 0 advance 0 sbw; then
+    # 0 vmoveto 800 hlineto 800 vlineto -800 hlineto closepath endchar
+    squares = b""
+    for glyph, advance in glyphs:
+        width = (
+            b"\xef\x8b" + advance + b"\x8b\x0c\x07"
+            if glyph in sbw
+            else b"\xef" + advance + b"\x0d"
+        )
+        square = encrypt(
+            b"\0\0\0\0"
+            + width
+            + b"\x8b\x04\xf9\xb4\x06\xf9\xb4\x07\xfd\xb4\x06\x09\x0e",
+            4330,
+        )
+        squares += f" ND\n/{glyph} {len(square)} RD ".encode() + square
     private = (
         b"\0\0\0\0dup /Private 9 dict dup begin\n"
         b"/RD{string currentfile exch readstring pop}executeonly def\n"
         b"/ND{noaccess def}executeonly def\n/NP{noaccess put}executeonly def\n"
         b"/BlueValues [] def\n/MinFeature{16 16} def\n/password 5839 def\n"
-        b"/lenIV 4 def\n2 index /CharStrings 2 dict dup begin\n"
-        + f"/.notdef {len(notdef)} RD ".encode()
+        b"/lenIV 4 def\n2 index /CharStrings "
+        + f"{1 + len(glyphs)} dict dup begin\n/.notdef {len(notdef)} RD ".encode()
         + notdef
-        + f" ND\n/{glyph} {len(square)} RD ".encode()
-        + square
+        + squares
         + b" ND\nend\nend\nreadonly put\nnoaccess put\n"
         b"dup/FontName get exch definefont pop\nmark currentfile closefile\n"
     )
@@ -120,8 +129,11 @@ SLTEST: list[str | bytes] = [
 ]
 
 
-def truetype(character: int = 0x41) -> bytes:
-    """Return a TrueType program whose glyph 1, `character` in its cmap, is a square."""
+def truetype(character: int = 0x41, *, metrics: int = 2) -> bytes:
+    """Return a TrueType program whose glyph 1, `character` in its cmap, is a square.
+
+    Its `hmtx` holds `metrics`, 1 or 2, advances, each 1000 (ISO/IEC 14496-22, 5.2.4).
+    """
     # One contour of four on-curve points: 100,0 100,800 900,800 900,0.
     square = struct.pack(
         ">5h2H4B8h",
@@ -142,9 +154,15 @@ def truetype(character: int = 0x41) -> bytes:
             *(100, 0, 900, 800, 0, 8, 2, 1, 0),
         ),
         b"hhea": struct.pack(
-            ">I3hH3h3h8xhH", 0x10000, 800, 0, 0, 1000, 0, 100, 900, 1, 0, 0, 0, 2
+            ">I3hH3h3h8xhH", 0x10000, 800, 0, 0, 1000, 0, 100, 900, 1, 0, 0, 0, metrics
         ),
-        b"hmtx": struct.pack(">4H", 1000, 0, 1000, 100),
+        # Left side bearings 0 and 100, after an advance or alone.
+        b"hmtx": b"".join(
+            struct.pack(">2H", 1000, side)
+            if glyph < metrics
+            else struct.pack(">H", side)
+            for glyph, side in enumerate((0, 100))
+        ),
         b"loca": struct.pack(">3I", 0, 0, len(square) + 2),
         b"maxp": struct.pack(">I14H", 0x10000, 2, 4, 1, 0, 0, 2, *[0] * 8),
         b"post": struct.pack(">2I2h5I", 0x30000, 0, 0, 0, 0, 0, 0, 0, 0),
@@ -2619,9 +2637,21 @@ FILES: dict[str, list[str | bytes]] = {
             encoding=b"256 array 0 1 255 {1 index exch /.notdef put} for "
             + b"".join(b"dup %d /W put " % code for code in b"CEKPRST")
             + b"readonly",
-            glyph="W",
-            advance=b"\xfa\x44",
+            glyphs=(("W", b"\xfa\x44"),),
         ),
+    ],
+    # Helvetica's letters as its program's Gcaron, 1000 wide, which its face lacks.
+    "redact/standard-program-widths.pdf": [
+        CATALOG,
+        TREE,
+        page("/Resources << /Font << /F 5 0 R >> >> /Contents 4 0 R"),
+        content(b"0 0 0 rg BT /F 10 Tf 20 100 Td (SECRETKEEP) Tj ET"),
+        (
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding << "
+            f"/Differences [65{' /Gcaron' * 26}] >> /FontDescriptor 6 0 R >>"
+        ),
+        described("Helvetica", 7),
+        program(glyphs=(("Gcaron", b"\xfa\x7c"),)),
     ],
     "redact/structure-copied.pdf": [
         (

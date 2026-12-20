@@ -27,6 +27,8 @@ pub(crate) struct Font {
     count: u16,
     /// The `glyf` table.
     glyf: Option<Span>,
+    /// The `hmtx` table and its count of advances, `hhea`'s `numberOfHMetrics`.
+    hmtx: Option<(Span, u16)>,
     /// The `loca` table.
     loca: Span,
     /// Whether `loca` holds 32-bit offsets.
@@ -42,6 +44,22 @@ pub(crate) struct Font {
 }
 
 impl Font {
+    /// The advance of `glyph`, with 16 fraction bits; returns the steps it took, after an error
+    /// beside it (ISO/IEC 14496-22, 5.2.3, 5.2.4).
+    ///
+    /// # Errors
+    ///
+    /// [`Fault::Broken`] without a usable `hmtx`, with the steps taken.
+    pub(crate) fn advance(&self, bytes: &[u8], glyph: u32) -> Result<(i64, u64), (Fault, u64)> {
+        // The last advance stands for the glyphs after it.
+        let found = self.hmtx.and_then(|(span, count)| {
+            let last = usize::from(count).checked_sub(1)?;
+            short(span.of(bytes)?, size(glyph).min(last).checked_mul(4)?)
+        });
+        let width = found.ok_or((Fault::Broken, 1))?;
+        Ok((i64::from(width) << 16_u32, 1))
+    }
+
     /// Each glyph a viewer may choose for `code`, named `name`: by the code through each `cmap`,
     /// and by the name through each `cmap` and `post` (ISO 32000-2:2020, 9.6.5.4).
     pub(crate) fn choices(&self, bytes: &[u8], name: Option<&[u8]>, code: u8) -> Vec<u32> {
@@ -218,10 +236,15 @@ impl Font {
             .maxp
             .and_then(|span| span.of(bytes))
             .and_then(|data| short(data, 4));
+        let metrics = tables
+            .hhea
+            .and_then(|span| span.of(bytes))
+            .and_then(|data| short(data, 34));
         let mut font = Self {
             compact: tables.compact,
             count: declared.unwrap_or(0),
             glyf: tables.glyf,
+            hmtx: tables.hmtx.zip(metrics),
             loca: tables.loca.unwrap_or_default(),
             long: false,
             maps: tables.cmap.map_or_default(|span| Maps::read(bytes, span)),
@@ -331,6 +354,10 @@ struct Tables {
     glyf: Option<Span>,
     /// `head`.
     head: Option<Span>,
+    /// `hhea`.
+    hhea: Option<Span>,
+    /// `hmtx`.
+    hmtx: Option<Span>,
     /// `loca`.
     loca: Option<Span>,
     /// `maxp`.
@@ -353,6 +380,8 @@ impl Tables {
                 b"cmap" => &mut tables.cmap,
                 b"glyf" => &mut tables.glyf,
                 b"head" => &mut tables.head,
+                b"hhea" => &mut tables.hhea,
+                b"hmtx" => &mut tables.hmtx,
                 b"loca" => &mut tables.loca,
                 b"maxp" => &mut tables.maxp,
                 b"post" => &mut tables.post,
