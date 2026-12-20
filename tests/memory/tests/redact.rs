@@ -13,7 +13,9 @@ use starlightpdf::limits::{ResourcePolicy, ResourcePolicyOptions};
 use starlightpdf::objects::{ObjectId, ObjectOptions, StreamDataOptions};
 use starlightpdf::output::{MemorySinkOptions, Sink};
 use starlightpdf::{ErrorCode, PdfError};
-use starlightpdf_memory::{Made, pdf, peak, policy, zlib_runs};
+use starlightpdf_memory::{
+    Made, big_endian, padded_codestream, pdf, peak, policy, profiled_jp2, zlib_runs,
+};
 
 /// Black run codes of 0 to 16 (ITU-T T.4, Table 2/T.4).
 const BLACK: [&str; 17] = [
@@ -210,6 +212,31 @@ fn image_file(
     pdf::file("1.7", " \n", &objects)
 }
 
+/// JBIG2 data of a white page of `width` by `height` (ITU-T T.88, 7.2, 7.4.1, 7.4.6, 7.4.8; T.6, 2.2).
+///
+/// Its page information, then one generic region over it, every row MMR coded V0 below a white reference row.
+///
+/// # Errors
+///
+/// Never in practice.
+fn jbig2([width, height]: [u32; 2]) -> Made<Vec<u8>> {
+    let side = [
+        big_endian(usize::try_from(width)?),
+        big_endian(usize::try_from(height)?),
+    ]
+    .concat();
+    let information = [side.as_slice(), &[0; 11]].concat();
+    let rows = vec![0xFF; usize::try_from(height.div_ceil(8))?];
+    let region = [side.as_slice(), &[0; 9], &[1], &rows].concat();
+    let mut data = Vec::new();
+    for (number, kind, body) in [(0_u8, 48_u8, information), (1, 38, region)] {
+        data.extend_from_slice(&[0, 0, 0, number, kind, 0, 1]);
+        data.extend_from_slice(&big_endian(body.len()));
+        data.extend_from_slice(&body);
+    }
+    Ok(data)
+}
+
 /// The samples of the first `XObject` of `document`'s first page's resources, its filters undone.
 ///
 /// # Errors
@@ -234,6 +261,22 @@ fn kept(document: &Document) -> Made<Vec<u8>> {
     let sink = Sink::in_memory(&MemorySinkOptions::default())?;
     document.stream_data(&sink, &options)?;
     Ok(sink.take_bytes()?)
+}
+
+/// `count` bytes of `SplitMix64` from seed 0, which do not compress.
+fn noise(count: usize) -> Vec<u8> {
+    let (mut state, mut found) = (0_u64, Vec::with_capacity(count));
+    while found.len() < count {
+        state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut mixed = (state ^ state.wrapping_shr(30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        mixed = (mixed ^ mixed.wrapping_shr(27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        mixed ^= mixed.wrapping_shr(31);
+        found.extend((0_u32..8).map(|byte| {
+            u8::try_from(mixed.wrapping_shr(byte.saturating_mul(8)) & 0xFF).unwrap_or_default()
+        }));
+    }
+    found.truncate(count);
+    found
 }
 
 /// Whether the sample at `column` of `row` of `data`, 1-bit samples [`COLUMNS`] a row, is 1.
@@ -267,6 +310,46 @@ fn packed(rows: u32, black_is_1: bool) -> Made<Vec<u8>> {
         }
     }
     Ok(found)
+}
+
+/// A file of one page of 200 by 1000 points of two grey images, each 100 by 1000 (ISO 32000-2:2020, 8.9.5, 11.6.5.3).
+///
+/// Each is of `size` samples, `entries` and `data`, `/DeviceGray` unless `entries` give a `/ColorSpace`, side by side,
+/// the first drawn first; or if `masked`, the first alone, the second its soft mask.
+fn pair_file(masked: bool, [first, second]: [([u32; 2], &str, &[u8]); 2]) -> Vec<u8> {
+    let (names, content, mask) = if masked {
+        ("/A 5 0 R", "q 100 0 0 1000 0 0 cm /A Do Q", "/SMask 6 0 R")
+    } else {
+        (
+            "/A 5 0 R /B 6 0 R",
+            "q 100 0 0 1000 0 0 cm /A Do Q q 100 0 0 1000 100 0 cm /B Do Q",
+            "",
+        )
+    };
+    let mut objects = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 1000] /Resources << /XObject << {names} >> >> \
+             /Contents 4 0 R >>"
+        )
+        .into_bytes(),
+        pdf::stream("", content.as_bytes()),
+    ];
+    for (([width, height], entries, data), extra) in [(first, mask), (second, "")] {
+        let space = if entries.contains("/ColorSpace") {
+            ""
+        } else {
+            "/ColorSpace /DeviceGray"
+        };
+        objects.push(pdf::stream(
+            &format!(
+                "/Type /XObject /Subtype /Image /Width {width} /Height {height} {space} {entries} {extra}"
+            ),
+            data,
+        ));
+    }
+    pdf::file("1.7", " \n", &objects)
 }
 
 /// Row `row` of [`PATTERN`].
@@ -461,6 +544,154 @@ fn redacting_a_fax_image_charges_each_row() -> Made<()> {
     Ok(())
 }
 
+/// Each row of a Flate-coded or uncoded image is charged as a fax image's is (ISO 32000-2:2020, 7.4.4).
+///
+/// Under a work limit of 8 units a row, a white image of 1 by [`TALL`] samples fails `LimitExceeded` and one an eighth
+/// as tall redacts.
+///
+/// # Errors
+///
+/// If a file cannot be made or a redaction does not end as expected.
+#[test]
+fn redacting_a_flate_or_uncoded_image_charges_each_row() -> Made<()> {
+    let mut options = ResourcePolicyOptions::default();
+    options.work_limit = Some(u64::from(TALL).saturating_mul(8));
+    let limits = ResourcePolicy::new(&options)?;
+    for rows in [TALL >> 3_u32, TALL] {
+        let expected = if rows == TALL {
+            Err(ErrorCode::LimitExceeded)
+        } else {
+            Ok(())
+        };
+        let flate = zlib_runs(&[(0xFF, u64::from(rows))])?;
+        let white = vec![0xFF; usize::try_from(rows)?];
+        for (name, entries, data) in [
+            ("Flate", "/Filter /FlateDecode", flate),
+            ("uncoded", "", white),
+        ] {
+            let file = image_file([1, rows], [100, 100], entries, &data);
+            let found = redacted(file, Some(&limits), false, [10, 10, 1, 1])
+                .map(drop)
+                .map_err(|error| error.code());
+            if found != expected {
+                return Err(format!("{name} image of {rows} rows: {found:?}").into());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// What redacting holds at once counts against the decoded limit: copies staged, or a soft mask's copy, beside an
+/// image decoded whole (ISO 32000-2:2020, 7.4.7, 7.4.9, 11.6.5.3, 12.5.6.23).
+///
+/// Under a limit of 16 times the 512 KiB of samples of a white JBIG2 or grey JPX image, and beside an uncoded image of
+/// noise as large as the limit less seven eighths of those samples, the image fails `LimitExceeded`: its samples and
+/// the noise's copy pass the limit. The noise is drawn first, or is the image's soft mask; each mark
+/// meets a sliver, so the copy is within a 16th of the image's samples of the noise's. A JPX image whose data holds an
+/// ICC profile as large as its samples, and so a mask that much smaller, fails too, as its profile is held (8.6.5.5). A
+/// same-codec image a 256th as large redacts.
+///
+/// # Errors
+///
+/// If a file cannot be made or a redaction does not end as expected.
+#[test]
+fn redacting_a_jbig2_or_jpx_image_counts_samples_and_copy() -> Made<()> {
+    // Per case, the noise as soft mask, width, height and bits of a sample of the image and of the small one, their
+    // data, and the bytes of the profile in it.
+    let jbig2_sizes = [[2048_u32, 2048, 1], [128, 128, 1]];
+    let jbig2_data = [jbig2([2048, 2048])?, jbig2([128, 128])?];
+    let jbig2_entries = "/BitsPerComponent 1 /Filter /JBIG2Decode";
+    // 512 KiB: an identity curve, then a private tag of zeros (ICC.1:2022, 9.2.29, 10.6).
+    let (curve, zeros) = ([&b"curv"[..], &[0; 8]].concat(), vec![0; 0x8_0000 - 168]);
+    let tags: [([u8; 4], &[u8]); 2] = [(*b"kTRC", &curve), (*b"zpad", &zeros)];
+    let cases = [
+        (
+            "JBIG2",
+            false,
+            jbig2_entries,
+            jbig2_sizes,
+            jbig2_data.clone(),
+            0,
+        ),
+        (
+            "JPX",
+            false,
+            "/Filter /JPXDecode",
+            [[1024, 512, 8], [64, 32, 8]],
+            [
+                padded_codestream([1024, 512], 82),
+                padded_codestream([64, 32], 82),
+            ],
+            0,
+        ),
+        (
+            "JBIG2 masked",
+            true,
+            jbig2_entries,
+            jbig2_sizes,
+            jbig2_data,
+            0,
+        ),
+        (
+            "JPX profiled masked",
+            true,
+            "/Filter /JPXDecode /ColorSpace null",
+            [[1024, 512, 8], [64, 32, 8]],
+            [
+                profiled_jp2([1024, 512], &tags),
+                profiled_jp2([64, 32], &tags),
+            ],
+            0x8_0000,
+        ),
+    ];
+    let bytes = |[width, height, bits]: [u32; 3]| {
+        u64::from(width.saturating_mul(bits).div_ceil(8)).saturating_mul(u64::from(height))
+    };
+    let mut wrong = Vec::new();
+    for (name, masked, entries, [large, small], [large_data, small_data], profile) in cases {
+        let samples = bytes(large);
+        let limit = samples.saturating_mul(16);
+        let rows = limit
+            .saturating_sub(samples.saturating_mul(7) >> 3_u32)
+            .saturating_sub(profile)
+            .checked_div(4096)
+            .ok_or("no rows")?;
+        let noise_size = [4096, u32::try_from(rows)?];
+        let noise = noise(usize::try_from(bytes([4096, noise_size[1], 8]))?);
+        let noise_image = (noise_size, "/BitsPerComponent 8", noise.as_slice());
+        for ([width, height, _], data, expected) in [
+            (large, large_data, Err(ErrorCode::LimitExceeded)),
+            (small, small_data, Ok(())),
+        ] {
+            let image = ([width, height], entries, data.as_slice());
+            // A point square of an image, under a 100,000th of its samples, or 2 points across both drawn.
+            let (images, mark) = if masked {
+                ([image, noise_image], [50, 500, 1, 1])
+            } else {
+                ([noise_image, image], [99, 500, 2, 1])
+            };
+            let found = redacted(
+                pair_file(masked, images),
+                Some(&policy(limit)?),
+                false,
+                mark,
+            )
+            .map(drop)
+            .map_err(|error| error.code());
+            if found != expected {
+                wrong.push(format!(
+                    "{name} of {width} by {height} under {limit}: {found:?}"
+                ));
+            }
+        }
+    }
+    if wrong.is_empty() {
+        Ok(())
+    } else {
+        Err(wrong.join("; ").into())
+    }
+}
+
 /// Redacting a mark across part of a white Group 4 image of 65,536 by 40,000, 312.5 MiB of samples, peaks below
 /// 4 MiB (ISO 32000-2:2020, 7.4.6, 12.5.6.23).
 ///
@@ -475,6 +706,28 @@ fn redacting_a_large_fax_image_is_bounded() -> Made<()> {
         [1000, 1000],
         "/Filter /CCITTFaxDecode /DecodeParms << /K -1 /Columns 65536 /Rows 40000 >>",
         &vec![0xFF; 5_000],
+    );
+    let (result, top) = peak(|| redacted(file, None, false, [100, 100, 10, 10]).map(drop));
+    result?;
+    if top >= 0x40_0000 {
+        return Err(format!("peak {top}").into());
+    }
+    Ok(())
+}
+
+/// Redacting a mark across part of a white Flate-coded image of 65,536 by 40,000, 312.5 MiB of samples, peaks below
+/// 4 MiB (ISO 32000-2:2020, 7.4.4, 12.5.6.23).
+///
+/// # Errors
+///
+/// If a file cannot be made, or the redaction fails or peaks at 4 MiB or more.
+#[test]
+fn redacting_a_large_flate_image_is_bounded() -> Made<()> {
+    let file = image_file(
+        [0x0001_0000, 40_000],
+        [1000, 1000],
+        "/Filter /FlateDecode",
+        &zlib_runs(&[(0xFF, 327_680_000)])?,
     );
     let (result, top) = peak(|| redacted(file, None, false, [100, 100, 10, 10]).map(drop));
     result?;

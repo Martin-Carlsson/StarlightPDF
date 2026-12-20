@@ -72,6 +72,8 @@ pub(crate) const WORK_STEP: u64 = 0x100_0000;
 pub(crate) struct Job<'doc> {
     /// The pixels of this pass: the page, then each band.
     pub area: Area,
+    /// Bytes held beside what is lent, such as a redaction's copies, that codecs leave room for.
+    pub beside: Cell<u64>,
     /// A content stream ended at damage since this was last cleared.
     pub damaged: Cell<bool>,
     /// The map from default user space to pixels.

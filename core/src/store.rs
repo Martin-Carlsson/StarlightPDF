@@ -1176,6 +1176,16 @@ impl<'store> Objects<'store> {
         usize::try_from(most).unwrap_or(usize::MAX)
     }
 
+    /// Checks, before a lock held across reads, that this thread is not inside a read of the
+    /// source, where the lock may be held.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Busy`] inside one.
+    pub(crate) fn ensure_free(self) -> Result<(), PdfError> {
+        self.store.source.ensure_free(self.operation)
+    }
+
     /// The entry of object `number`, the newest; a malformed table rebuilds it
     /// (ISO 32000-2:2020, 7.5.4, 7.5.6 and 7.5.8).
     ///
@@ -1247,7 +1257,7 @@ impl<'store> Objects<'store> {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::Malformed`] for damaged syntax, no `stream`, no end of line after it or no `endstream`, or when strict for a `Length` wrong or missing or `stream` ended by CR alone, [`ErrorCode::Unsupported`] for an object or cross-reference stream in a filter it cannot decode, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
+    /// [`ErrorCode::Malformed`] for damaged syntax, no `stream`, no end of line after it or no `endstream`, or when strict for a `Length` wrong or missing or `stream` followed by spaces or tabs or ended by CR alone, [`ErrorCode::Unsupported`] for an object or cross-reference stream in a filter it cannot decode, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn extent<I>(
         self,
         reader: &mut Reader<I>,
@@ -1258,14 +1268,9 @@ impl<'store> Objects<'store> {
     where
         I: Input,
     {
-        let (start, lone_cr) = reader.stream_start()?;
-        if lone_cr {
-            self.deviation(
-                "7.3.8.1",
-                "stream keyword ends with CR alone",
-                number,
-                Some(start),
-            )?;
+        let (start, deviation) = reader.stream_start()?;
+        if let Some(message) = deviation {
+            self.deviation("7.3.8.1", message, number, Some(start))?;
         }
         let length = match self.get(dictionary, b"Length")? {
             Some(Value::Integer(value)) => u64::try_from(value).ok(),
@@ -3058,6 +3063,7 @@ impl<'store> Objects<'store> {
         // Reads charged to the operation, which repairs again if it ends first, the entries to
         // the store, whose they are; not paced, as the lock is held.
         let objects = Self { pace: None, ..self };
+        self.ensure_free()?;
         let mut held = self
             .store
             .repairing

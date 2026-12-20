@@ -167,6 +167,13 @@ where
     (result, TOTAL.get())
 }
 
+/// `value`'s 4 bytes, the highest first.
+#[must_use]
+pub fn big_endian(value: usize) -> [u8; 4] {
+    [24_u32, 16, 8, 0]
+        .map(|shift| u8::try_from(value.wrapping_shr(shift) & 0xFF).unwrap_or_default())
+}
+
 /// A sink dropping the output.
 ///
 /// # Errors
@@ -185,6 +192,40 @@ fn grow(size: usize) {
         held.set((now, top.max(now)));
     });
     let _counted = TOTAL.try_with(|total| total.set(total.get().saturating_add(size)));
+}
+
+/// A box of `kind` holding `parts` (ISO/IEC 15444-1, I.4).
+#[must_use]
+fn jp2_box(kind: [u8; 4], parts: &[&[u8]]) -> Vec<u8> {
+    let body = parts.concat();
+    [&big_endian(body.len().saturating_add(8))[..], &kind, &body].concat()
+}
+
+/// A codestream of `length` bytes: a grey image of `width` by `height` of one tile whose one packet is empty, padded
+/// with zeros before its end (ITU-T T.800, A.4, A.5.1, A.6.1, A.6.4, B.10.3).
+#[must_use]
+pub fn padded_codestream([width, height]: [usize; 2], length: usize) -> Vec<u8> {
+    let (across, up) = (big_endian(width), big_endian(height));
+    let mut stream = [
+        &[0xFF, 0x4F][..], // SOC
+        &[0xFF, 0x51, 0, 41, 0, 0],
+        &across,
+        &up,
+        &[0; 8],
+        &across,
+        &up,
+        &[0; 8],
+        &[0, 1, 7, 1, 1], // SIZ: one tile, one 8-bit component
+        &[0xFF, 0x52, 0, 12, 0, 0, 0, 1, 0, 0, 4, 4, 0, 1], // COD: one layer, no decomposition, reversible
+        &[0xFF, 0x5C, 0, 4, 0, 0x40],                       // QCD: no quantisation
+        &[0xFF, 0x90, 0, 10, 0, 0, 0, 0, 0, 0, 0, 1],       // SOT: Psot 0, to the end
+        &[0xFF, 0x93],                                      // SOD
+        &[0],                                               // the empty packet
+    ]
+    .concat();
+    stream.resize(length.saturating_sub(2), 0);
+    stream.extend_from_slice(&[0xFF, 0xD9]);
+    stream
 }
 
 /// Runs `work` and returns its result and the most bytes it held allocated at once on this
@@ -208,6 +249,60 @@ pub fn policy(decoded: u64) -> Result<ResourcePolicy, PdfError> {
     let mut options = ResourcePolicyOptions::default();
     options.decoded_limit = Some(decoded);
     ResourcePolicy::new(&options)
+}
+
+/// A JP2 file of a grey image of `width` by `height` with a grey ICC display profile of `tags`.
+///
+/// Its `colr` box holds the profile, each tag a signature and its data, the data in order after the tag table; its
+/// codestream is [`padded_codestream`] of 82 bytes.
+///
+/// ISO/IEC 15444-1, I.5.3.1, I.5.3.3; ICC.1:2022, 7.2, 7.3.
+#[must_use]
+pub fn profiled_jp2([width, height]: [usize; 2], tags: &[([u8; 4], &[u8])]) -> Vec<u8> {
+    let mut end = tags.len().saturating_mul(12).saturating_add(132);
+    let mut table = big_endian(tags.len()).to_vec();
+    for &(signature, data) in tags {
+        table.extend([&signature[..], &big_endian(end), &big_endian(data.len())].concat());
+        end = end.saturating_add(data.len());
+    }
+    let profile = [
+        &big_endian(end)[..],
+        &[0; 4],
+        &[2, 0x10, 0, 0],
+        b"mntrGRAYXYZ ",
+        &[0; 12],
+        b"acsp",
+        &[0; 28],
+        // D50 (ICC.1:2022, 7.2.16).
+        &[0, 0, 0xF6, 0xD6, 0, 1, 0, 0, 0, 0, 0xD3, 0x2D],
+        &[0; 48],
+        &table,
+        &tags
+            .iter()
+            .map(|&(_, data)| data)
+            .collect::<Vec<_>>()
+            .concat(),
+    ]
+    .concat();
+    let header = [
+        &big_endian(height)[..],
+        &big_endian(width),
+        &[0, 1, 7, 7, 0, 0],
+    ]
+    .concat();
+    [
+        jp2_box(*b"jP  ", &[&[0x0D, 0x0A, 0x87, 0x0A]]),
+        jp2_box(*b"ftyp", &[b"jp2 ", &[0; 4], b"jp2 "]),
+        jp2_box(
+            *b"jp2h",
+            &[
+                &jp2_box(*b"ihdr", &[&header]),
+                &jp2_box(*b"colr", &[&[2, 0, 0], &profile]),
+            ],
+        ),
+        jp2_box(*b"jp2c", &[&padded_codestream([width, height], 82)]),
+    ]
+    .concat()
 }
 
 /// The work units rendering the first page of `file` charges.

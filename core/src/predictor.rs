@@ -28,6 +28,9 @@ pub(crate) struct Predictor<'work, P> {
     components: usize,
     /// The row being served, grown as its data arrives.
     current: Vec<u8>,
+    /// The failure met, after rows it still gives: given at the next pull, then its code at each
+    /// after.
+    failed: Option<(ErrorCode, Option<PdfError>)>,
     /// The input.
     inner: P,
     /// What takes its warnings, where something does.
@@ -216,6 +219,7 @@ impl<'work, P: Pull> Predictor<'work, P> {
                 .ok()
                 .ok_or_else(limit)?,
             current: Vec::new(),
+            failed: None,
             inner,
             objects: None,
             pixel: usize::try_from(pixel_bits.wrapping_add(7) >> 3_u32)
@@ -241,13 +245,26 @@ impl<P: Pull> Pull for Predictor<'_, P> {
     }
 
     fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
+        if let Some((code, ref mut pending)) = self.failed {
+            return Err(pending
+                .take()
+                .unwrap_or_else(|| PdfError::new(code, OPERATION)));
+        }
         let mut filled = 0_usize;
         while filled < buf.len() {
             if self.served >= self.current.len() {
-                if !self.fetch()? {
-                    break;
+                match self.fetch() {
+                    Ok(true) => self.served = 0,
+                    Ok(false) => break,
+                    Err(error) if filled > 0 => {
+                        self.failed = Some((error.code(), Some(error)));
+                        break;
+                    }
+                    Err(error) => {
+                        self.failed = Some((error.code(), None));
+                        return Err(error);
+                    }
                 }
-                self.served = 0;
             }
             let source = self.current.get(self.served..).ok_or_else(malformed)?;
             let target = buf.get_mut(filled..).ok_or_else(malformed)?;
