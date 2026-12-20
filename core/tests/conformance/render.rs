@@ -223,11 +223,9 @@ pub(crate) fn call(
             Err(Failure::Case(why)) => Err(format!("{operation}: {why}")),
         };
     }
-    let case = parse(
-        operation,
-        &[OPEN.as_slice(), &["part"], &SPLIT, &TURNS].concat(),
-        &others,
-    )?;
+    let mut takes = [OPEN.as_slice(), &["part"], &SPLIT, &TURNS].concat();
+    takes.extend(request.warnings.then_some("details"));
+    let case = parse(operation, &takes, &others)?;
     combine(operation, "render", &case)?;
     let named = if request.warnings || is_code(expected) {
         Vec::new()

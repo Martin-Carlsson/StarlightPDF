@@ -174,9 +174,25 @@ def header_version(path: str) -> str:
 
 
 def object_id(given: dict[str, str]) -> starlightpdf.ObjectId:
-    """Name the object `id=` gives."""
-    number, generation = pair(given["id"], " ", (U32, U16))
-    return starlightpdf.ObjectId(number=number, generation=generation)
+    """Name the one object `id=` gives."""
+    found = object_ids(given)
+    if len(found) != 1:
+        msg = "takes one id="
+        raise ValueError(msg)
+    return found[0]
+
+
+def object_ids(given: dict[str, str]) -> list[starlightpdf.ObjectId]:
+    """Name each object of `id=`, in order."""
+    return [
+        starlightpdf.ObjectId(number=number, generation=generation)
+        for number, generation in ids(given["id"])
+    ]
+
+
+def ids(text: str) -> list[tuple[int, int]]:
+    """Read `id=`: a comma list of object numbers and generations."""
+    return [pair(item, " ", (U32, U16)) for item in pieces(text, ",", empty=False)]
 
 
 def read_object(
@@ -235,13 +251,6 @@ def stream_bytes(
     sink = starlightpdf.Sink.in_memory()
     document.stream_data(sink, found, decode=decode)
     return sink.take_bytes()
-
-
-def stream_data(
-    document: starlightpdf.Document, given: dict[str, str], *, decode: bool
-) -> bytes:
-    """Read the stream `id=` gives into an in-memory sink."""
-    return stream_bytes(document, object_id(given), decode=decode)
 
 
 def number(value: float) -> str:
@@ -308,12 +317,15 @@ def encryption(
 
 
 def touch(document: starlightpdf.Document, given: dict[str, str]) -> None:
-    """Count the pages, read object `id=` and any stream data, decoded with `decode`."""
+    """Count the pages, read each object of `id=` and any stream data, in order.
+
+    Stream data is decoded with `decode`.
+    """
     _ = document.page_count
-    if "id" in given:
-        document.object(object_id(given))
+    for found in object_ids(given) if "id" in given else []:
+        document.object(found)
         try:
-            stream_data(document, given, decode="decode" in given)
+            stream_bytes(document, found, decode="decode" in given)
         except starlightpdf.PdfError as error:
             if error.code != "InvalidArgument":
                 raise
@@ -680,7 +692,7 @@ VALUES: dict[str, Callable[[str], object]] = {
     "delete": functools.partial(integers, empty=False),
     "except": lambda text: [places(item) for item in pieces(text, ";", empty=False)],
     "find": hex_bytes,
-    "id": lambda text: pair(text, " ", (U32, U16)),
+    "id": ids,
     "key": one_of(set(INFO)),
     "marks": lambda text: [mark(item) for item in pieces(text, ";", empty=False)],
     "mode": one_of(MODES),

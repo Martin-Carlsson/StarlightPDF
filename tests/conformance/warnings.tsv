@@ -111,6 +111,17 @@ warnings_bytes	tests/corpus/streams/flate-empty.pdf	id=4 0	decode	ISO 32000-2:20
 warnings_file	tests/corpus/streams/flate-empty.pdf	id=4 0	decode	ISO 32000-2:2020, 7.4.4.1
 warnings_bytes	tests/corpus/streams/flate-header-cut.pdf	id=4 0	decode	ISO 32000-2:2020, 7.4.4.1
 warnings_file	tests/corpus/streams/flate-header-cut.pdf	id=4 0	decode	ISO 32000-2:2020, 7.4.4.1
+# 7.4.4.1 (RFC 1950, 2.2): stream 4 lacking 2 bytes of its Adler-32 warns with its object number; id= lists reads in
+#   order: read 3 times, it warns once; two streams of that damage, 6 and 7, warn each with its own
+warnings_bytes	tests/corpus/streams/flate-content-cut.pdf	id=4 0	decode	details	ISO 32000-2:2020, 7.4.4.1 object=4
+warnings_file	tests/corpus/streams/flate-content-cut.pdf	id=4 0	decode	details	ISO 32000-2:2020, 7.4.4.1 object=4
+warnings_bytes	tests/corpus/streams/flate-content-cut.pdf	id=4 0,4 0,4 0	decode	details	ISO 32000-2:2020, 7.4.4.1 object=4
+warnings_file	tests/corpus/streams/flate-content-cut.pdf	id=4 0,4 0,4 0	decode	details	ISO 32000-2:2020, 7.4.4.1 object=4
+warnings_bytes	tests/corpus/streams/flate-two-contents-cut.pdf	id=6 0,7 0	decode	details	ISO 32000-2:2020, 7.4.4.1 object=6;ISO 32000-2:2020, 7.4.4.1 object=7
+warnings_file	tests/corpus/streams/flate-two-contents-cut.pdf	id=6 0,7 0	decode	details	ISO 32000-2:2020, 7.4.4.1 object=6;ISO 32000-2:2020, 7.4.4.1 object=7
+# 7.4.4.4: a predictor warning carries its stream's object number too
+warnings_bytes	tests/corpus/streams/flate-cut.pdf	id=8 0	decode	details	ISO 32000-2:2020, 7.4.4.4 object=8
+warnings_file	tests/corpus/streams/flate-cut.pdf	id=8 0	decode	details	ISO 32000-2:2020, 7.4.4.4 object=8
 # 7.3.8.1: spaces between stream and its end-of-line marker
 warnings_bytes	tests/corpus/streams/stream-keyword-spaces.pdf	id=4 0	ISO 32000-2:2020, 7.3.8.1
 warnings_file	tests/corpus/streams/stream-keyword-spaces.pdf	id=4 0	ISO 32000-2:2020, 7.3.8.1

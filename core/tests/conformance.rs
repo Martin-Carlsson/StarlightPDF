@@ -368,8 +368,10 @@ struct Case {
     draws: u32,
     /// `find=`.
     find: Vec<u8>,
-    /// `id=`.
+    /// `id=`, its first entry.
     id: ObjectId,
+    /// `id=`, a comma list: every entry, in order.
+    ids: Vec<ObjectId>,
     /// `index=`.
     index: u32,
     /// `set_<key>=`.
@@ -1085,6 +1087,20 @@ fn icc(document: &Document, value: Option<Object>) -> Result<Option<ObjectId>, F
     }
 }
 
+/// `id=`'s comma list of object numbers and generations; `None` when bad.
+fn ids(value: &str) -> Option<Vec<ObjectId>> {
+    value
+        .split(',')
+        .map(|entry| {
+            let (number, generation) = entry.split_once(' ')?;
+            let mut id = ObjectId::default();
+            id.number = integer(number)?;
+            id.generation = integer(generation)?;
+            Some(id)
+        })
+        .collect()
+}
+
 /// What `read` gives of the image the last `Do` paints on kid `index` of `document`'s root page tree node.
 ///
 /// # Errors
@@ -1200,6 +1216,9 @@ fn inserted(case: &Case) -> Result<String, Failure> {
 fn inspect(family: &str, case: &Case, document: &Document) -> Result<String, Failure> {
     if matches!(family, "page" | "page_id" | "boundary" | "rotation") {
         return paged(family, case, document);
+    }
+    if case.ids.len() > 1 && !matches!(family, "warnings" | "dropped_warnings") {
+        return Err(Failure::Case(format!("{family} takes one id=")));
     }
     // `warnings` and `dropped_warnings` close after their reads, `object` and `stream_data` after reaching the object.
     if matches!(
@@ -2114,9 +2133,8 @@ fn set(case: &mut Case, key: &str, value: &str) -> Option<()> {
             case.policy.get_or_insert_default().warning_limit = Some(integer(value)?);
         }
         "id" => {
-            let (number, generation) = value.split_once(' ')?;
-            case.id.number = integer(number)?;
-            case.id.generation = integer(generation)?;
+            case.ids = ids(value)?;
+            case.id = *case.ids.first()?;
         }
         "index" => case.index = integer(value)?,
         "path" => case.path = String::from(value),
@@ -2402,15 +2420,6 @@ fn stream_bytes(document: &Document, id: ObjectId, decode: bool) -> Result<Vec<u
     options.id = id;
     document.stream_data(&sink, &options)?;
     sink.take_bytes()
-}
-
-/// The data of `case`'s stream, decoded when `decode`, through an in-memory sink.
-///
-/// # Errors
-///
-/// As [`Document::stream_data`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`] when the object is missing or not a stream, [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
-fn stream_data(document: &Document, case: &Case, decode: bool) -> Result<Vec<u8>, PdfError> {
-    stream_bytes(document, case.id, decode)
 }
 
 /// What `stream_data` gives of the stream `id=` or `path=` reaches.
@@ -2859,17 +2868,19 @@ fn values_off_the_grammar_fail() -> Result<(), String> {
 
 /// The warnings, with `details` each one's known object, offset and page, or their dropped count.
 ///
-/// They are taken after counting the pages and, with `id=`, reading that object and any stream data, decoded with
-/// `decode`; with `closed`, closing then.
+/// They are taken after counting the pages and, with `id=`, reading each object it lists and any stream data, in order,
+/// decoded with `decode`; with `closed`, closing then.
 ///
 /// # Errors
 ///
 /// The failure of the first call that fails.
 fn warnings(family: &str, case: &Case, document: &Document) -> Result<String, Failure> {
     let _: u32 = document.page_count()?;
-    if has(case, "id") {
-        drop(document.object(&object(case))?);
-        match stream_data(document, case, case.decode) {
+    for &id in &case.ids {
+        let mut options = ObjectOptions::default();
+        options.id = id;
+        drop(document.object(&options)?);
+        match stream_bytes(document, id, case.decode) {
             Err(error) if error.code() == ErrorCode::InvalidArgument => {}
             read => drop(read?),
         }

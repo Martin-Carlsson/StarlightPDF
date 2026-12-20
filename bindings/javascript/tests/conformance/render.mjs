@@ -125,7 +125,7 @@ export async function rendered(api, environment, file, args, expected) {
   const named = options.map((arg) => (arg.startsWith("cancel=") ? "cancel" : arg));
   const given = parse(
     named,
-    new Set([...OPEN, ...RENDER, "part", ...SPLIT, ...TURNS]),
+    new Set([...OPEN, ...RENDER, "details", "part", ...SPLIT, ...TURNS]),
     [],
     [["format", oneOf(RASTERS)]],
   );
@@ -135,6 +135,9 @@ export async function rendered(api, environment, file, args, expected) {
   const reads = given.get("read");
   if (reads !== undefined && reads !== "warnings") {
     throw new Error(`bad read '${reads}'`);
+  }
+  if (given.has("details") && reads === undefined) {
+    throw new Error("details needs read=warnings");
   }
   const code = /^[A-Za-z]+$/u.test(expected);
   if (reads === undefined && !code && !PIXELS.test(expected)) {

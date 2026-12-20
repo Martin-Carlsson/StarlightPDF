@@ -328,6 +328,27 @@ def row_type() -> bytes:
     )
 
 
+def fill_cut() -> bytes:
+    """Return a FlateDecode stream of FILL, the last 2 bytes of its Adler-32 cut."""
+    return flate(zlib.compress(FILL, 9)[:-2])
+
+
+def two_contents_cut() -> bytes:
+    """Return 2 pages: FILL whole, then Contents [6 0 R 7 0 R], each fill_cut."""
+    catalog, _, _ = TREE
+    return version_17(
+        [
+            catalog,
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 100 100] >>",
+            "<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>",
+            "<< /Type /Page /Parent 2 0 R /Contents [6 0 R 7 0 R] >>",
+            flate(zlib.compress(FILL, 9)),
+            fill_cut(),
+            fill_cut(),
+        ]
+    )
+
+
 def used(offset: int) -> bytes:
     """Return a /W [1 4 2] entry of an in-use object at `offset`."""
     return b"\1" + offset.to_bytes(4, "big") + b"\0\0"
@@ -364,6 +385,8 @@ def files() -> dict[str, bytes]:
         "streams/flate-damaged.pdf": damaged(),
         "streams/flate-empty.pdf": pages_file([flate(b"")]),
         "streams/flate-header-cut.pdf": pages_file([flate(HEADER[:1])]),
+        "streams/flate-content-cut.pdf": pages_file([fill_cut()]),
+        "streams/flate-two-contents-cut.pdf": two_contents_cut(),
         # 7.3.8.1: spaces, a space or a tab, then an end-of-line marker.
         "streams/stream-keyword-spaces.pdf": pages_file(
             [spaced(b"  \n")], [spaced(b" \r\n"), spaced(b"\t\r\n")]
