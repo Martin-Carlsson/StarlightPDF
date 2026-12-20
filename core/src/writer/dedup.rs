@@ -205,6 +205,8 @@ struct Part<'run> {
 struct Reader<'run, 'call> {
     /// What the sets are charged.
     charge: Charge<'run>,
+    /// The streams encrypted as embedded files though untyped, kept apart from others.
+    embedded: &'call BTreeSet<u32>,
     /// Per object merged, by number above 32 bits, the one kept.
     merged: Map<'run>,
     /// The objects walked whose references are not all added.
@@ -493,13 +495,16 @@ impl Reader<'_, '_> {
         Ok(())
     }
 
-    /// Appends the text of object `number`, `object`, first what its change depends on beside
-    /// it.
+    /// Appends the text of object `number`, `object`, first whether it is in `embedded` and what
+    /// its change depends on beside it.
     ///
     /// # Errors
     ///
     /// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit or when bookkeeping cannot grow, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::StaleHandle`] once the document changed.
     fn text(&self, number: u32, object: &Object, out: &mut Vec<u8>) -> Result<(), PdfError> {
+        if self.embedded.contains(&number) {
+            out.push(b'e');
+        }
         if let Some(owner) = self.run.owner.and_then(|owned| owned(number)) {
             ended(out, b'o', &owner.to_string());
         }
@@ -752,14 +757,14 @@ fn limit() -> PdfError {
 ///
 /// Merged are streams and the shared resources [`candidate`] names, and what is reached only
 /// through them, each added after those it refers to, so chains of any depth merge in one walk; a
-/// reference back to one still walked counts as to it.
+/// reference back to one still walked counts as to it. One of `embedded` merges only with another.
 ///
 /// # Errors
 ///
 /// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit or when bookkeeping cannot grow, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
 pub(super) fn merged(
     run: &Rewrite<'_>,
-    trailer: &Object,
+    (trailer, embedded): (&Object, &BTreeSet<u32>),
     size: u32,
     charge: &mut Charge<'_>,
 ) -> Result<Merged, PdfError> {
@@ -773,6 +778,7 @@ pub(super) fn merged(
     );
     let mut reader = Reader {
         charge: held,
+        embedded,
         merged: Map::new(32, objects),
         open,
         reached,
