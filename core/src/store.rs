@@ -1071,24 +1071,22 @@ impl<'store> Objects<'store> {
                 return Ok(());
             }
         }
-        let mut warnings = self
+        let mut held = self
             .store
             .warnings
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        let warnings = held.get_or_insert_default();
+        let named = object_number.map(|number| (number, message));
         // A repeat of one kept that names an object is not.
-        if object_number.is_some()
-            && warnings
-                .kept
-                .iter()
-                .any(|found| found.object_number == object_number && found.message == message)
-        {
+        if named.is_some_and(|key| warnings.named.contains(&key)) {
             return Ok(());
         }
         if warnings.kept.len() < limit {
             if let Some(bounds) = self.bounds {
                 bounds.noted.borrow_mut().push(warnings.kept.len());
             }
+            warnings.named.extend(named);
             warnings.kept.push(Deviation {
                 clause: format!("ISO 32000-2:2020, {clause}"),
                 message: String::from(message),
@@ -1099,7 +1097,7 @@ impl<'store> Objects<'store> {
         } else {
             warnings.dropped = warnings.dropped.saturating_add(1);
         }
-        drop(warnings);
+        drop(held);
         Ok(())
     }
 
@@ -4006,8 +4004,8 @@ pub(crate) struct Store {
     unpacked: Mutex<VecDeque<Arc<Unpacked>>>,
     /// The header's version.
     version: Version,
-    /// The deviations tolerated.
-    warnings: Mutex<Warnings>,
+    /// The deviations tolerated, from the first.
+    warnings: Mutex<Option<Box<Warnings>>>,
 }
 
 impl Store {
@@ -4074,7 +4072,8 @@ impl Store {
         self.warnings
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .dropped
+            .as_ref()
+            .map_or(0, |warnings| warnings.dropped)
     }
 
     /// How the document is protected.
@@ -4243,10 +4242,16 @@ impl Store {
     /// Gives the deviations `bounds` kept the page index `page`.
     #[cfg(feature = "rendering")]
     pub(crate) fn paged(&self, bounds: &Bounds, page: u32) {
-        let mut warnings = self.warnings.lock().unwrap_or_else(PoisonError::into_inner);
-        for &at in bounds.noted.borrow().iter() {
-            if let Some(found) = warnings.kept.get_mut(at) {
-                found.page = Some(page);
+        if let Some(warnings) = self
+            .warnings
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_mut()
+        {
+            for &at in bounds.noted.borrow().iter() {
+                if let Some(found) = warnings.kept.get_mut(at) {
+                    found.page = Some(page);
+                }
             }
         }
     }
@@ -4360,8 +4365,8 @@ impl Store {
         self.warnings
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .kept
-            .clone()
+            .as_ref()
+            .map_or_else(Vec::new, |warnings| warnings.kept.clone())
     }
 }
 
@@ -4502,6 +4507,8 @@ struct Warnings {
     dropped: u64,
     /// Those kept, in the order found.
     kept: Vec<Deviation>,
+    /// The object number and message of those kept that name an object.
+    named: HashSet<(u32, &'static str)>,
 }
 
 /// An object stream read whole, or why not.
