@@ -753,6 +753,15 @@ render_bytes	tests/corpus/render/standard-symbol.pdf	100x100 32,50=0000ff 32,64=
 # ISO 32000-2:2020, 7.8.3, 9.6.2.2: so does one given as a direct dictionary in Resources: at size 100 from 10,10,
 #   Helvetica's I is a stem from x 91 to 188 and y 0 to 718 thousandths, so x 19.1 to 28.8 and rows 18.2 to 90.
 render_bytes	tests/corpus/render/standard-direct.pdf	100x100 24,50=0000ff 14,50=ffffff 34,50=ffffff
+# ISO 32000-2:2020, 9.6.2.2: an embedded standard font without Widths advances by its program's own widths, here a
+#   Type 1 program's sbw, scaled by its FontMatrix, 0.001: at size 20 from 10,50 its Gcaron, a square from x 100 to 900
+#   and y 0 to 800 that the bundled face lacks, 1500 wide, so 12 to 28 by rows 34 to 50, then its I, the same square, at
+#   40, so 42 to 58; 35 lies between them, where Helvetica's 778 for Gcaron would put the I, 27.56 to 43.56.
+render_bytes	tests/corpus/render/standard-program-widths.pdf	100x100 20,42=0000ff 50,42=0000ff 35,42=ffffff
+# ISO 32000-2:2020, 9.6.2.2: so does a TrueType one by hmtx: Arial, Helvetica's alias (PDF Reference 1.7, Appendix H),
+#   whose A, glyph 1, is the same square, 1000 wide as hmtx's one advance, which glyphs after it take (ISO/IEC
+#   14496-22, 5.2.4), twice: 12 to 28, then 32 to 48, not 25.34 to 41.34 by Helvetica's 667.
+render_bytes	tests/corpus/render/standard-program-widths-truetype.pdf	100x100 20,42=0000ff 45,42=0000ff 30,42=ffffff
 # ISO 32000-2:2020, 9.8.2: another simple font not embedded draws in the face its Flags pick: FixedPitch, else Serif, else
 #   sans; Italic; ForceBold. An I each: sans (TrueType), serif, fixed pitch, sans italic, sans bold.
 render_bytes	tests/corpus/render/fallback-flags.pdf	600x340 27,182=0000ff 60,260=ffffff 153,260=0000ff 153,182=ffffff 279,260=0000ff 247,260=ffffff 413,200=0000ff 387,200=ffffff 490,200=0000ff 540,200=0000ff
@@ -769,16 +778,33 @@ render_bytes	tests/corpus/render/bundled-styles.pdf	980x530 44,59=ffffff 137,149
 render_bytes	tests/corpus/render/fallback-missing-glyph.pdf	Unsupported
 render_bytes	tests/corpus/render/fallback-missing-glyph-clip.pdf	Unsupported
 render_bytes	tests/corpus/render/standard-missing-glyph-mode-3.pdf	Unsupported
+# ISO 32000-2:2020, 9.6.2.2, 9.8: so does alpha in Helvetica without Widths, though the bundled Symbol face holds it:
+#   no width is known for a glyph Helvetica lacks.
+render_bytes	tests/corpus/render/standard-borrowed-glyph.pdf	Unsupported
 # ISO 32000-2:2020, 9.3.6, 9.6.2.2: in a font not standard, a code Widths gives no number, of a glyph the face lacks,
 #   paints nothing in mode 3, so it does not fail.
 render_bytes	tests/corpus/render/fallback-missing-glyph-mode-3.pdf	100x100 90,10=ff0000 20,80=ffffff
 # ISO 32000-2:2020, 9.8: a glyph no bundled face holds, placed by Widths, draws nothing, with a warning, and the next
-#   is placed by Widths; strict fails. alpha, afii10017 and Ccaron of Widths 250, 400 and 800, which no Latin face
-#   holds, then I: FoxitSans's stem, 91 to 188, starts at 10 + 1450 * .04 = 68 and holds 73,55, but not 76,55, where
-#   Widths of 500 each put it, nor 15,55, where no advance does.
-render_bytes	tests/corpus/render/fallback-missing-scripts.pdf	100x100 15,55=ffffff 28,55=ffffff 50,55=ffffff 73,55=0000ff 76,55=ffffff
+#   is placed by Widths; strict fails. alpha, afii10017 and Ccaron of Widths 250, 400 and 800, then I. No Latin face
+#   holds them; FoxitSymbol holds alpha, which draws from 10,30 at size 40: its left stroke holds 13,59, its outline,
+#   read apart from the library, ends at x 34.9, so 35,55 and 50,55 stay white. FoxitSans's I stem, 91 to 188, starts
+#   at 10 + 1450 * .04 = 68 and holds 73,55, but not 76,55, where Widths of 500 each put it, nor 63,55, where they would
+#   without alpha's 250.
+render_bytes	tests/corpus/render/fallback-missing-scripts.pdf	100x100 13,59=0000ff 35,55=ffffff 50,55=ffffff 63,55=ffffff 73,55=0000ff 76,55=ffffff
 render_bytes	tests/corpus/render/fallback-missing-scripts.pdf	read=warnings	ISO 32000-2:2020, 9.8
 render_bytes	tests/corpus/render/fallback-missing-scripts.pdf	strict	Unsupported
+# ISO 32000-2:2020, 9.6.5, 9.8: a glyph the stand-in face lacks draws from the bundled face that holds it, at its own
+#   size, placed by Widths, with no warning; strict draws it too. Outlines read apart from the library: at size 80 from
+#   10,25, twice, Widths 1000 apart. FoxitSymbol's alpha, 631 wide: the first's bowl holds 17,54, the second's 126,53,
+#   and 68,62, where 631 would put the second, stays white.
+render_bytes	tests/corpus/render/fallback-symbol-glyph.pdf	150x100 17,54=0000ff 126,53=0000ff 68,62=ffffff
+render_bytes	tests/corpus/render/fallback-symbol-glyph.pdf	read=warnings	none
+render_bytes	tests/corpus/render/fallback-symbol-glyph.pdf	strict	150x100 17,54=0000ff 126,53=0000ff 68,62=ffffff
+#   Gcaron in a sans-serif font, held only by the fixed-pitch faces, from FoxitFixed, 600 wide: the first's caron holds
+#   37,21, the second's G 128,36, and 85,21, the caron where 600 would put the second, stays white.
+render_bytes	tests/corpus/render/fallback-fixed-glyph.pdf	150x100 37,21=0000ff 128,36=0000ff 85,21=ffffff
+render_bytes	tests/corpus/render/fallback-fixed-glyph.pdf	read=warnings	none
+render_bytes	tests/corpus/render/fallback-fixed-glyph.pdf	strict	150x100 37,21=0000ff 128,36=0000ff 85,21=ffffff
 # ISO 32000-2:2020, 9.6.5.4, 9.8.2: a symbolic font not embedded, without Encoding, names no glyph, so it draws nothing,
 #   with a warning; strict fails. Its cell, Widths 500 by FontBBox 0 to 1000 at 40 pt from 10,30, holds 15,40 and 25,60.
 render_bytes	tests/corpus/render/bundled-symbolic.pdf	100x100 15,40=ffffff 25,60=ffffff

@@ -187,7 +187,7 @@ impl Font {
         cmap.is_some_and(Cmap::is_vertical)
     }
 
-    /// Whether its fallback face lacks the glyph of `code`.
+    /// Whether it has a fallback face and none holds the glyph of `code`.
     pub(super) fn lacks(&self, code: &Code) -> bool {
         let index = usize::try_from(code.selector).unwrap_or(usize::MAX);
         self.tables.face.is_some() && self.tables.glyphs.get(index).copied().flatten().is_none()
@@ -243,7 +243,12 @@ impl Font {
         cache: &mut Cache,
         code: &Code,
     ) -> Result<Option<(Rc<Traced>, Matrix)>, PdfError> {
-        let Some(embedded) = self.program.as_deref() else {
+        let index = usize::try_from(code.selector).unwrap_or(usize::MAX);
+        let held = match self.tables.lent.get(index).copied().flatten() {
+            Some(face) => cache.face(job, face)?,
+            None => self.program.clone(),
+        };
+        let Some(embedded) = held.as_deref() else {
             return Ok(None);
         };
         let program = &embedded.program;
@@ -343,9 +348,11 @@ struct Tables {
     face: Option<Face>,
     /// That program's stream.
     file: Option<ObjectId>,
-    /// Each code's glyph; none is blank by its name, or a name that cannot be resolved (9.6.5.4)
-    /// or, in a fallback face, is absent.
+    /// Each code's glyph, in its program, `face` or the face `lent` gives; none is blank by its name,
+    /// or a name that cannot be resolved (9.6.5.4) or no fallback face holds.
     glyphs: Vec<Option<u32>>,
+    /// Each code's face, where another than `face` holds its glyph; empty where none does.
+    lent: Vec<Option<Face>>,
     /// `Widths` or a standard font's fallback face give its advances.
     measured: bool,
     /// Its part as a Type 3 font.
@@ -398,7 +405,12 @@ impl Tables {
                 .saturating_add(u64::try_from(map).unwrap_or(u64::MAX))
         });
         let procedures = self.procedures.as_ref().map_or(0, Procedures::bytes);
+        let lent = self
+            .lent
+            .capacity()
+            .saturating_mul(size_of::<Option<Face>>());
         TABLE_SIZE
+            .saturating_add(u64::try_from(lent).unwrap_or(u64::MAX))
             .saturating_add(composite)
             .saturating_add(procedures)
             .saturating_add(self.descriptor.as_ref().map_or(0, data::size))
