@@ -104,6 +104,25 @@ stream_data_bytes	tests/corpus/streams/flate-damaged.pdf	id=5 0	decode	Malformed
 stream_data_file	tests/corpus/streams/flate-damaged.pdf	id=5 0	decode	Malformed
 stream_data_bytes	tests/corpus/streams/flate-damaged.pdf	id=6 0	decode	Malformed
 stream_data_file	tests/corpus/streams/flate-damaged.pdf	id=6 0	decode	Malformed
+# 7.4.4.1: Flate data that is empty or ends inside its zlib header (RFC 1950, 2.2) gives no bytes; strict rejects it
+stream_data_bytes	tests/corpus/streams/flate-empty.pdf	id=4 0	decode	empty
+stream_data_file	tests/corpus/streams/flate-empty.pdf	id=4 0	decode	empty
+stream_data_bytes	tests/corpus/streams/flate-header-cut.pdf	id=4 0	decode	empty
+stream_data_file	tests/corpus/streams/flate-header-cut.pdf	id=4 0	decode	empty
+stream_data_bytes	tests/corpus/streams/flate-empty.pdf	strict	id=4 0	decode	Malformed
+stream_data_file	tests/corpus/streams/flate-empty.pdf	strict	id=4 0	decode	Malformed
+stream_data_bytes	tests/corpus/streams/flate-header-cut.pdf	strict	id=4 0	decode	Malformed
+stream_data_file	tests/corpus/streams/flate-header-cut.pdf	strict	id=4 0	decode	Malformed
+# 7.3.8.1: spaces (4), a space (5) or a tab (6) after stream, then an end-of-line marker: the data follows the
+#   marker; strict rejects it
+stream_data_bytes	tests/corpus/streams/stream-keyword-spaces.pdf	id=4 0	3020302031302031302072652066
+stream_data_file	tests/corpus/streams/stream-keyword-spaces.pdf	id=4 0	3020302031302031302072652066
+stream_data_bytes	tests/corpus/streams/stream-keyword-spaces.pdf	id=5 0	3020302031302031302072652066
+stream_data_file	tests/corpus/streams/stream-keyword-spaces.pdf	id=5 0	3020302031302031302072652066
+stream_data_bytes	tests/corpus/streams/stream-keyword-spaces.pdf	id=6 0	3020302031302031302072652066
+stream_data_file	tests/corpus/streams/stream-keyword-spaces.pdf	id=6 0	3020302031302031302072652066
+stream_data_bytes	tests/corpus/streams/stream-keyword-spaces.pdf	strict	id=4 0	Malformed
+stream_data_file	tests/corpus/streams/stream-keyword-spaces.pdf	strict	id=4 0	Malformed
 # 7.4.1 and 7.3.8.2: ASCII85Decode ASCIIHexDecode LZWDecode FlateDecode RunLengthDecode chained; a DecodeParms array with null
 stream_data_bytes	tests/corpus/streams/filters.pdf	id=12 0	decode	436861696e65643a2061616161616161616161206262626262626262626221
 stream_data_file	tests/corpus/streams/filters.pdf	id=12 0	decode	436861696e65643a2061616161616161616161206262626262626262626221
