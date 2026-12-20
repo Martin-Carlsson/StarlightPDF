@@ -232,6 +232,22 @@ def emptied(body: bytes, end: bytes = ROOTED) -> bytes:
     return scanned(body, end, [CATALOG, EMPTY])
 
 
+def object_streams(count: int, padding: int) -> bytes:
+    """Return a page, `padding` spaces, then `count` object streams; no xref, trailer.
+
+    Each holds one member; a catalog search reads each stream (7.5.4, 7.5.7).
+    """
+    out = bytearray()
+    numbered(
+        out,
+        [
+            (4, stream("<< ", b" " * padding)),
+            *((n, packed([(n + 1, "0")])) for n in range(5, 5 + 2 * count, 2)),
+        ],
+    )
+    return scanned(bytes(out), b"")
+
+
 def endless_with_table() -> bytes:
     """Return ENDLESS as object 3 before (lost) and stream 5, with a usable table."""
     out = bytearray(V17)
@@ -318,6 +334,7 @@ def files() -> dict[str, bytes]:
             b"5 0 obj << /Type /ObjStm /N 1 /First 5 /Filter /FlateDecode /Length 8 >>"
             b" stream\nzzzzzzzz\nendstream endobj\n"
         ),
+        "repair/no-trailer-object-streams-1500.pdf": object_streams(1500, 150000),
         "repair/no-trailer-info.pdf": scanned(
             b"4 0 obj << /Title (Kept) /Producer (Maker) >> endobj\n", b""
         ),
