@@ -193,6 +193,11 @@ def fuzzing_runs(out: str) -> list[list[str]]:
 class Fuzz(unittest.TestCase):
     """Each seed takes up to 1 s alone in each target, and 5 s in the run."""
 
+    def assert_named(self, out: str, name: str, ms: str) -> None:
+        """Assert some line of `out` names corpus file `name` and `ms`."""
+        lines = out.splitlines()
+        self.assertTrue(any(name in line and ms in line for line in lines), out)
+
     def test_every_seed_past_1_s_fails(self) -> None:
         """A seed past 1 s alone fails, changed since main or not.
 
