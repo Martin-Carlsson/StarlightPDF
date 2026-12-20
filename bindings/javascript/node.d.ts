@@ -47,6 +47,7 @@ declare module "node:fs" {
 
 declare module "node:fs/promises" {
   export function access(path: string): Promise<void>;
+  export function mkdir(path: string, options: { recursive: boolean }): Promise<string | undefined>;
   export function mkdtemp(prefix: string): Promise<string>;
   export function readdir(path: string, options?: { recursive: boolean }): Promise<string[]>;
   export function readFile(path: string | URL): Promise<Uint8Array>;

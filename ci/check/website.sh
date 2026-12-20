@@ -24,4 +24,5 @@ cp target/website/package/LICENSE website/build
 "$(python_311)" ci/notices.py --manifest-path Cargo.toml --package starlightpdf-javascript \
   --target wasm32-unknown-unknown --no-default-features --npm target/website/npm-packages.txt \
   --output website/build/THIRD-PARTY-NOTICES.txt
-node --test --test-reporter=./bindings/javascript/tests/reporter.mts --test-reporter-destination=stdout --test-reporter=spec --test-reporter-destination=stderr website/tests/site.test.mts
+node --test --test-reporter=./bindings/javascript/tests/reporter.mts --test-reporter-destination=stdout --test-reporter=spec --test-reporter-destination=stderr website/tests/site.test.mts \
+  website/tests/npm-packages.test.mts

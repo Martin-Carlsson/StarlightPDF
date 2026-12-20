@@ -307,18 +307,19 @@ def main() -> None:
     )
     entries.append(f"Rust standard library {version}: {used}\n")
 
+    data = bundled(metadata, members, members_built, terms)
     head = (
-        "Third-party notices: each crate built into this package"
-        + (", each npm package served with it" if lines else "")
-        + "\nand the Rust standard library, with its version, the license it is used"
-        "\nunder and any notice file of its own. [n] names a license text below. Then"
-        "\nthe data built in.\n"
+        "Third-party notices: each crate built into this package and the Rust standard"
+        "\nlibrary, with its version, the license it is used under and any notice file"
+        "\nof its own. [n] names a license text below."
+        + (" Then the data built in." if data else "")
+        + ("\nEach npm package served with it is named the same way." if lines else "")
+        + "\n"
     )
     license_texts = (
         f"{'=' * 72}\n[{number}] {term}\n\n{text}\n"
         for text, (number, term) in texts.items()
     )
-    data = bundled(metadata, members, members_built, terms)
     lacks(metadata, members, name, terms)
     pathlib.Path(output).write_text(
         "\n".join([head, *entries, *license_texts, *data]),
