@@ -1,9 +1,7 @@
-import type { Plugin, Rolldown } from "vite";
+import { isCSSRequest, type Plugin, type Rolldown } from "vite";
 
 /** A module's npm package directory: its path to the last node_modules and the package name after it. */
 const PACKAGE = /^.*\/node_modules\/(?:@[^/]+\/)?[^/]+/u;
-/** A stylesheet module, whose CSS is served though its JavaScript is empty. */
-const STYLESHEET = /\.css(?:$|\?)/u;
 /** The id prefix of modules no package file holds, the package whose code they are, and the package it resolves from. */
 const ORIGINS: readonly (readonly [prefix: string, name: string, from?: string])[] = [
   [path(".svelte-kit/"), "@sveltejs/kit"],
@@ -12,6 +10,11 @@ const ORIGINS: readonly (readonly [prefix: string, name: string, from?: string])
 ];
 /** A stylesheet's quoted `@import`. */
 const CSS_IMPORT = /@import\s+["'](?<specifier>[^"']+)["']/gu;
+
+/** Whether `id` is a stylesheet whose CSS Vite serves though its JavaScript is empty; one with a query, when served, is listed through a module with code. */
+function stylesheet(id: string): boolean {
+  return !id.includes("?") && isCSSRequest(id);
+}
 
 function serve(served: Set<string>, id: string): void {
   const [directory] = PACKAGE.exec(id) ?? [];
@@ -41,7 +44,7 @@ async function serveBundled(
     .flatMap((chunk) => Object.entries(chunk.modules))
     .filter(
       ([id, { renderedLength }]) =>
-        (renderedLength > 0 || STYLESHEET.test(id)) && !own.some((prefix) => id.startsWith(prefix)),
+        (renderedLength > 0 || stylesheet(id)) && !own.some((prefix) => id.startsWith(prefix)),
     )
     .map(([id]) => id);
   for (const id of bundled) {
