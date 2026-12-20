@@ -41,7 +41,6 @@ CUT = [
     "<< /Type /Catalog /Pages 1 0 R >>",
 ]
 LEAD = 4000
-# Page tree nodes chained in node_chain's object stream.
 CHAIN = 120
 
 
