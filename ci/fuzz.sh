@@ -66,14 +66,6 @@ if ! [ -s "${tmp}/runs" ]; then
   exit 2
 fi
 
-# Corpus blobs on BASE, the commit checked against: CI's base, else origin/main.
-base=${BASE:-origin/main}
-if ! git rev-parse -q --verify "${base}^{commit}" >/dev/null; then
-  echo "no ${base} to tell new seeds by: fetch origin/main or set BASE" >&2
-  exit 1
-fi
-git ls-tree -r "${base}" -- tests/corpus >"${tmp}/tree"
-awk '{ print $3 }' "${tmp}/tree" >"${tmp}/main"
 # libFuzzer's seed, SEED or from the commit: each explores new inputs, and a run reproduces from its commit and seed;
 # 0 picks at random.
 head=$(git rev-parse HEAD)
@@ -110,7 +102,7 @@ copy_seeds() {
 }
 
 # Target $1 runs each seed listed in file $2 alone, failing on one past half the timeout, which would make fuzzing
-# flaky, or on one new or changed since ${base} past 1 s.
+# flaky, or on any past 1 s.
 replay() {
   target=$1
   list=$2
@@ -136,12 +128,11 @@ replay() {
     ms=${line%% *}
     file=${line#* }
     name=tests/corpus/${file#"${seeds}"/}
-    echo "${target}: ${name} ${ms} ms"
-    [ "${ms}" -gt 1000 ] || continue
-    blob=$(git hash-object "${file}")
-    if ! grep -qxF "${blob}" "${tmp}/main"; then
-      echo "${target}: new or changed seed ${name} takes ${ms} ms, over 1 s: make it faster" >&2
+    if [ "${ms}" -gt 1000 ]; then
+      echo "${target}: seed ${name} takes ${ms} ms, over 1 s: make it faster" >&2
       slow=1
+    else
+      echo "${target}: ${name} ${ms} ms"
     fi
   done <"${tmp}/times"
   [ "${slow}" = 0 ] || exit 1
@@ -188,8 +179,8 @@ units() {
 }
 
 cargo fetch --frozen
-# Each target times its new or changed seeds alone, then loads every seed once and fuzzes; new inputs go to the first
-# dir; cmp and reload off: nondeterministic.
+# Each target times every seed alone, then loads every seed once and fuzzes; new inputs go to the first dir; cmp and
+# reload off: nondeterministic.
 copied=
 while read -r set target mutations; do
   printf '%s' "${set}" >"${tmp}/set"
@@ -204,14 +195,9 @@ while read -r set target mutations; do
       echo "${set}: no seeds" >&2
       exit 1
     fi
-    git hash-object --stdin-paths <"${tmp}/files" >"${tmp}/blobs"
-    # The seeds whose blob is not on ${base}.
-    paste -d ' ' "${tmp}/blobs" "${tmp}/files" >"${tmp}/hashed"
-    awk 'NR == FNR { old[$0]; next } !($1 in old) { sub(/^[^ ]+ /, ""); print }' "${tmp}/main" "${tmp}/hashed" \
-      >"${tmp}/new"
     copied=${set}
   fi
-  [ ! -s "${tmp}/new" ] || replay "${target}" "${tmp}/new"
+  replay "${target}" "${tmp}/files"
   mkdir -p "${tmp}/found-${target}"
   echo "${target}: HEAD ${head} SEED=${seed}"
   # libFuzzer counts the seeds as runs.
@@ -219,16 +205,7 @@ while read -r set target mutations; do
   ran=0
   cargo "+${nightly}" fuzz run "${target}" "${tmp}/found-${target}" "${seeds}" -- "-seed=${seed}" "-runs=${runs}" \
     -use_cmp=0 -reload=0 -timeout=10 -malloc_limit_mb=256 -report_slow_units=5 -print_funcs=0 >"${tmp}/run" 2>&1 </dev/null || ran=$?
-  # The seeds' part of the run, before libFuzzer's INITED.
-  sed '/INITED/q' "${tmp}/run" >"${tmp}/loaded"
-  if ! grep -q INITED "${tmp}/loaded" || grep -q '^Slowest unit: ' "${tmp}/loaded"; then
-    # A seed failed or took 5 s: alone, each names itself; else the run names it.
-    cat "${tmp}/run" >&2
-    replay "${target}" "${tmp}/files"
-    units
-    exit 1
-  fi
-  if [ "${ran}" != 0 ] || grep -q '^Slowest unit: ' "${tmp}/run"; then
+  if [ "${ran}" != 0 ] || ! grep -q INITED "${tmp}/run" || grep -q '^Slowest unit: ' "${tmp}/run"; then
     cat "${tmp}/run" >&2
     units
     exit 1
