@@ -199,9 +199,10 @@ class Fuzz(unittest.TestCase):
         self.assertTrue(any(name in line and ms in line for line in lines), out)
 
     def test_every_seed_past_1_s_fails(self) -> None:
-        """A seed past 1 s alone fails, changed since main or not.
+        """A seed of 1 s or more alone fails, changed since main or not.
 
         The error names it, its target and time, and no seed under 1 s.
+        libFuzzer truncates to whole ms, so 1000 ms is 1 s or more.
         """
         table = {
             "ci/fuzz-areas.txt": "# os: linux\narea * pages 10\n",
@@ -211,11 +212,13 @@ class Fuzz(unittest.TestCase):
             "unchanged": ("tests/corpus/alpha/slow", "1600", True),
             "changed": ("tests/corpus/beta/edited", "1700", False),
             "new, spaced": ("tests/corpus/gamma/an added", "1500", False),
+            "at 1 s": ("tests/corpus/alpha/slow", "1000", True),
         }
+        under = {"tests/corpus/alpha/under": "999"}
         for case, (name, ms, on_main) in cases.items():
             with self.subTest(case):
                 seed = {name: ms}
-                main = {**MAIN, **seed} if on_main else MAIN
+                main = {**MAIN, **under, **(seed if on_main else {})}
                 run = run_area({**table, **({} if on_main else seed)}, main=main)
                 self.assertNotEqual(run.returncode, 0, run.stderr)
                 lines = run.stderr.splitlines()
@@ -223,6 +226,7 @@ class Fuzz(unittest.TestCase):
                 self.assertTrue(any(named), run.stderr)
                 fast = "tests/corpus/alpha/kept"
                 self.assertFalse(any(fast in x for x in lines), run.stderr)
+                self.assertNotIn("tests/corpus/alpha/under", run.stderr)
 
     def test_failing_seed_named(self) -> None:
         """A seed that fails, or takes 5 s, in the fuzzing run fails it, named.

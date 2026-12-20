@@ -107,7 +107,7 @@ why() {
 }
 
 # Target $1 runs each seed listed in file $2 alone, failing on one past half the timeout, which would make fuzzing
-# flaky, or on any past 1 s.
+# flaky, or on any of 1 s or more.
 replay() {
   target=$1
   list=$2
@@ -135,8 +135,8 @@ replay() {
     ms=${line%% *}
     file=${line#* }
     name=tests/corpus/${file#"${seeds}"/}
-    if [ "${ms}" -gt 1000 ]; then
-      echo "${target}: seed ${name} takes ${ms} ms, over 1 s: make it faster" >&2
+    if [ "${ms}" -ge 1000 ]; then
+      echo "${target}: seed ${name} takes ${ms} ms, 1 s or more: make it faster" >&2
       slow=1
     else
       echo "${target}: ${name} ${ms} ms"
