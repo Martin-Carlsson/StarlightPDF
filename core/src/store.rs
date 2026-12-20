@@ -16,7 +16,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError, RwLock};
 use crate::compliance::Deviation;
 use crate::decryption::{self, Handler};
 use crate::input::{BytesSourceOptions, Reads, Source};
-use crate::limits::{Charge, Ledger, Policy, ResourcePolicy, reserved};
+use crate::limits::{Charge, Ledger, Policy, ResourcePolicy, mapped, reserved};
 use crate::object_stream::{self, Sequences};
 use crate::objects::{ObjectId, XrefEntry, XrefKind};
 use crate::overlay::{Data, Object};
@@ -128,6 +128,8 @@ const WORK_PIXELS: u64 = 25_000_000;
 enum After {
     /// The end of the data decoded.
     End,
+    /// A decoding failure.
+    Failed,
     /// A failure past the decoded limit.
     Limit,
     /// More data.
@@ -1150,6 +1152,55 @@ impl<'store> Objects<'store> {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clear();
+    }
+
+    /// Whether stream `number` is one [`decryption::embedded_files`] finds, walked once, and again
+    /// after a rebuild, even one the walk made; not paced, as the lock is held (ISO
+    /// 32000-2:2020, 7.5.4, 7.11.4).
+    ///
+    /// # Errors
+    ///
+    /// As [`decryption::embedded_files`]: [`ErrorCode::LimitExceeded`] for a tree deeper than the depth limit, past a limit or out of work, also at once once a walk failed past the policy's, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Io`] if the source fails, [`ErrorCode::StaleHandle`] once the document changed.
+    pub(crate) fn embedded(self, number: u32) -> Result<bool, PdfError> {
+        let objects = Self { pace: None, ..self };
+        let mut held = self
+            .store
+            .embedded
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        // A store is rebuilt at most once, so at most two walks.
+        loop {
+            let rebuilt = self.store.is_rebuilt();
+            if held.2 != rebuilt {
+                let stale = held.0.take().map_or(0, |found| found.len());
+                self.store.policy.give(mapped::<u32, ()>(stale));
+                *held = (None, false, rebuilt);
+            }
+            if let Some(found) = held.0.as_ref() {
+                return Ok(found.contains(&number));
+            }
+            if held.1 {
+                return Err(PdfError::new(ErrorCode::LimitExceeded, self.operation));
+            }
+            let root = match objects.catalog() {
+                Err(error) if decryption::unreadable(&error) => Object::Null,
+                id => Object::Reference(id?),
+            };
+            let follow = |id| objects.owned(id);
+            let mut charge = self.store.policy.charge();
+            let found = match decryption::embedded_files(objects, root, &follow, &mut charge) {
+                Err(_) if self.store.is_rebuilt() != held.2 => continue,
+                found => found.inspect_err(|error| {
+                    // Past a policy limit, not the operation's own work or room: fails again.
+                    held.1 = error.code() == ErrorCode::LimitExceeded
+                        && self.bounds.is_none()
+                        && !self.work().is_some_and(Meter::exhausted);
+                })?,
+            };
+            // Given back when the store drops.
+            let _kept = charge.keep(mapped::<u32, ()>(found.len()));
+            held.0 = Some(found);
+        }
     }
 
     /// The bytes the jobs around the one running hold, where it counts them.
@@ -2201,10 +2252,10 @@ impl<'store> Objects<'store> {
                 // Past the decoded limit, decoded again when read past, so that it fails there;
                 // elsewhere where reads fail depends on how much they read at once.
                 Err(error) if error.code() == ErrorCode::LimitExceeded => break After::Limit,
-                Err(_) => break After::More,
+                Err(_) => break After::Failed,
             }
         };
-        if after == After::More {
+        if matches!(after, After::More | After::Failed) {
             let end = begin.saturating_add(u64::try_from(teed.copy.len()).unwrap_or(u64::MAX));
             members.retain(|&(_, offset)| first.saturating_add(offset) < end);
         }
@@ -3306,8 +3357,8 @@ impl<'store> Objects<'store> {
     }
 
     /// The security handler, when encrypted.
-    pub(crate) const fn security(self) -> Option<&'store Handler> {
-        self.store.security.as_ref()
+    pub(crate) fn security(self) -> Option<&'store Handler> {
+        self.store.security.as_deref()
     }
 
     /// Object `id`, at `entry` in an object stream whose data is only Flate or not filtered,
@@ -3958,6 +4009,9 @@ pub(crate) struct Store {
     descent: Mutex<Option<(bool, u16, u32, Descent)>>,
     /// The small dictionary read last, by key, so reading another key of it needs no new parse.
     dictionary: Mutex<Option<Indexed>>,
+    /// The streams [`Objects::embedded`] found, once walked, whether the walk failed past a
+    /// policy limit and whether the store was rebuilt when it began; held while it walks.
+    embedded: Mutex<(Option<BTreeSet<u32>>, bool, bool)>,
     /// The last search for `endstream`: where it started and where it found the keyword.
     endstream: Mutex<Option<(u64, Option<u64>)>>,
     /// The offset of the newest cross-reference section, read on demand unless `rebuilt`.
@@ -3975,8 +4029,8 @@ pub(crate) struct Store {
     repairing: Mutex<(bool, bool)>,
     /// Cross-reference streams' sections held, as [`Objects::keep_section`] keeps them.
     sections: Mutex<Sections>,
-    /// The security handler, when encrypted.
-    security: Option<Handler>,
+    /// The security handler, when encrypted; boxed, so that a document without one holds little.
+    security: Option<Box<Handler>>,
     /// The source.
     source: Source,
     /// Whether a deviation fails.
@@ -4032,6 +4086,7 @@ impl Store {
             declared: 0,
             descent: Mutex::default(),
             dictionary: Mutex::default(),
+            embedded: Mutex::default(),
             endstream: Mutex::default(),
             newest: 0,
             policy: limits,
@@ -4061,7 +4116,7 @@ impl Store {
 
     /// How the document is protected.
     pub(crate) fn encryption(&self) -> Encryption {
-        self.security.as_ref().map_or_else(
+        self.security.as_deref().map_or_else(
             || Encryption {
                 certificate: false,
                 cipher: Cipher::Unencrypted,
@@ -4193,6 +4248,7 @@ impl Store {
             declared: 0,
             descent: Mutex::default(),
             dictionary: Mutex::default(),
+            embedded: Mutex::default(),
             endstream: Mutex::default(),
             newest: 0,
             policy: limits,
@@ -4245,7 +4301,8 @@ impl Store {
         self.security = trailer
             .map(|at| decryption::open(self.objects(OPEN).through(found.entries()), at, password))
             .transpose()?
-            .flatten();
+            .flatten()
+            .map(Box::new);
         let (left, mut marks) = (Cell::new(self.policy.decoded_limit()), BTreeMap::new());
         self.objects(OPEN)
             .with_members(&mut found, (&left, &mut marks))?;
@@ -4296,7 +4353,8 @@ impl Store {
         self.newest = newest;
         self.trailer = Trailer::Dictionary(trailer);
         self.security = decryption::open(self.objects(OPEN), trailer, password)
-            .map_err(|error| (false, error))?;
+            .map_err(|error| (false, error))?
+            .map(Box::new);
         let checked = self.objects(OPEN);
         match checked
             .get(trailer, b"Root")
@@ -4344,6 +4402,14 @@ impl Drop for Store {
             .unwrap_or_else(PoisonError::into_inner);
         let capacity = rebuilt.as_ref().map_or(0, Vec::capacity);
         self.policy.give(reserved::<XrefEntry>(capacity));
+        let embedded = self
+            .embedded
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .0
+            .as_ref()
+            .map_or(0, BTreeSet::len);
+        self.policy.give(mapped::<u32, ()>(embedded));
     }
 }
 
@@ -4431,12 +4497,16 @@ struct Unpacked {
 }
 
 impl Unpacked {
-    /// Whether a read from `place` on is of what is kept: where that ends before the data does
-    /// or decoding fails, [`AHEAD`] bytes at least.
+    /// Whether a read from `place` on is of what is kept: where that ends before the data does,
+    /// [`AHEAD`] bytes at least; inside it where decoding fails after it.
     fn holds(&self, place: u64) -> bool {
         place.checked_sub(self.start).is_some_and(|at| {
             let length = u64::try_from(self.data.len()).unwrap_or(u64::MAX);
-            self.after != After::More || at.saturating_add(AHEAD) <= length
+            match self.after {
+                After::End | After::Limit => true,
+                After::Failed => at < length,
+                After::More => at.saturating_add(AHEAD) <= length,
+            }
         })
     }
 

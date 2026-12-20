@@ -14,7 +14,7 @@ use std::{fs, io};
 use starlightpdf::document::{Document, OpenOptions, PageOptions, SaveOptions};
 use starlightpdf::input::{BytesSourceOptions, ReadAt, ReadAtSourceOptions, Source};
 use starlightpdf::limits::{ResourcePolicy, ResourcePolicyOptions};
-use starlightpdf::objects::ObjectOptions;
+use starlightpdf::objects::{ObjectOptions, StreamDataOptions};
 use starlightpdf::output::{MemorySinkOptions, Sink};
 use starlightpdf::rendering::RenderOptions;
 use starlightpdf::{ErrorCode, PdfError};
@@ -42,6 +42,9 @@ const INSIDE: usize = BOUND - 1;
 
 /// Bytes before the header of `late-header.pdf`.
 const LEAD: usize = 4000;
+
+/// Page tree nodes in the object stream of the damaged-stream test.
+const NODES: u32 = 100;
 
 /// The decoded limit that refuses a rebuild: 64 KiB.
 const REFUSED: u64 = 0x1_0000;
@@ -226,6 +229,48 @@ fn a_rebuild_after_open_reads_unended_object_stream_dictionaries_linearly() {
     );
 }
 
+/// A rebuild finds the embedded files again (ISO 32000-2:2020, 7.5.4, 7.6.6, 7.11.4).
+///
+/// `EFF` decrypts untyped stream 6, which the table's file specification names, to `Attached
+/// file`; reading object 8, whose table entry is wrong, rebuilds the table, which takes the later
+/// file specification, naming untyped stream 7: `EFF` then decrypts it to `Later file`.
+///
+/// # Panics
+///
+/// If a call fails or a read differs.
+#[test]
+fn a_rebuild_finds_the_embedded_files_again() {
+    let read = || -> Result<[Vec<u8>; 3], Box<dyn Error>> {
+        let mut source = BytesSourceOptions::default();
+        source.bytes = Arc::new(fs::read(format!(
+            "{}/../tests/corpus/encryption/r4-aes-128-eff-rebuilt.pdf",
+            env!("CARGO_MANIFEST_DIR")
+        ))?);
+        let mut options = OpenOptions::default();
+        options.password = String::from("user");
+        let document = Document::open(&Source::from_bytes(&source)?, None, &options)?;
+        let data = |number| -> Result<Vec<u8>, PdfError> {
+            let sink = Sink::in_memory(&MemorySinkOptions::default())?;
+            let mut stream = StreamDataOptions::default();
+            stream.id.number = number;
+            stream.decode = true;
+            document.stream_data(&sink, &stream)?;
+            sink.take_bytes()
+        };
+        let mut eight = ObjectOptions::default();
+        eight.id.number = 8;
+        Ok([data(6)?, document.object(&eight)?.into_bytes(), data(7)?])
+    };
+    assert_eq!(
+        read().map_err(|error| error.to_string()),
+        Ok([
+            b"Attached file".to_vec(),
+            b"(Eight)".to_vec(),
+            b"Later file".to_vec()
+        ])
+    );
+}
+
 /// A rebuild refused past the decoded limit is not done again (ISO 32000-2:2020, 7.5.4, 7.5.7).
 ///
 /// Object 4's entry gives object 1's offset; object stream 5 decodes to 256 KiB, past a decoded
@@ -314,6 +359,59 @@ fn a_rebuild_that_failed_io_is_done_again() {
     );
 }
 
+/// A walk of the embedded files that failed is done again once the table is rebuilt (ISO
+/// 32000-2:2020, 7.5.4, 7.6.6, 7.9.6, 7.11.4).
+///
+/// The table's name tree is six nodes deep, past a depth limit of 4, so reading untyped stream 6
+/// fails `LimitExceeded`; reading object 7, whose table entry is wrong, rebuilds the table, which
+/// takes the later root, a leaf: `EFF` then decrypts stream 6 to `Attached file`.
+///
+/// # Panics
+///
+/// If a call differs.
+#[test]
+fn a_rebuild_walks_the_embedded_files_again_after_a_failure() {
+    /// The first read's failure, object 7, the second read.
+    type Found = (Option<ErrorCode>, Vec<u8>, Vec<u8>);
+    let read = || -> Result<Found, Box<dyn Error>> {
+        let mut limits = ResourcePolicyOptions::default();
+        limits.depth_limit = Some(4);
+        let mut source = BytesSourceOptions::default();
+        source.bytes = Arc::new(fs::read(format!(
+            "{}/../tests/corpus/encryption/r4-aes-128-eff-rebuilt-tree.pdf",
+            env!("CARGO_MANIFEST_DIR")
+        ))?);
+        let mut options = OpenOptions::default();
+        options.password = String::from("user");
+        let document = Document::open(
+            &Source::from_bytes(&source)?,
+            Some(&ResourcePolicy::new(&limits)?),
+            &options,
+        )?;
+        let data = || -> Result<Vec<u8>, PdfError> {
+            let sink = Sink::in_memory(&MemorySinkOptions::default())?;
+            let mut stream = StreamDataOptions::default();
+            stream.id.number = 6;
+            stream.decode = true;
+            document.stream_data(&sink, &stream)?;
+            sink.take_bytes()
+        };
+        let failed = data().err().map(|error| error.code());
+        let mut seven = ObjectOptions::default();
+        seven.id.number = 7;
+        let object = document.object(&seven)?.into_bytes();
+        Ok((failed, object, data()?))
+    };
+    assert_eq!(
+        read().map_err(|error| error.to_string()),
+        Ok((
+            Some(ErrorCode::LimitExceeded),
+            b"(Seven)".to_vec(),
+            b"Attached file".to_vec()
+        ))
+    );
+}
+
 /// An object whose table entry is right reads after a refused rebuild (ISO 32000-2:2020, 7.5.4).
 ///
 /// Object 4's entry is wrong and its rebuild fails past the decoded limit; string object 100 then
@@ -372,6 +470,63 @@ fn a_stream_in_stream_data_hides_nothing_past_that_data() {
 fn an_encrypted_file_without_a_trailer_decodes_no_object_stream() {
     let code = streams(2, true).err().as_ref().map(PdfError::code);
     assert_eq!(code, None);
+}
+
+/// Counting the pages of an object stream damaged right after its members reads at most twice the
+/// bytes of the same stream undamaged (ISO 32000-2:2020, 7.5.7, 7.7.3.2; RFC 1951, 3.2.3).
+///
+/// A file of no `xref`: objects 3 on, a chain of [`NODES`] page tree nodes, are in an object
+/// stream whose stored block ends either the data or, not last, before a reserved block.
+///
+/// # Panics
+///
+/// If the damaged stream reads more.
+#[test]
+fn an_object_stream_damaged_after_its_members_reads_as_an_undamaged_one() {
+    let (mut pairs, mut members) = (Vec::new(), Vec::new());
+    for number in 3..NODES.saturating_add(3) {
+        pairs.extend(format!("{number} {} ", members.len()).bytes());
+        members.extend(
+            format!(
+                "<< /Type /Pages /Parent {} 0 R /Kids [{} 0 R] /Count 1 >>\n",
+                number.saturating_sub(1),
+                number.saturating_add(1)
+            )
+            .bytes(),
+        );
+    }
+    let whole = stored(&[pairs.as_slice(), &members].concat());
+    let mut reserved = whole
+        .get(..whole.len().saturating_sub(4))
+        .unwrap_or_default()
+        .to_vec();
+    // The block's header loses BFINAL; the Adler-32 gives way to a reserved block, BFINAL set.
+    if let Some(last) = reserved.get_mut(2) {
+        *last = 0;
+    }
+    reserved.push(7);
+    let [undamaged, damaged] = [whole, reserved].map(|data| {
+        let page = NODES.saturating_add(3);
+        let mut out = format!(
+            "%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n\
+             2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n\
+             {page} 0 obj\n<< /Type /Page /Parent {} 0 R /MediaBox [0 0 612 792] >>\nendobj\n\
+             {} 0 obj\n<< /Type /ObjStm /N {NODES} /First {} /Filter /FlateDecode /Length {} >>\n\
+             stream\n",
+            page.saturating_sub(1),
+            page.saturating_add(1),
+            pairs.len(),
+            data.len()
+        )
+        .into_bytes();
+        out.extend_from_slice(&data);
+        out.extend_from_slice(b"\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n");
+        served(out, |document| drop(document.page_count()))
+    });
+    assert!(
+        damaged <= undamaged.saturating_mul(2),
+        "{undamaged} bytes, then {damaged}"
+    );
 }
 
 /// The bytes of `name` under `tests/corpus/repair`.

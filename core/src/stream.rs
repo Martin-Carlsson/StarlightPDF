@@ -114,7 +114,7 @@ enum Indirect {
     Any,
     /// None.
     Never,
-    /// Those to objects outside object streams.
+    /// Those to objects outside object streams: an object stream's.
     Outside,
 }
 
@@ -760,7 +760,9 @@ where
         return Ok((raw, None));
     };
     let crypt = crypt_name(store, dictionary, indirect)?;
-    let (data, method) = handler.stream(store, object, dictionary, crypt.as_deref(), raw)?;
+    let packed = matches!(indirect, Indirect::Outside);
+    let (data, method) =
+        handler.stream(store, (object, packed), dictionary, crypt.as_deref(), raw)?;
     Ok((data, Some((method, crypt))))
 }
 

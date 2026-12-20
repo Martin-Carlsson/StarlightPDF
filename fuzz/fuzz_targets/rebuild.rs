@@ -7,15 +7,15 @@
 extern crate alloc;
 
 mod policy;
-
-use alloc::sync::Arc;
+mod reads;
 
 use starlightpdf::document::{Document, OpenOptions, PageOptions};
-use starlightpdf::input::{BytesSourceOptions, Source};
 use starlightpdf::limits::ResourcePolicy;
 use starlightpdf::objects::{ObjectOptions, StreamDataOptions};
 use starlightpdf::output::{MemorySinkOptions, Sink};
 use starlightpdf::page::{Boundary, BoundaryOptions};
+
+use reads::Counting;
 
 /// The most annotations read: each one's info reads its page's `Annots` again, so thousands take
 /// longer than a fuzz input may.
@@ -88,17 +88,17 @@ fn read(document: &Document) {
 }
 
 libfuzzer_sys::fuzz_target!(|data: &[u8]| {
-    let mut source = BytesSourceOptions::default();
-    source.bytes = Arc::new(data.to_vec());
+    let counting = Counting::new(data);
     let limits = policy::limits();
     let modes = if data.len().is_multiple_of(5) { 2 } else { 1 };
     for strict in [false, true].into_iter().take(modes) {
         let mut opening = OpenOptions::default();
         opening.strict = strict;
-        if let Ok(document) = Source::from_bytes(&source)
+        if let Ok(document) = Counting::source(&counting)
             .and_then(|made| Document::open(&made, Some(&ResourcePolicy::new(&limits)?), &opening))
         {
             read(&document);
         }
     }
+    counting.bound();
 });
