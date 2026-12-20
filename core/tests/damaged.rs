@@ -25,7 +25,7 @@ const ADLER: u32 = 0xFFF1;
 /// The issue's bound: a header starting this many bytes in or later is not searched for.
 const BOUND: usize = 1024 * 1024;
 
-/// A memory budget below the 4,096-byte string of `object-stream-over-budget.pdf`.
+/// The issue's 2 KiB memory budget.
 const BUDGET: u64 = 2048;
 
 /// The generator's catalog of `cut-before-xref.pdf`, `cut-in-xref.pdf` and `lost-xref-stream.pdf`.

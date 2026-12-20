@@ -236,10 +236,7 @@ MEMBERS = b"4 0 5 52 << /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] >> (five)"
 
 
 def held(keys: bytes) -> bytes:
-    """Return a file of no xref or trailer: page 4 and (five) in object stream 3.
-
-    Of `keys` (7.5.7).
-    """
+    """Return a file of no xref or trailer: `MEMBERS` in stream 3 of `keys` (7.5.7)."""
     return scanned(
         b"3 0 obj << /Type /ObjStm /N 2 /First 9 "
         + keys
@@ -393,7 +390,7 @@ def files() -> dict[str, bytes]:
             b"\nendstream endobj\n",
             b"",
         ),
-        # Of a later trailer whose Root, direct, holds a 4,000-byte string (7.5.5).
+        # Two trailers, the later's direct Root holding a 4,000-byte string (7.5.5).
         "repair/trailer-root-over-budget.pdf": V17
         + f"1 0 obj {CATALOG} endobj\n2 0 obj {EMPTY} endobj\n".encode()
         + b"7 0 obj << /Title (Old) >> endobj\n"
