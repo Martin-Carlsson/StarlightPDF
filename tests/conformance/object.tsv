@@ -69,6 +69,20 @@ object_bytes	tests/corpus/objects/incremental-update.pdf	id=5 0	null
 object_file	tests/corpus/objects/incremental-update.pdf	id=5 0	null
 object_bytes	tests/corpus/objects/incremental-update.pdf	id=3 0	<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>
 object_file	tests/corpus/objects/incremental-update.pdf	id=3 0	<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>
+# 7.5.8.4: in a hybrid file, XRefStm gives an object the table marks free; the table's in-use entry wins over XRefStm
+object_bytes	tests/corpus/page-count/hybrid-free-in-table.pdf	id=3 0	<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << >> >>
+object_file	tests/corpus/page-count/hybrid-free-in-table.pdf	id=3 0	<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << >> >>
+object_bytes	tests/corpus/page-count/hybrid-in-use-in-table.pdf	id=4 0	(table)
+object_file	tests/corpus/page-count/hybrid-in-use-in-table.pdf	id=4 0	(table)
+# 7.5.4, 7.5.8.4: a hybrid file's object the table marks free, its XRefStm unreadable
+object_bytes	tests/corpus/page-count/hybrid-unreadable-stream.pdf	id=4 0	null
+object_file	tests/corpus/page-count/hybrid-unreadable-stream.pdf	id=4 0	null
+# 7.5.8.4: an object the table leaves out, its XRefStm unreadable
+object_bytes	tests/corpus/page-count/hybrid-unreadable-stream.pdf	id=5 0	Unsupported
+object_file	tests/corpus/page-count/hybrid-unreadable-stream.pdf	id=5 0	Unsupported
+# 7.5.6: an update's hybrid table frees an object its XRefStm does not give
+object_bytes	tests/corpus/page-count/hybrid-free-in-later-section.pdf	id=4 0	null
+object_file	tests/corpus/page-count/hybrid-free-in-later-section.pdf	id=4 0	null
 # Resource policy object count: in-use cross-reference entries, checked at open; objects.pdf has 6 (Size 8)
 object_bytes	tests/corpus/objects/objects.pdf	object_limit=6	id=5 0	<< /Kind /Data /Length 3 >>
 object_file	tests/corpus/objects/objects.pdf	object_limit=6	id=5 0	<< /Kind /Data /Length 3 >>

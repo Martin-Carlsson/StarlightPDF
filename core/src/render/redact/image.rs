@@ -258,17 +258,19 @@ fn keyed(mask: &Object, components: usize, bits: u32) -> Vec<u16> {
 /// The mask image `mask`, soft when `soft`, of an image of `size`, with each sample that meets a
 /// sample of the image a mark meets transparent.
 ///
+/// It is decoded and copied within the decoded limit beside the `held` bytes of that image.
+///
 /// # Errors
 ///
 /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object or image, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter or coding feature, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
 fn masked(
     run: &mut Run<'_, '_>,
     (marks, stage, matrix): (&[Mark], &mut Stage, &Matrix),
-    (mask, size): (&Resolved, [u32; 2]),
+    (mask, size, held): (&Resolved, [u32; 2], u64),
     soft: bool,
 ) -> Result<ObjectId, PdfError> {
     let job = run.job;
-    let mut found = images::unpacked_by_rows(run, mask, soft)?;
+    let mut found = opened(run, stage, (mask, soft), held)?;
     let spans = spanned(marks, matrix, size);
     let ([columns, rows], [wide, tall]) = (size, [found.columns, found.height]);
     // The places of `of` along a side whose areas meet place `at` of `from`; past the last excluded.
@@ -322,7 +324,7 @@ fn masked(
         unpainted(job, mask.value())?
     };
     let blank = vec![value; found.components];
-    let room = stage.room(job);
+    let room = stage.room(job).saturating_sub(held);
     let (coded, _plane, _count) = streamed(job, &mut cover, &mut found, (&blank, None), room)?;
     let set = sizes(&found);
     copy(job, stage, mask.value(), coded, set)
@@ -369,6 +371,26 @@ fn numbers(job: &Job<'_>, owner: &Object, key: &[u8]) -> Result<Vec<Fixed>, PdfE
         .collect())
 }
 
+/// The samples of `image`, a soft mask when `soft`, as [`images::unpacked_by_rows`] reads them, its
+/// codec leaving room for what `stage` holds and `held` bytes more.
+///
+/// # Errors
+///
+/// As [`images::unpacked_by_rows`].
+fn opened<'doc>(
+    run: &mut Run<'_, 'doc>,
+    stage: &Stage,
+    (image, soft): (&Resolved, bool),
+    held: u64,
+) -> Result<Unpacked<'doc>, PdfError> {
+    let job = run.job;
+    let staged = job.objects.decoded_limit().saturating_sub(stage.room(job));
+    let before = job.beside.replace(staged.saturating_add(held));
+    let found = images::unpacked_by_rows(run, image, soft);
+    job.beside.set(before);
+    found
+}
+
 /// The image `XObject` `found` a mark meets: none where the marks cover it or it paints nothing,
 /// else its copy, each sample a mark meets transparent through a mask (8.9.5, 8.9.6, 11.6.5.3).
 ///
@@ -399,11 +421,7 @@ pub(super) fn painted(
     if !declared.contains(&0) && whole(job, (marks, &matrix), declared)? {
         return Ok(None);
     }
-    let Some(mut base) = job.tolerate(
-        images::unpacked_by_rows(run, found, false),
-        "8.9.5",
-        UNUSABLE,
-    )?
+    let Some(mut base) = job.tolerate(opened(run, stage, (found, false), 0), "8.9.5", UNUSABLE)?
     else {
         return Ok(None);
     };
@@ -441,7 +459,13 @@ pub(super) fn painted(
         return Ok(None);
     }
     let mut set = sizes(&base);
-    set.extend(veiled(run, (marks, stage, &matrix), &base, (veil, beside))?);
+    let length = u64::try_from(coded.len()).unwrap_or(u64::MAX);
+    set.extend(veiled(
+        run,
+        (marks, stage, &matrix),
+        (&base, length),
+        (veil, beside),
+    )?);
     set.extend(spelled(job, stage, &mut base, colours)?);
     if base.jpx && !stencil {
         set.push((b"Decode", None));
@@ -635,7 +659,7 @@ fn spelled(
 /// is no colour.
 ///
 /// Beside them is a plane where one is given: its packing, and the sample those a mark meets take;
-/// its rows are that channel where it is opacity, else 0. Both Flate-coded within `room` bytes, the samples ending where the data does, and how many
+/// its rows are that channel where it is opacity, else 0. Both Flate-coded within `room` bytes beside what `base` holds, the samples ending where the data does, and how many
 /// samples a mark meets or the data lacks (7.4.9, 8.9.5).
 ///
 /// # Errors
@@ -650,6 +674,7 @@ fn streamed(
 ) -> Result<Streamed, PdfError> {
     let (bits, count, channel) = (base.bits, base.components, base.alpha);
     let (columns, opacity, from) = (base.columns, base.opacity, base.stride);
+    let left = room.saturating_sub(base.held);
     let colours = count.saturating_sub(usize::from(channel.is_some()));
     let packing = (bits, colours, stride(columns, colours, bits));
     let wide = stride(columns, 1, bits);
@@ -713,7 +738,7 @@ fn streamed(
             coder.write(&found.0);
             held = held.saturating_add(coder.out.len());
         }
-        if u64::try_from(held).unwrap_or(u64::MAX) > room {
+        if u64::try_from(held).unwrap_or(u64::MAX) > left {
             return Err(job.limit());
         }
         Ok(())
@@ -776,8 +801,8 @@ fn veil(
     Ok(Veil::Added)
 }
 
-/// The entry that gives `base`'s copy the mask `veil` makes, where one does, of `plane`, the
-/// samples coded for it where it adds them.
+/// The entry that gives `base`'s copy, of `coded` bytes not yet staged, the mask `veil` makes,
+/// where one does, of `plane`, the samples coded for it where it adds them.
 ///
 /// # Errors
 ///
@@ -785,20 +810,21 @@ fn veil(
 fn veiled(
     run: &mut Run<'_, '_>,
     (marks, stage, matrix): (&[Mark], &mut Stage, &Matrix),
-    base: &Unpacked<'_>,
+    (base, coded): (&Unpacked<'_>, u64),
     (veil, plane): (Veil, Option<Vec<u8>>),
 ) -> Result<Option<Entry>, PdfError> {
     let job = run.job;
     let size = [base.columns, base.height];
+    let held = base.held.saturating_add(coded);
     let (key, made): (&[u8], _) = match veil {
         Veil::Key(_) | Veil::Stencil(_) => return Ok(None),
         Veil::Soft(found) => (
             b"SMask",
-            masked(run, (marks, stage, matrix), (&found, size), true)?,
+            masked(run, (marks, stage, matrix), (&found, size, held), true)?,
         ),
         Veil::Explicit(found) => (
             b"Mask",
-            masked(run, (marks, stage, matrix), (&found, size), false)?,
+            masked(run, (marks, stage, matrix), (&found, size, held), false)?,
         ),
         Veil::Opacity => {
             let mut entries = sizes(base);

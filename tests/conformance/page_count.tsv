@@ -183,6 +183,14 @@ page_count_bytes	tests/corpus/page-count/xref-stream-update-over-table.pdf	3
 page_count_file	tests/corpus/page-count/xref-stream-update-over-table.pdf	3
 page_count_bytes	tests/corpus/page-count/hybrid.pdf	2
 page_count_file	tests/corpus/page-count/hybrid.pdf	2
+# 7.5.8.4: a hybrid file's table marks a compressed page free; its XRefStm gives it
+page_count_bytes	tests/corpus/page-count/hybrid-free-in-table.pdf	1
+page_count_file	tests/corpus/page-count/hybrid-free-in-table.pdf	1
+page_count_bytes	tests/corpus/page-count/hybrid-free-in-table.pdf	strict	1
+page_count_file	tests/corpus/page-count/hybrid-free-in-table.pdf	strict	1
+# 7.5.8.4: so does one whose table, in two subsections, is held
+page_count_bytes	tests/corpus/page-count/hybrid-free-in-second-subsection.pdf	1
+page_count_file	tests/corpus/page-count/hybrid-free-in-second-subsection.pdf	1
 page_count_bytes	tests/corpus/page-count/object-stream-one.pdf	2
 page_count_file	tests/corpus/page-count/object-stream-one.pdf	2
 page_count_bytes	tests/corpus/page-count/object-stream-several.pdf	2

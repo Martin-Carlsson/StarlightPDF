@@ -48,6 +48,8 @@ impl Rows<'_> {
     ) -> Result<(), PdfError> {
         let mut raw = Vec::new();
         let Origin::Fax(ref coded, layout, missized) = self.origin else {
+            // As CCITT data's rows.
+            job.spend(u64::from(height).saturating_mul(fax::ROW_WORK))?;
             for index in 0..height {
                 let present = self.row(job, index, &mut raw)?;
                 each(index, &mut raw, present)?;
@@ -126,6 +128,8 @@ pub(crate) struct Unpacked<'data> {
     pub device: bool,
     /// Rows.
     pub height: u32,
+    /// The bytes it holds decoded whole, as lent, and its profile; 0 where read row by row.
+    pub held: u64,
     /// JPX data, whose `Decode` counts only for a mask (7.4.9).
     pub jpx: bool,
     /// The `Matte` of the soft mask that channel is; empty: none (11.6.5.3).
@@ -214,7 +218,7 @@ fn opened<'doc>(
     let header = Header::read(run, owner, opened.image, role)?;
     let open = || data::coded(job, image).map(|found| found.data);
     let mut first = opened.data;
-    let (mut profile, mut decoded) = (None, None);
+    let (mut profile, mut decoded, mut lent) = (None, None, 0);
     let origin = match header.coding {
         Coding::Plain => {
             let layout = header.declared.ok_or_else(|| job.objects.malformed())?;
@@ -240,7 +244,8 @@ fn opened<'doc>(
                 profile = Some(bytes.clone());
             }
             let made = Rc::new(header.made(job, held)?);
-            job.lend(&made, cursor::held_size(Some(&made)))?;
+            lent = cursor::held_size(Some(&made));
+            job.lend(&made, lent)?;
             let rows = Cursor::decoded(&made);
             decoded = Some(made);
             Origin::Cursor(rows)
@@ -260,6 +265,7 @@ fn opened<'doc>(
         components: read.components,
         device: role == Role::Colour && header.space.is_none(),
         height: read.height,
+        held: lent,
         jpx,
         matte: Vec::new(),
         opacity: false,
@@ -276,6 +282,10 @@ fn opened<'doc>(
         .filter(|_made| jpx && role == Role::Colour)
     {
         found.coloured(job, owner, (&header, made), profile)?;
+        let kept = found.profile.as_ref().map_or(0, Vec::len);
+        found.held = found
+            .held
+            .saturating_add(u64::try_from(kept).unwrap_or(u64::MAX));
     }
     Ok(found)
 }
