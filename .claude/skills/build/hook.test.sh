@@ -2775,6 +2775,15 @@ if [ "${on}" -eq 1 ]; then
   expect -n "tool refuses a Co-Authored-By line to SendMessage" test "${good}" -eq 1
 fi
 
+# Tool: during a build, the user is away.
+want "tool refuses AskUserQuestion"
+if [ "${on}" -eq 1 ]; then
+  good=1
+  reset 'status: working\ncheck: true\n'
+  tool_says 2 'user is away' AskUserQuestion '"questions":[{"question":"Which?","header":"Pick","options":[{"label":"A","description":"a"},{"label":"B","description":"b"}],"multiSelect":false}]'
+  expect -n "tool refuses AskUserQuestion" test "${good}" -eq 1
+fi
+
 # Tool: opening the pull request waits until every check passes on the current files; a plain or cached check counts.
 create='"command":"gh pr create --fill"'
 want "tool: gh pr create passes once the checks pass on the current files"
