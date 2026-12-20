@@ -1,9 +1,9 @@
 """Runs `sh ci/fuzz.sh AREA` in a git repository whose `main` holds a corpus.
 
 A `cargo` stub runs each seed as libFuzzer does, taking the milliseconds the
-seed's content names, or crashing on one that reads `crash`, and prints the
+seed's content names, or panicking on one that reads `crash`, and prints the
 arguments of a fuzzing run, which, given `CRASH`, writes it as a crash file and
-fails; given `SLOW`, writes it as a slow unit past the seeds; and given
+panics; given `SLOW`, writes it as a slow unit past the seeds; and given
 `LOADED`, the content of a seed, writes that seed as a slow unit while loading.
 """
 
@@ -64,6 +64,7 @@ for arg in "$@"; do
       echo "Fuzzing: $*" >&2
       if [ -n "${CRASH-}" ]; then
         printf '%s' "${CRASH}" >"${dir}crash-1"
+        printf '%s\n' "thread 'x' panicked at t.rs:" "read 9876543 bytes" >&2
         echo "==1== ERROR: libFuzzer: deadly signal" >&2
         echo "artifact_prefix='${dir}'; Test unit written to ${dir}crash-1" >&2
         exit 1
@@ -77,6 +78,7 @@ for arg in "$@"; do
   echo "Running: ${arg}" >&2
   ms=$(cat "${arg}")
   if [ "${ms}" = crash ]; then
+    printf '%s\n' "thread 'x' panicked at t.rs:" "read 9876543 bytes" >&2
     echo "==1== ERROR: libFuzzer: deadly signal" >&2
     exit 1
   fi
@@ -218,7 +220,10 @@ class Fuzz(unittest.TestCase):
                 self.assertFalse(any(fast in x for x in lines), run.stderr)
 
     def test_failing_seed_named(self) -> None:
-        """A seed that fails, or takes 5 s, in the fuzzing run fails it, named."""
+        """A seed that fails, or takes 5 s, in the fuzzing run fails it, named.
+
+        A panic's message is on the line naming it.
+        """
         cases = {
             "crashes": ("tests/corpus/alpha/kept", "crash"),
             "slow": ("tests/corpus/alpha/kept", "5400"),
@@ -228,6 +233,8 @@ class Fuzz(unittest.TestCase):
                 code, out, _ = fuzz({name: ms})
                 self.assertNotEqual(code, 0, out)
                 self.assertIn(f"seed {name}", out)
+                if case == "crashes":
+                    self.assert_named(out, f"seed {name}", "read 9876543 bytes")
 
     def test_slow_unit_named(self) -> None:
         """A unit over 5 s in the fuzzing run fails it.
@@ -318,7 +325,8 @@ class Fuzz(unittest.TestCase):
     def test_run_reproducible(self) -> None:
         """SEED sets libFuzzer's seed; each run prints it and HEAD.
 
-        A crash prints its file as base64, to rebuild it from the log.
+        A crash prints its file as base64, to rebuild it from the log, and its
+        panic's message on the line naming it.
         """
         code, out, _ = fuzz({}, env={"SEED": "42"})
         self.assertEqual(code, 0, out)
@@ -333,6 +341,7 @@ class Fuzz(unittest.TestCase):
         code, out, _ = fuzz({}, env={"CRASH": crash})
         self.assertNotEqual(code, 0, out)
         self.assertIn(base64.b64encode(crash.encode()).decode(), out)
+        self.assert_named(out, "input crash-1", "read 9876543 bytes")
 
 
 if __name__ == "__main__":

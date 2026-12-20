@@ -128,6 +128,8 @@ const WORK_PIXELS: u64 = 25_000_000;
 enum After {
     /// The end of the data decoded.
     End,
+    /// A decoding failure.
+    Failed,
     /// A failure past the decoded limit.
     Limit,
     /// More data.
@@ -2201,10 +2203,10 @@ impl<'store> Objects<'store> {
                 // Past the decoded limit, decoded again when read past, so that it fails there;
                 // elsewhere where reads fail depends on how much they read at once.
                 Err(error) if error.code() == ErrorCode::LimitExceeded => break After::Limit,
-                Err(_) => break After::More,
+                Err(_) => break After::Failed,
             }
         };
-        if after == After::More {
+        if matches!(after, After::More | After::Failed) {
             let end = begin.saturating_add(u64::try_from(teed.copy.len()).unwrap_or(u64::MAX));
             members.retain(|&(_, offset)| first.saturating_add(offset) < end);
         }
@@ -4431,12 +4433,16 @@ struct Unpacked {
 }
 
 impl Unpacked {
-    /// Whether a read from `place` on is of what is kept: where that ends before the data does
-    /// or decoding fails, [`AHEAD`] bytes at least.
+    /// Whether a read from `place` on is of what is kept: where that ends before the data does,
+    /// [`AHEAD`] bytes at least; inside it where decoding fails after it.
     fn holds(&self, place: u64) -> bool {
         place.checked_sub(self.start).is_some_and(|at| {
             let length = u64::try_from(self.data.len()).unwrap_or(u64::MAX);
-            self.after != After::More || at.saturating_add(AHEAD) <= length
+            match self.after {
+                After::End | After::Limit => true,
+                After::Failed => at < length,
+                After::More => at.saturating_add(AHEAD) <= length,
+            }
         })
     }
 

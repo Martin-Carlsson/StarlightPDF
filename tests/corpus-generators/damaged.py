@@ -1,6 +1,7 @@
 """Corpus files of a late header (7.5.2) or a lost trailer (7.5.5) under repair/."""
 
-from pdf import BINARY, document, flate, numbered, objects
+from flate import then_reserved
+from pdf import BINARY, document, flate, numbered, objects, stream
 from security import encrypted
 from xref import TREE
 
@@ -40,6 +41,7 @@ CUT = [
     "<< /Type /Catalog /Pages 1 0 R >>",
 ]
 LEAD = 4000
+CHAIN = 120
 
 
 def late() -> bytes:
@@ -197,6 +199,32 @@ def after_open() -> bytes:
     return out[:wrong] + f"{page:010d}".encode() + out[wrong + 10 :]
 
 
+def node_chain() -> bytes:
+    """Return a file of no xref whose object stream ends in a reserved block (7.5.7).
+
+    Its members, objects 3 on, are a chain of CHAIN page tree nodes (7.7.3.2).
+    """
+    page = CHAIN + 3
+    pairs, body = "", ""
+    for number in range(3, page):
+        pairs += f"{number} {len(body)} "
+        body += f"<< /Type /Pages /Kids [{number + 1} 0 R] >>\n"
+    keys = f"<< /Type /ObjStm /N {CHAIN} /First {len(pairs)} /Filter /FlateDecode "
+    catalog, tree, _ = TREE
+    out = bytearray(b"%PDF-1.7\n" + BINARY)
+    numbered(
+        out,
+        [
+            (1, catalog),
+            (2, tree),
+            (page, PAGE.format(page - 1)),
+            (page + 1, stream(keys, then_reserved((pairs + body).encode()))),
+        ],
+    )
+    out += b"trailer\n<< /Root 1 0 R >>\n"
+    return bytes(out)
+
+
 def files() -> dict[str, bytes]:
     """Return each file by its path under tests/corpus."""
     return {
@@ -221,4 +249,5 @@ def files() -> dict[str, bytes]:
         # Its Encrypt dictionary, object 4, is indirect (7.6.1).
         "repair/encrypted-no-trailer.pdf": before_xref(encrypted(3, "", TREE)),
         "repair/no-trailer-no-catalog.pdf": no_catalog(),
+        "repair/object-stream-damaged-after-node-chain.pdf": node_chain(),
     }

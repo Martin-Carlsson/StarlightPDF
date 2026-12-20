@@ -101,6 +101,11 @@ copy_seeds() {
   done <"${tmp}/shard"
 }
 
+# The target's panic message in log $1 after ": ", if any.
+why() {
+  sed -n '/ panicked at /{n;s/^/: /;p;q;}' "$1"
+}
+
 # Target $1 runs each seed listed in file $2 alone, failing on one past half the timeout, which would make fuzzing
 # flaky, or on any past 1 s.
 replay() {
@@ -117,7 +122,8 @@ replay() {
     if grep -q 'libFuzzer: timeout' "${tmp}/replay"; then
       echo "${target}: seed ${name} takes over 5 s, half the fuzzing timeout: make it faster" >&2
     else
-      echo "${target}: seed ${name} fails" >&2
+      said=$(why "${tmp}/replay")
+      printf '%s\n' "${target}: seed ${name} fails${said}" >&2
     fi
     exit 1
   fi
@@ -164,16 +170,16 @@ units() {
     name=${unit##*/}
     case ${name} in
       slow-unit-*) what='takes over 5 s' ;;
-      *) what="fails: ${name%%-*}" ;;
+      *) what="fails: ${name%%-*}$(why "${tmp}/run")" ;;
     esac
     file=$(awk -v sum="${name##*-}" '$1 == sum { sub(/^[^ ]+  /, ""); print; exit }' "${tmp}/sums")
     if [ -n "${file}" ]; then
-      echo "${target}: seed tests/corpus/${file#"${seeds}"/} ${what} in the run, though not alone: make it faster" >&2
+      printf '%s\n' "${target}: seed tests/corpus/${file#"${seeds}"/} ${what} in the run, though not alone: make it faster" >&2
     elif [ -f "${unit}" ]; then
-      echo "${target}: input ${name}, past the seeds, ${what}" >&2
+      printf '%s\n' "${target}: input ${name}, past the seeds, ${what}" >&2
       show "${unit}"
     else
-      echo "${target}: input ${name}, past the seeds, ${what}; not found to print" >&2
+      printf '%s\n' "${target}: input ${name}, past the seeds, ${what}; not found to print" >&2
     fi
   done <"${tmp}/units"
 }
