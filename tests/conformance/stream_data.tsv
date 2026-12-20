@@ -627,3 +627,12 @@ stream_data_file	tests/corpus/optimize/gray-sampled.pdf	saved	color_space=Gray	p
 #   grey 0.3 of red, with no 0 g for cs's initial black before it
 stream_data_bytes	tests/corpus/optimize/gray-token-apart.pdf	saved	color_space=Gray	path=Pages/Kids/0/Contents	decode	find=302067	absent
 stream_data_file	tests/corpus/optimize/gray-token-apart.pdf	saved	color_space=Gray	path=Pages/Kids/0/Contents	decode	find=302067	absent
+# Repair, ISO 32000-2:2020, 7.3.8.1: a Length ending the data right before endobj, endstream missing, gives Length
+#   bytes, DATA, without a table and with a usable one
+stream_data_bytes	tests/corpus/repair/endstream-missing.pdf	id=5 0	44415441
+stream_data_file	tests/corpus/repair/endstream-missing.pdf	id=5 0	44415441
+stream_data_bytes	tests/corpus/repair/endstream-missing-with-table.pdf	id=3 0	44415441
+stream_data_file	tests/corpus/repair/endstream-missing-with-table.pdf	id=3 0	44415441
+# Repair, ISO 32000-2:2020, 7.3.8.2 and 7.5.4: stream 6's Length ends right before 3 0 obj, no endstream after it
+stream_data_bytes	tests/corpus/repair/stream-unended.pdf	id=6 0	756e656e6465642064617461
+stream_data_file	tests/corpus/repair/stream-unended.pdf	id=6 0	756e656e6465642064617461

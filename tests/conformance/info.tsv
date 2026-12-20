@@ -123,3 +123,21 @@ info_bytes	tests/corpus/info/language-escape.pdf	key=created	2024-01-01T12:00:00
 info_file	tests/corpus/info/language-escape.pdf	key=created	2024-01-01T12:00:00+05:30
 info_bytes	tests/corpus/info/language-escape.pdf	key=modified	2024-01-01T12:00:00-08:00
 info_file	tests/corpus/info/language-escape.pdf	key=modified	2024-01-01T12:00:00-08:00
+# Repair, ISO 32000-2:2020, 7.5.5: a trailer followed by an object naming /XRef 16 times is the trailer used
+info_bytes	tests/corpus/repair/trailer-before-xref-names.pdf	key=title	Real
+info_file	tests/corpus/repair/trailer-before-xref-names.pdf	key=title	Real
+# 7.5.5, 14.3.3: with no trailer, the body's document information dictionary is used, and a save writes it as Info
+info_bytes	tests/corpus/repair/no-trailer-info.pdf	key=title	Kept
+info_file	tests/corpus/repair/no-trailer-info.pdf	key=title	Kept
+info_bytes	tests/corpus/repair/no-trailer-info.pdf	saved	key=title	Kept
+info_file	tests/corpus/repair/no-trailer-info.pdf	saved	key=title	Kept
+# 7.5.6: of two such dictionaries, the last in the file
+info_bytes	tests/corpus/repair/no-trailer-two-infos.pdf	key=title	Later
+info_file	tests/corpus/repair/no-trailer-two-infos.pdf	key=title	Later
+# 14.3.3: one with a Type, or with neither Producer nor Creator, is never taken; 7.5.5: with a trailer, only its Info
+info_bytes	tests/corpus/repair/no-trailer-info-typed.pdf	key=title	none
+info_file	tests/corpus/repair/no-trailer-info-typed.pdf	key=title	none
+info_bytes	tests/corpus/repair/no-trailer-info-no-producer.pdf	key=title	none
+info_file	tests/corpus/repair/no-trailer-info-no-producer.pdf	key=title	none
+info_bytes	tests/corpus/repair/trailer-without-info.pdf	key=title	none
+info_file	tests/corpus/repair/trailer-without-info.pdf	key=title	none
