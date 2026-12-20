@@ -1588,6 +1588,10 @@ input=
 [ -t 0 ] || input=$(cat | LC_ALL=C tr '\n' ' ')
 
 if [ "$1" = tool ]; then
+  if printf '%s\n' "${input}" | LC_ALL=C awk '/"tool_name"[[:space:]]*:[[:space:]]*"AskUserQuestion"/ { f = 1 } END { exit !f }'; then
+    echo 'build: the user is away; make the choice you would recommend and record it' >&2
+    exit 2
+  fi
   if printf '%s\n' "${input}" | LC_ALL=C awk '/"tool_name"[[:space:]]*:[[:space:]]*"(Agent|SendMessage)"/ { f = 1 } END { exit !f }'; then
     # Escaped backslashes and quotes are set aside, so lines split only on line breaks and string ends.
     l=$(printf '%s\n' "${input}" |
