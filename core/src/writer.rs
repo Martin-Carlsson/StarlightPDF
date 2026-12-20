@@ -17,7 +17,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use crate::annotations;
 use crate::crypto::md5::Md5;
 use crate::crypto::sha2::sha256;
-use crate::decryption::{Encryptor, Handler, typed};
+use crate::decryption::{Encryptor, Handler, embedded_files, stored, typed};
 use crate::document::Optimization;
 use crate::limits::{Charge, mapped, reserved};
 use crate::metadata::text;
@@ -30,7 +30,7 @@ use crate::progress::Progress;
 use crate::pull::Pull as _;
 use crate::store::{Bounds, Objects, signature};
 use crate::stream;
-use crate::syntax::{is_regular, write_real};
+use crate::syntax::{Value, is_regular, write_real};
 use crate::writer::dedup::Merged;
 use crate::{ErrorCode, PdfError, Version};
 
@@ -293,6 +293,8 @@ impl Progress for Onward<'_> {
 struct Out<'sink> {
     /// Bytes not yet given to the sink.
     buffer: Vec<u8>,
+    /// The streams encrypted as embedded files though untyped, by old number.
+    embedded: &'sink BTreeSet<u32>,
     /// The source's handler, encrypting what is written; none when it is not.
     handler: Option<&'sink Handler>,
     /// The hash of the bytes given so far, until taken.
@@ -595,9 +597,9 @@ pub(crate) fn digits(value: u64) -> u64 {
 /// `object`, the `Encrypt` dictionary at `level` 2, its `CF` at 1 or a crypt filter at 0, made
 /// direct as [`crate::decryption::open`] reads it.
 ///
-/// It follows references only to these and leaves out other entries given by one, which that
-/// reads as absent. So the dictionary is as a reader needs it before it decrypts anything, never
-/// in an object stream (ISO 32000-2:2020, 7.5.7, 7.6.2).
+/// Another entry given by reference it takes as [`stored`] reads it, left out where that gives no
+/// boolean, number, name or string. So the dictionary is as a reader needs it before it decrypts
+/// anything, never in an object stream (ISO 32000-2:2020, 7.3.10, 7.5.7, 7.6.2).
 ///
 /// # Errors
 ///
@@ -612,12 +614,26 @@ fn direct(objects: Objects<'_>, object: Object, level: u8) -> Result<Object, Pdf
         return Ok(found);
     };
     let mut kept = Vec::new();
-    for (key, mut item) in entries {
-        if level == 1 || (level == 2 && key == b"CF") {
-            item = direct(objects, item, level.saturating_sub(1))?;
-        }
-        if !matches!(item, Object::Reference(_)) {
-            kept.push((key, item));
+    for (key, item) in entries {
+        let made = if level == 1 || (level == 2 && key == b"CF") {
+            direct(objects, item, level.saturating_sub(1))?
+        } else if let Object::Reference(id) = item {
+            match stored(objects, id)? {
+                Some(Value::Boolean(flag)) => Object::Boolean(flag),
+                Some(Value::Integer(number)) => Object::Integer(number),
+                Some(Value::Name(bytes)) => Object::Name(bytes),
+                Some(Value::Real(number)) => Object::Real(number),
+                Some(Value::String(bytes)) => Object::String(bytes),
+                Some(
+                    Value::Array(_) | Value::Dictionary(_) | Value::Null | Value::Reference(_),
+                )
+                | None => continue,
+            }
+        } else {
+            item
+        };
+        if !matches!(made, Object::Reference(_)) {
+            kept.push((key, made));
         }
     }
     Ok(Object::Dictionary(kept))
@@ -630,6 +646,30 @@ pub(crate) const fn doubtful(error: &PdfError) -> bool {
         error.code(),
         ErrorCode::LimitExceeded | ErrorCode::Malformed | ErrorCode::Unsupported
     )
+}
+
+/// The untyped streams encrypted as embedded files, by old number, charged to `charge`.
+///
+/// Only where `run` keeps an encryption whose `EFF` is not `StmF`; as the reader finds them in
+/// what is written from `trailer` (ISO 32000-2:2020, 7.6.6, 7.11.4).
+///
+/// # Errors
+///
+/// As [`embedded_files`]: [`ErrorCode::LimitExceeded`] for a tree deeper than the depth limit or past a limit, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
+fn embedded(
+    run: &Rewrite<'_>,
+    trailer: &Object,
+    charge: &mut Charge<'_>,
+) -> Result<BTreeSet<u32>, PdfError> {
+    match run.objects.security() {
+        Some(handler) if run.encrypt && handler.apart() => {
+            let objects = run.bounded().objects;
+            let root = trailer.get(b"Root").unwrap_or(Object::Null);
+            let follow = |id| run.overlay.resolve(objects, id);
+            embedded_files(objects, root, &follow, charge)
+        }
+        Some(_) | None => Ok(BTreeSet::new()),
+    }
 }
 
 /// Appends to the trailer's `entries` the source's `Encrypt` dictionary, made [`direct`], where
@@ -888,9 +928,10 @@ pub(crate) fn rewrite(run: &Rewrite<'_>, sink: &Sink) -> Result<u64, PdfError> {
     report(run.progress, 0, total)?;
     let count = objects.slots(next)?;
     let mut charge = objects.memory();
+    let embedded = embedded(run, &trailer, &mut charge)?;
     // Before the tables, so its bookkeeping is gone when they are made.
     let merged = if run.optimizations.contains(&Optimization::Deduplicate) {
-        dedup::merged(run, &trailer, next, &mut charge)?
+        dedup::merged(run, (&trailer, &embedded), next, &mut charge)?
     } else {
         Merged::default()
     };
@@ -925,6 +966,7 @@ pub(crate) fn rewrite(run: &Rewrite<'_>, sink: &Sink) -> Result<u64, PdfError> {
     }
     let mut out = Out {
         buffer: Vec::with_capacity(CHUNK),
+        embedded: &embedded,
         handler: encryption(run, &mut entries, &mut numbers)?,
         hash: Some(Md5::default()),
         ivs: &RefCell::new(Vec::new()),
@@ -1469,8 +1511,8 @@ fn write(
     }
     let mut cipher = None;
     if let Some(handler) = out.handler {
-        cipher =
-            handler.stream_encryptor(run.objects, (new, out.ivs), &entries, crypt.as_deref())?;
+        let how = (crypt.as_deref(), out.embedded.contains(&old));
+        cipher = handler.stream_encryptor(run.objects, (new, out.ivs), &entries, how)?;
         if let Some(name) = crypt {
             with_crypt(&mut entries, name);
         }
