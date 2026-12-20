@@ -1,14 +1,25 @@
-import { rmSync, writeFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 import adapter from "@sveltejs/adapter-static";
 import { sveltekit } from "@sveltejs/kit/vite";
 import tailwindcss from "@tailwindcss/vite";
 import { createLogger, defineConfig, type Rolldown } from "vite";
 
 const logger = createLogger();
-const NPM_PACKAGES = fileURLToPath(new URL("../target/website/npm-packages.txt", import.meta.url));
+/** The path of `relative` to this file. */
+function path(relative: string): string {
+  return decodeURIComponent(new URL(relative, import.meta.url).pathname);
+}
+
+const NPM_PACKAGES = path("../target/website/npm-packages.txt");
 /** A module's npm package directory: its path to the last node_modules and the package name after it. */
 const PACKAGE = /^.*\/node_modules\/(?:@[^/]+\/)?[^/]+/u;
+/** The site's own code: its sources and the library. */
+const OWN = [path("src/"), path("../target/website/package/without-rendering/")];
+/** The id prefix of modules no package file holds, the package whose code they are, and the package it resolves from. */
+const ORIGINS: readonly (readonly [prefix: string, name: string, from?: string])[] = [
+  [path(".svelte-kit/"), "@sveltejs/kit"],
+  ["\0vite/", "vite"],
+  ["\0rolldown/", "rolldown", "vite"],
+];
 /** A stylesheet's quoted `@import`. */
 const CSS_IMPORT = /@import\s+["'](?<specifier>[^"']+)["']/gu;
 /** The directories of the npm packages with code in the client build, its workers included. */
@@ -21,17 +32,39 @@ function serve(id: string): void {
   }
 }
 
-/** Adds the package of each module `bundle` renders code of. */
-function serveRendered(bundle: Rolldown.OutputBundle): void {
-  for (const file of Object.values(bundle)) {
-    if (file.type === "chunk") {
-      for (const [id, { renderedLength }] of Object.entries(file.modules)) {
-        if (renderedLength > 0) {
-          serve(id);
-        }
-      }
-    }
+/** The origin of `id`, a module of no package file; fails if it has none. */
+function origin(context: Rolldown.PluginContext, id: string): (typeof ORIGINS)[number] {
+  const found = ORIGINS.find(([prefix]) => id.startsWith(prefix));
+  if (found === undefined) {
+    context.error(`${JSON.stringify(id)} is served but of no known package`);
   }
+  return found;
+}
+
+/** Adds the package of each module `bundle` renders code of, but the site's own. */
+async function serveRendered(context: Rolldown.PluginContext, bundle: Rolldown.OutputBundle): Promise<void> {
+  const rendered = Object.values(bundle)
+    .filter((file) => file.type === "chunk")
+    .flatMap((chunk) => Object.entries(chunk.modules))
+    .filter(([id, { renderedLength }]) => renderedLength > 0 && !OWN.some((own) => id.startsWith(own)))
+    .map(([id]) => id);
+  for (const id of rendered) {
+    serve(id);
+  }
+  const origins = new Set(rendered.filter((id) => !PACKAGE.test(id)).map((id) => origin(context, id)));
+  await Promise.all(
+    [...origins].map(async ([, name, from]) => {
+      let importer: string | undefined;
+      if (from !== undefined) {
+        importer = (await context.resolve(from))?.id;
+      }
+      const resolved = await context.resolve(name, importer);
+      if (resolved === null) {
+        context.error(`${name} does not resolve`);
+      }
+      serve(resolved.id);
+    }),
+  );
 }
 
 export default defineConfig({
@@ -51,9 +84,10 @@ export default defineConfig({
       name: "list-npm-packages",
       enforce: "pre",
       applyToEnvironment: (environment) => environment.name === "client",
-      buildStart() {
+      // An empty list, which the notices check rejects, until the build completes.
+      async buildStart() {
         served.clear();
-        rmSync(NPM_PACKAGES, { force: true });
+        await this.fs.writeFile(NPM_PACKAGES, "");
       },
       // Each stylesheet and those it imports, which Tailwind (after this) inlines, so they never become modules.
       transform: {
@@ -69,11 +103,11 @@ export default defineConfig({
           }
         },
       },
-      generateBundle(_, bundle) {
-        serveRendered(bundle);
+      async generateBundle(_, bundle) {
+        await serveRendered(this, bundle);
       },
-      writeBundle() {
-        writeFileSync(
+      async writeBundle() {
+        await this.fs.writeFile(
           NPM_PACKAGES,
           [...served]
             .toSorted((a, b) => a.localeCompare(b, "en"))
@@ -115,16 +149,21 @@ export default defineConfig({
   // The library without rendering, built by ci/wasm-package.sh; "paths" in tsconfig.json names it for types.
   resolve: {
     alias: {
-      starlightpdf: decodeURIComponent(
-        new URL("../target/website/package/without-rendering/index.js", import.meta.url).pathname,
-      ),
+      starlightpdf: path("../target/website/package/without-rendering/index.js"),
     },
   },
   // The library imports node:fs/promises only where it runs in Node.js, never in a browser.
   build: { rolldownOptions: { external: ["node:fs/promises"] } },
   worker: {
     format: "es",
-    plugins: () => [{ name: "list-npm-packages", generateBundle: (_, bundle) => serveRendered(bundle) }],
+    plugins: () => [
+      {
+        name: "list-npm-packages",
+        generateBundle(_, bundle) {
+          return serveRendered(this, bundle);
+        },
+      },
+    ],
     rolldownOptions: { external: ["node:fs/promises"] },
   },
 });
