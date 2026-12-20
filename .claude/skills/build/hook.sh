@@ -1578,7 +1578,7 @@ if [ -z "${paused}" ]; then
 fi
 if [ -n "${paused}" ]; then
   if [ "$1" = tool ]; then
-    echo 'build: paused after 72 hours without the user. Stop and ask whether to continue.' >&2
+    echo 'build: paused after 72 hours without the user. Say so and stop.' >&2
     exit 2
   fi
   exit 0
