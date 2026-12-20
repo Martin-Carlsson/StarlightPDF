@@ -25,8 +25,12 @@
       "includes": ["vite.config.ts"],
       "linter": {
         "rules": {
-          // Biome resolves "@sveltejs/kit/vite" to types that declare the module ambiently, so it finds no `sveltekit` export; the export exists and the build resolves it.
-          "correctness": { "noUnresolvedImports": "off" },
+          "correctness": {
+            // The config runs in Node.js: it writes the list of npm packages the site serves.
+            "noNodejsModules": "off",
+            // Biome resolves "@sveltejs/kit/vite" to types that declare the module ambiently, so it finds no `sveltekit` export; the export exists and the build resolves it.
+            "noUnresolvedImports": "off"
+          },
           // Vite requires the config file to default-export its configuration.
           "style": { "noDefaultExport": "off" }
         }
