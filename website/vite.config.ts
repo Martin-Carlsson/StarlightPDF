@@ -2,8 +2,15 @@ import adapter from "@sveltejs/adapter-static";
 import { sveltekit } from "@sveltejs/kit/vite";
 import tailwindcss from "@tailwindcss/vite";
 import { createLogger, defineConfig } from "vite";
+import { listNpmPackages, path } from "./npm-packages.ts";
 
 const logger = createLogger();
+// Lists the npm packages the site serves, for its notices; the server build's code is not served.
+const npm = listNpmPackages(path("../target/website/npm-packages.txt"), [
+  // The site's own code: its sources and the library.
+  path("src/"),
+  path("../target/website/package/without-rendering/"),
+]);
 
 export default defineConfig({
   // A warning fails the build.
@@ -17,6 +24,7 @@ export default defineConfig({
     },
   },
   plugins: [
+    npm.client,
     tailwindcss(),
     sveltekit({
       adapter: adapter({ fallback: "404.html" }),
@@ -50,12 +58,14 @@ export default defineConfig({
   // The library without rendering, built by ci/wasm-package.sh; "paths" in tsconfig.json names it for types.
   resolve: {
     alias: {
-      starlightpdf: decodeURIComponent(
-        new URL("../target/website/package/without-rendering/index.js", import.meta.url).pathname,
-      ),
+      starlightpdf: path("../target/website/package/without-rendering/index.js"),
     },
   },
   // The library imports node:fs/promises only where it runs in Node.js, never in a browser.
   build: { rolldownOptions: { external: ["node:fs/promises"] } },
-  worker: { format: "es", rolldownOptions: { external: ["node:fs/promises"] } },
+  worker: {
+    format: "es",
+    plugins: npm.worker,
+    rolldownOptions: { external: ["node:fs/promises"] },
+  },
 });
