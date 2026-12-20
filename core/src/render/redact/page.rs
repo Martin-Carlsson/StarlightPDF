@@ -557,6 +557,7 @@ fn job<'job>(
 ) -> Job<'job> {
     Job {
         area: Area::default(),
+        beside: Cell::new(0),
         damaged: Cell::new(false),
         device: Matrix::identity(),
         known: RefCell::default(),

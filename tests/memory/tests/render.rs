@@ -15,7 +15,7 @@ use starlightpdf::limits::{ResourcePolicy, ResourcePolicyOptions};
 use starlightpdf::output::{Append, AppendSinkOptions, MemorySinkOptions, Sink};
 use starlightpdf::rendering::RenderOptions;
 use starlightpdf_memory::pdf::{self, stream};
-use starlightpdf_memory::{Made, peak, zlib_runs};
+use starlightpdf_memory::{Made, big_endian, padded_codestream, peak, profiled_jp2, zlib_runs};
 
 /// Most bytes opening and rendering a page may hold allocated at once, just above the 12,720,932 measured for the
 /// turned scan (4,631,526 for the other).
@@ -235,12 +235,6 @@ impl Append for Written {
         }
         Ok(())
     }
-}
-
-/// `value`'s 4 bytes, the highest first.
-fn big_endian(value: usize) -> [u8; 4] {
-    [24_u32, 16, 8, 0]
-        .map(|shift| u8::try_from(value.wrapping_shr(shift) & 0xFF).unwrap_or_default())
 }
 
 /// Fails unless the render gave `outcome`, holding at most `bound`.
@@ -523,12 +517,6 @@ fn inline_image_page(data: usize) -> Vec<u8> {
         "\0".repeat(data)
     );
     object_page("", "", &content, Vec::new(), "")
-}
-
-/// A box of `kind` holding `parts` (ISO/IEC 15444-1, I.4).
-fn jp2_box(kind: [u8; 4], parts: &[&[u8]]) -> Vec<u8> {
-    let body = parts.concat();
-    [&big_endian(body.len().saturating_add(8))[..], &kind, &body].concat()
 }
 
 /// The contents of a level of [`knockout_page`]: text in a group of its own, whose clip widens inside `BT`, then
@@ -1070,27 +1058,6 @@ fn object_page(
     pdf::file("1.7", " \n", &all)
 }
 
-/// A codestream of `length` bytes: an 8 x 8 grey image of one tile whose one packet is empty, padded with zeros before
-/// its end (ITU-T T.800, A.4, A.5.1, A.6.1, A.6.4, B.10.3).
-fn padded_codestream(length: usize) -> Vec<u8> {
-    let head: &[u8] = &[
-        0xFF, 0x4F, // SOC
-        0xFF, 0x51, 0, 41, 0, 0, 0, 0, 0, 8, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 0, 0,
-        0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 7, 1,
-        1, // SIZ: 8 x 8, one tile, one 8-bit component
-        0xFF, 0x52, 0, 12, 0, 0, 0, 1, 0, 0, 4, 4, 0,
-        1, // COD: one layer, no decomposition, reversible
-        0xFF, 0x5C, 0, 4, 0, 0x40, // QCD: no quantisation
-        0xFF, 0x90, 0, 10, 0, 0, 0, 0, 0, 0, 0, 1, // SOT: Psot 0, to the end
-        0xFF, 0x93, // SOD
-        0,    // the empty packet
-    ];
-    let mut stream = head.to_vec();
-    stream.resize(length.saturating_sub(2), 0);
-    stream.extend_from_slice(&[0xFF, 0xD9]);
-    stream
-}
-
 /// The objects from 5: the images, the groups, the mask, the shadings and the font.
 ///
 /// # Errors
@@ -1306,57 +1273,16 @@ fn predicted_inline_page(jpeg: bool) -> Made<Vec<u8>> {
     Ok(object_page("", "", &content, Vec::new(), ""))
 }
 
-/// A JP2 file of an 8 x 8 grey image whose `colr` box holds an ICC display profile of one grey curve of 100,000
-/// samples, all 0, that its parse keeps.
-///
-/// ISO/IEC 15444-1, I.5.3.3; ICC.1:2022, 7.2, 9.2.29, 10.6.
-fn profiled_jp2() -> Vec<u8> {
-    let samples = 100_000_usize;
-    let curve = samples.saturating_mul(2).saturating_add(12);
-    let header = [
-        &big_endian(curve.saturating_add(144))[..],
-        &[0; 4],
-        &[2, 0x10, 0, 0],
-        b"mntrGRAYXYZ ",
-        &[0; 12],
-        b"acsp",
-        &[0; 28],
-        // D50 (ICC.1:2022, 7.2.16).
-        &[0, 0, 0xF6, 0xD6, 0, 1, 0, 0, 0, 0, 0xD3, 0x2D],
-        &[0; 48],
-        &big_endian(1),
-        b"kTRC",
-        &big_endian(144),
-        &big_endian(curve),
-        b"curv",
-        &[0; 4],
-        &big_endian(samples),
-        &vec![0; samples.saturating_mul(2)],
-    ]
-    .concat();
-    let image = [&[0, 0, 0, 8, 0, 0, 0, 8, 0, 1][..], &[7, 7, 0, 0]].concat();
-    [
-        jp2_box(*b"jP  ", &[&[0x0D, 0x0A, 0x87, 0x0A]]),
-        jp2_box(*b"ftyp", &[b"jp2 ", &[0; 4], b"jp2 "]),
-        jp2_box(
-            *b"jp2h",
-            &[
-                &jp2_box(*b"ihdr", &[&image]),
-                &jp2_box(*b"colr", &[&[2, 0, 0], &header]),
-            ],
-        ),
-        jp2_box(*b"jp2c", &[&padded_codestream(82)]),
-    ]
-    .concat()
-}
-
 /// The page of 100 JPX images, each a stream of [`profiled_jp2`], each drawn once.
 ///
 /// # Errors
 ///
 /// Never in practice: on arithmetic overflow.
 fn profiled_page() -> Made<Vec<u8>> {
-    let file = profiled_jp2();
+    // 8 x 8, its profile one grey curve of 100,000 samples, all 0, that its parse keeps (ICC.1:2022, 10.6).
+    let samples = vec![0; 200_000];
+    let curve = [&b"curv"[..], &[0; 4], &big_endian(100_000), &samples].concat();
+    let file = profiled_jp2([8, 8], &[(*b"kTRC", &curve)]);
     let runs = file
         .chunk_by(|one, next| one == next)
         .map(|run| Ok((*run.first().ok_or("a run")?, u64::try_from(run.len())?)))
@@ -1536,7 +1462,7 @@ fn render_of_a_held_layer_set_is_counted() {
 /// Unless the page renders within [`ONCE_BOUND`].
 #[test]
 fn render_of_a_jpx_image_holds_it_once() {
-    let data = padded_codestream(30_000_000);
+    let data = padded_codestream([8, 8], 30_000_000);
     let image = stream(
         "/Type /XObject /Subtype /Image /Width 8 /Height 8 /Filter /JPXDecode",
         &data,

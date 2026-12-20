@@ -1,6 +1,7 @@
 //! Input: sources.
 
 use alloc::sync::Arc;
+use core::cell::RefCell;
 use core::fmt::{self, Debug, Formatter};
 use std::fs::File;
 use std::io::{self, ErrorKind, Read, Seek};
@@ -15,6 +16,16 @@ use crate::{ErrorCode, PdfError};
 
 /// Work of a read, besides a unit for each four bytes.
 const READ_WORK: u64 = 32;
+
+std::thread_local! {
+    /// The sources this thread is inside a read of.
+    static READING: RefCell<Reading> = const {
+        RefCell::new(Reading {
+            nested: Vec::new(),
+            outermost: None,
+        })
+    };
+}
 
 /// Bytes in memory.
 struct Bytes(BytesSourceOptions);
@@ -86,6 +97,15 @@ pub struct FileSourceOptions {
     pub file: PathBuf,
 }
 
+/// Takes the innermost source off [`READING`] when dropped, also in a panic.
+struct Inside;
+
+impl Drop for Inside {
+    fn drop(&mut self) {
+        READING.with_borrow_mut(Reading::pop);
+    }
+}
+
 /// Random-access input a caller implements.
 pub trait ReadAt: Send + Sync {
     /// Reads into `buffer` from `offset`; returns the count read, 0 at the end.
@@ -115,6 +135,37 @@ pub struct ReadAtSourceOptions {
 #[derive(Clone, Copy, Debug, Default)]
 #[non_exhaustive]
 pub struct ReaderSourceOptions;
+
+/// Sources by [`Source::address`], on the heap only when reads nest.
+struct Reading {
+    /// The rest, innermost last.
+    nested: Vec<usize>,
+    /// The outermost.
+    outermost: Option<usize>,
+}
+
+impl Reading {
+    /// Whether `address` is listed.
+    fn contains(&self, address: usize) -> bool {
+        self.outermost == Some(address) || self.nested.contains(&address)
+    }
+
+    /// Takes the innermost off.
+    fn pop(&mut self) {
+        if self.nested.pop().is_none() {
+            self.outermost = None;
+        }
+    }
+
+    /// Lists `address` innermost.
+    fn push(&mut self, address: usize) {
+        if self.outermost.is_none() {
+            self.outermost = Some(address);
+        } else {
+            self.nested.push(address);
+        }
+    }
+}
 
 /// A source as one operation reads it, each read taken from its work where that is bounded.
 #[derive(Clone, Copy)]
@@ -170,6 +221,26 @@ pub struct Source {
 }
 
 impl Source {
+    /// What tells this source apart: the address of its input.
+    fn address(&self) -> usize {
+        Arc::as_ptr(&self.read_at).cast::<()>().addr()
+    }
+
+    /// Checks that this thread is not inside a read of this source, as a call from the source's
+    /// own read would wait for itself.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Busy`] inside one.
+    pub(crate) fn ensure_free(&self, operation: &'static str) -> Result<(), PdfError> {
+        let address = self.address();
+        if READING.with_borrow(|listed| listed.contains(address)) {
+            Err(PdfError::new(ErrorCode::Busy, operation))
+        } else {
+            Ok(())
+        }
+    }
+
     /// Whether the source reads only forward.
     pub(crate) const fn forward_only(&self) -> bool {
         self.forward_only
@@ -239,13 +310,17 @@ impl Source {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::Io`] if the source fails.
+    /// [`ErrorCode::Io`] if the source fails, [`ErrorCode::Busy`] inside a read of it.
     pub(crate) fn read(
         &self,
         offset: u64,
         buffer: &mut [u8],
         operation: &'static str,
     ) -> Result<usize, PdfError> {
+        self.ensure_free(operation)?;
+        let address = self.address();
+        READING.with_borrow_mut(|listed| listed.push(address));
+        let _inside = Inside;
         let mut filled = 0;
         while let Some(rest) = buffer.get_mut(filled..).filter(|rest| !rest.is_empty())
             && let Some(position) = u64::try_from(filled)

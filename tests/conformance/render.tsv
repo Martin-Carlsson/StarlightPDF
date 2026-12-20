@@ -562,6 +562,25 @@ render_bytes	tests/corpus/render/render-retry-after-damage.pdf	decoded_limit=167
 #   (7.4.4.1; RFC 1950, 2.2).
 render_bytes	tests/corpus/render/render-form-checksum-wrong.pdf	100x100 5,95=000000
 render_bytes	tests/corpus/render/render-form-checksum-wrong.pdf	read=warnings	ISO 32000-2:2020, 7.4.4.1
+# 7.4.4.1 (RFC 1950, 2.2): content of empty Flate data draws nothing, warning of the Flate data, not of the content
+render_bytes	tests/corpus/streams/flate-empty.pdf	read=warnings	ISO 32000-2:2020, 7.4.4.1
+# 7.3.8.1: content with spaces between stream and its end-of-line marker draws its 10 x 10 square; strict fails
+render_bytes	tests/corpus/streams/stream-keyword-spaces.pdf	100x100 5,95=000000 50,50=ffffff
+render_bytes	tests/corpus/streams/stream-keyword-spaces.pdf	read=warnings	ISO 32000-2:2020, 7.3.8.1
+render_bytes	tests/corpus/streams/stream-keyword-spaces.pdf	strict	Malformed
+# 7.4.4.4 (ISO/IEC 15948, 9.2): content under Predictor 12 whose fourth row is of filter type 9 draws its first three
+#   rows' fill, black, warning that the content is damaged (7.8.2); strict fails
+render_bytes	tests/corpus/streams/predictor-row-type.pdf	100x100 50,50=000000
+render_bytes	tests/corpus/streams/predictor-row-type.pdf	read=warnings	ISO 32000-2:2020, 7.8.2
+render_bytes	tests/corpus/streams/predictor-row-type.pdf	strict	Malformed
+# 7.4.4.1, 7.4.4.4: the same where the Flate data under Predictor 12 (page 1) or 2 (page 2) holds the fill's rows in a
+#   block, then one of reserved type 3 (RFC 1951, 3.2.3)
+render_bytes	tests/corpus/streams/predictor-flate-damaged.pdf	100x100 50,50=000000
+render_bytes	tests/corpus/streams/predictor-flate-damaged.pdf	read=warnings	ISO 32000-2:2020, 7.8.2
+render_bytes	tests/corpus/streams/predictor-flate-damaged.pdf	strict	Malformed
+render_bytes	tests/corpus/streams/predictor-flate-damaged.pdf	index=1	100x100 50,50=000000
+render_bytes	tests/corpus/streams/predictor-flate-damaged.pdf	index=1	read=warnings	ISO 32000-2:2020, 7.8.2
+render_bytes	tests/corpus/streams/predictor-flate-damaged.pdf	strict	index=1	Malformed
 # 1,500 link annotations packed 100 an object stream in a document of 100,000 objects, then updated once by a small
 #   cross-reference stream, render within the work an honest page has, the long stream reached through Prev (7.5.6, 7.5.8).
 render_bytes	tests/corpus/render/render-links-updated-xref.pdf	100x100 15,85=000000 50,50=ffffff
