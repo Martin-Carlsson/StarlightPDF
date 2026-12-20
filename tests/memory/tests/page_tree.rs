@@ -36,6 +36,10 @@ const BUDGET: u64 = 1 << 24;
 /// Most bytes looking up [`MILLION`] pages under [`BUDGET`] may hold allocated at once: 17 MiB.
 const BUDGET_BOUND: usize = 17 << 20;
 
+/// Times a one-page document has its first page inserted into itself in
+/// [`self_inserts_keep_the_size_asked_per_walk`].
+const DUPLICATES: u32 = 20;
+
 /// Kids of each node of the balanced tree.
 const FANOUT: usize = 10;
 
@@ -105,6 +109,8 @@ struct Counting {
     calls: AtomicU64,
     /// Bytes read.
     read: AtomicU64,
+    /// Sizes asked.
+    sizes: AtomicU64,
 }
 
 impl Counting {
@@ -114,6 +120,7 @@ impl Counting {
             bytes,
             calls: AtomicU64::new(0),
             read: AtomicU64::new(0),
+            sizes: AtomicU64::new(0),
         }
     }
 }
@@ -139,6 +146,7 @@ impl ReadAt for Counting {
     }
 
     fn size(&self) -> io::Result<u64> {
+        let _sizes = self.sizes.fetch_add(1, Ordering::Relaxed);
         u64::try_from(self.bytes.len()).map_err(io::Error::other)
     }
 }
@@ -769,6 +777,45 @@ fn saved_with_every_option(document: &Document) -> Result<(), PdfError> {
     options.image_quality = Some(1);
     options.image_resolution = Some(1);
     save(document, &options)
+}
+
+/// A count and a lookup ask the file's size as often after [`DUPLICATES`] inserts of a page of a
+/// document into itself as after one.
+///
+/// Each walk asks once, not once per document it reaches through earlier inserts.
+///
+/// # Errors
+///
+/// If opening, inserting or a lookup fails, or a count and lookup ask the size more often.
+#[test]
+fn self_inserts_keep_the_size_asked_per_walk() -> Result<(), Box<dyn Error>> {
+    let counting = Arc::new(Counting::new(file(&one_node(1)?)?));
+    let read_at: Arc<dyn ReadAt> = Arc::<Counting>::clone(&counting);
+    let document = Document::open(
+        &Source::from_read_at(&read_at, &ReadAtSourceOptions::default())?,
+        None,
+        &OpenOptions::default(),
+    )?;
+    let mut insert = InsertPagesOptions::default();
+    insert.pages = Some(vec![0]);
+    let mut asked = Vec::new();
+    for _ in 0..DUPLICATES {
+        document.insert_pages(&document, &insert)?;
+        let before = counting.sizes.load(Ordering::Relaxed);
+        let _pages = document.page_count()?;
+        let _page = document.page(&PageOptions::default())?;
+        asked.push(
+            counting
+                .sizes
+                .load(Ordering::Relaxed)
+                .saturating_sub(before),
+        );
+    }
+    if asked.windows(2).all(|pair| pair.first() == pair.last()) {
+        Ok(())
+    } else {
+        Err(format!("sizes asked after each insert: {asked:?}").into())
+    }
 }
 
 /// A page past kids of negative `Count` that each hold one node of many pages: more kids reached

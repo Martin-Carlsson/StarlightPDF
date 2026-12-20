@@ -84,19 +84,6 @@ impl Import {
         self.base <= number && number < self.end
     }
 
-    /// The bytes of its file and of those imported into it, read for `operation`.
-    ///
-    /// # Errors
-    ///
-    /// [`ErrorCode::Io`] if a source fails.
-    pub(crate) fn length(&self, operation: &'static str) -> Result<u64, PdfError> {
-        Ok(self
-            .store
-            .objects(operation)
-            .file_length()?
-            .saturating_add(self.source.imported(operation)?))
-    }
-
     /// `object` of it as numbered here: its links rewritten, then each reference moved by the
     /// base, one past its numbers null, a stream's stored data read from it.
     ///
@@ -604,6 +591,7 @@ pub(crate) fn insert(
     let base = made
         .checked_add(placed.chain)
         .ok_or_else(|| PdfError::new(ErrorCode::LimitExceeded, OPERATION))?;
+    let length = (from.file_length()?, source.imported());
     let mut import = Import {
         base,
         end: base
@@ -668,7 +656,7 @@ pub(crate) fn insert(
         node.set(b"Count", Some(Object::Integer(pages)));
         changed.push((id, node));
     }
-    let after = reading.import(Arc::new(import), changed, OPERATION)?;
+    let after = reading.import(Arc::new(import), length, changed, OPERATION)?;
     if let Some(found) = right.filter(|_| counts_right) {
         overlay.keep_count((after, rebuilt), found.saturating_add(count));
     }

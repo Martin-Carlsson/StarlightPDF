@@ -120,9 +120,10 @@ impl Edits {
     }
 }
 
-/// Other documents' objects numbered in a document, by their first number.
+/// Other documents' objects numbered in a document, by their first number, and the bytes of their
+/// files as [`Reading::import`] counts them.
 #[derive(Clone, Debug, Default)]
-struct Imports(Vec<Arc<Import>>);
+struct Imports(Vec<Arc<Import>>, u64);
 
 /// A page tree node read from the source: its id, a key and the values of that key and `Parent`.
 type Node = (ObjectId, Vec<u8>, Option<Object>, Option<Object>);
@@ -644,25 +645,12 @@ impl Overlay {
         edits.objects.contains_key(&number) || edits.imported(number).is_some()
     }
 
-    /// The bytes of the files of the documents imported here and into the viewed document, read
-    /// for `operation`.
-    ///
-    /// # Errors
-    ///
-    /// [`ErrorCode::Io`] if a source fails.
-    pub(crate) fn imported(&self, operation: &'static str) -> Result<u64, PdfError> {
-        let viewed = self
-            .view
-            .as_deref()
-            .map_or(Ok(0), |view| view.imported(operation))?;
-        let imports = self.edits().imports.clone();
-        imports
-            .as_deref()
-            .map_or(&[][..], |found| &found.0)
-            .iter()
-            .try_fold(viewed, |sum, import| {
-                Ok(sum.saturating_add(import.length(operation)?))
-            })
+    /// The bytes of the files of the documents imported here and into the viewed document, as
+    /// [`Reading::import`] counts them.
+    pub(crate) fn imported(&self) -> u64 {
+        let viewed = self.view.as_deref().map_or(0, View::imported);
+        let here = self.edits().imports.as_deref().map_or(0, |found| found.1);
+        viewed.saturating_add(here)
     }
 
     /// Whether it holds a change or a view.
@@ -1074,7 +1062,7 @@ impl Overlay {
     pub(crate) fn walk_limit(&self, objects: Objects<'_>) -> Result<u64, PdfError> {
         Ok(objects
             .file_length()?
-            .saturating_add(self.imported(objects.operation())?)
+            .saturating_add(self.imported())
             .saturating_mul(WALK_PER_BYTE)
             .saturating_add(WALK_BEYOND)
             .saturating_add(input::served()))
@@ -1205,7 +1193,9 @@ impl Reading {
     }
 
     /// Adds `import` and sets `objects` at once, as one change; nothing once the overlay changed.
-    /// The changes made since the overlay began.
+    /// Counts `length`, the bytes of its file and of the files imported into it, as the file's and
+    /// the larger of those and of the files imported here: an insert of a document into itself, or
+    /// of one holding the same imports, counts them once. The changes made since the overlay began.
     ///
     /// # Errors
     ///
@@ -1214,9 +1204,11 @@ impl Reading {
     pub(crate) fn import(
         &self,
         import: Arc<Import>,
+        (file, imported): (u64, u64),
         objects: Vec<(ObjectId, Object)>,
         operation: &'static str,
     ) -> Result<u64, PdfError> {
+        let viewed = self.overlay.view.as_deref().map_or(0, View::imported);
         let mut edits = self.overlay.edits();
         if edits.changes != self.changes {
             return Err(PdfError::new(ErrorCode::StaleHandle, operation));
@@ -1237,7 +1229,12 @@ impl Reading {
             edits.put(id.number, (id.generation, object), operation)?;
         }
         // After every number in use, so the imports stay in order.
-        edits.imports.get_or_insert_default().0.push(import);
+        let imports = edits.imports.get_or_insert_default();
+        imports.0.push(import);
+        imports.1 = imports
+            .1
+            .max(imported.saturating_sub(viewed))
+            .saturating_add(file);
         let changes = edits.changes;
         drop(edits);
         Ok(changes)
@@ -1269,13 +1266,9 @@ pub(crate) trait View: Debug + Send + Sync {
     /// [`ErrorCode::Malformed`] for a damaged object or table, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the viewed document changed.
     fn generation(&self, objects: Objects<'_>, number: u32) -> Result<Option<u16>, PdfError>;
 
-    /// The bytes of the files of the documents imported into the viewed document, read for
-    /// `operation`.
-    ///
-    /// # Errors
-    ///
-    /// [`ErrorCode::Io`] if a source fails.
-    fn imported(&self, operation: &'static str) -> Result<u64, PdfError>;
+    /// The bytes of the files of the documents imported into the viewed document, as
+    /// [`Reading::import`] counts them.
+    fn imported(&self) -> u64;
 
     /// Object `number` read from `objects` and its generation, given `edited`, the overlay's own
     /// change of it, and of a dictionary or stream the entries `keys` wanted at least, where given,

@@ -1312,8 +1312,8 @@ impl View for Part {
         self.source.generation(objects, number)
     }
 
-    fn imported(&self, operation: &'static str) -> Result<u64, PdfError> {
-        self.source.imported(operation)
+    fn imported(&self) -> u64 {
+        self.source.imported()
     }
 
     fn object<'view>(
