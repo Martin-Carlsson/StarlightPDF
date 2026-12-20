@@ -12,10 +12,14 @@ use std::io;
 use starlightpdf::PdfError;
 use starlightpdf::document::{Document, OpenOptions};
 use starlightpdf::input::{ReadAt, ReadAtSourceOptions, Source};
+use starlightpdf::limits::{ResourcePolicy, ResourcePolicyOptions};
 use starlightpdf::objects::ObjectOptions;
 
 /// The modulus of Adler-32 (RFC 1950, 8.2).
 const ADLER: u32 = 0xFFF1;
+
+/// The decoded limit of the fuzz targets' resource policy: 256 KiB.
+const DECODED: u64 = 0x4_0000;
 
 /// Distance codes from 0: base distance and extra bits (RFC 1951, 3.2.5).
 const DISTANCES: [(u32, u32); 30] = [
@@ -56,6 +60,9 @@ const ITEM: usize = 110;
 
 /// Outline items, all in one object stream.
 const ITEMS: u32 = 12_000;
+
+/// Outline items walked under [`DECODED`], all in one object stream.
+const ITEMS_LIMITED: u32 = 1_500;
 
 /// Length symbols from 257: base length and extra bits (RFC 1951, 3.2.5).
 const LENGTHS: [(u32, u32); 29] = [
@@ -221,6 +228,32 @@ fn be(value: u32, width: u32) -> impl Iterator<Item = u8> {
             .and_then(|shifted| u8::try_from(shifted.checked_rem(256)?).ok())
             .unwrap_or_default()
     })
+}
+
+/// Under a decoded limit of [`DECODED`], walking the bookmarks of [`ITEMS_LIMITED`] items in one
+/// object stream reads at most 512 bytes per byte of the file and 1 MiB (ISO 32000-2:2020, 7.5.7,
+/// 12.3.3).
+///
+/// The walk runs back from member 2 to member 0, then on forward.
+///
+/// # Panics
+///
+/// If it reads more, or the walk fails or does not give [`ITEMS_LIMITED`] items.
+#[test]
+fn bookmarks_walked_back_then_forward_under_a_policy_read_linearly() {
+    let order: Vec<u32> = [2, 1, 0].into_iter().chain(3..ITEMS_LIMITED).collect();
+    let bytes = outline_walked(ITEMS_LIMITED, &order).unwrap_or_default();
+    let mut options = ResourcePolicyOptions::default();
+    options.decoded_limit = Some(DECODED);
+    let policy = ResourcePolicy::new(&options);
+    assert!(policy.is_ok(), "policy");
+    let (read, bound, found) = served_under(bytes, policy.ok().as_ref(), walked);
+    assert!(read <= bound, "read {read} bytes, past {bound}");
+    assert_eq!(
+        found.map_err(|error| error.code()),
+        Ok(ITEMS_LIMITED),
+        "items"
+    );
 }
 
 /// Walking the bookmarks of [`ITEMS`] items in one object stream, each item's `Next` the member
@@ -424,25 +457,31 @@ fn objects_read_in_pairs_against_the_walk_read_linearly() {
 /// The items are objects 5 on, each padded to [`ITEM`] bytes, in object stream `5 + count`; each
 /// item's `Next` is the member before it, so the walk runs toward the stream's start.
 fn outline(count: u32) -> Option<Vec<u8>> {
+    outline_walked(count, &(0..count).rev().collect::<Vec<_>>())
+}
+
+/// As [`outline`], the items' `Next` chain walking member indices in `order` (ISO 32000-2:2020,
+/// 12.3.3).
+fn outline_walked(count: u32, order: &[u32]) -> Option<Vec<u8>> {
     let holder = count.checked_add(5)?;
+    let size = usize::try_from(count).ok()?;
+    let (mut prev, mut next) = (vec![None; size], vec![None; size]);
+    for pair in order.windows(2) {
+        let (&from, &to) = (pair.first()?, pair.get(1)?);
+        *next.get_mut(usize::try_from(from).ok()?)? = Some(to.checked_add(5)?);
+        *prev.get_mut(usize::try_from(to).ok()?)? = Some(from.checked_add(5)?);
+    }
+    let link = |key: &str, to: Option<u32>| to.map(|number| format!(" /{key} {number} 0 R"));
     let items = (0..count)
-        .map(|index| {
-            let number = index.checked_add(5)?;
-            let prev = if index.checked_add(1)? < count {
-                format!(" /Prev {} 0 R", number.checked_add(1)?)
-            } else {
-                String::new()
-            };
-            let next = if index > 0 {
-                format!(" /Next {} 0 R", number.checked_sub(1)?)
-            } else {
-                String::new()
-            };
+        .zip(prev.into_iter().zip(next))
+        .map(|(index, (before, after))| {
+            let back = link("Prev", before).unwrap_or_default();
+            let on = link("Next", after).unwrap_or_default();
             Some((
-                number,
+                index.checked_add(5)?,
                 format!(
                     "{:<ITEM$}",
-                    format!("<< /Title ({index}) /Parent 4 0 R{prev}{next} >>")
+                    format!("<< /Title ({index}) /Parent 4 0 R{back}{on} >>")
                 ),
             ))
         })
@@ -460,8 +499,9 @@ fn outline(count: u32) -> Option<Vec<u8>> {
         (
             4,
             format!(
-                "<< /Type /Outlines /First {} 0 R /Last 5 0 R /Count {count} >>",
-                holder.checked_sub(1)?
+                "<< /Type /Outlines /First {} 0 R /Last {} 0 R /Count {count} >>",
+                order.first()?.checked_add(5)?,
+                order.last()?.checked_add(5)?
             ),
         ),
     ];
@@ -522,13 +562,25 @@ fn served<T, F>(bytes: Vec<u8>, then: F) -> (u64, u64, Result<T, PdfError>)
 where
     F: FnOnce(&Document) -> Result<T, PdfError>,
 {
+    served_under(bytes, None, then)
+}
+
+/// [`served`], opened with `policy`.
+fn served_under<T, F>(
+    bytes: Vec<u8>,
+    policy: Option<&ResourcePolicy>,
+    then: F,
+) -> (u64, u64, Result<T, PdfError>)
+where
+    F: FnOnce(&Document) -> Result<T, PdfError>,
+{
     let counting = Arc::new(Counting {
         bytes,
         served: AtomicU64::new(0),
     });
     let read_at: Arc<dyn ReadAt> = Arc::<Counting>::clone(&counting);
     let found = Source::from_read_at(&read_at, &ReadAtSourceOptions::default())
-        .and_then(|source| Document::open(&source, None, &OpenOptions::default()))
+        .and_then(|source| Document::open(&source, policy, &OpenOptions::default()))
         .and_then(|document| then(&document));
     (
         counting.served.load(Ordering::Relaxed),

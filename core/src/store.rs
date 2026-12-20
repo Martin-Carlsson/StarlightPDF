@@ -864,7 +864,11 @@ impl<'store> Objects<'store> {
         self,
         number: u32,
     ) -> Result<(Box<dyn Pull + 'store>, Extent), PdfError> {
-        if let Some(found) = self.unpacked(number).filter(|found| found.holds(0)) {
+        // Only what is kept to its end: past a window, a member read anew moves it there.
+        if let Some(found) = self
+            .unpacked(number)
+            .filter(|found| found.holds(0) && found.after != After::More)
+        {
             let extent = found.extent;
             return Ok((self.windowed(found, 0), extent));
         }
@@ -1880,7 +1884,7 @@ impl<'store> Objects<'store> {
                 continue;
             }
             // Too long to keep whole: from the member before where it was read last, as far as
-            // fits, or, the member after kept, up to AHEAD bytes past that one.
+            // fits, or, read before what was kept, half of that before it.
             let places = members
                 .iter()
                 .map(|&(_, offset)| first.saturating_add(offset));
@@ -1909,19 +1913,25 @@ impl<'store> Objects<'store> {
                 .min(pieces.length);
             let room = most.saturating_sub(listed);
             let byte = |place: u64| usize::try_from(place).unwrap_or(usize::MAX);
-            let (from, until) = match beside {
-                (_, Some(next)) if held.as_ref().is_some_and(|old| old.holds(next)) => {
-                    let until = byte(next.saturating_add(AHEAD))
-                        .min(last.saturating_add(room))
-                        .min(pieces.length);
-                    (until.saturating_sub(room), until)
-                }
+            // Read before what was kept, as the read that placed that: the walk runs toward the
+            // stream's start.
+            let back = held
+                .as_ref()
+                .is_some_and(|old| old.start != u64::MAX && start < old.start);
+            let backward = back && held.as_ref().is_some_and(|old| old.back);
+            let until = match beside {
+                (_, next) if backward => byte(next.unwrap_or(start).saturating_add(AHEAD))
+                    .max(last.saturating_add(room >> 1_u32))
+                    .min(last.saturating_add(room))
+                    .max(room),
                 (Some(before), _) if last.saturating_sub(byte(before)) <= room >> 1_u32 => {
-                    let from = byte(before);
-                    (from, from.saturating_add(room).min(pieces.length))
+                    byte(before).saturating_add(room)
                 }
-                _ => (last, last.saturating_add(room).min(pieces.length)),
-            };
+                _ => last.saturating_add(room),
+            }
+            .min(pieces.length);
+            // Room bytes, where the stream is that long.
+            let from = until.saturating_sub(room);
             let mut data = Vec::new();
             if data.try_reserve_exact(until.saturating_sub(from)).is_err() {
                 continue;
@@ -1937,6 +1947,7 @@ impl<'store> Objects<'store> {
                 } else {
                     After::More
                 },
+                back,
                 data: data.into(),
                 extent: found.extent,
                 first,
@@ -2200,10 +2211,10 @@ impl<'store> Objects<'store> {
     /// A reader at object `number`, at `entry`'s index in the object stream at `extent`, whose
     /// `First` and `N` are `counts` and whose data from its start is `data`, failing where
     /// [`object_stream::member`] does. The store keeps that data from the member before it on, with
-    /// the places of those after, or, `backward`, up to just past the one after it, with those
-    /// before, [`WINDOW`] bytes at most, as far as [`Self::lookups_most`] leaves room, where it
-    /// read the entries as when `rebuilt`: each member read after would decode it again
-    /// (ISO 32000-2:2020, 7.5.7).
+    /// the places of those after, or, `backward`, half of it before the member, as
+    /// [`window_start`] places it, [`WINDOW`] bytes at most, as far as [`Self::lookups_most`] leaves room, where it
+    /// read the entries as when `rebuilt`, and whether the member lay `back` before what was kept:
+    /// each member read after would decode it again (ISO 32000-2:2020, 7.5.7).
     ///
     /// # Errors
     ///
@@ -2214,7 +2225,7 @@ impl<'store> Objects<'store> {
         extent: Extent,
         (first, count): (u64, u64),
         (entry, number): (XrefEntry, u32),
-        (rebuilt, backward): (bool, bool),
+        (rebuilt, back, backward): (bool, bool, bool),
     ) -> Result<Reader<Feeder<'store>>, PdfError> {
         let room = self
             .lookups_most()
@@ -2248,34 +2259,7 @@ impl<'store> Objects<'store> {
             return object_stream::member(self, anew, (first, count), number, entry.index);
         }
         let most = room.saturating_sub(unpacked_bytes(0, members.len()));
-        // From the start of the members where it lies in the first half, so that those before it
-        // are kept too.
-        let near = u64::try_from(most >> 1_u32).unwrap_or(u64::MAX);
-        let places = members.iter().map(|pair| first.saturating_add(pair.1));
-        let begin = if backward {
-            // At the first member listed from which it still reaches AHEAD bytes past the one after
-            // it, so that those before are kept, none in part, and that one too.
-            let next = places
-                .clone()
-                .filter(|&at| at > place)
-                .min()
-                .unwrap_or(place);
-            let earliest = next
-                .saturating_add(AHEAD)
-                .saturating_sub(u64::try_from(most).unwrap_or(u64::MAX));
-            places
-                .filter(|&at| at >= earliest && at <= place)
-                .min()
-                .unwrap_or(place)
-        } else if place.saturating_sub(first) <= near {
-            first
-        } else {
-            // At the one before it, so that it is kept too.
-            places
-                .filter(|&at| at < place && place.saturating_sub(at) <= near)
-                .max()
-                .unwrap_or(place)
-        };
+        let begin = window_start(place, first, &members, (most, backward));
         let skip = usize::try_from(begin.saturating_sub(first)).unwrap_or(usize::MAX);
         drop(teed.copy.drain(..skip.min(teed.copy.len())));
         teed.from = begin;
@@ -2304,6 +2288,7 @@ impl<'store> Objects<'store> {
         }
         let found = Arc::new(Unpacked {
             after,
+            back,
             data: teed.copy.into(),
             extent,
             first,
@@ -2407,7 +2392,7 @@ impl<'store> Objects<'store> {
 
     /// The index of the first member listed and the places of those listed, at most `most`: all
     /// where that many, else from the one before member `number` at `entry`'s index on, or,
-    /// `backward`, up to the one after it; of the object stream of `count` members whose data from its
+    /// `backward`, half of them before it; of the object stream of `count` members whose data from its
     /// start `teed` reads, failing where [`object_stream::member`] does; damaged after the member,
     /// those before the damage (ISO 32000-2:2020, 7.5.7).
     ///
@@ -2426,7 +2411,7 @@ impl<'store> Objects<'store> {
         let mut from = if count <= wide {
             0
         } else if backward {
-            index.saturating_add(2).saturating_sub(wide)
+            index.saturating_add(1).saturating_sub(wide >> 1_u32)
         } else {
             index.saturating_sub(1)
         };
@@ -2886,26 +2871,31 @@ impl<'store> Objects<'store> {
         let counts = self.counts(entry.stream, extent.dictionary)?;
         let unkept = self.unpacking() && (self.bounds.is_none() || !self.keeps(entry.stream));
         let index = usize::try_from(entry.index).unwrap_or(usize::MAX);
-        // The member after this one kept, or read last: the walk runs toward the stream's start.
-        let backward = stored.as_ref().is_some_and(|found| {
-            let next = index.saturating_add(1);
-            match next
-                .checked_sub(found.from)
-                .and_then(|at| found.members.get(at))
-            {
-                Some(&(_, offset)) => found.holds(found.first.saturating_add(offset)),
-                None => next == found.from,
-            }
+        // Before what was kept, or read last.
+        let back = stored.as_ref().is_some_and(|found| {
+            found.place(entry.index, number).map_or_else(
+                || index < found.from,
+                |place| place.is_ok_and(|at| at < found.start),
+            )
         });
+        // As the read that placed that: the walk runs toward the stream's start.
+        let backward = back && stored.as_ref().is_some_and(|found| found.back);
         let again = stored.is_some_and(|found| found.start != u64::MAX || found.from != index);
         let mut reader = if unkept && again {
             // Another member read before: kept from here on for the reads after.
-            self.member_kept(data, extent, counts, (entry, number), (rebuilt, backward))?
+            self.member_kept(
+                data,
+                extent,
+                counts,
+                (entry, number),
+                (rebuilt, back, backward),
+            )?
         } else {
             if unkept {
                 // Marked read at `index`, holding nothing: one member read is not kept.
                 self.keep_window(Arc::new(Unpacked {
                     after: After::More,
+                    back: false,
                     data: Arc::from([]),
                     extent,
                     first: counts.0,
@@ -4533,6 +4523,9 @@ enum Trailer {
 struct Unpacked {
     /// What follows `data`.
     after: After,
+    /// Whether the member whose read placed it lay before what was kept then: read before it
+    /// too, the walk runs toward the stream's start.
+    back: bool,
     /// Its data decoded from `start`.
     data: Arc<[u8]>,
     /// Where it is.
@@ -4755,6 +4748,45 @@ fn unpacked_sum(held: &VecDeque<Arc<Unpacked>>) -> usize {
     held.iter().fold(0, |sum, found| {
         sum.saturating_add(unpacked_bytes(found.data.len(), found.members.len()))
     })
+}
+
+/// Where `most` bytes kept of an object stream start to hold the member at `place`
+/// (ISO 32000-2:2020, 7.5.7).
+///
+/// Its `First` is `first` and its members listed `members`. Where the member lies in the first
+/// half, at `First`; else, `backward`, at the first member listed from which they reach half that
+/// past it and [`AHEAD`] past the one after it, so that those before are kept, none in part; else at
+/// the one before it, so that it is kept too.
+fn window_start(
+    place: u64,
+    first: u64,
+    members: &[(u32, u64)],
+    (most, backward): (usize, bool),
+) -> u64 {
+    let half = u64::try_from(most >> 1_u32).unwrap_or(u64::MAX);
+    let places = members.iter().map(|pair| first.saturating_add(pair.1));
+    if backward {
+        let next = places
+            .clone()
+            .filter(|&at| at > place)
+            .min()
+            .unwrap_or(place);
+        let earliest = next
+            .saturating_add(AHEAD)
+            .saturating_sub(u64::try_from(most).unwrap_or(u64::MAX))
+            .max(place.saturating_sub(half));
+        places
+            .filter(|&at| at >= earliest && at <= place)
+            .min()
+            .unwrap_or(place)
+    } else if place.saturating_sub(first) <= half {
+        first
+    } else {
+        places
+            .filter(|&at| at < place && place.saturating_sub(at) <= half)
+            .max()
+            .unwrap_or(place)
+    }
 }
 
 /// A stream's `entries` without a leading `Crypt` filter and its parameters (ISO 32000-2:2020,
