@@ -1074,14 +1074,17 @@ impl<'store> Objects<'store> {
             .warnings
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let seen = object_number.map(|number| (clause, message, number));
-        if seen.is_some_and(|found| warnings.seen.contains(&found)) {
+        // A repeat of one kept that names an object is not.
+        if object_number.is_some()
+            && warnings.kept.iter().any(|found| {
+                found.object_number == object_number
+                    && found.message == message
+                    && found.clause.strip_prefix("ISO 32000-2:2020, ") == Some(clause)
+            })
+        {
             return Ok(());
         }
         if warnings.kept.len() < limit {
-            if let Some(found) = seen {
-                let _new = warnings.seen.insert(found);
-            }
             if let Some(bounds) = self.bounds {
                 bounds.noted.borrow_mut().push(warnings.kept.len());
             }
@@ -4494,8 +4497,6 @@ struct Warnings {
     dropped: u64,
     /// Those kept, in the order found.
     kept: Vec<Deviation>,
-    /// Those kept that name an object, by clause, message and object: a repeat is not.
-    seen: HashSet<(&'static str, &'static str, u32)>,
 }
 
 /// An object stream read whole, or why not.
