@@ -61,7 +61,7 @@ struct Machine<'code, 'out> {
     dialect: Dialect,
     /// The points a flex collected.
     flex: Option<Vec<[i64; 2]>>,
-    /// It stops at the first operator that clears the operands, to read the width.
+    /// It stops where the width is given, to read it.
     measuring: bool,
     /// Whether a subpath is open.
     open: bool,
@@ -85,7 +85,8 @@ struct Machine<'code, 'out> {
     steps: u32,
     /// The transient array.
     transient: [i64; 32],
-    /// The width before the first operator that clears the operands, when given.
+    /// The width `hsbw` or `sbw` gives, or Type 2's before the first operator that clears the
+    /// operands.
     width: Option<i64>,
 }
 
@@ -450,7 +451,10 @@ impl<'code> Machine<'code, '_> {
             }
             10 => return self.routine(false),
             11 => return Ok(Flow::Return),
-            13 => self.sidebearing([*self.stack.first().ok_or(Fault::Broken)?, 0]),
+            13 => {
+                let width = self.stack.get(1).copied();
+                return Ok(self.sidebearing([*self.stack.first().ok_or(Fault::Broken)?, 0], width));
+            }
             14 => return Ok(Flow::End(None)),
             4..=8 | 21 | 22 | 30 | 31 => return self.drawn(operator),
             _ => return Err(Fault::Broken),
@@ -473,7 +477,10 @@ impl<'code> Machine<'code, '_> {
                 let offset = [bearing.saturating_add(across).saturating_sub(side), up];
                 return accented(base, accent, offset);
             }
-            7 => self.sidebearing(*self.stack.first_chunk().ok_or(Fault::Broken)?),
+            7 => {
+                let width = self.stack.get(2).copied();
+                return Ok(self.sidebearing(*self.stack.first_chunk().ok_or(Fault::Broken)?, width));
+            }
             12 => {
                 let divisor = self.take()?;
                 let dividend = self.take()?;
@@ -679,6 +686,7 @@ impl<'code> Machine<'code, '_> {
                 continue;
             }
             if self.measuring
+                && self.dialect == Dialect::Two
                 && let Some(leads) = leading(operator, self.stack.len())?
             {
                 self.width = self.stack.first().copied().filter(|_width| leads);
@@ -718,11 +726,17 @@ impl<'code> Machine<'code, '_> {
         Ok(None)
     }
 
-    /// `hsbw` and `sbw`.
-    fn sidebearing(&mut self, bearing: [i64; 2]) {
+    /// `hsbw` and `sbw`, which give the width; measuring ends there.
+    fn sidebearing(&mut self, bearing: [i64; 2], width: Option<i64>) -> Flow<'code> {
         self.bearing = bearing;
         self.point = moved(self.origin, bearing);
         self.stack.clear();
+        self.width = width;
+        if self.measuring {
+            Flow::End(None)
+        } else {
+            Flow::Next
+        }
     }
 
     /// Counts stem hints.
@@ -859,15 +873,19 @@ const fn whole(value: i64) -> i64 {
     value >> 16_u32
 }
 
-/// The width the Type 2 charstring `code` gives, with 16 fraction bits, none where it gives none;
-/// returns the steps it took, after an error beside it (TN 5177, 3.1).
+/// The width the charstring `code` of `dialect` gives, with 16 fraction bits, none where it gives
+/// none; returns the steps it took, after an error beside it (Type 1 Font Format, 6; TN 5177, 3.1).
 ///
 /// # Errors
 ///
 /// [`Fault::Broken`] for a damaged charstring or [`Fault::Limit`] past a limit, with the steps taken.
-pub(crate) fn width(source: &dyn Source, code: &[u8]) -> Result<(Option<i64>, u64), (Fault, u64)> {
+pub(crate) fn width(
+    dialect: Dialect,
+    source: &dyn Source,
+    code: &[u8],
+) -> Result<(Option<i64>, u64), (Fault, u64)> {
     let mut ignored = Ignored;
-    let mut machine = Machine::new(Dialect::Two, source, &mut ignored);
+    let mut machine = Machine::new(dialect, source, &mut ignored);
     machine.measuring = true;
     let done = machine.run(code, [0; 2]);
     let taken = machine.taken();

@@ -1,7 +1,7 @@
 """Corpus files of how text finds its glyphs."""
 
 from pdf import BINARY, document, stream
-from redact import ID, truetype, type0
+from redact import ID, described, program, truetype, type0
 
 # The 12 standard fonts not Symbol or ZapfDingbats (9.6.2.2).
 LATIN = [
@@ -131,6 +131,24 @@ def not_embedded(
     ]
 
 
+def twice(name: str) -> list[str | bytes]:
+    """Return objects 3 on: `name` twice at 80 points, not embedded, of Widths 1000."""
+    return [
+        page("150 100", "/F 5 0 R"),
+        stream("<< ", b"0 0 1 rg BT /F 80 Tf 10 25 Td (AA) Tj ET"),
+        (
+            "<< /Type /Font /Subtype /Type1 /BaseFont /SLSans /FirstChar 65 /LastChar "
+            f"65 /Widths [1000] /Encoding << /Differences [65 /{name}] >> "
+            "/FontDescriptor 6 0 R >>"
+        ),
+        (
+            "<< /Type /FontDescriptor /FontName /SLSans /Flags 32 /FontBBox [0 -250 "
+            "1000 1000] /ItalicAngle 0 /Ascent 750 /Descent -250 /CapHeight 700 "
+            "/StemV 80 >>"
+        ),
+    ]
+
+
 FILES: dict[str, list[str | bytes]] = {
     # A symbolic font whose only cmap is (3,1), mapping 0xF041, not 0x41, to the square.
     "render/text-truetype-symbol-unicode.pdf": [
@@ -208,6 +226,15 @@ FILES: dict[str, list[str | bytes]] = {
         stream("<< ", b"0 0 1 rg BT /F 60 Tf 10 20 Td <A8> Tj ET"),
         "<< /Type /Font /Subtype /Type1 /BaseFont /Symbol >>",
     ],
+    # alpha, which only the bundled Symbol face holds, in Helvetica without Widths.
+    "render/standard-borrowed-glyph.pdf": [
+        page("100 100", "/F 5 0 R"),
+        stream("<< ", b"BT /F 40 Tf 10 30 Td (A) Tj ET"),
+        (
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding "
+            "<< /Differences [65 /alpha] >> >>"
+        ),
+    ],
     # Ccaron alone, invisible, in Helvetica without Widths.
     "render/standard-missing-glyph-mode-3.pdf": [
         page("100 100", "/F 5 0 R"),
@@ -264,6 +291,35 @@ FILES: dict[str, list[str | bytes]] = {
             "-250 1100 1000] /ItalicAngle 0 /Ascent 750 /Descent -250 /CapHeight 700 "
             "/StemV 80 >>"
         ),
+    ],
+    # Glyphs only another bundled face holds: Symbol's alpha, the fixed-pitch Gcaron.
+    "render/fallback-symbol-glyph.pdf": twice("alpha"),
+    "render/fallback-fixed-glyph.pdf": twice("Gcaron"),
+    # Embedded Helvetica without Widths: its program's Gcaron, 1500 wide by sbw, then I.
+    "render/standard-program-widths.pdf": [
+        page("100 100", "/F 5 0 R"),
+        stream("<< ", b"0 0 1 rg BT /F 20 Tf 10 50 Td (AI) Tj ET"),
+        (
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding << "
+            "/Differences [65 /Gcaron] >> /FontDescriptor 6 0 R >>"
+        ),
+        described("Helvetica", 7),
+        program(
+            glyphs=(("Gcaron", b"\xff\0\0\x05\xdc"), ("I", b"\xf8\xec")),
+            sbw={"Gcaron"},
+        ),
+    ],
+    # As a TrueType Arial: its program's A, 1000 wide by its one advance, twice.
+    "render/standard-program-widths-truetype.pdf": [
+        page("100 100", "/F 5 0 R"),
+        stream("<< ", b"0 0 1 rg BT /F 20 Tf 10 50 Td (AA) Tj ET"),
+        "<< /Type /Font /Subtype /TrueType /BaseFont /Arial /FontDescriptor 6 0 R >>",
+        (
+            "<< /Type /FontDescriptor /FontName /Arial /Flags 32 /FontBBox [0 0 1000 "
+            "1000] /ItalicAngle 0 /Ascent 800 /Descent 0 /CapHeight 800 /StemV 80 "
+            "/FontFile2 7 0 R >>"
+        ),
+        stream(f"<< /Length1 {len(truetype(metrics=1))} ", truetype(metrics=1)),
     ],
     # Invisible text of no Widths, then Helvetica's I.
     "render/fallback-unknown-advance.pdf": [

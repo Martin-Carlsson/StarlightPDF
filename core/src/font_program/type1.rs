@@ -35,6 +35,20 @@ pub(crate) struct Font {
 }
 
 impl Font {
+    /// The advance of `glyph`, with 16 fraction bits; returns the steps it took, after an error
+    /// beside it.
+    ///
+    /// # Errors
+    ///
+    /// [`Fault::Broken`] for a missing or damaged glyph or one without a width, [`Fault::Limit`] past a limit, with the steps taken.
+    pub(crate) fn advance(&self, bytes: &[u8], glyph: u32) -> Result<(i64, u64), (Fault, u64)> {
+        let span = self.glyphs.get(size(glyph)).ok_or((Fault::Broken, 0))?;
+        let code = span.of(bytes).ok_or((Fault::Broken, 0))?;
+        let view = View { bytes, font: self };
+        let (found, steps) = charstring::width(Dialect::One, &view, code)?;
+        Ok((found.ok_or((Fault::Broken, steps))?, steps))
+    }
+
     /// The glyph of `code` in its encoding.
     pub(crate) fn built_in(&self, code: u8) -> Option<u32> {
         self.codes.get(usize::from(code)).copied().flatten()

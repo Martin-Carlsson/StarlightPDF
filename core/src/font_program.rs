@@ -78,15 +78,18 @@ pub(crate) struct Program {
 }
 
 impl Program {
-    /// The advance of `glyph` in a CFF program, with 16 fraction bits; returns the steps it took,
+    /// The advance of `glyph` in glyph space, with 16 fraction bits; returns the steps it took,
     /// after an error beside it.
     ///
     /// # Errors
     ///
-    /// [`Fault::Broken`] for another program or a missing or damaged glyph, [`Fault::Limit`] past a limit, with the steps taken.
+    /// [`Fault::Broken`] for a missing or damaged glyph or one without a width, [`Fault::Limit`] past a limit, with the steps taken.
     pub(crate) fn advance(&self, glyph: u32) -> Result<(i64, u64), (Fault, u64)> {
-        let font = self.compact().ok_or((Fault::Broken, 0))?;
-        font.advance(&self.bytes, glyph)
+        match self.kind {
+            Kind::Cff(ref font) | Kind::Sfnt(_, Some(ref font)) => font.advance(&self.bytes, glyph),
+            Kind::Sfnt(ref font, None) => font.advance(&self.bytes, glyph),
+            Kind::Type1(ref font) => font.advance(&self.bytes, glyph),
+        }
     }
 
     /// The `FontBBox` a CFF program gives, with 32 fraction bits.
