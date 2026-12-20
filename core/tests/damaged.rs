@@ -46,6 +46,9 @@ const INSIDE: usize = BOUND - 1;
 /// Bytes before the header of `late-header.pdf`.
 const LEAD: usize = 4000;
 
+/// Page tree nodes in the object stream of the damaged-stream test.
+const NODES: u32 = 100;
+
 /// The decoded limit that refuses a rebuild: 64 KiB.
 const REFUSED: u64 = 0x1_0000;
 
@@ -431,6 +434,63 @@ fn a_trailer_within_the_budget_gives_its_info() {
 fn an_encrypted_file_without_a_trailer_decodes_no_object_stream() {
     let code = streams(2, true).err().as_ref().map(PdfError::code);
     assert_eq!(code, None);
+}
+
+/// Counting the pages of an object stream damaged right after its members reads at most twice the
+/// bytes of the same stream undamaged (ISO 32000-2:2020, 7.5.7, 7.7.3.2; RFC 1951, 3.2.3).
+///
+/// A file of no `xref`: objects 3 on, a chain of [`NODES`] page tree nodes, are in an object
+/// stream whose stored block ends either the data or, not last, before a reserved block.
+///
+/// # Panics
+///
+/// If the damaged stream reads more.
+#[test]
+fn an_object_stream_damaged_after_its_members_reads_as_an_undamaged_one() {
+    let (mut pairs, mut members) = (Vec::new(), Vec::new());
+    for number in 3..NODES.saturating_add(3) {
+        pairs.extend(format!("{number} {} ", members.len()).bytes());
+        members.extend(
+            format!(
+                "<< /Type /Pages /Parent {} 0 R /Kids [{} 0 R] /Count 1 >>\n",
+                number.saturating_sub(1),
+                number.saturating_add(1)
+            )
+            .bytes(),
+        );
+    }
+    let whole = stored(&[pairs.as_slice(), &members].concat());
+    let mut reserved = whole
+        .get(..whole.len().saturating_sub(4))
+        .unwrap_or_default()
+        .to_vec();
+    // The block's header loses BFINAL; the Adler-32 gives way to a reserved block, BFINAL set.
+    if let Some(last) = reserved.get_mut(2) {
+        *last = 0;
+    }
+    reserved.push(7);
+    let [undamaged, damaged] = [whole, reserved].map(|data| {
+        let page = NODES.saturating_add(3);
+        let mut out = format!(
+            "%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n\
+             2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n\
+             {page} 0 obj\n<< /Type /Page /Parent {} 0 R /MediaBox [0 0 612 792] >>\nendobj\n\
+             {} 0 obj\n<< /Type /ObjStm /N {NODES} /First {} /Filter /FlateDecode /Length {} >>\n\
+             stream\n",
+            page.saturating_sub(1),
+            page.saturating_add(1),
+            pairs.len(),
+            data.len()
+        )
+        .into_bytes();
+        out.extend_from_slice(&data);
+        out.extend_from_slice(b"\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n");
+        served(out, |document| drop(document.page_count()))
+    });
+    assert!(
+        damaged <= undamaged.saturating_mul(2),
+        "{undamaged} bytes, then {damaged}"
+    );
 }
 
 /// A rebuild under a memory budget below an object stream's 4,096-byte string fails the open

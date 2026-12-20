@@ -832,7 +832,7 @@ impl Document {
             found
         };
         let pages = right();
-        let parent = path.last().ok_or_else(|| objects.malformed())?.0;
+        let (parent, edits) = grown(objects, overlay, (&mut path, position), overlay.next())?;
         let media = Object::Array(vec![
             Object::Integer(0),
             Object::Integer(0),
@@ -860,14 +860,13 @@ impl Document {
             }
         }
         // Paid first, so that a failure changes nothing.
-        overlay.room(path.len().saturating_add(1), INSERT)?;
+        overlay.room(
+            path.len().saturating_add(edits.len()).saturating_add(1),
+            INSERT,
+        )?;
         let page = overlay.add(Object::Dictionary(entries), INSERT)?;
-        if let Some(last) = path.last_mut() {
-            let Object::Array(mut kids) = overlay.entry(objects, &last.1, b"Kids")? else {
-                return Err(objects.malformed());
-            };
-            kids.insert(position.min(kids.len()), Object::Reference(page));
-            last.1.set(b"Kids", Some(Object::Array(kids)));
+        for (id, object) in edits {
+            overlay.set(id, object, INSERT)?;
         }
         for ((id, mut changed), pages_under) in path.into_iter().zip(totals) {
             let total = pages_under
@@ -2131,6 +2130,84 @@ pub struct SaveReport {
     pub broken_signatures: Vec<String>,
     /// Bytes written.
     pub length: u64,
+}
+
+/// The parent of a page numbered `first` appended at `position` under the last of `path`, and
+/// the objects to set; `path` cut to the nodes counting it, the last with it among its kids.
+///
+/// Appended to a full node, the page goes under new nodes as deep, numbered after it, hung on
+/// the deepest node with room, or on a new root above the old one while the path is under the
+/// depth limit, else into the full node (ISO 32000-2:2020, 7.7.3.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a node without a `Kids` array or a direct catalog, [`ErrorCode::LimitExceeded`] past the last object number; reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::StaleHandle`] for a part of a document since changed.
+fn grown(
+    objects: Objects<'_>,
+    overlay: &Overlay,
+    (path, position): (&mut Vec<(ObjectId, Object)>, usize),
+    first: u32,
+) -> Result<(ObjectId, Vec<(ObjectId, Object)>), PdfError> {
+    let kids_of = |node: &Object| {
+        let Object::Array(kids) = overlay.entry(objects, node, b"Kids")? else {
+            return Err(objects.malformed());
+        };
+        Ok(kids)
+    };
+    let full = usize::try_from(part::FANOUT).unwrap_or(usize::MAX);
+    let mut kids = kids_of(&path.last().ok_or_else(|| objects.malformed())?.1)?;
+    let mut keep = path.len();
+    let mut at = position.min(kids.len());
+    if position >= kids.len() && kids.len() >= full {
+        if keep < usize::try_from(objects.depth_limit()).unwrap_or(usize::MAX) {
+            keep = 0;
+        }
+        for (index, entry) in path.iter().enumerate().rev().skip(1) {
+            let held = kids_of(&entry.1)?;
+            if held.len() < full {
+                keep = index.saturating_add(1);
+                at = held.len();
+                kids = held;
+                break;
+            }
+        }
+    }
+    let below = path.split_off(keep);
+    let made = u32::try_from(below.len()).map_err(|_error| objects.malformed())?;
+    let added = made
+        .saturating_add(1)
+        .saturating_add(u32::from(path.is_empty()));
+    let _: u32 = first
+        .checked_add(added)
+        .ok_or_else(|| PdfError::new(ErrorCode::LimitExceeded, objects.operation()))?;
+    let nodes = first.saturating_add(1);
+    let mut changed = Vec::new();
+    if let (true, Some((top, mut old))) = (path.is_empty(), below.into_iter().next()) {
+        let root = insert::numbered(nodes, made);
+        let (Some(id), mut catalog) = overlay.catalog(objects)? else {
+            return Err(objects.malformed());
+        };
+        old.set(b"Parent", Some(Object::Reference(root)));
+        catalog.set(b"Pages", Some(Object::Reference(root)));
+        changed.extend([(top, old), (id, catalog)]);
+        path.push((
+            root,
+            Object::Dictionary(vec![(b"Type".to_vec(), Object::Name(b"Pages".to_vec()))]),
+        ));
+        kids = vec![Object::Reference(top)];
+        at = 1;
+    }
+    let last = path.last_mut().ok_or_else(|| objects.malformed())?;
+    let page = vec![Object::Reference(insert::numbered(first, 0))];
+    drop(kids.splice(
+        at..at,
+        insert::chained(page, (nodes, made, last.0), 1, &mut changed),
+    ));
+    last.1.set(b"Kids", Some(Object::Array(kids)));
+    let parent = made
+        .checked_sub(1)
+        .map_or(last.0, |lowest| insert::numbered(nodes, lowest));
+    Ok((parent, changed))
 }
 
 /// The page tree nodes from the last of `path` down along last kids to the one a page appended

@@ -447,7 +447,7 @@ fn appended(
 /// `kids` under `chain` new nodes numbered from `first`, each over the next, the first a kid of
 /// `above`, each counting `pages` pages, added to `changed`: what takes the place of `kids`
 /// (ISO 32000-2:2020, 7.7.3.2).
-fn chained(
+pub(crate) fn chained(
     mut kids: Vec<Object>,
     (first, chain, above): (u32, u32, ObjectId),
     pages: u64,
@@ -876,7 +876,7 @@ fn neutral(key: &[u8], holder: &Object) -> Object {
 }
 
 /// New object `at` of those numbered from `first`, generation 0.
-const fn numbered(first: u32, at: u32) -> ObjectId {
+pub(crate) const fn numbered(first: u32, at: u32) -> ObjectId {
     ObjectId {
         generation: 0,
         number: first.saturating_add(at),
