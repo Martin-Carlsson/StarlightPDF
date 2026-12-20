@@ -590,6 +590,11 @@ render_bytes	tests/corpus/streams/flate-two-contents-cut.pdf	index=1	read=warnin
 render_file	tests/corpus/streams/flate-two-contents-cut.pdf	index=1	read=warnings	details	ISO 32000-2:2020, 7.4.4.1 object=6 page=1;ISO 32000-2:2020, 7.4.4.1 object=7 page=1
 render_bytes	tests/corpus/streams/predictor-row-type.pdf	read=warnings	details	ISO 32000-2:2020, 7.8.2 object=4 page=0
 render_file	tests/corpus/streams/predictor-row-type.pdf	read=warnings	details	ISO 32000-2:2020, 7.8.2 object=4 page=0
+# details: a page whose Parent 4 is its own Parent and not the root: inheriting from it meets 4 again (7.7.3.4), and no leaf
+#   count reaches the page (7.7.3.2), so neither that nor its content stream 5 lacking 2 bytes of its Adler-32 (7.4.4.1)
+#   has a page.
+render_bytes	tests/corpus/streams/flate-parent-loop-cut.pdf	decoded_limit=200000	read=warnings	details	ISO 32000-2:2020, 7.7.3.4 object=4;ISO 32000-2:2020, 7.4.4.1 object=5
+render_file	tests/corpus/streams/flate-parent-loop-cut.pdf	decoded_limit=200000	read=warnings	details	ISO 32000-2:2020, 7.7.3.4 object=4;ISO 32000-2:2020, 7.4.4.1 object=5
 # 1,500 link annotations packed 100 an object stream in a document of 100,000 objects, then updated once by a small
 #   cross-reference stream, render within the work an honest page has, the long stream reached through Prev (7.5.6, 7.5.8).
 render_bytes	tests/corpus/render/render-links-updated-xref.pdf	100x100 15,85=000000 50,50=ffffff

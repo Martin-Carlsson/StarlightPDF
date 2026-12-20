@@ -162,6 +162,8 @@ pub(crate) struct Bounds {
     /// memory budget.
     #[cfg(feature = "rendering")]
     pub leads: Cell<bool>,
+    /// Where the store keeps the deviations this operation kept, in its warnings.
+    pub noted: RefCell<Vec<usize>>,
     /// In a Gray save, the work its walk and conversions may still take beside their own; none
     /// elsewhere.
     #[cfg(feature = "rendering")]
@@ -179,8 +181,8 @@ pub(crate) struct Bounds {
     /// Whether reads are page lookups: they use what the store keeps decoded for them, and keep
     /// there the streams they read whole, as each would read them again.
     pub unpacking: bool,
-    /// The deviations recorded, by clause and message.
-    pub warned: RefCell<HashSet<(&'static str, &'static str)>>,
+    /// The deviations recorded.
+    pub warned: RefCell<HashSet<Warned>>,
     /// The work left, which reads and decoding take from.
     pub work: Cell<u64>,
 }
@@ -1057,20 +1059,32 @@ impl<'store> Objects<'store> {
                 ..self.malformed()
             });
         }
+        let limit = usize::try_from(self.store.policy.warning_limit()).unwrap_or(usize::MAX);
         // A render reads again for every band, whose count is not the document's.
-        if let Some(bounds) = self.bounds
-            && !bounds.warned.borrow_mut().insert((clause, message))
-        {
-            return Ok(());
+        if let Some(bounds) = self.bounds {
+            let mut warned = bounds.warned.borrow_mut();
+            // Past as many as the limit, each clause and message counts once.
+            let object = object_number.filter(|_| warned.len() < limit);
+            if !warned.insert((clause, message, object)) {
+                return Ok(());
+            }
         }
         let mut warnings = self
             .store
             .warnings
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if warnings.kept.len()
-            < usize::try_from(self.store.policy.warning_limit()).unwrap_or(usize::MAX)
-        {
+        let seen = object_number.map(|number| (clause, message, number));
+        if seen.is_some_and(|found| warnings.seen.contains(&found)) {
+            return Ok(());
+        }
+        if warnings.kept.len() < limit {
+            if let Some(found) = seen {
+                let _new = warnings.seen.insert(found);
+            }
+            if let Some(bounds) = self.bounds {
+                bounds.noted.borrow_mut().push(warnings.kept.len());
+            }
             warnings.kept.push(Deviation {
                 clause: format!("ISO 32000-2:2020, {clause}"),
                 message: String::from(message),
@@ -4222,6 +4236,17 @@ impl Store {
         Ok(store)
     }
 
+    /// Gives the deviations `bounds` kept the page index `page`.
+    #[cfg(feature = "rendering")]
+    pub(crate) fn paged(&self, bounds: &Bounds, page: u32) {
+        let mut warnings = self.warnings.lock().unwrap_or_else(PoisonError::into_inner);
+        for &at in bounds.noted.borrow().iter() {
+            if let Some(found) = warnings.kept.get_mut(at) {
+                found.page = Some(page);
+            }
+        }
+    }
+
     /// Indexes the objects found by scanning the file, the newest of each number, and the last
     /// trailer, else the last catalog and information dictionary unless encrypted, authenticating `password` when encrypted; records the
     /// deviation, of `startxref` when `at_startxref` and the file has cross-reference data, else of
@@ -4459,6 +4484,9 @@ impl Unpacked {
     }
 }
 
+/// A deviation recorded: its clause, message and object number.
+type Warned = (&'static str, &'static str, Option<u32>);
+
 /// Deviations tolerated.
 #[derive(Debug, Default)]
 struct Warnings {
@@ -4466,6 +4494,8 @@ struct Warnings {
     dropped: u64,
     /// Those kept, in the order found.
     kept: Vec<Deviation>,
+    /// Those kept that name an object, by clause, message and object: a repeat is not.
+    seen: HashSet<(&'static str, &'static str, u32)>,
 }
 
 /// An object stream read whole, or why not.

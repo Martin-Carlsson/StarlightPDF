@@ -300,7 +300,12 @@ pub(crate) fn coded<'doc>(job: &Job<'doc>, stream: &Resolved) -> Result<Opened<'
         let Object::Stream(entries, data) = copy else {
             return Err(job.objects.malformed());
         };
-        stream::opened(job.objects, &job.overlay, (entries, data))
+        stream::opened(
+            job.objects,
+            &job.overlay,
+            (entries, data),
+            stream.id().map(|id| id.number),
+        )
     };
     let mut opened = match open() {
         // The room reads were told may be taken by what is kept for reuse: it gives way, once.

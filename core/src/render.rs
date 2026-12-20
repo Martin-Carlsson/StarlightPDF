@@ -34,6 +34,7 @@ use crate::objects::ObjectId;
 use crate::output::Sink;
 use crate::overlay::{Object, Overlay, Reading};
 use crate::page::display::{DEEP, Display, ROTATE, SCALE, display, nearest};
+use crate::page::tree;
 use crate::progress::Progress;
 use crate::render::data::Resolved;
 use crate::render::fixed::{Fixed, quotient, saturated};
@@ -275,13 +276,41 @@ pub(crate) fn page(
     progress: Option<&dyn Progress>,
     options: &RenderOptions,
 ) -> Result<(), PdfError> {
-    let asked = asked(options)?;
-    let unbounded = target.store.objects(OPERATION);
     let bounds = Bounds::default();
+    let unbounded = target.store.objects(OPERATION);
     // Paced and charged from the first read, the page's preparation too.
     let start = work_limit(unbounded, 0);
     let pace = Pace::new(&bounds, target.overlay, progress, (start, OPERATION));
     let objects = unbounded.within(&bounds).paced(&pace);
+    let drawn = painted(target, sink, options, (objects, &bounds, &pace, start));
+    // Its page found once, within the work left, for a render that kept a deviation and was not
+    // cancelled.
+    let kept = !bounds.noted.borrow().is_empty();
+    if kept
+        && drawn
+            .as_ref()
+            .err()
+            .is_none_or(|error| error.code() != ErrorCode::Cancelled)
+        && let Ok(Some(found)) = tree::index(objects, target.overlay, target.id)
+        && let Ok(index) = u32::try_from(found)
+    {
+        target.store.paged(&bounds, index);
+    }
+    drawn
+}
+
+/// [`page`], reading `objects` within `bounds` at `pace` from `start` work.
+///
+/// # Errors
+///
+/// As [`page`].
+fn painted(
+    target: &Subject<'_>,
+    sink: &Sink,
+    options: &RenderOptions,
+    (objects, bounds, pace, start): (Objects<'_>, &Bounds, &Pace<'_>, u64),
+) -> Result<(), PdfError> {
+    let asked = asked(options)?;
     let reading = Reading::new(target.overlay);
     let value = if reading.is_changed() {
         reading.resolve(objects, target.id)?
@@ -320,7 +349,7 @@ pub(crate) fn page(
         lent: RefCell::default(),
         objects,
         overlay: reading,
-        pace: &pace,
+        pace,
         page: image,
         planes: Planes::new(true, OPERATION),
         refused: Cell::new(false),

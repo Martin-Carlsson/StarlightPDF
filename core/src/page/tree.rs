@@ -424,6 +424,68 @@ fn held_count(
     })
 }
 
+/// The index of the page `page` through `overlay` (ISO 32000-2:2020, 7.7.3.2).
+///
+/// The pages each kid's `Count` puts before it in the nodes up from it by `Parent` to the root;
+/// none where that way breaks or loops or a walk found a `Count` wrong.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object or page tree or, under strict, a wrong `Count`, [`ErrorCode::LimitExceeded`] past a limit or for a tree deeper than the depth limit, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::StaleHandle`] for a part of a document since changed.
+#[cfg(feature = "rendering")]
+pub(crate) fn index(
+    objects: Objects<'_>,
+    overlay: &Overlay,
+    page: ObjectId,
+) -> Result<Option<u64>, PdfError> {
+    if wrong(objects, overlay)?.is_some() {
+        return Ok(None);
+    }
+    let root = if overlay.is_changed() {
+        let Some(Object::Reference(id)) = overlay.catalog(objects)?.1.take(b"Pages") else {
+            return Ok(None);
+        };
+        id
+    } else {
+        // Read in place: a catalog can be too large to hold.
+        let catalog = objects.dictionary(objects.root()?)?;
+        let Some(Value::Reference(id)) = objects.get(catalog, b"Pages")? else {
+            return Ok(None);
+        };
+        id
+    };
+    let mut node = page;
+    let mut before = 0_u64;
+    // Ends a `Parent` loop.
+    let mut left = objects.depth_limit();
+    while node != root {
+        let Some(less) = left.checked_sub(1) else {
+            return Ok(None);
+        };
+        left = less;
+        let Ok((Some(Object::Reference(parent)), _)) =
+            super::display::node_entries(objects, overlay, node, b"Parent")?
+        else {
+            return Ok(None);
+        };
+        let mut kids = Kids::open(objects, overlay, parent, None)?;
+        loop {
+            let Some(kid) = kids.next(objects, overlay)? else {
+                return Ok(None);
+            };
+            if kid == node {
+                break;
+            }
+            let Some((_, pages)) = taken(objects, overlay, kid)? else {
+                return Ok(None);
+            };
+            before = before.saturating_add(pages);
+        }
+        node = parent;
+    }
+    Ok(Some(before))
+}
+
 /// The pages of the page tree through `overlay`, as its `Kids` give them; kept while the overlay
 /// and store are as they were (ISO 32000-2:2020, 7.7.3.2).
 ///

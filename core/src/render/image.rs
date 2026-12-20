@@ -793,7 +793,12 @@ where
     let Object::Dictionary(ref entries) = *owner else {
         return Err(job.objects.malformed());
     };
-    let mut opened = stream::undone(job.objects, &job.overlay, entries, Box::new(stored_data))?;
+    let mut opened = stream::undone(
+        job.objects,
+        &job.overlay,
+        entries,
+        (Box::new(stored_data), None),
+    )?;
     // What its predictors' rows hold counts while it is read.
     let rows = Rc::new(());
     job.lend(&rows, opened.held)?;

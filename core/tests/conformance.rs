@@ -1214,11 +1214,11 @@ fn inserted(case: &Case) -> Result<String, Failure> {
 ///
 /// The failure of the first call that fails, or a case failure if `case` is wrong for `family` or the runner cannot read the value.
 fn inspect(family: &str, case: &Case, document: &Document) -> Result<String, Failure> {
-    if matches!(family, "page" | "page_id" | "boundary" | "rotation") {
-        return paged(family, case, document);
-    }
     if case.ids.len() > 1 && !matches!(family, "warnings" | "dropped_warnings") {
         return Err(Failure::Case(format!("{family} takes one id=")));
+    }
+    if matches!(family, "page" | "page_id" | "boundary" | "rotation") {
+        return paged(family, case, document);
     }
     // `warnings` and `dropped_warnings` close after their reads, `object` and `stream_data` after reaching the object.
     if matches!(

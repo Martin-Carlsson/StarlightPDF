@@ -779,7 +779,7 @@ fn read(
     let open = || -> Result<Box<dyn Pull + '_>, PdfError> {
         let first = as_stored(job.objects, data)?;
         let filters = stream::filters(job.objects, overlay, entries)?;
-        Ok(staged(job.objects, overlay, first, filters)?.0)
+        Ok(staged(job.objects, overlay, first, filters, None)?.0)
     };
     let most = job.objects.decoded_limit();
     kept(open().and_then(|mut first| data::all(job, &mut *first, &open, most)))
