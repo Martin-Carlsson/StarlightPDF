@@ -19,6 +19,15 @@ P = -3892
 KEY = 16
 IV = bytes(range(32, 48))
 AESV2 = "/CF << /StdCF << /CFM /AESV2 /Length 16 >> >> /StmF /StdCF /StrF /StdCF"
+RC4_EFF = (
+    "/CF << /StdCF << /CFM /AESV2 /Length 16 >> "
+    "/EmbCF << /CFM /V2 /Length 16 >> >> /StmF /StdCF /StrF /StdCF /EFF /EmbCF"
+)
+# ISO 16684-1:2019, 7.3: an empty XMP packet.
+XMP = (
+    b'<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>'
+    b'<x:xmpmeta xmlns:x="adobe:ns:meta/"/><?xpacket end="r"?>'
+)
 HERE = pathlib.Path(__file__).parent
 R6 = HERE.parent / "corpus/encryption/r6-aes-256.pdf"
 
@@ -149,10 +158,16 @@ def owner_entry() -> bytes:
     return rounds(digest[:KEY], (b"user" + PAD)[:32])
 
 
-def file_key(identifier: bytes = ID) -> bytes:
-    """Return the file encryption key of user password user (Algorithm 2)."""
+def file_key(identifier: bytes = ID, *, metadata: bool = True) -> bytes:
+    """Return the file encryption key of user password user (Algorithm 2).
+
+    Without `metadata`, step f adds 0xFFFFFFFF.
+    """
     permissions = (P & 0xFFFF_FFFF).to_bytes(4, "little")
-    digest = md5((b"user" + PAD)[:32] + owner_entry() + permissions + identifier)
+    skipped = b"" if metadata else b"\xff" * 4
+    digest = md5(
+        (b"user" + PAD)[:32] + owner_entry() + permissions + identifier + skipped
+    )
     for _ in range(50):
         digest = md5(digest[:KEY])
     return digest[:KEY]
@@ -180,10 +195,13 @@ def encrypted(
     return document([*bodies, encrypt], header=header, eol=b" \n", trailer=trailer)
 
 
-def object_key(number: int, identifier: bytes = ID, *, aes: bool = True) -> bytes:
+def object_key(
+    number: int, identifier: bytes = ID, *, aes: bool = True, metadata: bool = True
+) -> bytes:
     """Return the key of object `number`, AESV2's or RC4's (7.6.3.3, Algorithm 1)."""
     salt = b"sAlT" if aes else b""
-    return md5(file_key(identifier) + number.to_bytes(3, "little") + b"\0\0" + salt)
+    key = file_key(identifier, metadata=metadata)
+    return md5(key + number.to_bytes(3, "little") + b"\0\0" + salt)
 
 
 def sealed(number: int, text: bytes, identifier: bytes = ID) -> str:
@@ -279,24 +297,116 @@ def chained() -> bytes:
     return encrypted(4, encrypt, bodies)
 
 
-def referenced() -> bytes:
-    """Return an AESV2 file whose Encrypt dictionary gives CF and StmF by reference.
+def shared(
+    seal: Callable[[int, bytes], bytes], embed: Callable[[int, bytes], bytes]
+) -> list[str | bytes]:
+    """Return objects 1 to 9 of a page, Info, metadata and an embedded file.
 
-    CF's two crypt filters are one object. StmF, taken as absent, leaves the
-    content, "Plain", unencrypted; StrF encrypts the Title "Secret title" (7.6.6).
+    The content shows "Secret page", the Title is "Secret title", the XMP metadata
+    (14.3.2) is plain and the named embedded file (7.11.4) holds "Attached file".
+    `seal` encrypts strings and streams of an object number, `embed` its embedded file.
     """
-    bodies: list[str | bytes] = [
-        TREE[0],
+    name = seal(7, b"attached.txt").hex()
+    return [
+        (
+            "<< /Type /Catalog /Pages 2 0 R /Metadata 6 0 R "
+            "/Names << /EmbeddedFiles 7 0 R >> >>"
+        ),
         TREE[1],
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>",
-        stream("<< ", b"BT /F1 24 Tf 72 700 Td (Plain) Tj ET"),
-        f"<< /Title {sealed(5, b'Secret title')} >>",
-        "<< /StdCF 7 0 R /Other 7 0 R >>",
-        "<< /CFM /AESV2 /Length 16 >>",
-        "/StdCF",
+        stream("<< ", seal(4, b"BT /F1 24 Tf 72 700 Td (Secret page) Tj ET")),
+        f"<< /Title <{seal(5, b'Secret title').hex()}> >>",
+        stream("<< /Type /Metadata /Subtype /XML ", XMP),
+        f"<< /Names [<{name}> 8 0 R] >>",
+        (
+            f"<< /Type /Filespec /F <{seal(8, b'attached.txt').hex()}> "
+            "/EF << /F 9 0 R >> >>"
+        ),
+        stream("<< /Type /EmbeddedFile ", embed(9, b"Attached file")),
     ]
-    out = encrypted(4, "/CF 6 0 R /StmF 8 0 R /StrF /StdCF", bodies)
-    return out.replace(b"/Root 1 0 R", b"/Root 1 0 R /Info 5 0 R", 1)
+
+
+def placer(extra: list[str | bytes], first: int, *, by: bool) -> Callable[[str], str]:
+    """Return a function giving a value or, `by` reference, a reference to it.
+
+    Each value referred to is appended to `extra`, objects `first` on (7.3.10).
+    """
+
+    def put(value: str) -> str:
+        if not by:
+            return value
+        extra.append(value)
+        return f"{first + len(extra) - 1} 0 R"
+
+    return put
+
+
+def finished(bodies: Sequence[str | bytes], header: bytes) -> bytes:
+    """Return a file of `bodies`, the last its Encrypt dictionary, Info object 5."""
+    trailer = (
+        f"<< /Size {{size}} /Root 1 0 R /Info 5 0 R /Encrypt {len(bodies)} 0 R "
+        f"/ID [<{ID.hex()}> <{ID.hex()}>] >>"
+    )
+    return document(bodies, header=header + BINARY, eol=b" \n", trailer=trailer)
+
+
+def aes_128_entries(*, by: bool) -> bytes:
+    """Return an AESV2 file of `shared`, EncryptMetadata false, its EFF RC4.
+
+    `by` reference, Filter, V, R, Length, CF, StmF, StrF, EFF, EncryptMetadata, P, O
+    and U are each an object, as are StdCF and its CFM and Length (7.6.2 Table 20,
+    7.6.4 Table 21, 7.6.6 Table 25); O's and U's strings are not encrypted.
+    """
+
+    def seal(number: int, data: bytes) -> bytes:
+        return cbc(object_key(number, metadata=False), IV, data)
+
+    def embed(number: int, data: bytes) -> bytes:
+        return rc4(object_key(number, aes=False, metadata=False), data)
+
+    bodies = shared(seal, embed)
+    extra: list[str | bytes] = []
+    put = placer(extra, len(bodies) + 1, by=by)
+    user = rounds(file_key(metadata=False), md5(PAD + ID)) + bytes(16)
+    standard = f"<< /CFM {put('/AESV2')} /Length {put('16')} >>"
+    filters = f"<< /StdCF {put(standard)} /EmbCF << /CFM /V2 /Length 16 >> >>"
+    encrypt = (
+        f"<< /Filter {put('/Standard')} /V {put('4')} /R {put('4')} "
+        f"/Length {put('128')} /CF {put(filters)} /StmF {put('/StdCF')} "
+        f"/StrF {put('/StdCF')} /EFF {put('/EmbCF')} "
+        f"/EncryptMetadata {put('false')} /P {put(str(P))} "
+        f"/O {put(f'<{owner_entry().hex()}>')} /U {put(f'<{user.hex()}>')} >>"
+    )
+    return finished([*bodies, *extra, encrypt], b"%PDF-1.7\n")
+
+
+def aes_256_entries(*, by: bool) -> bytes:
+    """Return an AESV3 file of `shared`, EncryptMetadata false, its EFF Identity.
+
+    `by` reference, as `aes_128_entries`, OE, UE and Perms too (7.6.4 Table 21).
+    """
+
+    def seal(_number: int, data: bytes) -> bytes:
+        return cbc(FILE_KEY, IV, data)
+
+    def embed(_number: int, data: bytes) -> bytes:
+        return data
+
+    bodies = shared(seal, embed)
+    extra: list[str | bytes] = []
+    put = placer(extra, len(bodies) + 1, by=by)
+    o, u, oe, ue, perms = secrets("user", "owner", saslprep, 6, metadata=False)
+    standard = f"<< /CFM {put('/AESV3')} /AuthEvent /DocOpen /Length {put('32')} >>"
+    encrypt = (
+        f"<< /Filter {put('/Standard')} /V {put('5')} /R {put('6')} "
+        f"/Length {put('256')} /CF {put(f'<< /StdCF {put(standard)} >>')} "
+        f"/StmF {put('/StdCF')} /StrF {put('/StdCF')} /EFF {put('/Identity')} "
+        f"/EncryptMetadata {put('false')} /P {put(str(P))} "
+        f"/O {put(f'<{o.hex()}>')} /U {put(f'<{u.hex()}>')} "
+        f"/OE {put(f'<{oe.hex()}>')} /UE {put(f'<{ue.hex()}>')} "
+        f"/Perms {put(f'<{perms.hex()}>')} >>"
+    )
+    return finished([*bodies, *extra, encrypt], b"%PDF-2.0\n")
 
 
 def crypt_filter(filters: str) -> bytes:
@@ -377,6 +487,35 @@ def hash_5(password: bytes, salt: bytes, user: bytes) -> bytes:
     return hashlib.sha256(password + salt + user).digest()
 
 
+FILE_KEY = hashlib.sha256(b"file key").digest()
+
+
+def secrets(
+    user: str,
+    owner: str,
+    prepare: Callable[[str], bytes],
+    revision: int,
+    *,
+    metadata: bool = True,
+) -> tuple[bytes, bytes, bytes, bytes, bytes]:
+    """Return O, U, OE, UE and Perms of `FILE_KEY` (Algorithm 8-10).
+
+    Perms' byte 8 is T or, without `metadata`, F (7.6.4.4.9, Table 27).
+    """
+    user_salts, owner_salts = bytes(range(16)), bytes(range(16, 32))
+    hashed = {5: hash_5, 6: hash_2b}[revision]
+    prepared = prepare(user)
+    u = hashed(prepared, user_salts[:8], b"") + user_salts
+    ue = chain(hashed(prepared, user_salts[8:], b""), bytes(16), FILE_KEY)
+    prepared = prepare(owner)
+    o = hashed(prepared, owner_salts[:8], u) + owner_salts
+    oe = chain(hashed(prepared, owner_salts[8:], u), bytes(16), FILE_KEY)
+    flag = b"T" if metadata else b"F"
+    permissions = (P & 0xFFFF_FFFF).to_bytes(4, "little") + b"\xff" * 4 + flag
+    perms = chain(FILE_KEY, bytes(16), permissions + b"adbperm")
+    return o, u, oe, ue, perms
+
+
 def aes_256(
     user: str,
     owner: str = "owner",
@@ -394,18 +533,8 @@ def aes_256(
     expected = bytes.fromhex("8ea2b7ca516745bfeafc49904b496089")
     if chain(bytes(range(32)), bytes(16), plain) != expected:
         raise ValueError(expected)
-    key = hashlib.sha256(b"file key").digest()
-    user_salts, owner_salts = bytes(range(16)), bytes(range(16, 32))
-    hashed = {5: hash_5, 6: hash_2b}[revision]
-    prepared = prepare(user)
-    u = hashed(prepared, user_salts[:8], b"") + user_salts
-    ue = chain(hashed(prepared, user_salts[8:], b""), bytes(16), key)
-    prepared = prepare(owner)
-    o = hashed(prepared, owner_salts[:8], u) + owner_salts
-    oe = chain(hashed(prepared, owner_salts[8:], u), bytes(16), key)
-    permissions = (P & 0xFFFF_FFFF).to_bytes(4, "little") + b"\xff\xff\xff\xffTadbperm"
-    perms = chain(key, bytes(16), permissions)
-    title = cbc(key, bytes(range(32, 48)), b"Secret title")
+    o, u, oe, ue, perms = secrets(user, owner, prepare, revision)
+    title = cbc(FILE_KEY, IV, b"Secret title")
     filters = "/CF << /StdCF << /CFM /AESV3 /AuthEvent /DocOpen /Length 32 >> >>"
     encrypt = (
         f"<< /Filter /Standard /V 5 /R {revision} /Length 256 {filters} "
@@ -445,11 +574,169 @@ def attached() -> bytes:
             rc4(object_key(6, aes=False), b"Attached file"),
         ),
     ]
+    return encrypted(4, RC4_EFF, bodies)
+
+
+def untyped() -> bytes:
+    """Return an AESV2 file whose embedded files, without Type, an RC4 EFF encrypts.
+
+    "Attached file" is named under the catalog's Names (7.11.4), "Annotated file" by a
+    FileAttachment annotation (12.5.6.15).
+    """
+    name = b"attached.txt"
+    bodies: list[str | bytes] = [
+        "<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles 4 0 R >> >>",
+        TREE[1],
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [7 0 R] >>",
+        f"<< /Names [{sealed(4, name)} 5 0 R] >>",
+        f"<< /Type /Filespec /F {sealed(5, name)} /EF << /F 6 0 R >> >>",
+        stream("<< ", rc4(object_key(6, aes=False), b"Attached file")),
+        "<< /Type /Annot /Subtype /FileAttachment /Rect [72 700 96 724] /FS 8 0 R >>",
+        f"<< /Type /Filespec /F {sealed(8, b'annotated.txt')} /EF << /F 9 0 R >> >>",
+        stream("<< ", rc4(object_key(9, aes=False), b"Annotated file")),
+    ]
+    return encrypted(4, RC4_EFF, bodies)
+
+
+def annotated(annotations: str, rest: Sequence[str]) -> bytes:
+    """Return an AESV2 file, its EFF RC4, of objects 5 on `rest` (7.6.6).
+
+    Its page's Annots is `annotations`, its content, untyped, "Secret page" (12.5.6.15).
+    """
+    content = b"BT /F1 24 Tf 72 700 Td (Secret page) Tj ET"
+    page = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R"
+    bodies: list[str | bytes] = [
+        *TREE[:2],
+        f"{page} /Annots {annotations} >>",
+        stream("<< ", cbc(object_key(4), IV, content)),
+        *rest,
+    ]
+    return encrypted(4, RC4_EFF, bodies)
+
+
+def misplaced(out: bytes, number: int) -> bytes:
+    """Return `out`, object `number`'s table entry giving object 1's offset (7.5.4)."""
+    # After the subsection header, each entry is 20 bytes.
+    rows = out.index(b"\n", out.rindex(b"\nxref\n") + 6) + 1
+    at = rows + 20 * number
+    return out[:at] + out[rows + 20 : rows + 40] + out[at + 20 :]
+
+
+def rebuilt(*, named: bool) -> bytes:
+    """Return an AESV2 file whose named file specification, object 5, is defined twice.
+
+    The table gives the first, naming untyped stream 6, "Attached file"; object 8's
+    entry gives object 1's offset, so reading it rebuilds the table, which takes the
+    later, naming untyped stream 7, "Later file". An RC4 EFF encrypts both (7.5.4,
+    7.6.6, 7.11.4). `named`, the name tree also names object 8, a file specification
+    string, by a key before object 5's, so finding the embedded files reads it (7.11.2).
+    """
+    name = b"attached.txt"
+    spec = f"<< /Type /Filespec /F {sealed(5, name)} /EF << /F {{}} 0 R >> >>"
+    first = f"{sealed(4, b'after.txt')} 8 0 R " if named else ""
+    bodies: list[str | bytes] = [
+        "<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles 4 0 R >> >>",
+        *TREE[1:],
+        f"<< /Names [{first}{sealed(4, name)} 5 0 R] >>",
+        spec.format(6),
+        stream("<< ", rc4(object_key(6, aes=False), b"Attached file")),
+        stream("<< ", rc4(object_key(7, aes=False), b"Later file")),
+        f"{sealed(8, b'Eight')}\nendobj\n5 0 obj\n{spec.format(7)}",
+    ]
+    return misplaced(encrypted(4, RC4_EFF, bodies), 8)
+
+
+def rebuilt_tree(wrong: int) -> bytes:
+    """Return an AESV2 file whose name tree root, object 4, is defined twice.
+
+    The table gives the first, six nodes deep (4, then 8 to 12); object `wrong`'s entry
+    gives object 1's offset, so reading it rebuilds the table, which takes the later,
+    a leaf naming file specification 5. Its untyped stream 6, "Attached file", an RC4
+    EFF encrypts (7.5.4, 7.6.6, 7.9.6, 7.11.4).
+    """
+    name = b"attached.txt"
+    leaf = f"<< /Names [{sealed(4, name)} 5 0 R] >>"
+    bodies: list[str | bytes] = [
+        "<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles 4 0 R >> >>",
+        *TREE[1:],
+        "<< /Kids [8 0 R] >>",
+        f"<< /Type /Filespec /F {sealed(5, name)} /EF << /F 6 0 R >> >>",
+        stream("<< ", rc4(object_key(6, aes=False), b"Attached file")),
+        f"{sealed(7, b'Seven')}\nendobj\n4 0 obj\n{leaf}",
+        *(f"<< /Kids [{number + 1} 0 R] >>" for number in range(8, 12)),
+        f"<< /Names [{sealed(12, name)} 5 0 R] >>",
+    ]
+    return misplaced(encrypted(4, RC4_EFF, bodies), wrong)
+
+
+def embedded_only() -> bytes:
+    """Return a file whose StmF and StrF are Identity and EFF AESV2 (7.6.6).
+
+    Its one embedded file holds "Attached file".
+    """
+    bodies: list[str | bytes] = [
+        "<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles 4 0 R >> >>",
+        *TREE[1:],
+        "<< /Names [(attached.txt) 5 0 R] >>",
+        "<< /Type /Filespec /F (attached.txt) /EF << /F 6 0 R >> >>",
+        stream("<< /Type /EmbeddedFile ", cbc(object_key(6), IV, b"Attached file")),
+    ]
     filters = (
-        "/CF << /StdCF << /CFM /AESV2 /Length 16 >> "
-        "/EmbCF << /CFM /V2 /Length 16 >> >> /StmF /StdCF /StrF /StdCF /EFF /EmbCF"
+        "/CF << /EmbCF << /CFM /AESV2 /Length 16 >> >> "
+        "/StmF /Identity /StrF /Identity /EFF /EmbCF"
     )
     return encrypted(4, filters, bodies)
+
+
+def deep(*, apart: bool) -> bytes:
+    """Return an AESV2 file whose EmbeddedFiles name tree is six nodes deep (7.9.6).
+
+    Its Title is "Secret title"; its named file holds "Attached file", typed. `apart`,
+    an RC4 EFF encrypts the file and no stream is untyped; else content of "Secret
+    page", untyped, and the file use StmF (7.6.6, 7.11.4).
+    """
+    name = b"attached.txt"
+    data = b"Attached file"
+    if apart:
+        embedded = rc4(object_key(6, aes=False), data)
+    else:
+        embedded = cbc(object_key(6), IV, data)
+
+    def limits(number: int) -> str:
+        return f"/Limits [{sealed(number, name)} {sealed(number, name)}]"
+
+    nodes = [f"<< /Kids [{n + 1} 0 R] {limits(n)} >>" for n in range(7, 12)]
+    leaf = f"<< /Names [{sealed(12, name)} 5 0 R] {limits(12)} >>"
+    page = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792]"
+    bodies: list[str | bytes] = [
+        "<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles 7 0 R >> >>",
+        TREE[1],
+        f"{page} >>" if apart else f"{page} /Contents 13 0 R >>",
+        f"<< /Title {sealed(4, b'Secret title')} >>",
+        f"<< /Type /Filespec /F {sealed(5, name)} /EF << /F 6 0 R >> >>",
+        stream("<< /Type /EmbeddedFile ", embedded),
+        *nodes,
+        leaf,
+    ]
+    if not apart:
+        content = b"BT /F1 24 Tf 72 700 Td (Secret page) Tj ET"
+        bodies.append(stream("<< ", cbc(object_key(13), IV, content)))
+    out = encrypted(4, RC4_EFF if apart else AESV2, bodies)
+    return out.replace(b"/Root 1 0 R", b"/Root 1 0 R /Info 4 0 R", 1)
+
+
+def looped() -> bytes:
+    """Return an AESV2 file whose crypt filter, an object, has a CF referring to itself.
+
+    Its Title is "Secret title" (7.6.6).
+    """
+    bodies = [
+        *TREE,
+        f"<< /Title {sealed(4, b'Secret title')} >>",
+        "<< /CFM /AESV2 /Length 16 /CF 5 0 R >>",
+    ]
+    out = encrypted(4, "/CF << /StdCF 5 0 R >> /StmF /StdCF /StrF /StdCF", bodies)
+    return out.replace(b"/Root 1 0 R", b"/Root 1 0 R /Info 4 0 R", 1)
 
 
 def glyph(points: Sequence[tuple[int, int]]) -> bytes:
@@ -561,7 +848,25 @@ def files() -> dict[str, bytes]:
         "encryption/r4-aes-128-long.pdf": aes_long(),
         "encryption/r3-rc4-128-long.pdf": rc4_long(),
         "encryption/r4-aes-128-crypt-filter-chained.pdf": chained(),
-        "encryption/r4-aes-128-referenced-entries.pdf": referenced(),
+        "encryption/r4-aes-128-referenced-entries.pdf": aes_128_entries(by=True),
+        "encryption/r4-aes-128-direct-entries.pdf": aes_128_entries(by=False),
+        "encryption/r6-aes-256-referenced-entries.pdf": aes_256_entries(by=True),
+        "encryption/r6-aes-256-direct-entries.pdf": aes_256_entries(by=False),
+        "encryption/r4-aes-128-embedded-file-untyped.pdf": untyped(),
+        "encryption/r4-aes-128-embedded-files-only.pdf": embedded_only(),
+        "encryption/r4-aes-128-name-tree-deep.pdf": deep(apart=False),
+        "encryption/r4-aes-128-eff-name-tree-deep.pdf": deep(apart=True),
+        "encryption/r4-aes-128-crypt-filter-looped.pdf": looped(),
+        "encryption/r4-aes-128-eff-annotations-repeated.pdf": annotated(
+            "[" + "5 0 R " * 300 + "]", ["[" + "0 " * 100 + "]"]
+        ),
+        "encryption/r4-aes-128-eff-annotations-looped.pdf": annotated(
+            "[5 0 R]", ["6 0 R", "5 0 R"]
+        ),
+        "encryption/r4-aes-128-eff-rebuilt.pdf": rebuilt(named=False),
+        "encryption/r4-aes-128-eff-rebuilt-walking.pdf": rebuilt(named=True),
+        "encryption/r4-aes-128-eff-rebuilt-tree.pdf": rebuilt_tree(7),
+        "encryption/r4-aes-128-eff-rebuilt-tree-walking.pdf": rebuilt_tree(8),
         "encryption/r4-aes-128-no-id.pdf": unidentified(),
         "encryption/r4-aes-128-embedded-file-named.pdf": attached(),
         "encryption/r4-aes-128-image-font.pdf": edited(),
