@@ -215,7 +215,7 @@ impl Inserted {
             let page = source.resolve(from, id)?;
             gather(&links, from, &page, (&mut keys, &mut seen))?;
         }
-        links.resolved = Some(resolve(&links, from, keys)?);
+        links.resolved = Some(resolve(from, (source, &links.catalog), keys)?);
         Ok(links)
     }
 }
@@ -223,10 +223,6 @@ impl Inserted {
 impl Links for Inserted {
     fn dests(&self, objects: Objects<'_>) -> Result<Arc<Named>, PdfError> {
         part::dests(objects, (&self.source, &self.catalog), &self.dests)
-    }
-
-    fn document_catalog(&self) -> &Object {
-        &self.catalog
     }
 
     fn foreign(&self, number: u32) -> bool {

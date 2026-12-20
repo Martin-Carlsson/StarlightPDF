@@ -12,8 +12,9 @@ use crate::objects::ObjectId;
 use crate::overlay::{Dictionary, Object, Overlay};
 use crate::page::display::{cropped, decimal, fixed, units};
 use crate::page::tree;
-use crate::part::Pages;
+use crate::part::{Pages, resolve};
 use crate::store::{Objects, Store};
+use crate::syntax::{Keyword, Token, Value};
 use crate::{ErrorCode, PdfError};
 
 /// A destination's page outside the page tree.
@@ -33,6 +34,9 @@ const DIRECT: &str = "outline item direct";
 
 /// The destination keys of a fragment, in the order [`aimed`] keeps them (RFC 8118, 3).
 const KEYS: [&str; 4] = ["page", "view", "zoom", "nameddest"];
+
+/// A malformed page box, counted as absent.
+const UNBOXED: &str = "page box malformed";
 
 /// An item without a `Title` string.
 const UNTITLED: &str = "outline item without Title";
@@ -279,6 +283,66 @@ fn aimed(text: &str) -> Option<Aim> {
     }
 }
 
+/// Whether the catalog's `Dests` dictionary holds `name` and its `Dests` name tree does not, as a
+/// value not null; of `Dests` only `name` is read (ISO 32000-2:2020, 7.3.9, 7.3.10, 7.9.6,
+/// 12.3.2.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a catalog not a dictionary; reading, as [`Overlay::direct`] and [`resolve`].
+fn catalogued(objects: Objects<'_>, overlay: &Overlay, name: &[u8]) -> Result<bool, PdfError> {
+    let (_, catalog) = overlay.catalog(objects)?;
+    let held = |value: Option<Object>| {
+        overlay
+            .direct(objects, value.unwrap_or(Object::Null))
+            .map(|found| !matches!(found, Object::Null))
+    };
+    let mut dests = catalog.get(b"Dests").unwrap_or(Object::Null);
+    for _ in 0..=objects.depth_limit() {
+        let Object::Reference(id) = dests else {
+            return Ok(matches!(dests, Object::Dictionary(_))
+                && held(dests.get(name))?
+                && !held(resolve(objects, (overlay, &catalog), vec![name.to_vec()])?.find(name))?);
+        };
+        dests = match overlay.get_entries(objects, id.number, &[name])? {
+            Some((generation, found)) if generation == id.generation => found,
+            Some(_) => Object::Null,
+            None => {
+                let numbered = |error: PdfError| error.in_object(id.number);
+                // A stream's dictionary is followed by `stream`; none is packed (7.3.8, 7.5.7).
+                let (value, stream) = match objects.located(id).map_err(numbered)? {
+                    Some(mut reader) => (
+                        reader.value(objects.depth_limit()).map_err(numbered)?,
+                        reader.next_token().map_err(numbered)?
+                            == Some(Token::Keyword(Keyword::Stream)),
+                    ),
+                    None => (objects.resolve(id)?, false),
+                };
+                match value {
+                    Value::Dictionary(at) if !stream => Object::Dictionary(
+                        objects
+                            .owned_entry(id, at, name)
+                            .map_err(numbered)?
+                            .map(|found| (name.to_vec(), found))
+                            .into_iter()
+                            .collect(),
+                    ),
+                    Value::Reference(next) => Object::Reference(next),
+                    Value::Array(_)
+                    | Value::Boolean(_)
+                    | Value::Dictionary(_)
+                    | Value::Integer(_)
+                    | Value::Name(_)
+                    | Value::Null
+                    | Value::Real(_)
+                    | Value::String(_) => Object::Null,
+                }
+            }
+        };
+    }
+    Err(PdfError::unended(objects.operation()))
+}
+
 /// The `Count` of `object`, where an integer.
 ///
 /// # Errors
@@ -374,7 +438,7 @@ fn decoded(text: &str) -> Option<Vec<u8>> {
 ///
 /// # Errors
 ///
-/// [`ErrorCode::InvalidArgument`] for a colour or target not valid or past the last page; reading the page tree, as [`tree::find`].
+/// [`ErrorCode::InvalidArgument`] for a colour or target not valid or past the last page; [`ErrorCode::Malformed`] under strict for a malformed page box under a position; reading the page tree, as [`tree::find`]; for a named destination, as [`catalogued`].
 fn described(
     objects: Objects<'_>,
     overlay: &Overlay,
@@ -395,12 +459,20 @@ fn described(
         Object::String(text_string(&options.title)),
     )];
     match aimed(&options.target).ok_or_else(invalid)? {
-        Aim::Named(name) => item.push((b"Dest".to_vec(), Object::String(name))),
+        Aim::Named(name) => {
+            let dest = if catalogued(objects, overlay, &name)? {
+                Object::Name(name)
+            } else {
+                Object::String(name)
+            };
+            item.push((b"Dest".to_vec(), dest));
+        }
         Aim::Nowhere => {}
         Aim::Page(page, kind, mut values) => {
             let index = u64::from(page.checked_sub(1).ok_or_else(invalid)?);
             let id = tree::find(objects, overlay, index)?.ok_or_else(invalid)?;
-            let page_box = || cropped(objects, overlay, &Object::Reference(id));
+            let bad = || objects.deviation("7.7.3.3", UNBOXED, Some(id.number), None);
+            let page_box = || cropped(objects, overlay, &Object::Reference(id), bad);
             moved(&kind, &mut values, page_box, true)?;
             let mut destination = vec![Object::Reference(id), Object::Name(kind)];
             destination.extend(
@@ -435,11 +507,12 @@ fn described(
 /// The explicit destination `items` as a fragment: `#page=`, then `view` or `zoom` as RFC 8118,
 /// 3 gives them, nulls left out, positions from the top-left of the page's crop box.
 ///
-/// A page outside the page tree gives none and records a deviation (ISO 32000-2:2020, 12.3.2.2).
+/// A page outside the page tree gives none and a malformed page box counts as absent, each
+/// recording a deviation (ISO 32000-2:2020, 7.7.3.3, 12.3.2.2).
 ///
 /// # Errors
 ///
-/// [`ErrorCode::Malformed`] under strict for a page outside the page tree; as [`Pages::read`]; reading, as [`Overlay::direct`].
+/// [`ErrorCode::Malformed`] under strict for either; as [`Pages::read`]; reading, as [`Overlay::direct`].
 fn explicit(
     (objects, store): (Objects<'_>, &Arc<Store>),
     overlay: &Overlay,
@@ -472,7 +545,8 @@ fn explicit(
     for item in items.take(4) {
         values.push(units(&overlay.direct(objects, item)?));
     }
-    let page_box = || cropped(objects, overlay, &Object::Reference(page));
+    let bad = || objects.deviation("7.7.3.3", UNBOXED, Some(page.number), None);
+    let page_box = || cropped(objects, overlay, &Object::Reference(page), bad);
     moved(&kind, &mut values, page_box, false)?;
     // The first `count` values, each after a comma; `None` when one is missing.
     let listed = |count: usize| {
@@ -516,7 +590,7 @@ fn explicit(
 ///
 /// # Errors
 ///
-/// [`ErrorCode::Malformed`] for a page's box not four numbers under a position, under strict for a destination's page outside the page tree, as [`Pages::read`] or for a damaged object; [`ErrorCode::LimitExceeded`] past a limit; reading, [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Unsupported`].
+/// [`ErrorCode::Malformed`] under strict for a malformed page box under a position or a destination's page outside the page tree, as [`Pages::read`] or for a damaged object; [`ErrorCode::LimitExceeded`] past a limit; reading, [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Unsupported`].
 pub(crate) fn info(
     (objects, store): (Objects<'_>, &Arc<Store>),
     overlay: &Overlay,

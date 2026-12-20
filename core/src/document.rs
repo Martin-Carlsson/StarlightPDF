@@ -169,7 +169,8 @@ impl Document {
 
     /// Adds a bookmark under `parent`, or at the top level, at `index` among its siblings; past
     /// their count, a colour other than RGB or a target not valid or past the last page is
-    /// [`ErrorCode::InvalidArgument`]; a failure changes nothing (ISO 32000-2:2020, 12.3.3).
+    /// [`ErrorCode::InvalidArgument`]; a malformed page box counts as absent, a warning
+    /// unless strict; a failure changes nothing (ISO 32000-2:2020, 7.7.3.3, 12.3.3).
     ///
     /// # Errors
     ///

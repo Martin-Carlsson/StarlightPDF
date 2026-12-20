@@ -112,12 +112,17 @@ def leaf() -> bytes:
     return outline(["<< /Title (P) /Parent 4 0 R /Count 0 >>"], 5, 5)
 
 
-def unboxed() -> bytes:
-    """Return item A, Dest page 1, Fit, the page's MediaBox three numbers (7.9.5)."""
+def unboxed(view: str = "/Fit") -> bytes:
+    """Return item A, Dest page 1, `view`, the page's MediaBox three numbers (7.9.5)."""
     pages = ONE_PAGE.replace("[0 0 200 200]", "[0 0 200]")
     root = "<< /Type /Outlines /First 5 0 R /Last 5 0 R >>"
-    item = "<< /Title (A) /Parent 4 0 R /Dest [3 0 R /Fit] >>"
+    item = f"<< /Title (A) /Parent 4 0 R /Dest [3 0 R {view}] >>"
     return write([CATALOG, pages, PAGE, root, item])
+
+
+def unboxed_position() -> bytes:
+    """Return `unboxed()` at XYZ 10 150 0 (7.7.3.3)."""
+    return unboxed("/XYZ 10 150 0")
 
 
 def cycle() -> bytes:
@@ -217,5 +222,6 @@ def files() -> dict[str, bytes]:
         "bookmarks/pages.pdf": pages(),
         "bookmarks/read.pdf": read(),
         "bookmarks/unboxed.pdf": unboxed(),
+        "bookmarks/unboxed-position.pdf": unboxed_position(),
         "bookmarks/untitled.pdf": untitled(),
     }

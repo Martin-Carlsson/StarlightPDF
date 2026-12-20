@@ -124,21 +124,24 @@ pub(crate) fn attribute(
 }
 
 /// The crop box of the page `dictionary` clipped to its media box, else the media box, else US
-/// Letter (ISO 32000-2:2020, 7.7.3.3, 14.11.2).
+/// Letter (ISO 32000-2:2020, 7.7.3.3, 14.11.2). A malformed box counts as absent once `bad`
+/// succeeds.
 ///
 /// # Errors
 ///
-/// As [`display`].
+/// As [`display`], or `bad`'s.
 pub(crate) fn cropped(
     objects: Objects<'_>,
     overlay: &Overlay,
     dictionary: &Object,
+    bad: impl Fn() -> Result<(), PdfError>,
 ) -> Result<[i128; 4], PdfError> {
     let boxed = |key: &[u8]| {
         rectangle(
             objects,
             overlay,
             inherited(objects, overlay, dictionary, key)?,
+            &bad,
         )
     };
     let media = boxed(b"MediaBox")?.unwrap_or(LETTER);
@@ -187,7 +190,7 @@ pub(crate) fn display(
     dictionary: &Object,
 ) -> Result<Display, PdfError> {
     let malformed = || objects.malformed();
-    let [left, bottom, right, top] = cropped(objects, overlay, dictionary)?;
+    let [left, bottom, right, top] = cropped(objects, overlay, dictionary, || Err(malformed()))?;
     let turned = rotation(objects, overlay, dictionary)?;
     let listed = overlay.entry(objects, dictionary, b"UserUnit")?;
     // One so large that a displayed point is no unit counts as wrong.
@@ -455,16 +458,17 @@ pub(crate) fn product(left: i128, right: i128) -> Option<i128> {
     left.checked_mul(right)?.checked_div(SCALE)
 }
 
-/// The rectangle `value`, normalized to `[left, bottom, right, top]`; `None` when null
-/// (ISO 32000-2:2020, 7.9.5).
+/// The rectangle `value`, normalized to `[left, bottom, right, top]`; `None` when null or, once
+/// `bad` succeeds, malformed (ISO 32000-2:2020, 7.9.5).
 ///
 /// # Errors
 ///
-/// [`ErrorCode::Malformed`] for other than null or an array of four numbers or a damaged object, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
+/// `bad`'s; [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn rectangle(
     objects: Objects<'_>,
     overlay: &Overlay,
     value: Object,
+    bad: impl Fn() -> Result<(), PdfError>,
 ) -> Result<Option<[i128; 4]>, PdfError> {
     let items = match overlay.direct(objects, value)? {
         Object::Null => return Ok(None),
@@ -477,11 +481,14 @@ fn rectangle(
         | Object::Real(_)
         | Object::Reference(_)
         | Object::Stream(..)
-        | Object::String(_) => return Err(objects.malformed()),
+        | Object::String(_) => return bad().map(|()| None),
     };
     let mut numbers = [0_i128; 4];
     for (slot, item) in numbers.iter_mut().zip(items) {
-        *slot = units(&overlay.direct(objects, item)?).ok_or_else(|| objects.malformed())?;
+        let Some(found) = units(&overlay.direct(objects, item)?) else {
+            return bad().map(|()| None);
+        };
+        *slot = found;
     }
     let [x0, y0, x1, y1] = numbers;
     Ok(Some([x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)]))
