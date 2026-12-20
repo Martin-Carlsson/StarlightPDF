@@ -14,6 +14,7 @@ import unittest
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 NOTICE = "The dep fixture, notice line 4d."
 DATA = "The data fixture's bundled data: BSD-3-Clause"
+COPYRIGHT = "Copyright the pkg fixture, under the MIT License."
 
 
 def write(path: pathlib.Path, text: str) -> None:
@@ -162,6 +163,23 @@ class Notices(unittest.TestCase):
                 text = out.read_text(encoding="utf-8")
                 self.assertEqual(bool(opt.search(text)), present, text)
                 self.assertEqual(f"\n{DATA}\n" in text, present, text)
+
+    def test_npm_license_file_the_license_used_lacks_is_passed_on(self) -> None:
+        """An npm package's MIT file, its copyright, follows though Apache is used."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            featured(root)
+            package = root / "node_modules/pkg"
+            write(
+                package / "package.json",
+                '{"name": "pkg", "version": "1.0.0", "license": "MIT OR Apache-2.0"}',
+            )
+            write(package / "LICENSE-APACHE", "The pkg fixture's Apache License 2.0.\n")
+            write(package / "LICENSE-MIT", f"{COPYRIGHT}\n")
+            write(root / "npm.txt", f"{package}\n")
+            result, out = generate(root, "--npm", str(root / "npm.txt"))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(COPYRIGHT, out.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

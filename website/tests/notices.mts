@@ -6,6 +6,10 @@ import { join, resolve } from "node:path";
 const ROOT = resolve(import.meta.dirname, "..", "..");
 /** One npm package directory per line: each package with code in the site's JavaScript or CSS. */
 const NPM_PACKAGES = resolve(ROOT, "target", "website", "npm-packages.txt");
+const SITE = resolve(ROOT, "website", "build");
+const CODE_FILE = /\.(?:css|js)$/u;
+/** A licence banner, `/*! <name> v<version> | <licence>`, which a package puts in code of its own. */
+const BANNER = /\/\*! (?<name>\S+) v(?<version>\S+) \|/gu;
 const LICENCE_FILE = /^licen[cs]e/iu;
 const NOTICE_FILE = /^notice/iu;
 const RULE_WIDTH = 72;
@@ -90,6 +94,15 @@ export async function npmPackages(): Promise<NpmPackage[]> {
     throw new Error(`${NPM_PACKAGES} lists no package`);
   }
   return await Promise.all(lines.map(npmPackage));
+}
+
+/** The name and version of each package a licence banner in the site's JavaScript or CSS names. */
+export async function bannered(): Promise<string[]> {
+  const files = (await readdir(SITE, { recursive: true })).filter((file) => CODE_FILE.test(file));
+  const code = await Promise.all(files.map((file) => readFile(join(SITE, file), "utf8")));
+  return code.flatMap((text) =>
+    [...text.matchAll(BANNER)].map(({ groups }) => `${groups?.["name"]} ${groups?.["version"]}`),
+  );
 }
 
 /** Each of `items` not in `among`, sorted. */

@@ -86,22 +86,17 @@ export default defineConfig({
       applyToEnvironment: (environment) => environment.name === "client",
       // An empty list, which the notices check rejects, until the build completes.
       async buildStart() {
-        served.clear();
         await this.fs.writeFile(NPM_PACKAGES, "");
       },
-      // Each stylesheet and those it imports, which Tailwind (after this) inlines, so they never become modules.
-      transform: {
-        filter: { id: /\.css(?:$|\?)/u },
-        async handler(code, id) {
-          serve(id);
-          const specifiers = [...code.matchAll(CSS_IMPORT)].flatMap(({ groups }) => Object.values(groups ?? {}));
-          const imports = await Promise.all(specifiers.map((specifier) => this.resolve(specifier, id)));
-          for (const resolved of imports) {
-            if (resolved) {
-              serve(resolved.id);
-            }
+      // The stylesheets a module imports, which Tailwind (after this) inlines, so they never become modules.
+      async transform(code, id) {
+        const specifiers = [...code.matchAll(CSS_IMPORT)].flatMap(({ groups }) => Object.values(groups ?? {}));
+        const imports = await Promise.all(specifiers.map((specifier) => this.resolve(specifier, id)));
+        for (const resolved of imports) {
+          if (resolved) {
+            serve(resolved.id);
           }
-        },
+        }
       },
       async generateBundle(_, bundle) {
         await serveRendered(this, bundle);

@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { extname, join, resolve, sep } from "node:path";
 import { it } from "node:test";
 import { chrome, SWITCHES } from "../../bindings/javascript/tests/chrome.mts";
-import { absent, components, noticesAt, npmPackages, servedCrates } from "./notices.mts";
+import { absent, bannered, components, noticesAt, npmPackages, servedCrates } from "./notices.mts";
 
 const SITE = resolve(import.meta.dirname, "..", "build");
 const CARGO = resolve(import.meta.dirname, "..", "..", "Cargo.toml");
@@ -354,7 +354,18 @@ async function servedNotices(): Promise<string> {
 it("site notices give the version, licence text and NOTICE of each served npm package", {
   timeout: LIMIT,
 }, async () => {
-  const [notices, packages] = await Promise.all([servedNotices(), npmPackages()]);
+  const [notices, packages, banners] = await Promise.all([servedNotices(), npmPackages(), bannered()]);
+  // Found in the served files, not from the build's list.
+  const named = components(notices);
+  assert.ok(banners.length > 0, "no served file carries a licence banner");
+  assert.deepEqual(absent(banners, named), []);
+  // Vite's module preload helper and Rolldown's runtime, in the site's JavaScript, are of no package file.
+  for (const name of ["rolldown", "vite"]) {
+    assert.ok(
+      named.some((id) => id.startsWith(`${name} `)),
+      `the notices do not name ${name}`,
+    );
+  }
   for (const { directory, id, licences, texts } of packages) {
     assert.ok(
       notices.split("\n").some((line) => line.startsWith(`${id}: `)),
@@ -379,5 +390,12 @@ it("site notices name exactly what the site serves", { timeout: LIMIT }, async (
   const [notices, crates, packages] = await Promise.all([servedNotices(), servedCrates(), npmPackages()]);
   const named = components(notices);
   const served = [...crates, ...packages.map(({ id }) => id)];
+  // The documentation's Markdown, rendered by +page.server.ts as the site is built.
+  for (const server of ["@mdsvex/parse", "@mdsvex/render"]) {
+    assert.ok(
+      !named.some((id) => id.startsWith(`${server} `)),
+      `the notices name ${server}, which runs only in the build`,
+    );
+  }
   assert.deepEqual({ extra: absent(named, served), missing: absent(served, named) }, { extra: [], missing: [] });
 });
