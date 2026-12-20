@@ -23,5 +23,9 @@ hayro-jpeg2000 = { version = "=0.6.0", default-features = false, optional = true
 stringprep = "=0.1.5" # SASLprep (RFC 4013) of revision 5 and 6 passwords: its Unicode tables and NFKC are large to write here.
 unicode-normalization = "=0.1.26" # NFKC of a password prepared as a query, which stringprep does not offer; also needed by stringprep.
 
+# ci/notices.py: THIRD-PARTY-NOTICES.txt holds the data this feature bundles.
+[package.metadata.notices]
+feature = "rendering"
+
 [lints]
 workspace = true

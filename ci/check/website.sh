@@ -19,5 +19,9 @@ node_modules/.bin/tsc -p tests/tsconfig.json || failed=1
 [ -z "${failed}" ] || exit 1
 node_modules/.bin/vite build
 cd ..
-cp target/website/package/LICENSE target/website/package/THIRD-PARTY-NOTICES.txt website/build
+cp target/website/package/LICENSE website/build
+# The site's module and the npm packages in its JavaScript and CSS, which vite build lists.
+"$(python_311)" ci/notices.py --manifest-path Cargo.toml --package starlightpdf-javascript \
+  --target wasm32-unknown-unknown --no-default-features --npm target/website/npm-packages.txt \
+  --output website/build/THIRD-PARTY-NOTICES.txt
 node --test --test-reporter=./bindings/javascript/tests/reporter.mts --test-reporter-destination=stdout --test-reporter=spec --test-reporter-destination=stderr website/tests/site.test.mts
