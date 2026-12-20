@@ -308,18 +308,21 @@ fn catalogued(objects: Objects<'_>, overlay: &Overlay, name: &[u8]) -> Result<bo
             Some((generation, found)) if generation == id.generation => found,
             Some(_) => Object::Null,
             None => {
+                let numbered = |error: PdfError| error.in_object(id.number);
                 // A stream's dictionary is followed by `stream`; none is packed (7.3.8, 7.5.7).
-                let (value, stream) = match objects.located(id)? {
+                let (value, stream) = match objects.located(id).map_err(numbered)? {
                     Some(mut reader) => (
-                        reader.value(objects.depth_limit())?,
-                        reader.next_token()? == Some(Token::Keyword(Keyword::Stream)),
+                        reader.value(objects.depth_limit()).map_err(numbered)?,
+                        reader.next_token().map_err(numbered)?
+                            == Some(Token::Keyword(Keyword::Stream)),
                     ),
                     None => (objects.resolve(id)?, false),
                 };
                 match value {
                     Value::Dictionary(at) if !stream => Object::Dictionary(
                         objects
-                            .owned_entry(id, at, name)?
+                            .owned_entry(id, at, name)
+                            .map_err(numbered)?
                             .map(|found| (name.to_vec(), found))
                             .into_iter()
                             .collect(),

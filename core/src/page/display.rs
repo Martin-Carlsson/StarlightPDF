@@ -124,7 +124,7 @@ pub(crate) fn attribute(
 }
 
 /// The crop box of the page `dictionary` clipped to its media box, else the media box, else US
-/// Letter (ISO 32000-2:2020, 7.7.3.3, 14.11.2). A box not four numbers counts as absent once `bad`
+/// Letter (ISO 32000-2:2020, 7.7.3.3, 14.11.2). A malformed box counts as absent once `bad`
 /// succeeds.
 ///
 /// # Errors
@@ -459,7 +459,7 @@ pub(crate) fn product(left: i128, right: i128) -> Option<i128> {
 }
 
 /// The rectangle `value`, normalized to `[left, bottom, right, top]`; `None` when null or, once
-/// `bad` succeeds, not an array of four numbers (ISO 32000-2:2020, 7.9.5).
+/// `bad` succeeds, malformed (ISO 32000-2:2020, 7.9.5).
 ///
 /// # Errors
 ///

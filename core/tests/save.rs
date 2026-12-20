@@ -773,18 +773,25 @@ impl Value {
 }
 
 /// A bookmark to a name only the catalog's `Dests` holds, not the `Dests` name tree, is written as
-/// that name (ISO 32000-2:2020, 12.3.2.4).
+/// that name (ISO 32000-2:2020, 7.3.10 and 12.3.2.4).
 ///
 /// # Errors
 ///
-/// If a call fails or the `Dest` is not the name `/Chap1`.
+/// If a call fails or a `Dest` is not the name `/Chap1`.
 #[test]
 fn a_bookmark_to_a_name_only_the_catalog_dests_holds_is_written_as_a_name() -> Result<(), String> {
-    ensure(
-        named_dest("<< /Type /Catalog /Pages 2 0 R /Dests << /Chap1 [3 0 R /Fit] >> >>")?
-            == name("Chap1"),
-        "Dest not /Chap1",
-    )
+    for catalog in [
+        "<< /Type /Catalog /Pages 2 0 R /Dests << /Chap1 [3 0 R /Fit] >> >>",
+        "<< /Type /Catalog /Pages 2 0 R /Dests 5 0 R >>",
+        // Read from memory: the first bookmark changed the catalog.
+        "<< /Type /Catalog /Pages 2 0 R /Dests 1 0 R /Chap1 [3 0 R /Fit] >>",
+    ] {
+        ensure(
+            named_dest(catalog)? == name("Chap1"),
+            &format!("{catalog}: Dest not /Chap1"),
+        )?;
+    }
+    Ok(())
 }
 
 /// A bookmark to a name the `Dests` name tree holds, even if the catalog's `Dests` holds it too,
@@ -1841,34 +1848,43 @@ fn name(text: &str) -> Value {
     Value::Name(text.as_bytes().to_vec())
 }
 
-/// The `Dest` written for a bookmark to `#nameddest=Chap1` added to the one page of a file whose
-/// catalog is `catalog` and object 4 a stream whose dictionary holds `Chap1` (ISO 32000-2:2020,
-/// 12.3.3).
+/// The `Dest` both of two bookmarks to `#nameddest=Chap1` hold (ISO 32000-2:2020, 12.3.3).
+///
+/// Added to the one page of a file whose catalog is `catalog`, object 4 a stream whose dictionary
+/// holds `Chap1` and object 5 a dictionary that does.
 ///
 /// # Errors
 ///
-/// When a call fails or the saved file has no bookmark.
+/// When a call fails, the saved file has no bookmark or the two `Dest`s differ.
 fn named_dest(catalog: &str) -> Result<Value, String> {
     let objects = [
         catalog,
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>",
         "<< /Length 0 /Chap1 [3 0 R /Fit] >>\nstream\n\nendstream",
+        "<< /Chap1 [3 0 R /Fit] >>",
     ];
     let document =
         opened(pdf::file("2.0", "\r\n", &objects), "").map_err(|error| failure(&error))?;
     let mut options = AddBookmarkOptions::default();
     options.title = String::from("A");
     options.target = String::from("#nameddest=Chap1");
-    drop(
-        document
-            .add_bookmark(None, &options)
-            .map_err(|error| failure(&error))?,
-    );
+    for _ in 0_u8..2 {
+        drop(
+            document
+                .add_bookmark(None, &options)
+                .map_err(|error| failure(&error))?,
+        );
+    }
     let file = parse(&save(&document)?)?;
     let outlines = file.dictionary(file.get(&file.root()?, "Outlines"))?;
     let first = file.dictionary(file.get(&outlines, "First"))?;
-    Ok(file.get(&first, "Dest"))
+    let last = file.dictionary(file.get(&outlines, "Last"))?;
+    let dest = file.get(&last, "Dest");
+    if file.get(&first, "Dest") != dest {
+        return Err(String::from("bookmark Dests differ"));
+    }
+    Ok(dest)
 }
 
 /// A number's text without sign on zero, leading or trailing zeros.
