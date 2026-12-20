@@ -126,12 +126,15 @@ impl Append for FileTarget {
     }
 }
 
-/// A sink taken by one operation, released when dropped.
-pub(crate) struct InUse<'sink>(&'sink AtomicBool);
+/// A sink taken by one operation, released when dropped, a file it left unfinished removed.
+pub(crate) struct InUse<'sink>(&'sink Sink);
 
 impl Drop for InUse<'_> {
     fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
+        if let Some(file) = self.0.file.as_ref() {
+            drop(file.finish(false));
+        }
+        self.0.busy.store(false, Ordering::Release);
     }
 }
 
@@ -257,7 +260,7 @@ impl Sink {
             .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
             .map_or_else(
                 |_held| Err(PdfError::new(ErrorCode::Busy, operation)),
-                |_free| Ok(InUse(&self.busy)),
+                |_free| Ok(InUse(self)),
             )
     }
 
@@ -265,15 +268,20 @@ impl Sink {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::InvalidArgument`] unless the sink is in memory.
+    /// [`ErrorCode::InvalidArgument`] unless the sink is in memory, [`ErrorCode::Busy`] while an
+    /// operation has it.
     pub fn take_bytes(&self) -> Result<Vec<u8>, PdfError> {
+        /// The operation.
+        const TAKE_BYTES: &str = "Sink::take_bytes";
         let memory = self
             .memory
             .as_ref()
-            .ok_or_else(|| PdfError::new(ErrorCode::InvalidArgument, "Sink::take_bytes"))?;
-        Ok(take(
-            &mut *memory.0.lock().unwrap_or_else(PoisonError::into_inner),
-        ))
+            .ok_or_else(|| PdfError::new(ErrorCode::InvalidArgument, TAKE_BYTES))?;
+        let mut held = memory.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.busy.load(Ordering::Acquire) {
+            return Err(PdfError::new(ErrorCode::Busy, TAKE_BYTES));
+        }
+        Ok(take(&mut *held))
     }
 
     /// Appends `bytes`.

@@ -1651,7 +1651,8 @@ impl Sink {
     ///
     /// # Errors
     ///
-    /// A `PdfError` [`ErrorCode::InvalidArgument`] unless the sink is in memory.
+    /// A `PdfError` [`ErrorCode::InvalidArgument`] unless the sink is in memory,
+    /// [`ErrorCode::Busy`] while a call has it.
     fn take_bytes<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
         target(py, self)?
             .0
