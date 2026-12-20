@@ -22,6 +22,16 @@
         ]
       }
     ],
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"$CLAUDE_PROJECT_DIR/.claude/skills/build/hook.sh\" tool"
+          }
+        ]
+      }
+    ],
     "SubagentStop": [
       {
         "hooks": [
