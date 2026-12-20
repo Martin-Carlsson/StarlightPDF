@@ -1,5 +1,7 @@
 """Corpus files under repair/ of a damaged header, table, trailer or stream (7.5)."""
 
+from collections.abc import Sequence
+
 from document import NOTE, write
 from malformed import HTTP
 from pdf import BINARY, TRAILER, V17, numbered, objects, packed, stream, table
@@ -212,6 +214,37 @@ def stream_startxref_wrong() -> bytes:
     return startxref(ending(out, rows), b"startxref\n123\n")
 
 
+EMPTY = "<< /Type /Pages /Kids [] /Count 0 >>"
+ROOTED = b"trailer << /Root 1 0 R >>\n"
+# Object 5's stream of Length 4, endobj where endstream should be (7.3.8.1).
+ENDLESS = b"<< /Length 4 >> stream\nDATA"
+
+
+def scanned(body: bytes, end: bytes = ROOTED, tree: Sequence[str] = TREE) -> bytes:
+    """Return a file of no xref: objects 1 on of `tree`, `body`, `end` (7.5.4)."""
+    out = bytearray(b"%PDF-2.0\n")
+    objects(out, tree)
+    return bytes(out + body + end)
+
+
+def emptied(body: bytes, end: bytes = ROOTED) -> bytes:
+    """Return a file of no xref: catalog 1, empty page tree 2, `body` and `end`."""
+    return scanned(body, end, [CATALOG, EMPTY])
+
+
+def endless_with_table() -> bytes:
+    """Return ENDLESS as object 3 before (lost) and stream 5, with a usable table."""
+    out = bytearray(V17)
+    bodies: list[str | bytes] = [
+        CATALOG,
+        EMPTY,
+        ENDLESS,
+        "(lost)",
+        stream("<< ", b"abc"),
+    ]
+    return table(out, objects(out, bodies), eol=b" \n", trailer=TRAILER)
+
+
 def files() -> dict[str, bytes]:
     """Return each file by its path under tests/corpus."""
     lined = write(LINED)
@@ -247,4 +280,66 @@ def files() -> dict[str, bytes]:
         "repair/xref-stream-deep.pdf": deep(),
         "repair/xref-stream-startxref-wrong.pdf": stream_startxref_wrong(),
         "repair/xref-stream-generation-wide.pdf": generation_wide(),
+        "repair/endstream-missing.pdf": emptied(
+            b"5 0 obj " + ENDLESS + b"\nendobj\n8 0 obj (lost) endobj\n"
+            b"9 0 obj << /Length 3 >> stream\nabc\nendstream endobj\n"
+        ),
+        "repair/endstream-missing-with-table.pdf": endless_with_table(),
+        # Stream 5's Length ends right before endobj in 6's data, past its endstream.
+        "repair/endstream-before-length.pdf": emptied(
+            b"5 0 obj << /Length 55 >> stream\nXY\nendstream endobj\n"
+            b"6 0 obj << /Length 33 >> stream\nABC\nendobj\n7 0 obj (fake) endobj\n"
+            b"\nendstream endobj\n"
+        ),
+        # Data of 25 bytes: 10 at 0, 11 at 7 (7.5.7).
+        "repair/object-stream-dictionary-holds-header.pdf": emptied(
+            b"5 0 obj << /Type /ObjStm /N 2 /First 10 /Note (see 3 0 obj) /Length 25 >>"
+            b" stream\n10 0 11 7 (ten)  (eleven)\nendstream endobj\n"
+        ),
+        "repair/trailer-before-xref-names.pdf": emptied(
+            b"9 0 obj << /Title (Real) >> endobj\n",
+            b"trailer << /Root 1 0 R /Info 9 0 R >>\n20 0 obj ["
+            + b" ".join([b"/XRef"] * 16)
+            + b"] endobj\n",
+        ),
+        "repair/object-redefined-200-times.pdf": emptied(
+            b"".join(f"5 0 obj ({n}) endobj\n".encode() for n in range(1, 201))
+        ),
+        # Object stream 10, before the higher offsets of the lower number 5.
+        "repair/object-stream-before-redefinitions.pdf": emptied(
+            b"10 0 obj << /Type /ObjStm /N 1 /First 5 /Length 13 >>"
+            b" stream\n11 0 (eleven)\nendstream endobj\n"
+            + b"".join(f"5 0 obj ({n}) endobj\n".encode() for n in range(1, 201))
+        ),
+        "repair/objects-101.pdf": emptied(
+            b"".join(f"{n} 0 obj ({n}) endobj\n".encode() for n in range(3, 102))
+        ),
+        "repair/object-stream-unreadable.pdf": emptied(
+            b"5 0 obj << /Type /ObjStm /N 1 /First 5 /Filter /FlateDecode /Length 8 >>"
+            b" stream\nzzzzzzzz\nendstream endobj\n"
+        ),
+        "repair/no-trailer-info.pdf": scanned(
+            b"4 0 obj << /Title (Kept) /Producer (Maker) >> endobj\n", b""
+        ),
+        # The later in the file, of the lower number.
+        "repair/no-trailer-two-infos.pdf": scanned(
+            b"5 0 obj << /Title (Earlier) /Producer (Maker) >> endobj\n"
+            b"4 0 obj << /Title (Later) /Creator (Maker) >> endobj\n",
+            b"",
+        ),
+        "repair/no-trailer-info-typed.pdf": scanned(
+            b"4 0 obj << /Type /Note /Title (Typed) /Producer (Maker) >> endobj\n", b""
+        ),
+        "repair/no-trailer-info-no-producer.pdf": scanned(
+            b"4 0 obj << /Title (Plain) >> endobj\n", b""
+        ),
+        # A stream, so no encryption dictionary, though of a name Filter and U (7.6.1).
+        "repair/stream-like-encryption-no-trailer.pdf": scanned(
+            b"4 0 obj << /Filter /ASCIIHexDecode /U (x) /Length 3 >>"
+            b" stream\n41>\nendstream endobj\n",
+            b"",
+        ),
+        "repair/trailer-without-info.pdf": scanned(
+            b"4 0 obj << /Title (Body) /Producer (Maker) >> endobj\n"
+        ),
     }
