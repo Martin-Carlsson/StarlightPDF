@@ -137,8 +137,9 @@ impl Bookmark {
         Err(PdfError::new(ErrorCode::NotImplemented, "Bookmark::delete"))
     }
 
-    /// The bookmark's properties; a destination's page outside the page tree goes nowhere, a
-    /// warning unless strict (ISO 32000-2:2020, 12.3.2.2, 12.3.3).
+    /// The bookmark's properties; a destination's page outside the page tree goes nowhere and a
+    /// malformed page box counts as absent, each a warning unless strict (ISO 32000-2:2020,
+    /// 7.7.3.3, 12.3.2.2, 12.3.3).
     ///
     /// # Errors
     ///
