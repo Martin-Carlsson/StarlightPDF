@@ -136,8 +136,14 @@ pub(crate) fn entry(
                 Ok(Lookup::Entry(entry) | Lookup::Free(entry, _)) => {
                     return Ok((Some(entry), true));
                 }
-                Err(error) if free.is_none() || !doubtful(&error) => return Err(error),
-                // Unreadable, a table's free entry stands.
+                Err(error)
+                    if free.is_none()
+                        || !doubtful(&error)
+                        || error.code() == ErrorCode::Malformed && objects.rebuilt() =>
+                {
+                    return Err(error);
+                }
+                // Unreadable, a table's free entry stands, unless rebuilt meanwhile.
                 Ok(Lookup::Trailer(..)) | Err(_) => {}
             }
         }

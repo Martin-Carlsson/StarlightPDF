@@ -7,13 +7,15 @@ use core::fmt::Write as _;
 use core::ops::Range;
 use core::sync::atomic::{AtomicU64, Ordering};
 use std::io;
-use std::sync::{Barrier, Mutex, OnceLock};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Barrier, Mutex, OnceLock, PoisonError};
 use std::thread::{self, ThreadId};
 
 use starlightpdf::document::{Document, OpenOptions, SaveOptions};
 use starlightpdf::input::{ReadAt, ReadAtSourceOptions, Source};
 use starlightpdf::limits::ResourcePolicy;
 use starlightpdf::objects::ObjectOptions;
+use starlightpdf::output::{MemorySinkOptions, Sink};
 use starlightpdf::{ErrorCode, PdfError};
 use starlightpdf_memory::{
     Made, adler_run, adler_value, dropped, peak, policy, retained, stored_lengths, zlib_repeated,
@@ -31,6 +33,9 @@ const FEW: usize = 1_000;
 
 /// The first object [`long_file`]'s lookups look up.
 const FIRST: u32 = 1_000;
+
+/// Spaces of each of [`hybrid_with_a_wrong_entry`]'s runs: 128 KiB, past any read but a scan of the whole file.
+const HALF: usize = 0x2_0000;
 
 /// The first integer object: before it, free object 0, the catalog, page tree, page and the array of the integers.
 const HEAD: usize = 5;
@@ -133,6 +138,17 @@ impl ReadAt for Counting {
     }
 }
 
+/// Ends a thread's part in a [`Relay`], however it ends: a read not yet held is no longer waited for, a held one
+/// goes on.
+struct Ending<'relay>(&'relay Relay);
+
+impl Drop for Ending<'_> {
+    fn drop(&mut self) {
+        drop(taken(&self.0.parked));
+        drop(taken(&self.0.release));
+    }
+}
+
 /// A file's bytes, holding each thread's first read within a range, once [`Gate::barrier`] is set, until it lets all
 /// through.
 struct Gate {
@@ -178,6 +194,10 @@ impl ReadAt for Gate {
     }
 }
 
+/// Whether a read was held, then whether a save kept an object and a lookup's [`Outcome`], each `None` if its thread
+/// panicked.
+type Held = (bool, Option<Result<bool, ErrorCode>>, Option<Outcome>);
+
 /// Per thread, its [`Outcome`] and the most bytes it allocated at once.
 type Lookups = Vec<(Outcome, usize)>;
 
@@ -187,6 +207,46 @@ type Outcome = Result<String, ErrorCode>;
 /// Bytes read and allowed per watched range.
 type Reads = Vec<(u64, u64)>;
 
+/// A file's bytes, holding the first read within `data`, once armed, until a read within `scan`.
+struct Relay {
+    /// The file.
+    bytes: Vec<u8>,
+    /// The range held.
+    data: Range<u64>,
+    /// Told once the read is held; dropped once a thread ends.
+    parked: Mutex<Option<Sender<()>>>,
+    /// Dropped to let the held read go on.
+    release: Mutex<Option<Sender<()>>>,
+    /// The range that lets it go on.
+    scan: Range<u64>,
+    /// Where the held read waits, taken by it.
+    waiting: Mutex<Option<Receiver<()>>>,
+}
+
+impl ReadAt for Relay {
+    fn read_at(&self, offset: u64, buffer: &mut [u8]) -> io::Result<usize> {
+        let count = copy_at(&self.bytes, offset, buffer)?;
+        let end = offset.saturating_add(u64::try_from(count).map_err(io::Error::other)?);
+        if offset < self.scan.end && self.scan.start < end {
+            drop(taken(&self.release));
+        }
+        if offset < self.data.end
+            && self.data.start < end
+            && let Some(waiting) = taken(&self.waiting)
+        {
+            if let Some(parked) = taken(&self.parked) {
+                let _told = parked.send(());
+            }
+            let _released = waiting.recv();
+        }
+        Ok(count)
+    }
+
+    fn size(&self) -> io::Result<u64> {
+        u64::try_from(self.bytes.len()).map_err(io::Error::other)
+    }
+}
+
 /// A range of a file and the bytes read within it.
 struct Watched {
     /// The most bytes that may be read within it.
@@ -195,6 +255,11 @@ struct Watched {
     range: Range<u64>,
     /// Bytes read within it.
     read: AtomicU64,
+}
+
+/// Puts `value` in `slot`.
+fn arm<T>(slot: &Mutex<Option<T>>, value: T) {
+    *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(value);
 }
 
 /// A PDF 1.7 file of a catalog, one page and an array, object 4, of `integers` objects, [`HEAD`] on, each holding
@@ -421,6 +486,69 @@ fn hybrid_stream_is_read_a_bounded_number_of_times() {
     assert!(within(&found), "bytes read and allowed {found:?}");
 }
 
+/// A hybrid file whose table marks object 5 free and gives object 3 object 1's offset, its `XRefStm` listing 5 in
+/// object stream 4 (ISO 32000-2:2020, 7.5.4, 7.5.7, 7.5.8.4).
+///
+/// The catalog's `Five` is object 5, `(five)`; object 3, `(three)`, is unreachable. [`HALF`] spaces lie before the
+/// stream and twice that after it. The file, the stream's data and the middle byte of the spaces after it.
+///
+/// # Errors
+///
+/// Never in practice: if an object number has no offset slot.
+fn hybrid_with_a_wrong_entry() -> Made<(Vec<u8>, Range<u64>, Range<u64>)> {
+    let mut file = b"%PDF-1.7\n".to_vec();
+    let mut offsets = vec![None; 8];
+    put(
+        &mut file,
+        &mut offsets,
+        1,
+        "<< /Type /Catalog /Pages 2 0 R /Five 5 0 R >>",
+    )?;
+    put(
+        &mut file,
+        &mut offsets,
+        2,
+        "<< /Type /Pages /Kids [7 0 R] /Count 1 >>",
+    )?;
+    put(&mut file, &mut offsets, 3, "(three)")?;
+    put(
+        &mut file,
+        &mut offsets,
+        4,
+        "<< /Type /ObjStm /N 1 /First 4 /Length 10 >>\nstream\n5 0 (five)\nendstream",
+    )?;
+    put(
+        &mut file,
+        &mut offsets,
+        7,
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>",
+    )?;
+    file.resize(file.len().saturating_add(HALF), b' ');
+    let stream = file.len();
+    file.extend_from_slice(
+        b"6 0 obj\n<< /Type /XRef /Size 8 /W [1 4 2] /Index [5 1] /Length 7 >>\nstream\n",
+    );
+    let begin = u64::try_from(file.len())?;
+    file.extend_from_slice(&[2, 0, 0, 0, 4, 0, 0]);
+    let data = begin..u64::try_from(file.len())?;
+    file.extend_from_slice(b"\nendstream\nendobj\n");
+    file.resize(file.len().saturating_add(HALF), b' ');
+    let middle = u64::try_from(file.len())?;
+    file.resize(file.len().saturating_add(HALF), b' ');
+    let at = |number: usize| offsets.get(number).copied().flatten().ok_or("an offset");
+    let (one, two, four, seven) = (at(1)?, at(2)?, at(4)?, at(7)?);
+    let table = file.len();
+    file.extend_from_slice(
+        format!(
+            "xref\n0 8\n0000000000 65535 f\r\n{one:010} 00000 n\r\n{two:010} 00000 n\r\n{one:010} 00000 n\r\n\
+             {four:010} 00000 n\r\n0000000000 00001 f\r\n{stream:010} 00000 n\r\n{seven:010} 00000 n\r\ntrailer\n<< /Size 8 /Root 1 0 R \
+             /XRefStm {stream} >>\nstartxref\n{table}\n%%EOF\n"
+        )
+        .as_bytes(),
+    );
+    Ok((file, data, middle..middle.saturating_add(1)))
+}
+
 /// Looking up object [`FIRST`] of [`long_file`] under a decoded limit of [`LIMIT`] gets it and allocates at most
 /// [`LIMIT`] (ISO 32000-2:2020, 7.5.8).
 ///
@@ -506,6 +634,70 @@ fn long_file() -> Made<(Vec<u8>, Range<u64>)> {
     )?;
     file.extend_from_slice(format!("startxref\n{start}\n%%EOF\n").as_bytes());
     Ok((file, data))
+}
+
+/// A save of [`hybrid_with_a_wrong_entry`] whose lookup of object 5 waits while another thread's lookup of object 3
+/// repairs the file keeps `(five)`, as a lone save does (ISO 32000-2:2020, 7.5.4, 7.5.8.4).
+///
+/// The save's first read of the stream's data is held until the repair reads the middle of the spaces after it.
+///
+/// # Panics
+///
+/// Unless the save is held and writes `(five)`, and the lookup gets `(three)`.
+#[test]
+fn lookup_waiting_for_a_repair_of_a_hybrid_file_gets_the_object() {
+    let found = (|| -> Made<Held> {
+        let (bytes, data, scan) = hybrid_with_a_wrong_entry()?;
+        let (parked, held) = mpsc::channel();
+        let (release, waiting) = mpsc::channel();
+        let relay = Arc::new(Relay {
+            bytes,
+            data,
+            parked: Mutex::new(None),
+            release: Mutex::new(None),
+            scan,
+            waiting: Mutex::new(None),
+        });
+        let read_at: Arc<dyn ReadAt> = Arc::<Relay>::clone(&relay);
+        let document = Document::open(
+            &Source::from_read_at(&read_at, &ReadAtSourceOptions::default())?,
+            None,
+            &OpenOptions::default(),
+        )?;
+        arm(&relay.release, release);
+        arm(&relay.waiting, waiting);
+        arm(&relay.parked, parked);
+        let save = || -> Result<bool, ErrorCode> {
+            let _ending = Ending(&relay);
+            let sink =
+                Sink::in_memory(&MemorySinkOptions::default()).map_err(|error| error.code())?;
+            drop(
+                document
+                    .save(&sink, None, &SaveOptions::default())
+                    .map_err(|error| error.code())?,
+            );
+            let saved = sink.take_bytes().map_err(|error| error.code())?;
+            Ok(saved.windows(6).any(|window| window == b"(five)"))
+        };
+        let lookup = || {
+            let _ending = Ending(&relay);
+            let mut options = ObjectOptions::default();
+            options.id.number = 3;
+            document.object(&options).map_err(|error| error.code())
+        };
+        Ok(thread::scope(|scope| {
+            let first = scope.spawn(save);
+            let was_held = held.recv().is_ok();
+            let second = scope.spawn(lookup);
+            (was_held, first.join().ok(), second.join().ok())
+        }))
+    })()
+    .map_err(|error| error.to_string());
+    assert_eq!(
+        found,
+        Ok((true, Some(Ok(true)), Some(Ok(String::from("(three)"))))),
+        "whether the first was held, then each thread's outcome"
+    );
 }
 
 /// Looks up objects from several threads at once.
@@ -900,6 +1092,11 @@ fn single(integers: usize, excess: usize) -> Made<(Vec<u8>, Range<u64>, usize)> 
     )?;
     file.extend_from_slice(format!("startxref\n{start}\n%%EOF\n").as_bytes());
     Ok((file, data, size))
+}
+
+/// What `slot` holds, taken out.
+fn taken<T>(slot: &Mutex<Option<T>>) -> Option<T> {
+    slot.lock().unwrap_or_else(PoisonError::into_inner).take()
 }
 
 /// Whether each range was read at most as allowed.
