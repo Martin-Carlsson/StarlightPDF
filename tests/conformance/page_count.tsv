@@ -635,6 +635,9 @@ page_count_file	tests/corpus/repair/two-catalogs.pdf	2
 # 7.5.5, 7.6.1: no trailer, an encryption dictionary among the objects; no catalog stands in
 page_count_bytes	tests/corpus/repair/encrypted-no-trailer.pdf	Malformed
 page_count_file	tests/corpus/repair/encrypted-no-trailer.pdf	Malformed
+# 7.3.8, 7.6.1: no trailer, a stream of a name Filter and U, no encryption dictionary; the catalog stands in
+page_count_bytes	tests/corpus/repair/stream-like-encryption-no-trailer.pdf	1
+page_count_file	tests/corpus/repair/stream-like-encryption-no-trailer.pdf	1
 # 7.5.5, 7.7.2: no trailer and no catalog
 page_count_bytes	tests/corpus/repair/no-trailer-no-catalog.pdf	Malformed
 page_count_file	tests/corpus/repair/no-trailer-no-catalog.pdf	Malformed

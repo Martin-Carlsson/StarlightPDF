@@ -1,5 +1,6 @@
 //! Peak allocation of rebuilding the cross-reference table of a file full of `trailer` keywords,
-//! `/ObjStm` names or objects, and a rebuild cut short by a render's work limit or room.
+//! `/ObjStm` names or objects, a rebuild cut short by a render's work limit or room, and a strict
+//! render's work at a missing `endstream`.
 
 extern crate alloc;
 
@@ -29,7 +30,7 @@ const HEAD: &[u8] = b"%PDF-2.0\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendo
 /// The keyword, repeated.
 const KEYWORD: &[u8] = b"trailer\n";
 
-/// Most bytes failing to open past the object limit may hold allocated at once.
+/// Most bytes opening under an object limit of 100, or failing past it, may hold allocated at once.
 const LIMITED_BOUND: usize = 73_728;
 
 /// An object, repeated.
@@ -312,15 +313,21 @@ fn a_rebuild_cut_short_by_an_inserting_document_s_work_limit_is_done_again() {
 /// If the policy fails, or unless the open fails `LimitExceeded` within [`LIMITED_BOUND`].
 #[test]
 fn objects_past_the_limit_are_bounded() {
-    let read_at: Arc<dyn ReadAt> = Arc::new(Repeated { unit: OBJECT });
+    let mut file = HEAD.to_vec();
+    for number in 4..REPEATS.saturating_add(4) {
+        file.extend_from_slice(format!("{number} 0 obj\nnull\nendobj\n").as_bytes());
+    }
+    file.extend_from_slice(TAIL);
+    let mut source = BytesSourceOptions::default();
+    source.bytes = Arc::new(file);
     let mut options = ResourcePolicyOptions::default();
     options.object_limit = Some(100);
     let policy = ResourcePolicy::new(&options);
     assert!(policy.is_ok(), "policy");
     let (opened, bytes) = peak(|| {
-        Source::from_read_at(&read_at, &ReadAtSourceOptions::default())
-            .and_then(|source| {
-                Document::open(&source, policy.as_ref().ok(), &OpenOptions::default())
+        Source::from_bytes(&source)
+            .and_then(|opened| {
+                Document::open(&opened, policy.as_ref().ok(), &OpenOptions::default())
             })
             .map(drop)
             .map_err(|error| error.code())
@@ -348,6 +355,80 @@ fn objstm_names_are_bounded() {
     });
     assert_eq!(count, Ok(1), "page count");
     assert!((1..=BOUND).contains(&bytes), "peak {bytes} bytes");
+}
+
+/// A rebuild keeps the newest definition of an object defined more times than the object limit,
+/// holding no more than one failing at it (ISO 32000-2:2020, 7.5.4 and 7.5.6).
+///
+/// # Panics
+///
+/// If the policy fails, or unless the page count is 1 with a peak within [`LIMITED_BOUND`].
+#[test]
+fn redefinitions_past_the_limit_are_bounded() {
+    let read_at: Arc<dyn ReadAt> = Arc::new(Repeated { unit: OBJECT });
+    let mut options = ResourcePolicyOptions::default();
+    options.object_limit = Some(100);
+    let policy = ResourcePolicy::new(&options);
+    assert!(policy.is_ok(), "policy");
+    let (count, bytes) = peak(|| {
+        Source::from_read_at(&read_at, &ReadAtSourceOptions::default())
+            .and_then(|source| {
+                Document::open(&source, policy.as_ref().ok(), &OpenOptions::default())
+            })
+            .and_then(|document| document.page_count())
+            .map_err(|error| error.code())
+    });
+    assert_eq!(count, Ok(1), "page count");
+    assert!((1..=LIMITED_BOUND).contains(&bytes), "peak {bytes} bytes");
+}
+
+/// Strict reading fails a stream whose `Length` ends right before `endobj`, its `endstream`
+/// missing, without searching on for one (ISO 32000-2:2020, 7.3.8.2).
+///
+/// Under a work limit of four times what rendering the file with `endstream` takes, that file
+/// renders and this one's strict render fails `Malformed`, not `LimitExceeded`: the search through
+/// the [`PADDING`] after it takes far more.
+///
+/// # Panics
+///
+/// If a call fails or an outcome differs.
+#[test]
+fn strict_fails_a_missing_endstream_without_searching() {
+    let content = "0 0 1 1 re f";
+    let laid_out = |end: &str| {
+        let mut objects = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Contents 4 0 R >>".to_vec(),
+            format!("<< /Length {} >>\nstream\n{content}{end}", content.len()).into_bytes(),
+        ];
+        objects.extend(iter::repeat_n(b"(padding)".to_vec(), PADDING));
+        laid("2.0", " \n", &objects).0
+    };
+    let found = (|| -> Made<_> {
+        let mut limits = ResourcePolicyOptions::default();
+        limits.work_limit = Some(render_work(laid_out("\nendstream"))?.saturating_mul(4));
+        let policy = ResourcePolicy::new(&limits)?;
+        let mut strict = OpenOptions::default();
+        strict.strict = true;
+        let outcome = |end: &str| -> Made<_> {
+            let mut source = BytesSourceOptions::default();
+            source.bytes = Arc::new(laid_out(end));
+            let document = Document::open(&Source::from_bytes(&source)?, Some(&policy), &strict)?;
+            let sink = Sink::in_memory(&MemorySinkOptions::default())?;
+            Ok(document
+                .page(&PageOptions::default())?
+                .render(&sink, None, &RenderOptions::default())
+                .map_err(|error| error.code()))
+        };
+        Ok([outcome("\nendstream")?, outcome("")?])
+    })()
+    .map_err(|error| error.to_string());
+    assert_eq!(
+        found,
+        Ok([Ok(()), Err(ErrorCode::Malformed)]),
+        "with endstream, then without"
+    );
 }
 
 /// A rebuild keeps few trailer candidates, however many `trailer` keywords the file holds

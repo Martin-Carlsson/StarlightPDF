@@ -53,6 +53,43 @@ impl Bits {
         }
     }
 
+    /// Ends the block, pads the last byte and appends the Adler-32 of sums `sum` (RFC 1950, 2.2; RFC 1951, 3.2.6).
+    ///
+    /// # Errors
+    ///
+    /// Never in practice: if the sums pass `u32`.
+    fn finish(mut self, sum: (u64, u64)) -> Made<Vec<u8>> {
+        self.code(0, 7);
+        while self.count > 0 {
+            self.push(false);
+        }
+        let value = adler_value(sum).ok_or("Adler-32")?;
+        for shift in [24_u32, 16, 8, 0] {
+            self.bytes
+                .push(u8::try_from(value.wrapping_shr(shift) & 0xFF)?);
+        }
+        Ok(self.bytes)
+    }
+
+    /// A zlib header and the header of a last fixed-Huffman block (RFC 1950, 2.2; RFC 1951, 3.2.3).
+    fn fixed() -> Self {
+        let mut bits = Self::default();
+        bits.bytes.extend_from_slice(&[0x78, 0x01]);
+        for bit in [true, true, false] {
+            bits.push(bit);
+        }
+        bits
+    }
+
+    /// Appends `byte` as a fixed-Huffman literal (RFC 1951, 3.2.6).
+    fn literal(&mut self, byte: u8) {
+        if byte < 144 {
+            self.code(u16::from(byte).saturating_add(0x30), 8);
+        } else {
+            self.code(u16::from(byte).saturating_add(0x100), 9);
+        }
+    }
+
     /// Appends a bit, into each byte's lowest first.
     fn push(&mut self, one: bool) {
         if one {
@@ -375,6 +412,55 @@ pub fn zlib(data: &[u8]) -> Made<Vec<u8>> {
     zlib_runs(&runs)
 }
 
+/// A zlib stream of `head`, then `count` copies of `unit`, in one fixed-Huffman block.
+///
+/// `head` and the first copy as literals, then matches of 258 bytes at distance 7, the rest as literals
+/// (RFC 1951, 3.2.5, 3.2.6).
+///
+/// # Errors
+///
+/// If `count` is 0, or on arithmetic overflow.
+pub fn zlib_repeated(head: &[u8], unit: [u8; 7], count: u64) -> Made<Vec<u8>> {
+    let mut bits = Bits::fixed();
+    let mut sum = (1, 0);
+    for &byte in head {
+        sum = adler_run(sum, byte, 1).ok_or("Adler-32")?;
+        bits.literal(byte);
+    }
+    for _ in 0..count {
+        for byte in unit {
+            sum = adler_run(sum, byte, 1).ok_or("Adler-32")?;
+        }
+    }
+    for byte in unit {
+        bits.literal(byte);
+    }
+    let rest = count
+        .checked_sub(1)
+        .ok_or("no copy")?
+        .checked_mul(7)
+        .ok_or("a length")?;
+    let matches = rest.checked_div(258).ok_or("matches")?;
+    for _ in 0..matches {
+        // Length 258 is code 285; distance 7 is code 5, its one extra bit 0.
+        bits.code(0xC5, 8);
+        bits.code(5, 5);
+        bits.push(false);
+    }
+    let done = usize::try_from(
+        matches
+            .checked_mul(258)
+            .ok_or("a length")?
+            .checked_rem(7)
+            .ok_or("a place")?,
+    )?;
+    let tail = usize::try_from(rest.checked_rem(258).ok_or("a tail")?)?;
+    for &byte in unit.iter().cycle().skip(done).take(tail) {
+        bits.literal(byte);
+    }
+    bits.finish(sum)
+}
+
 /// A zlib stream of `runs`, each so many copies of a byte, in one fixed-Huffman block: each run's first byte a
 /// literal, then repeats of the byte before (RFC 1951, 3.2.6).
 ///
@@ -382,21 +468,10 @@ pub fn zlib(data: &[u8]) -> Made<Vec<u8>> {
 ///
 /// On an empty run, or on arithmetic overflow.
 pub fn zlib_runs(runs: &[(u8, u64)]) -> Made<Vec<u8>> {
-    let mut bits = Bits::default();
-    bits.bytes.extend_from_slice(&[0x78, 0x01]);
-    for bit in [true, true, false] {
-        bits.push(bit);
-    }
+    let mut bits = Bits::fixed();
     let mut sum = (1, 0);
     for &(byte, count) in runs {
-        let literal = |out: &mut Bits| {
-            if byte < 144 {
-                out.code(u16::from(byte).saturating_add(0x30), 8);
-            } else {
-                out.code(u16::from(byte).saturating_add(0x100), 9);
-            }
-        };
-        literal(&mut bits);
+        bits.literal(byte);
         let mut rest = count.checked_sub(1).ok_or("an empty run")?;
         while rest >= 258 {
             // Length 258 is code 285; distance 1 is code 0.
@@ -405,18 +480,9 @@ pub fn zlib_runs(runs: &[(u8, u64)]) -> Made<Vec<u8>> {
             rest = rest.saturating_sub(258);
         }
         for _ in 0..rest {
-            literal(&mut bits);
+            bits.literal(byte);
         }
         sum = adler_run(sum, byte, count).ok_or("Adler-32")?;
     }
-    bits.code(0, 7);
-    while bits.count > 0 {
-        bits.push(false);
-    }
-    let value = adler_value(sum).ok_or("Adler-32")?;
-    for shift in [24_u32, 16, 8, 0] {
-        bits.bytes
-            .push(u8::try_from(value.wrapping_shr(shift) & 0xFF)?);
-    }
-    Ok(bits.bytes)
+    bits.finish(sum)
 }

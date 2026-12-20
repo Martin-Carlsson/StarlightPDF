@@ -1,6 +1,7 @@
-//! Calls sharing one sink: a call on a sink in use fails `Busy` and writes nothing. The first call
-//! is held in progress by its progress callback, or for `stream_data`, which takes none, by a read
-//! of its source, while the second runs; complete output is that of the call alone on a fresh sink.
+//! Calls sharing one sink: a call on a sink in use fails `Busy` and writes nothing, and so does
+//! taking its bytes. The first call is held in progress by its progress callback, or for
+//! `stream_data`, which takes none, by a read of its source, while the second runs; complete output
+//! is that of the call alone on a fresh sink.
 
 extern crate alloc;
 
@@ -9,8 +10,10 @@ pub mod pdf;
 
 use alloc::sync::{Arc, Weak};
 use core::ops::Deref;
+use core::panic::AssertUnwindSafe;
 use std::fs;
 use std::io::{self, ErrorKind};
+use std::panic;
 use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -25,6 +28,9 @@ use starlightpdf::output::{FileSinkOptions, MemorySinkOptions, Sink};
 use starlightpdf::progress::Progress;
 use starlightpdf::rendering::RenderOptions;
 use starlightpdf::{ErrorCode, PdfError};
+
+/// Pages enough that a save writes bytes to its sink before its first report past 0.
+const PAGES: u16 = 3000;
 
 /// The length of the stream `stream_data` writes.
 const STREAM_LENGTH: usize = 0x4_0000;
@@ -42,6 +48,8 @@ enum Call<'doc> {
 
 /// Holds the call that reaches it until released.
 struct Gate {
+    /// The least progress at which the call is held.
+    from: u64,
     /// Whether the call goes on once released; else it is cancelled.
     proceed: bool,
     /// Told once the call is held; dropped once the call ends.
@@ -64,8 +72,8 @@ impl Gate {
 }
 
 impl Progress for Gate {
-    fn update(&self, _done: u64, _total: u64) -> bool {
-        self.pass()
+    fn update(&self, done: u64, _total: u64) -> bool {
+        done < self.from || self.pass()
     }
 }
 
@@ -102,6 +110,18 @@ impl ReadAt for Held {
     }
 }
 
+/// Panics at a call's first report past 0.
+struct Panics;
+
+impl Progress for Panics {
+    fn update(&self, done: u64, _total: u64) -> bool {
+        if done > 0 {
+            panic::resume_unwind(Box::new(()));
+        }
+        true
+    }
+}
+
 /// A directory removed when dropped.
 struct Scratch(PathBuf);
 
@@ -119,6 +139,24 @@ impl Drop for Scratch {
     }
 }
 
+/// Takes its sink's bytes at a call's first report past 0.
+struct Taker {
+    /// The sink.
+    sink: Sink,
+    /// What taking gave.
+    taken: Mutex<Option<Result<Vec<u8>, PdfError>>>,
+}
+
+impl Progress for Taker {
+    fn update(&self, done: u64, _total: u64) -> bool {
+        let mut taken = lock(&self.taken);
+        if done > 0 && taken.is_none() {
+            *taken = Some(self.sink.take_bytes());
+        }
+        true
+    }
+}
+
 /// A call on a file sink in use fails `Busy`, writes nothing and renames nothing: the target keeps
 /// its earlier content while the first call runs and after it is cancelled.
 ///
@@ -133,7 +171,7 @@ fn a_busy_call_leaves_the_target_file_as_it_was() -> Result<(), String> {
     let earlier = b"earlier content".to_vec();
     fs::write(&target, &earlier).map_err(|error| error.to_string())?;
     let sink = file_sink(&target)?;
-    let (first, during) = overlap(Call::Save(&one), &sink, false, || {
+    let (first, during) = overlap(Call::Save(&one), &sink, (false, 0), || {
         let second = outcome(run(Call::Save(&two), &sink, None));
         Ok((second, read(&target)?))
     })?;
@@ -171,7 +209,7 @@ fn a_clone_is_the_same_sink() -> Result<(), String> {
 /// # Errors
 ///
 /// If a call fails.
-fn blank(pages: u8) -> Result<Document, String> {
+fn blank(pages: u16) -> Result<Document, String> {
     let document =
         Document::create(None, &CreateOptions::default()).map_err(|error| failure(&error))?;
     for _ in 0..pages {
@@ -196,7 +234,9 @@ fn busy_during(
     sink: &Sink,
     other: &Sink,
 ) -> Result<&'static str, String> {
-    let (ended, busy) = overlap(first, sink, true, || Ok(outcome(run(second, other, None))))?;
+    let (ended, busy) = overlap(first, sink, (true, 0), || {
+        Ok(outcome(run(second, other, None)))
+    })?;
     ensure(
         busy == ErrorCode::Busy.name(),
         &format!("second call: {busy}, not busy"),
@@ -368,8 +408,10 @@ fn outcome(result: Result<(), PdfError>) -> &'static str {
     result.map_or_else(|error| error.code().name(), |()| "ok")
 }
 
-/// Runs `first` on `sink` in another thread, held in progress while `during` runs here; then lets
-/// it go on, or cancels it unless `proceed`. Returns its outcome and `during`'s result.
+/// Runs `first` on `sink` in another thread, held at its first report from `from` while `during`
+/// runs here; then lets it go on, or cancels it unless `proceed`.
+///
+/// Returns its outcome and `during`'s result.
 ///
 /// # Errors
 ///
@@ -377,7 +419,7 @@ fn outcome(result: Result<(), PdfError>) -> &'static str {
 fn overlap<T, F>(
     first: Call<'_>,
     sink: &Sink,
-    proceed: bool,
+    (proceed, from): (bool, u64),
     during: F,
 ) -> Result<(&'static str, T), String>
 where
@@ -386,6 +428,7 @@ where
     let (reached, held) = mpsc::channel();
     let (release, released) = mpsc::channel::<()>();
     let gate = Arc::new(Gate {
+        from,
         proceed,
         reached: Mutex::new(Some(reached)),
         release: Mutex::new(released),
@@ -403,6 +446,37 @@ where
             .map_err(|_panic| String::from("the first call panicked"))?;
         Ok((ended, second?))
     })
+}
+
+/// A save of `document` to `sink` that panics past 0, its panic caught.
+///
+/// # Errors
+///
+/// If the save does not panic.
+fn panicked_save(document: &Document, sink: &Sink) -> Result<(), String> {
+    let ended = panic::catch_unwind(AssertUnwindSafe(|| {
+        document.save(sink, Some(&Panics), &SaveOptions::default())
+    }));
+    ensure(ended.is_err(), "the save did not panic")
+}
+
+/// After a save to a file sink panics, its target keeps its earlier content and nothing is left
+/// beside it.
+///
+/// # Errors
+///
+/// If the target changed or a file is left.
+#[test]
+fn panicked_save_leaves_no_file_beside_the_target() -> Result<(), String> {
+    let document = blank(PAGES)?;
+    let dir = scratch("panic")?;
+    let target = dir.join("out.pdf");
+    let earlier = b"earlier content".to_vec();
+    fs::write(&target, &earlier).map_err(|error| error.to_string())?;
+    panicked_save(&document, &file_sink(&target)?)?;
+    let left = listing(&dir)?;
+    ensure(left == ["out.pdf"], &format!("files left: {left:?}"))?;
+    ensure(read(&target)? == earlier, "the target changed")
 }
 
 /// The bytes of the file at `path`.
@@ -439,6 +513,31 @@ fn run(call: Call<'_>, sink: &Sink, gate: Option<&Arc<Gate>>) -> Result<(), PdfE
             written
         }
     }
+}
+
+/// A save to a file sink after a save to it panicked writes what a save to a new sink writes.
+///
+/// # Errors
+///
+/// If the save fails or the file is anything else.
+#[test]
+fn save_after_a_panicked_save_writes_what_a_new_sink_gets() -> Result<(), String> {
+    let document = blank(PAGES)?;
+    let dir = scratch("after-panic")?;
+    let target = dir.join("out.pdf");
+    let sink = file_sink(&target)?;
+    panicked_save(&document, &sink)?;
+    let saved = outcome(run(Call::Save(&document), &sink, None));
+    ensure(saved == "ok", &format!("save: {saved}"))?;
+    let (got, complete) = (read(&target)?, expected(Call::Save(&document))?);
+    ensure(
+        got == complete,
+        &format!(
+            "{} bytes, not the {} a new sink gets",
+            got.len(),
+            complete.len()
+        ),
+    )
 }
 
 /// An empty directory for test `name`, unique to this process.
@@ -542,4 +641,48 @@ fn streams() -> Result<(Document, Arc<Held>), String> {
     let document =
         Document::open(&source, None, &OpenOptions::default()).map_err(|error| failure(&error))?;
     Ok((document, held))
+}
+
+/// Taking a memory sink's bytes during a save to it, from the save's progress callback or from
+/// another thread, fails `Busy`; taken after, they are the save's complete output.
+///
+/// # Errors
+///
+/// If a take or the save ends otherwise or the bytes are anything else.
+#[test]
+fn take_bytes_during_a_save_fails_busy_and_keeps_the_bytes() -> Result<(), String> {
+    let document = blank(PAGES)?;
+    let complete = expected(Call::Save(&document))?;
+    let taker = Taker {
+        sink: memory()?,
+        taken: Mutex::new(None),
+    };
+    let saved = outcome(
+        document
+            .save(&taker.sink, Some(&taker), &SaveOptions::default())
+            .map(drop),
+    );
+    ensure(saved == "ok", &format!("save: {saved}"))?;
+    let early = lock(&taker.taken).take().ok_or("no report past 0")?;
+    ensure(
+        outcome(early.map(drop)) == ErrorCode::Busy.name(),
+        "from the callback: not busy",
+    )?;
+    ensure(
+        bytes(&taker.sink, None)? == complete,
+        "from the callback: not the complete output",
+    )?;
+    let sink = memory()?;
+    let (ended, during) = overlap(Call::Save(&document), &sink, (true, 1), || {
+        Ok(outcome(sink.take_bytes().map(drop)))
+    })?;
+    ensure(ended == "ok", &format!("save: {ended}"))?;
+    ensure(
+        during == ErrorCode::Busy.name(),
+        &format!("from another thread: {during}, not busy"),
+    )?;
+    ensure(
+        bytes(&sink, None)? == complete,
+        "from another thread: not the complete output",
+    )
 }
