@@ -633,3 +633,7 @@ stream_data_bytes	tests/corpus/repair/endstream-missing.pdf	id=5 0	44415441
 stream_data_file	tests/corpus/repair/endstream-missing.pdf	id=5 0	44415441
 stream_data_bytes	tests/corpus/repair/endstream-missing-with-table.pdf	id=3 0	44415441
 stream_data_file	tests/corpus/repair/endstream-missing-with-table.pdf	id=3 0	44415441
+# Repair, ISO 32000-2:2020, 7.3.8.2 and 7.5.4: so with no endstream after it; stream 6's Length ends
+#   right before 3 0 obj
+stream_data_bytes	tests/corpus/repair/stream-unended.pdf	id=6 0	756e656e6465642064617461
+stream_data_file	tests/corpus/repair/stream-unended.pdf	id=6 0	756e656e6465642064617461

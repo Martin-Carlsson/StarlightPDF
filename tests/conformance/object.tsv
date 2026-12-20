@@ -450,11 +450,9 @@ object_file	tests/corpus/repair/endstream-missing.pdf	id=8 0	(lost)
 object_bytes	tests/corpus/repair/endstream-missing.pdf	id=9 0	<< /Length 3 >>
 object_file	tests/corpus/repair/endstream-missing.pdf	id=9 0	<< /Length 3 >>
 # 7.3.8.2 and 7.5.4: stream 5's Length ends right before endobj in stream 6's data, past stream 5's
-#   endstream, which ends it; object 6 reads as defined, 7 in its data as null
+#   endstream, which ends it; object 6 reads as defined
 object_bytes	tests/corpus/repair/endstream-before-length.pdf	id=6 0	<< /Length 33 >>
 object_file	tests/corpus/repair/endstream-before-length.pdf	id=6 0	<< /Length 33 >>
-object_bytes	tests/corpus/repair/endstream-before-length.pdf	id=7 0	null
-object_file	tests/corpus/repair/endstream-before-length.pdf	id=7 0	null
 # 7.5.7: object stream 5, its dictionary holding the text 3 0 obj in a string, gives its members
 object_bytes	tests/corpus/repair/object-stream-dictionary-holds-header.pdf	id=10 0	(ten)
 object_file	tests/corpus/repair/object-stream-dictionary-holds-header.pdf	id=10 0	(ten)

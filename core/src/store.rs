@@ -1978,7 +1978,7 @@ impl<'store> Objects<'store> {
             Err(error) if error.code() == ErrorCode::Malformed => None,
             Err(error) => return Err(error),
         };
-        if found == Some(false) && !self.strict() {
+        if found == Some(false) {
             // An `endstream` before `end` ends the data there.
             match self.find_endstream(start, size) {
                 Ok(at) if at < end => return Ok(None),
@@ -3950,7 +3950,7 @@ pub(crate) struct Store {
     source: Source,
     /// Whether a deviation fails.
     strict: bool,
-    /// The newest trailer dictionary, else what scanning found.
+    /// The newest trailer dictionary, else the catalog and Info found by scanning.
     trailer: Trailer,
     /// The object streams page lookups read, the last used last, as [`Objects::keep_unpacked`]
     /// keeps them: each would decode them again.
@@ -4363,8 +4363,8 @@ impl Pull for Teed<'_> {
     }
 }
 
-/// A store's trailer: one variant, so a file with one holds nothing for one without.
-#[derive(Clone, Copy, Debug)]
+/// A store's trailer.
+#[derive(Debug)]
 enum Trailer {
     /// Where the newest trailer dictionary is.
     Dictionary(At),
