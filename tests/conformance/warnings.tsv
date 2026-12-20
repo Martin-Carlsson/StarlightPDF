@@ -63,6 +63,9 @@ warnings_file	tests/corpus/encryption/r6-aes-256-perms-mismatch.pdf	password=use
 # 7.3.8.2, 7.5.7: so does one whose Length is in an object stream
 warnings_bytes	tests/corpus/streams/length-in-object-stream.pdf	id=4 0	none
 warnings_file	tests/corpus/streams/length-in-object-stream.pdf	id=4 0	none
+# 7.5.8.4: none for a hybrid file's object the table marks free and XRefStm gives
+warnings_bytes	tests/corpus/page-count/hybrid-free-in-table.pdf	id=3 0	none
+warnings_file	tests/corpus/page-count/hybrid-free-in-table.pdf	id=3 0	none
 # 7.5.4: a cross-reference stream whose dictionary nests past the depth limit, so the table is rebuilt
 warnings_bytes	tests/corpus/repair/xref-stream-deep.pdf	ISO 32000-2:2020, 7.5.4
 # details: each deviation's object number and byte offset where known; 7.5.2: the offset of %PDF- after 33 bytes
