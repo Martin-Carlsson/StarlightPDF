@@ -21,6 +21,7 @@ use starlightpdf::drawing::DrawImageOptions;
 use starlightpdf::input::{
     BytesSourceOptions, FileSourceOptions, ReadAt, ReadAtSourceOptions, Source,
 };
+use starlightpdf::limits::{ResourcePolicy, ResourcePolicyOptions};
 use starlightpdf::objects::{ObjectId, ObjectOptions, StreamDataOptions};
 use starlightpdf::output::{MemorySinkOptions, Sink};
 use starlightpdf::page::{Boundary, BoundaryOptions, Page, SetRotationOptions};
@@ -246,6 +247,35 @@ fn a_link_behind_references_is_refused() -> Result<(), Box<dyn Error>> {
         .map(|error| error.code());
     if code != Some(ErrorCode::LossRefused) {
         return Err(format!("{code:?}, not LossRefused").into());
+    }
+    Ok(())
+}
+
+/// A blank page inserted before page 10 of a node holding 64 pages is page 10, the others in
+/// order (ISO 32000-2:2020, 7.7.3.2).
+///
+/// # Errors
+///
+/// If a call fails or a page is out of order.
+#[test]
+fn a_page_inserted_into_a_full_node_keeps_its_index() -> Result<(), Box<dyn Error>> {
+    let document = one_page()?;
+    let mut ids = vec![document.page(&PageOptions::default())?.id()?];
+    for _ in 0_u8..63 {
+        ids.push(
+            document
+                .insert_blank_page(&InsertBlankPageOptions::default())?
+                .id()?,
+        );
+    }
+    let inserted = document.insert_blank_page(&blank(200.0, 100.0, Some(10)))?;
+    ids.insert(10, inserted.id()?);
+    for (index, &expected) in (0_u32..).zip(&ids) {
+        let mut options = PageOptions::default();
+        options.index = index;
+        if document.page(&options)?.id()? != expected {
+            return Err(format!("page {index} is out of order").into());
+        }
     }
     Ok(())
 }
@@ -778,6 +808,32 @@ fn a_repeated_pages_annotations_refer_to_each_other() -> Result<(), Box<dyn Erro
     seen.dedup();
     if seen.len() != 4 {
         return Err("the pages share annotations".into());
+    }
+    Ok(())
+}
+
+/// Under depth limit 2, the 4,097th appended blank page, past two full levels of 64 kids, is
+/// the last page (ISO 32000-2:2020, 7.7.3.2).
+///
+/// # Errors
+///
+/// If a call fails or the last page is not the one appended.
+#[test]
+fn an_append_past_full_levels_at_the_depth_limit_is_the_last_page() -> Result<(), Box<dyn Error>> {
+    let mut limits = ResourcePolicyOptions::default();
+    limits.depth_limit = Some(2);
+    let document = Document::create(
+        Some(&ResourcePolicy::new(&limits)?),
+        &CreateOptions::default(),
+    )?;
+    for _ in 0_u16..4_096 {
+        drop(document.insert_blank_page(&InsertBlankPageOptions::default())?);
+    }
+    let appended = document.insert_blank_page(&InsertBlankPageOptions::default())?;
+    let mut options = PageOptions::default();
+    options.index = 4_096;
+    if document.page(&options)?.id()? != appended.id()? {
+        return Err("the last page is not the one appended".into());
     }
     Ok(())
 }
@@ -1874,6 +1930,95 @@ fn splitting_a_flat_tree_reads_its_kids_a_few_times() -> Result<(), Box<dyn Erro
         if read > 8 * root {
             return Err(format!("by {count}: {read} bytes of a {root}-byte root read").into());
         }
+    }
+    Ok(())
+}
+
+/// [`one_page`] with 10,000 blank pages appended, and its pages' ids in appended order.
+///
+/// # Errors
+///
+/// The error of the first call that fails.
+fn ten_thousand_appended() -> Result<(Document, Vec<ObjectId>), PdfError> {
+    let document = one_page()?;
+    let mut ids = vec![document.page(&PageOptions::default())?.id()?];
+    for _ in 0_u16..10_000 {
+        ids.push(
+            document
+                .insert_blank_page(&InsertBlankPageOptions::default())?
+                .id()?,
+        );
+    }
+    Ok((document, ids))
+}
+
+/// After 10,000 appended blank pages, no page tree node holds over 64 kids and the pages read in
+/// appended order (ISO 32000-2:2020, 7.7.3.2).
+///
+/// # Errors
+///
+/// If a call fails, a node holds over 64 kids or a page is out of order.
+#[test]
+fn ten_thousand_blank_pages_keep_small_nodes_in_order() -> Result<(), Box<dyn Error>> {
+    let (document, appended) = ten_thousand_appended()?;
+    let mut nodes = vec![referred(&text(&document, document.catalog()?)?, "/Pages")?];
+    while let Some(node) = nodes.pop() {
+        let held = text(&document, node)?;
+        if held.contains("/Kids") {
+            let kids = listed(&held, "/Kids")?;
+            if kids.len() > 64 {
+                return Err(format!("node {} holds {} kids", node.number, kids.len()).into());
+            }
+            nodes.extend(kids);
+        }
+    }
+    for (index, &expected) in (0_u32..).zip(&appended) {
+        let mut options = PageOptions::default();
+        options.index = index;
+        if document.page(&options)?.id()? != expected {
+            return Err(format!("page {index} is not the one appended there").into());
+        }
+    }
+    Ok(())
+}
+
+/// 10,001 pages saved and reopened under strict keep each node's `Count` the pages under it
+/// (ISO 32000-2:2020, 7.7.3.2).
+///
+/// # Errors
+///
+/// If a call fails, a `Count` is wrong or the page count is not 10,001.
+#[test]
+fn ten_thousand_blank_pages_reopen_under_strict() -> Result<(), Box<dyn Error>> {
+    /// The pages under `node`.
+    ///
+    /// # Errors
+    ///
+    /// If a call fails or a node's `Count` differs from the pages under it.
+    fn leaves(document: &Document, node: ObjectId) -> Result<usize, Box<dyn Error>> {
+        let held = text(document, node)?;
+        if !held.contains("/Kids") {
+            return Ok(1);
+        }
+        let mut under = 0_usize;
+        for kid in listed(&held, "/Kids")? {
+            under = under.saturating_add(leaves(document, kid)?);
+        }
+        let count = nearest(document, &held, "/Count")?;
+        if count != under.to_string() {
+            return Err(format!("node {}: /Count {count}, {under} pages", node.number).into());
+        }
+        Ok(under)
+    }
+    let mut source = BytesSourceOptions::default();
+    source.bytes = Arc::new(bytes(&ten_thousand_appended()?.0)?);
+    let mut options = OpenOptions::default();
+    options.strict = true;
+    let document = Document::open(&Source::from_bytes(&source)?, None, &options)?;
+    let root = referred(&text(&document, document.catalog()?)?, "/Pages")?;
+    let pages = leaves(&document, root)?;
+    if document.page_count()? != 10_001 || pages != 10_001 {
+        return Err(format!("{pages} pages").into());
     }
     Ok(())
 }
