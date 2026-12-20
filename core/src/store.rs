@@ -2669,14 +2669,16 @@ impl<'store> Objects<'store> {
     ///
     /// [`ErrorCode::Malformed`] for a damaged trailer, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn owned_trailer(self) -> Result<Object, PdfError> {
-        let Some(at) = self.store.trailer else {
-            let found = [(b"Root", self.store.catalog), (b"Info", self.store.info)];
-            return Ok(Object::Dictionary(
-                found
-                    .into_iter()
-                    .filter_map(|(key, id)| Some((key.to_vec(), Object::Reference(id?))))
-                    .collect(),
-            ));
+        let at = match self.store.trailer {
+            Trailer::Dictionary(at) => at,
+            Trailer::Scanned(root, info) => {
+                return Ok(Object::Dictionary(
+                    [(b"Root", root), (b"Info", info)]
+                        .into_iter()
+                        .filter_map(|(key, id)| Some((key.to_vec(), Object::Reference(id?))))
+                        .collect(),
+                ));
+            }
         };
         let mut reader = self.reader(at)?;
         reader.set_keep(true);
@@ -3228,10 +3230,10 @@ impl<'store> Objects<'store> {
     ///
     /// [`ErrorCode::Malformed`] for neither, or as [`Self::get`].
     pub(crate) fn root(self) -> Result<Option<Value>, PdfError> {
-        match (self.store.trailer, self.store.catalog) {
-            (Some(trailer), _) => self.get(trailer, b"Root"),
-            (None, Some(id)) => Ok(Some(Value::Reference(id))),
-            (None, None) => Err(self.malformed()),
+        match self.store.trailer {
+            Trailer::Dictionary(trailer) => self.get(trailer, b"Root"),
+            Trailer::Scanned(Some(id), _) => Ok(Some(Value::Reference(id))),
+            Trailer::Scanned(None, _) => Err(self.malformed()),
         }
     }
 
@@ -3918,8 +3920,6 @@ struct Sections {
 /// A document's shared state: its source, limits, where its objects are and its warnings.
 #[derive(Debug)]
 pub(crate) struct Store {
-    /// The catalog found by scanning a file with no trailer.
-    catalog: Option<ObjectId>,
     /// One more than the highest object number the cross-reference sections declare.
     declared: u64,
     /// Where the last page lookup kept stopped, whether the store was rebuilt then and the page
@@ -3930,8 +3930,6 @@ pub(crate) struct Store {
     dictionary: Mutex<Option<Indexed>>,
     /// The last search for `endstream`: where it started and where it found the keyword.
     endstream: Mutex<Option<(u64, Option<u64>)>>,
-    /// The document information dictionary found by scanning a file with no trailer.
-    info: Option<ObjectId>,
     /// The offset of the newest cross-reference section, read on demand unless `rebuilt`.
     newest: u64,
     /// Its limits, and the memory budget reads outside bounds are charged to.
@@ -3952,8 +3950,8 @@ pub(crate) struct Store {
     source: Source,
     /// Whether a deviation fails.
     strict: bool,
-    /// The newest trailer dictionary, when found.
-    trailer: Option<At>,
+    /// The newest trailer dictionary, else what scanning found.
+    trailer: Trailer,
     /// The object streams page lookups read, the last used last, as [`Objects::keep_unpacked`]
     /// keeps them: each would decode them again.
     unpacked: Mutex<VecDeque<Arc<Unpacked>>>,
@@ -4000,12 +3998,10 @@ impl Store {
     ) -> Result<Self, PdfError> {
         let limits = Policy::new(policy);
         Ok(Self {
-            catalog: None,
             declared: 0,
             descent: Mutex::default(),
             dictionary: Mutex::default(),
             endstream: Mutex::default(),
-            info: None,
             newest: 0,
             policy: limits,
             rebuilt: RwLock::new(Some(Vec::new())),
@@ -4017,7 +4013,7 @@ impl Store {
                 bytes: Arc::new(Vec::new()),
             })?,
             strict: false,
-            trailer: None,
+            trailer: Trailer::Scanned(None, None),
             unpacked: Mutex::default(),
             version,
             warnings: Mutex::default(),
@@ -4163,12 +4159,10 @@ impl Store {
     ) -> Result<Self, PdfError> {
         let limits = Policy::new(policy);
         let mut store = Self {
-            catalog: None,
             declared: 0,
             descent: Mutex::default(),
             dictionary: Mutex::default(),
             endstream: Mutex::default(),
-            info: None,
             newest: 0,
             policy: limits,
             rebuilt: RwLock::default(),
@@ -4178,7 +4172,7 @@ impl Store {
             security: None,
             source: source.clone(),
             strict,
-            trailer: None,
+            trailer: Trailer::Scanned(None, None),
             unpacked: Mutex::default(),
             version: Version::default(),
             warnings: Mutex::default(),
@@ -4212,30 +4206,25 @@ impl Store {
             self.policy.charge(),
             self.policy.object_limit(),
         )?;
-        self.trailer = repair::trailer(
+        let trailer = repair::trailer(
             self.objects(OPEN).through(found.entries()),
             found.trailers(),
         )?;
-        self.security = self
-            .trailer
-            .map(|trailer| {
-                decryption::open(
-                    self.objects(OPEN).through(found.entries()),
-                    trailer,
-                    password,
-                )
-            })
+        self.trailer = trailer.map_or(Trailer::Scanned(None, None), Trailer::Dictionary);
+        self.security = trailer
+            .map(|at| decryption::open(self.objects(OPEN).through(found.entries()), at, password))
             .transpose()?
             .flatten();
         let (left, mut marks) = (Cell::new(self.policy.decoded_limit()), BTreeMap::new());
         self.objects(OPEN)
             .with_members(&mut found, (&left, &mut marks))?;
-        if self.trailer.is_none() {
-            (self.catalog, self.info) = repair::catalog(
+        if trailer.is_none() {
+            let (catalog, info) = repair::catalog(
                 self.objects(OPEN).through(found.entries()),
                 found.entries(),
                 (&left, &marks),
             )?;
+            self.trailer = Trailer::Scanned(catalog, info);
         }
         let xref = found.xref();
         self.set_rebuilt(found);
@@ -4245,7 +4234,7 @@ impl Store {
             ("7.5.4", "cross-reference table damaged or missing")
         };
         self.objects(OPEN).deviation(clause, message, None, None)?;
-        if let Some(catalog) = self.catalog {
+        if let Trailer::Scanned(Some(catalog), _) = self.trailer {
             self.objects(OPEN).deviation(
                 "7.5.5",
                 "no trailer; catalog found by scanning",
@@ -4274,7 +4263,7 @@ impl Store {
             xref::walk(objects, newest).map_err(|error| (false, error))?;
         self.declared = size;
         self.newest = newest;
-        self.trailer = Some(trailer);
+        self.trailer = Trailer::Dictionary(trailer);
         self.security = decryption::open(self.objects(OPEN), trailer, password)
             .map_err(|error| (false, error))?;
         let checked = self.objects(OPEN);
@@ -4372,6 +4361,16 @@ impl Pull for Teed<'_> {
             .saturating_add(u64::try_from(count).unwrap_or(u64::MAX));
         Ok(count)
     }
+}
+
+/// A store's trailer: one variant, so a file with one holds nothing for one without.
+#[derive(Clone, Copy, Debug)]
+enum Trailer {
+    /// Where the newest trailer dictionary is.
+    Dictionary(At),
+    /// None: the catalog and document information dictionary found by scanning, if any
+    /// (ISO 32000-2:2020, 7.5.5 and 14.3.3).
+    Scanned(Option<ObjectId>, Option<ObjectId>),
 }
 
 /// An object stream the store keeps decoded, whole or from a place on, with its members' places
