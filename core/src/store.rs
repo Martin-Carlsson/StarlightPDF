@@ -1879,21 +1879,10 @@ impl<'store> Objects<'store> {
             if !pieces.complete || listed >= most || held.as_ref().is_some_and(|old| old.whole()) {
                 continue;
             }
-            // Too long to keep whole: from where it was read last, as far as fits; read just
-            // before what was kept, as a walk back reads, to where that was kept from.
+            // Too long to keep whole: from where it was read last, as far as fits.
             let start = if unpacked_bytes(pieces.length, members.len()) > most {
-                let room = u64::try_from(most.saturating_sub(listed)).unwrap_or(u64::MAX);
                 match bounds.read.get() {
-                    Some((read, place)) if read == *number => held
-                        .as_ref()
-                        .map(|old| old.start)
-                        .filter(|&old| old > place && old.saturating_sub(place) <= room)
-                        .map_or(place, |old| {
-                            old.saturating_add(AHEAD)
-                                .saturating_sub(room)
-                                .max(first)
-                                .min(place)
-                        }),
+                    Some((read, place)) if read == *number => place,
                     Some(_) | None => continue,
                 }
             } else {
