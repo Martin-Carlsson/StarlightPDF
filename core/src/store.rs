@@ -1978,7 +1978,7 @@ impl<'store> Objects<'store> {
             Err(error) if error.code() == ErrorCode::Malformed => None,
             Err(error) => return Err(error),
         };
-        if found == Some(false) {
+        if found == Some(false) && !self.strict() {
             // An `endstream` before `end` ends the data there.
             match self.find_endstream(start, size) {
                 Ok(at) if at < end => return Ok(None),

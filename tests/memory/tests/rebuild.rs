@@ -1,5 +1,6 @@
 //! Peak allocation of rebuilding the cross-reference table of a file full of `trailer` keywords,
-//! `/ObjStm` names or objects, and a rebuild cut short by a render's work limit or room.
+//! `/ObjStm` names or objects, a rebuild cut short by a render's work limit or room, and a strict
+//! render's work at a missing `endstream`.
 
 extern crate alloc;
 
@@ -379,6 +380,55 @@ fn redefinitions_past_the_limit_are_bounded() {
     });
     assert_eq!(count, Ok(1), "page count");
     assert!((1..=LIMITED_BOUND).contains(&bytes), "peak {bytes} bytes");
+}
+
+/// Strict reading fails a stream whose `Length` ends right before `endobj`, its `endstream`
+/// missing, without searching on for one (ISO 32000-2:2020, 7.3.8.2).
+///
+/// Under a work limit of four times what rendering the file with `endstream` takes, that file
+/// renders and this one's strict render fails `Malformed`, not `LimitExceeded`: the search through
+/// the [`PADDING`] after it takes far more.
+///
+/// # Panics
+///
+/// If a call fails or an outcome differs.
+#[test]
+fn strict_fails_a_missing_endstream_without_searching() {
+    let content = "0 0 1 1 re f";
+    let laid_out = |end: &str| {
+        let mut objects = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Contents 4 0 R >>".to_vec(),
+            format!("<< /Length {} >>\nstream\n{content}{end}", content.len()).into_bytes(),
+        ];
+        objects.extend(iter::repeat_n(b"(padding)".to_vec(), PADDING));
+        laid("2.0", " \n", &objects).0
+    };
+    let found = (|| -> Made<_> {
+        let mut limits = ResourcePolicyOptions::default();
+        limits.work_limit = Some(render_work(laid_out("\nendstream"))?.saturating_mul(4));
+        let policy = ResourcePolicy::new(&limits)?;
+        let mut strict = OpenOptions::default();
+        strict.strict = true;
+        let outcome = |end: &str| -> Made<_> {
+            let mut source = BytesSourceOptions::default();
+            source.bytes = Arc::new(laid_out(end));
+            let document = Document::open(&Source::from_bytes(&source)?, Some(&policy), &strict)?;
+            let sink = Sink::in_memory(&MemorySinkOptions::default())?;
+            Ok(document
+                .page(&PageOptions::default())?
+                .render(&sink, None, &RenderOptions::default())
+                .map_err(|error| error.code()))
+        };
+        Ok([outcome("\nendstream")?, outcome("")?])
+    })()
+    .map_err(|error| error.to_string());
+    assert_eq!(
+        found,
+        Ok([Ok(()), Err(ErrorCode::Malformed)]),
+        "with endstream, then without"
+    );
 }
 
 /// A rebuild keeps few trailer candidates, however many `trailer` keywords the file holds
