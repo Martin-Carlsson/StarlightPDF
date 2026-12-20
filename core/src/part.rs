@@ -7,6 +7,7 @@ use core::fmt::{self, Debug, Formatter};
 use core::mem;
 use std::sync::{Mutex, PoisonError};
 
+use crate::input;
 use crate::limits::reserved;
 use crate::object_stream::Sequences;
 use crate::objects::ObjectId;
@@ -79,6 +80,11 @@ pub(crate) struct Leaves {
     /// The nodes and pages it may still reach, one per object: more come only through a node
     /// reached twice.
     left: u32,
+    /// The bytes served this thread past which it fails, as [`Overlay::walk_limit`] sets it when
+    /// made, moved on by those served between calls of [`Self::next`].
+    limit: u64,
+    /// The bytes served this thread when [`Self::next`] last gave a page.
+    paused: u64,
     /// The nodes descended through, the root's first, and their kids left.
     stack: Vec<(ObjectId, Level)>,
 }
@@ -115,6 +121,7 @@ impl Leaves {
             };
             (found, catalog)
         };
+        let limit = overlay.walk_limit(objects)?;
         let top = if let Some(catalog) = whole {
             let Some(Object::Reference(top)) = catalog.get(b"Pages") else {
                 return Err(objects.malformed());
@@ -130,6 +137,8 @@ impl Leaves {
         };
         Ok(Self {
             left: overlay.next().max(objects.size()),
+            limit,
+            paused: input::served(),
             stack: vec![(top, Level::new(objects, overlay, top)?)],
         })
     }
@@ -146,16 +155,22 @@ impl Leaves {
         overlay: &Overlay,
     ) -> Result<Option<ObjectId>, PdfError> {
         let depth = usize::try_from(objects.depth_limit()).unwrap_or(usize::MAX);
+        // What is done with each page between calls is not the walk's.
+        self.limit = self
+            .limit
+            .saturating_add(input::served().saturating_sub(self.paused));
         while let Some(&mut (_, ref mut level)) = self.stack.last_mut() {
             let Some(id) = level.next(objects)? else {
                 drop(self.stack.pop());
                 continue;
             };
+            objects.within_walk(self.limit)?;
             self.left = self
                 .left
                 .checked_sub(1)
                 .ok_or_else(|| objects.malformed())?;
             if !kind(objects, overlay, id)?.0 {
+                self.paused = input::served();
                 return Ok(Some(id));
             }
             if self.stack.len() >= depth {
@@ -633,6 +648,7 @@ impl Pages {
             let declared = tree::taken(objects, overlay, id)?.map(|(_, pages)| pages);
             Ok((Level::new(objects, overlay, id)?, id, declared, before))
         };
+        let walked = overlay.walk_limit(objects)?;
         let mut stack = vec![open(top, 0)?];
         let depth = usize::try_from(objects.depth_limit()).unwrap_or(usize::MAX);
         while let Some(&mut (ref mut level, holder, declared, before)) = stack.last_mut() {
@@ -645,6 +661,7 @@ impl Pages {
                 drop(stack.pop());
                 continue;
             };
+            objects.within_walk(walked)?;
             let (node, annotations) = kind(objects, overlay, id)?;
             let mark = slot(&mut index, id.number)
                 .filter(|mark| **mark == 0)
@@ -1293,6 +1310,10 @@ impl View for Part {
             return Ok(Some(0));
         }
         self.source.generation(objects, number)
+    }
+
+    fn imported(&self, operation: &'static str) -> Result<u64, PdfError> {
+        self.source.imported(operation)
     }
 
     fn object<'view>(

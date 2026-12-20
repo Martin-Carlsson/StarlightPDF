@@ -480,6 +480,7 @@ pub(crate) fn placed(
     index: u64,
 ) -> Result<Option<(Vec<ObjectId>, usize)>, PdfError> {
     let depth = usize::try_from(objects.depth_limit()).unwrap_or(usize::MAX);
+    let limit = overlay.walk_limit(objects)?;
     let mut path = vec![top];
     let mut left = index;
     while let Some(&node) = path.last() {
@@ -493,6 +494,7 @@ pub(crate) fn placed(
             let Some(kid) = kids.next(objects, overlay).map_err(numbered)? else {
                 return Ok(None);
             };
+            objects.within_walk(limit)?;
             let (branch, pages) =
                 taken(objects, overlay, kid)?.ok_or_else(|| numbered(objects.malformed()))?;
             if left < pages {
@@ -637,6 +639,7 @@ fn walk<'store>(
     let rebuilt = objects.rebuilt();
     let begun = walk.whole.unwrap_or_else(|| overlay.changes());
     let depth = usize::try_from(objects.depth_limit()).unwrap_or(usize::MAX);
+    let limit = overlay.walk_limit(objects)?;
     while let Some(frame) = walk.stack.last_mut() {
         let at = frame.id;
         let numbered = |error: PdfError| match at {
@@ -644,6 +647,7 @@ fn walk<'store>(
             None => error,
         };
         if let Some(id) = frame.kids.next(objects, overlay).map_err(numbered)? {
+            objects.within_walk(limit)?;
             walk.left = walk
                 .left
                 .checked_sub(1)

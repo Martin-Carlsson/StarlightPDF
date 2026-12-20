@@ -84,6 +84,19 @@ impl Import {
         self.base <= number && number < self.end
     }
 
+    /// The bytes of its file and of those imported into it, read for `operation`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Io`] if a source fails.
+    pub(crate) fn length(&self, operation: &'static str) -> Result<u64, PdfError> {
+        Ok(self
+            .store
+            .objects(operation)
+            .file_length()?
+            .saturating_add(self.source.imported(operation)?))
+    }
+
     /// `object` of it as numbered here: its links rewritten, then each reference moved by the
     /// base, one past its numbers null, a stream's stored data read from it.
     ///

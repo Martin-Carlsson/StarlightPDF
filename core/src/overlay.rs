@@ -8,6 +8,7 @@ use core::ops::Deref;
 use core::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use crate::input;
 use crate::insert::Import;
 use crate::limits::{mapped, reserved};
 use crate::object_stream::Sequences;
@@ -23,6 +24,13 @@ use crate::{ErrorCode, PdfError};
 
 /// The page tree nodes an overlay keeps read (see [`Overlay::kept_node`]).
 const NODES: usize = 8;
+
+/// Bytes a page tree walk may read beyond [`WALK_PER_BYTE`] per byte of the files it reads:
+/// 128 KiB.
+const WALK_BEYOND: u64 = 0x2_0000;
+
+/// Bytes a page tree walk may read per byte of the files it reads, beyond [`WALK_BEYOND`].
+const WALK_PER_BYTE: u64 = 64;
 
 /// A stream's data.
 #[derive(Clone, Debug)]
@@ -636,6 +644,27 @@ impl Overlay {
         edits.objects.contains_key(&number) || edits.imported(number).is_some()
     }
 
+    /// The bytes of the files of the documents imported here and into the viewed document, read
+    /// for `operation`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Io`] if a source fails.
+    pub(crate) fn imported(&self, operation: &'static str) -> Result<u64, PdfError> {
+        let viewed = self
+            .view
+            .as_deref()
+            .map_or(Ok(0), |view| view.imported(operation))?;
+        let imports = self.edits().imports.clone();
+        imports
+            .as_deref()
+            .map_or(&[][..], |found| &found.0)
+            .iter()
+            .try_fold(viewed, |sum, import| {
+                Ok(sum.saturating_add(import.length(operation)?))
+            })
+    }
+
     /// Whether it holds a change or a view.
     pub(crate) fn is_changed(&self) -> bool {
         let edits = self.edits();
@@ -1034,6 +1063,23 @@ impl Overlay {
         self.walking.store(true, Ordering::Release);
     }
 
+    /// The bytes served this thread past which a page tree walk of the document of `objects`,
+    /// begun now, fails, as [`Objects::within_walk`] checks: [`WALK_PER_BYTE`] per byte of its
+    /// file and of those imported, and [`WALK_BEYOND`]. One eighth of what an operation may read,
+    /// as one walks the tree several times.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Io`] if a source fails.
+    pub(crate) fn walk_limit(&self, objects: Objects<'_>) -> Result<u64, PdfError> {
+        Ok(objects
+            .file_length()?
+            .saturating_add(self.imported(objects.operation())?)
+            .saturating_mul(WALK_PER_BYTE)
+            .saturating_add(WALK_BEYOND)
+            .saturating_add(input::served()))
+    }
+
     /// An empty overlay seen through `view`, whose first added object gets `next`, its entries
     /// charged to `held`.
     pub(crate) fn with_view(view: Box<dyn View>, next: u32, held: Held) -> Self {
@@ -1222,6 +1268,14 @@ pub(crate) trait View: Debug + Send + Sync {
     ///
     /// [`ErrorCode::Malformed`] for a damaged object or table, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the viewed document changed.
     fn generation(&self, objects: Objects<'_>, number: u32) -> Result<Option<u16>, PdfError>;
+
+    /// The bytes of the files of the documents imported into the viewed document, read for
+    /// `operation`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Io`] if a source fails.
+    fn imported(&self, operation: &'static str) -> Result<u64, PdfError>;
 
     /// Object `number` read from `objects` and its generation, given `edited`, the overlay's own
     /// change of it, and of a dictionary or stream the entries `keys` wanted at least, where given,

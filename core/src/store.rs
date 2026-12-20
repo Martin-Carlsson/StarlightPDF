@@ -15,7 +15,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError, RwLock};
 
 use crate::compliance::Deviation;
 use crate::decryption::{self, Handler};
-use crate::input::{BytesSourceOptions, Reads, Source};
+use crate::input::{self, BytesSourceOptions, Reads, Source};
 use crate::limits::{Charge, Ledger, Policy, ResourcePolicy, reserved};
 use crate::object_stream::{self, Sequences};
 use crate::objects::{ObjectId, XrefEntry, XrefKind};
@@ -1301,6 +1301,15 @@ impl<'store> Objects<'store> {
         )?;
         let end = self.find_endstream(start, size)?;
         Ok((start, end.saturating_sub(start)))
+    }
+
+    /// The file's length in bytes; 0 when created.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Io`] if the source fails.
+    pub(crate) fn file_length(self) -> Result<u64, PdfError> {
+        self.store.source.size(self.operation)
     }
 
     /// The end of the data before the first `endstream` from `start`, an end-of-line marker
@@ -3680,6 +3689,20 @@ impl<'store> Objects<'store> {
             policy: self.policy,
             scanned: self.scanned,
             store: self.store,
+        }
+    }
+
+    /// Fails once this thread was served more than `limit` bytes, as
+    /// [`Overlay::walk_limit`](crate::overlay::Overlay::walk_limit) sets it for a page tree walk.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past `limit`.
+    pub(crate) fn within_walk(self, limit: u64) -> Result<(), PdfError> {
+        if input::served() > limit {
+            Err(PdfError::new(ErrorCode::LimitExceeded, self.operation))
+        } else {
+            Ok(())
         }
     }
 
