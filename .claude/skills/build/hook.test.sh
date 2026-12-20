@@ -1416,7 +1416,7 @@ want "tool: refused after limit"
 if [ "${on}" -eq 1 ]; then
   reset 'status: working\ncheck: false\n'
   echo 0 >"${clock}"
-  run "tool: refused after limit" 2 'ask'
+  run "tool: refused after limit" 2 'paused'
 fi
 
 want "tool: allowed within limit"
