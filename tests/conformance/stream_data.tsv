@@ -211,6 +211,83 @@ stream_data_file	tests/corpus/encryption/r4-aes-128-crypt-filter.pdf	password=us
 # 7.6.2 Table 20 EFF: an embedded file stream (7.11.4) uses EFF (RC4), not StmF (AESV2)
 stream_data_bytes	tests/corpus/encryption/r4-aes-128-embedded-file.pdf	password=user	id=7 0	41747461636865642066696c65
 stream_data_file	tests/corpus/encryption/r4-aes-128-embedded-file.pdf	password=user	id=7 0	41747461636865642066696c65
+# 7.3.10, 7.6.2 Table 20, 7.6.4 Table 21, 7.6.6 Table 25: Encrypt and crypt filter entries by reference decrypt as
+#   direct ones: content, metadata plain as EncryptMetadata false says, an embedded file by EFF
+stream_data_bytes	tests/corpus/encryption/r4-aes-128-referenced-entries.pdf	password=user	path=Pages/Kids/0/Contents	decode	4254202f463120323420546620373220373030205464202853656372657420706167652920546a204554
+stream_data_file	tests/corpus/encryption/r4-aes-128-referenced-entries.pdf	password=user	path=Pages/Kids/0/Contents	decode	4254202f463120323420546620373220373030205464202853656372657420706167652920546a204554
+stream_data_bytes	tests/corpus/encryption/r4-aes-128-referenced-entries.pdf	password=user	path=Metadata	decode	3c3f787061636b657420626567696e3d22222069643d2257354d304d7043656869487a7265537a4e54637a6b633964223f3e3c783a786d706d65746120786d6c6e733a783d2261646f62653a6e733a6d6574612f222f3e3c3f787061636b657420656e643d2272223f3e
+stream_data_file	tests/corpus/encryption/r4-aes-128-referenced-entries.pdf	password=user	path=Metadata	decode	3c3f787061636b657420626567696e3d22222069643d2257354d304d7043656869487a7265537a4e54637a6b633964223f3e3c783a786d706d65746120786d6c6e733a783d2261646f62653a6e733a6d6574612f222f3e3c3f787061636b657420656e643d2272223f3e
+stream_data_bytes	tests/corpus/encryption/r4-aes-128-referenced-entries.pdf	password=user	path=Names/EmbeddedFiles/Names/1/EF/F	decode	41747461636865642066696c65
+stream_data_file	tests/corpus/encryption/r4-aes-128-referenced-entries.pdf	password=user	path=Names/EmbeddedFiles/Names/1/EF/F	decode	41747461636865642066696c65
+stream_data_bytes	tests/corpus/encryption/r4-aes-128-referenced-entries.pdf	password=owner	path=Pages/Kids/0/Contents	decode	4254202f463120323420546620373220373030205464202853656372657420706167652920546a204554
+stream_data_file	tests/corpus/encryption/r4-aes-128-referenced-entries.pdf	password=owner	path=Pages/Kids/0/Contents	decode	4254202f463120323420546620373220373030205464202853656372657420706167652920546a204554
+stream_data_bytes	tests/corpus/encryption/r4-aes-128-referenced-entries.pdf	password=owner	path=Metadata	decode	3c3f787061636b657420626567696e3d22222069643d2257354d304d7043656869487a7265537a4e54637a6b633964223f3e3c783a786d706d65746120786d6c6e733a783d2261646f62653a6e733a6d6574612f222f3e3c3f787061636b657420656e643d2272223f3e
+stream_data_file	tests/corpus/encryption/r4-aes-128-referenced-entries.pdf	password=owner	path=Metadata	decode	3c3f787061636b657420626567696e3d22222069643d2257354d304d7043656869487a7265537a4e54637a6b633964223f3e3c783a786d706d65746120786d6c6e733a783d2261646f62653a6e733a6d6574612f222f3e3c3f787061636b657420656e643d2272223f3e
+stream_data_bytes	tests/corpus/encryption/r4-aes-128-referenced-entries.pdf	password=owner	path=Names/EmbeddedFiles/Names/1/EF/F	decode	41747461636865642066696c65
+stream_data_file	tests/corpus/encryption/r4-aes-128-referenced-entries.pdf	password=owner	path=Names/EmbeddedFiles/Names/1/EF/F	decode	41747461636865642066696c65
+stream_data_bytes	tests/corpus/encryption/r4-aes-128-direct-entries.pdf	password=user	path=Pages/Kids/0/Contents	decode	4254202f463120323420546620373220373030205464202853656372657420706167652920546a204554
+stream_data_file	tests/corpus/encryption/r4-aes-128-direct-entries.pdf	password=user	path=Pages/Kids/0/Contents	decode	4254202f463120323420546620373220373030205464202853656372657420706167652920546a204554
+stream_data_bytes	tests/corpus/encryption/r4-aes-128-direct-entries.pdf	password=user	path=Metadata	decode	3c3f787061636b657420626567696e3d22222069643d2257354d304d7043656869487a7265537a4e54637a6b633964223f3e3c783a786d706d65746120786d6c6e733a783d2261646f62653a6e733a6d6574612f222f3e3c3f787061636b657420656e643d2272223f3e
+stream_data_file	tests/corpus/encryption/r4-aes-128-direct-entries.pdf	password=user	path=Metadata	decode	3c3f787061636b657420626567696e3d22222069643d2257354d304d7043656869487a7265537a4e54637a6b633964223f3e3c783a786d706d65746120786d6c6e733a783d2261646f62653a6e733a6d6574612f222f3e3c3f787061636b657420656e643d2272223f3e
+stream_data_bytes	tests/corpus/encryption/r4-aes-128-direct-entries.pdf	password=user	path=Names/EmbeddedFiles/Names/1/EF/F	decode	41747461636865642066696c65
+stream_data_file	tests/corpus/encryption/r4-aes-128-direct-entries.pdf	password=user	path=Names/EmbeddedFiles/Names/1/EF/F	decode	41747461636865642066696c65
+stream_data_bytes	tests/corpus/encryption/r4-aes-128-direct-entries.pdf	password=owner	path=Pages/Kids/0/Contents	decode	4254202f463120323420546620373220373030205464202853656372657420706167652920546a204554
+stream_data_file	tests/corpus/encryption/r4-aes-128-direct-entries.pdf	password=owner	path=Pages/Kids/0/Contents	decode	4254202f463120323420546620373220373030205464202853656372657420706167652920546a204554
+stream_data_bytes	tests/corpus/encryption/r4-aes-128-direct-entries.pdf	password=owner	path=Metadata	decode	3c3f787061636b657420626567696e3d22222069643d2257354d304d7043656869487a7265537a4e54637a6b633964223f3e3c783a786d706d65746120786d6c6e733a783d2261646f62653a6e733a6d6574612f222f3e3c3f787061636b657420656e643d2272223f3e
+stream_data_file	tests/corpus/encryption/r4-aes-128-direct-entries.pdf	password=owner	path=Metadata	decode	3c3f787061636b657420626567696e3d22222069643d2257354d304d7043656869487a7265537a4e54637a6b633964223f3e3c783a786d706d65746120786d6c6e733a783d2261646f62653a6e733a6d6574612f222f3e3c3f787061636b657420656e643d2272223f3e
+stream_data_bytes	tests/corpus/encryption/r4-aes-128-direct-entries.pdf	password=owner	path=Names/EmbeddedFiles/Names/1/EF/F	decode	41747461636865642066696c65
+stream_data_file	tests/corpus/encryption/r4-aes-128-direct-entries.pdf	password=owner	path=Names/EmbeddedFiles/Names/1/EF/F	decode	41747461636865642066696c65
+stream_data_bytes	tests/corpus/encryption/r6-aes-256-referenced-entries.pdf	password=user	path=Pages/Kids/0/Contents	decode	4254202f463120323420546620373220373030205464202853656372657420706167652920546a204554
+stream_data_file	tests/corpus/encryption/r6-aes-256-referenced-entries.pdf	password=user	path=Pages/Kids/0/Contents	decode	4254202f463120323420546620373220373030205464202853656372657420706167652920546a204554
+stream_data_bytes	tests/corpus/encryption/r6-aes-256-referenced-entries.pdf	password=user	path=Metadata	decode	3c3f787061636b657420626567696e3d22222069643d2257354d304d7043656869487a7265537a4e54637a6b633964223f3e3c783a786d706d65746120786d6c6e733a783d2261646f62653a6e733a6d6574612f222f3e3c3f787061636b657420656e643d2272223f3e
+stream_data_file	tests/corpus/encryption/r6-aes-256-referenced-entries.pdf	password=user	path=Metadata	decode	3c3f787061636b657420626567696e3d22222069643d2257354d304d7043656869487a7265537a4e54637a6b633964223f3e3c783a786d706d65746120786d6c6e733a783d2261646f62653a6e733a6d6574612f222f3e3c3f787061636b657420656e643d2272223f3e
+stream_data_bytes	tests/corpus/encryption/r6-aes-256-referenced-entries.pdf	password=user	path=Names/EmbeddedFiles/Names/1/EF/F	decode	41747461636865642066696c65
+stream_data_file	tests/corpus/encryption/r6-aes-256-referenced-entries.pdf	password=user	path=Names/EmbeddedFiles/Names/1/EF/F	decode	41747461636865642066696c65
+stream_data_bytes	tests/corpus/encryption/r6-aes-256-referenced-entries.pdf	password=owner	path=Pages/Kids/0/Contents	decode	4254202f463120323420546620373220373030205464202853656372657420706167652920546a204554
+stream_data_file	tests/corpus/encryption/r6-aes-256-referenced-entries.pdf	password=owner	path=Pages/Kids/0/Contents	decode	4254202f463120323420546620373220373030205464202853656372657420706167652920546a204554
+stream_data_bytes	tests/corpus/encryption/r6-aes-256-referenced-entries.pdf	password=owner	path=Metadata	decode	3c3f787061636b657420626567696e3d22222069643d2257354d304d7043656869487a7265537a4e54637a6b633964223f3e3c783a786d706d65746120786d6c6e733a783d2261646f62653a6e733a6d6574612f222f3e3c3f787061636b657420656e643d2272223f3e
+stream_data_file	tests/corpus/encryption/r6-aes-256-referenced-entries.pdf	password=owner	path=Metadata	decode	3c3f787061636b657420626567696e3d22222069643d2257354d304d7043656869487a7265537a4e54637a6b633964223f3e3c783a786d706d65746120786d6c6e733a783d2261646f62653a6e733a6d6574612f222f3e3c3f787061636b657420656e643d2272223f3e
+stream_data_bytes	tests/corpus/encryption/r6-aes-256-referenced-entries.pdf	password=owner	path=Names/EmbeddedFiles/Names/1/EF/F	decode	41747461636865642066696c65
+stream_data_file	tests/corpus/encryption/r6-aes-256-referenced-entries.pdf	password=owner	path=Names/EmbeddedFiles/Names/1/EF/F	decode	41747461636865642066696c65
+stream_data_bytes	tests/corpus/encryption/r6-aes-256-direct-entries.pdf	password=user	path=Pages/Kids/0/Contents	decode	4254202f463120323420546620373220373030205464202853656372657420706167652920546a204554
+stream_data_file	tests/corpus/encryption/r6-aes-256-direct-entries.pdf	password=user	path=Pages/Kids/0/Contents	decode	4254202f463120323420546620373220373030205464202853656372657420706167652920546a204554
+stream_data_bytes	tests/corpus/encryption/r6-aes-256-direct-entries.pdf	password=user	path=Metadata	decode	3c3f787061636b657420626567696e3d22222069643d2257354d304d7043656869487a7265537a4e54637a6b633964223f3e3c783a786d706d65746120786d6c6e733a783d2261646f62653a6e733a6d6574612f222f3e3c3f787061636b657420656e643d2272223f3e
+stream_data_file	tests/corpus/encryption/r6-aes-256-direct-entries.pdf	password=user	path=Metadata	decode	3c3f787061636b657420626567696e3d22222069643d2257354d304d7043656869487a7265537a4e54637a6b633964223f3e3c783a786d706d65746120786d6c6e733a783d2261646f62653a6e733a6d6574612f222f3e3c3f787061636b657420656e643d2272223f3e
+stream_data_bytes	tests/corpus/encryption/r6-aes-256-direct-entries.pdf	password=user	path=Names/EmbeddedFiles/Names/1/EF/F	decode	41747461636865642066696c65
+stream_data_file	tests/corpus/encryption/r6-aes-256-direct-entries.pdf	password=user	path=Names/EmbeddedFiles/Names/1/EF/F	decode	41747461636865642066696c65
+stream_data_bytes	tests/corpus/encryption/r6-aes-256-direct-entries.pdf	password=owner	path=Pages/Kids/0/Contents	decode	4254202f463120323420546620373220373030205464202853656372657420706167652920546a204554
+stream_data_file	tests/corpus/encryption/r6-aes-256-direct-entries.pdf	password=owner	path=Pages/Kids/0/Contents	decode	4254202f463120323420546620373220373030205464202853656372657420706167652920546a204554
+stream_data_bytes	tests/corpus/encryption/r6-aes-256-direct-entries.pdf	password=owner	path=Metadata	decode	3c3f787061636b657420626567696e3d22222069643d2257354d304d7043656869487a7265537a4e54637a6b633964223f3e3c783a786d706d65746120786d6c6e733a783d2261646f62653a6e733a6d6574612f222f3e3c3f787061636b657420656e643d2272223f3e
+stream_data_file	tests/corpus/encryption/r6-aes-256-direct-entries.pdf	password=owner	path=Metadata	decode	3c3f787061636b657420626567696e3d22222069643d2257354d304d7043656869487a7265537a4e54637a6b633964223f3e3c783a786d706d65746120786d6c6e733a783d2261646f62653a6e733a6d6574612f222f3e3c3f787061636b657420656e643d2272223f3e
+stream_data_bytes	tests/corpus/encryption/r6-aes-256-direct-entries.pdf	password=owner	path=Names/EmbeddedFiles/Names/1/EF/F	decode	41747461636865642066696c65
+stream_data_file	tests/corpus/encryption/r6-aes-256-direct-entries.pdf	password=owner	path=Names/EmbeddedFiles/Names/1/EF/F	decode	41747461636865642066696c65
+# 7.6.2 Table 20 EFF, 7.11.3, 7.11.4, 12.5.6.15: an embedded file stream without Type, named in EmbeddedFiles or by a
+#   FileAttachment annotation's FS, uses EFF (RC4), not StmF (AESV2); so once saved
+stream_data_bytes	tests/corpus/encryption/r4-aes-128-embedded-file-untyped.pdf	password=user	path=Names/EmbeddedFiles/Names/1/EF/F	decode	41747461636865642066696c65
+stream_data_file	tests/corpus/encryption/r4-aes-128-embedded-file-untyped.pdf	password=user	path=Names/EmbeddedFiles/Names/1/EF/F	decode	41747461636865642066696c65
+stream_data_bytes	tests/corpus/encryption/r4-aes-128-embedded-file-untyped.pdf	password=user	path=Pages/Kids/0/Annots/0/FS/EF/F	decode	416e6e6f74617465642066696c65
+stream_data_file	tests/corpus/encryption/r4-aes-128-embedded-file-untyped.pdf	password=user	path=Pages/Kids/0/Annots/0/FS/EF/F	decode	416e6e6f74617465642066696c65
+stream_data_bytes	tests/corpus/encryption/r4-aes-128-embedded-file-untyped.pdf	password=user	saved	path=Names/EmbeddedFiles/Names/1/EF/F	decode	41747461636865642066696c65
+stream_data_file	tests/corpus/encryption/r4-aes-128-embedded-file-untyped.pdf	password=user	saved	path=Names/EmbeddedFiles/Names/1/EF/F	decode	41747461636865642066696c65
+stream_data_bytes	tests/corpus/encryption/r4-aes-128-embedded-file-untyped.pdf	password=user	saved	path=Pages/Kids/0/Annots/0/FS/EF/F	decode	416e6e6f74617465642066696c65
+stream_data_file	tests/corpus/encryption/r4-aes-128-embedded-file-untyped.pdf	password=user	saved	path=Pages/Kids/0/Annots/0/FS/EF/F	decode	416e6e6f74617465642066696c65
+# 7.6.6, 7.9.6, 7.11.4: with EFF StmF, an untyped stream decrypts without walking EmbeddedFiles, deeper than the limit
+stream_data_bytes	tests/corpus/encryption/r4-aes-128-name-tree-deep.pdf	password=user	depth_limit=4	path=Pages/Kids/0/Contents	decode	4254202f463120323420546620373220373030205464202853656372657420706167652920546a204554
+stream_data_file	tests/corpus/encryption/r4-aes-128-name-tree-deep.pdf	password=user	depth_limit=4	path=Pages/Kids/0/Contents	decode	4254202f463120323420546620373220373030205464202853656372657420706167652920546a204554
+# 7.3.10, 7.6.6, 12.5.6.15: with EFF not StmF, an untyped stream decrypts, read and saved, though a page's annotation is
+#   a cycle of references
+stream_data_bytes	tests/corpus/encryption/r4-aes-128-eff-annotations-looped.pdf	password=user	path=Pages/Kids/0/Contents	decode	4254202f463120323420546620373220373030205464202853656372657420706167652920546a204554
+stream_data_file	tests/corpus/encryption/r4-aes-128-eff-annotations-looped.pdf	password=user	path=Pages/Kids/0/Contents	decode	4254202f463120323420546620373220373030205464202853656372657420706167652920546a204554
+stream_data_bytes	tests/corpus/encryption/r4-aes-128-eff-annotations-looped.pdf	password=user	saved	path=Pages/Kids/0/Contents	decode	4254202f463120323420546620373220373030205464202853656372657420706167652920546a204554
+stream_data_file	tests/corpus/encryption/r4-aes-128-eff-annotations-looped.pdf	password=user	saved	path=Pages/Kids/0/Contents	decode	4254202f463120323420546620373220373030205464202853656372657420706167652920546a204554
+# 7.5.4, 7.6.6, 7.11.4: a read in the walk of EmbeddedFiles rebuilds the table; the walk is done again, so the later
+#   file specification's untyped stream uses EFF (RC4), not StmF (AESV2), at its first read
+stream_data_bytes	tests/corpus/encryption/r4-aes-128-eff-rebuilt-walking.pdf	password=user	id=7 0	decode	4c617465722066696c65
+stream_data_file	tests/corpus/encryption/r4-aes-128-eff-rebuilt-walking.pdf	password=user	id=7 0	decode	4c617465722066696c65
+# 7.5.4, 7.6.6, 7.9.6, 7.11.4: a walk of EmbeddedFiles that rebuilds the table, then fails past the depth limit, is done
+#   again on the later, shallower tree, so the untyped stream uses EFF at its first read
+stream_data_bytes	tests/corpus/encryption/r4-aes-128-eff-rebuilt-tree-walking.pdf	password=user	depth_limit=4	id=6 0	decode	41747461636865642066696c65
+stream_data_file	tests/corpus/encryption/r4-aes-128-eff-rebuilt-tree-walking.pdf	password=user	depth_limit=4	id=6 0	decode	41747461636865642066696c65
 # 7.5.8.2: a cross-reference stream is not encrypted
 stream_data_bytes	tests/corpus/encryption/r4-aes-128-object-stream.pdf	password=user	id=7 0	0000000000ffff010000000f000002000000080000010000004000000200000008000101000000ef000001000001610000010000034d0000010000029f0000
 stream_data_file	tests/corpus/encryption/r4-aes-128-object-stream.pdf	password=user	id=7 0	0000000000ffff010000000f000002000000080000010000004000000200000008000101000000ef000001000001610000010000034d0000010000029f0000

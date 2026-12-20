@@ -4,6 +4,7 @@
 #[cfg(test)]
 mod tests;
 
+use alloc::collections::BTreeSet;
 use core::cell::RefCell;
 use core::fmt::{self, Debug, Formatter};
 
@@ -19,6 +20,7 @@ use crate::crypto::aes::Aes;
 use crate::crypto::md5::Md5;
 use crate::crypto::rc4::Rc4;
 use crate::crypto::sha2::{sha256, sha384, sha512};
+use crate::limits::{Charge, mapped};
 use crate::metadata::pdf_doc;
 use crate::objects::ObjectId;
 use crate::overlay::Object;
@@ -491,6 +493,38 @@ pub(crate) struct Handler {
 }
 
 impl Handler {
+    /// Whether embedded files are encrypted otherwise than other streams: `EFF` is not `StmF`.
+    pub(crate) fn apart(&self) -> bool {
+        self.embedded != self.stream
+    }
+
+    /// How a stream is encrypted: with crypt filter `crypt`, else `EFF` for an embedded file, else
+    /// `StmF`; not a cross-reference stream, nor a metadata one if `EncryptMetadata` is false.
+    ///
+    /// `is` tells its `Type`, `typed` whether it has one; `embedded` whether an untyped one is an
+    /// embedded file, asked only where [`Self::apart`] (ISO 32000-2:2020, 7.5.8.2, 7.6.2, 7.6.6,
+    /// 7.11.4).
+    ///
+    /// # Errors
+    ///
+    /// As [`Handler::stream`]: [`ErrorCode::Unsupported`] for a crypt filter it cannot use, [`ErrorCode::Malformed`] for a damaged object or, when strict, a crypt filter missing from `CF`, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
+    fn chosen(
+        &self,
+        objects: Objects<'_>,
+        is: &dyn Fn(&[u8]) -> bool,
+        (typed, crypt): (bool, Option<&[u8]>),
+        embedded: impl FnOnce() -> Result<bool, PdfError>,
+    ) -> Result<Method, PdfError> {
+        if is(b"XRef") || (!self.metadata && is(b"Metadata")) {
+            return Ok(Method::Identity);
+        }
+        Ok(match crypt {
+            Some(name) => method(objects, self.filters, name)?,
+            None if is(b"EmbeddedFile") || (!typed && self.apart() && embedded()?) => self.embedded,
+            None => self.stream,
+        })
+    }
+
     /// `data` of object `id` decrypted with `method` (ISO 32000-2:2020, 7.6.3.2 and 7.6.3.3,
     /// Algorithms 1 and 1.A).
     ///
@@ -642,11 +676,9 @@ impl Handler {
             .saturating_sub(u64::try_from(padding).unwrap_or_default()))
     }
 
-    /// Stream `id`'s stored data, dictionary at `dictionary`, decrypted with crypt filter `crypt`,
-    /// else `EFF` for an embedded file, else `StmF`, and how.
-    ///
-    /// Cross-reference streams, and metadata ones if `EncryptMetadata` is false, are not decrypted
-    /// (ISO 32000-2:2020, 7.5.8.2, 7.6.2, 7.6.6).
+    /// Stream `id`'s stored data, dictionary at `dictionary`, decrypted as [`Self::chosen`] tells,
+    /// and how; an untyped one is an embedded file as [`Objects::embedded`] tells, unless
+    /// `packed`, an object stream.
     ///
     /// # Errors
     ///
@@ -654,27 +686,22 @@ impl Handler {
     pub(crate) fn stream<'data>(
         &self,
         objects: Objects<'_>,
-        id: ObjectId,
+        (id, packed): (ObjectId, bool),
         dictionary: At,
         crypt: Option<&[u8]>,
         data: Box<dyn Pull + 'data>,
     ) -> Result<(Box<dyn Pull + 'data>, Method), PdfError> {
         let kind = objects.get(dictionary, b"Type")?;
         let is = |name: &[u8]| kind.as_ref().is_some_and(|found| found.is_name(name));
-        if is(b"XRef") || (!self.metadata && is(b"Metadata")) {
-            return Ok((data, Method::Identity));
-        }
-        let used = match crypt {
-            Some(name) => method(objects, self.filters, name)?,
-            None if is(b"EmbeddedFile") => self.embedded,
-            None => self.stream,
-        };
+        // An object stream is none, and asking would read objects from it again.
+        let embedded = || Ok(!packed && objects.embedded(id.number)?);
+        let used = self.chosen(objects, &is, (kind.is_some(), crypt), embedded)?;
         Ok((self.decrypt(id, used, data, objects.operation())?, used))
     }
 
     /// What encrypts the data of stream `number`, dictionary `entries`, as a save writes it, as
-    /// [`Handler::stream`] decrypts it: with crypt filter `crypt`, else `EFF` for an embedded file,
-    /// else `StmF`; none where it is not encrypted.
+    /// [`Handler::stream`] decrypts it, `embedded` where it is an embedded file; none where it is
+    /// not encrypted.
     ///
     /// # Errors
     ///
@@ -684,18 +711,11 @@ impl Handler {
         objects: Objects<'_>,
         (number, ivs): (u32, &'pool RefCell<Vec<u8>>),
         entries: &[(Vec<u8>, Object)],
-        crypt: Option<&[u8]>,
+        (crypt, embedded): (Option<&[u8]>, bool),
     ) -> Result<Option<Encryptor<'pool>>, PdfError> {
         let is = |name: &[u8]| typed(entries, name);
-        let used = if is(b"XRef") || (!self.metadata && is(b"Metadata")) {
-            Method::Identity
-        } else {
-            match crypt {
-                Some(name) => method(objects, self.filters, name)?,
-                None if is(b"EmbeddedFile") => self.embedded,
-                None => self.stream,
-            }
-        };
+        let kind = entries.iter().any(|entry| entry.0 == b"Type");
+        let used = self.chosen(objects, &is, (kind, crypt), || Ok(embedded))?;
         self.encryptor((number, ivs), used, objects.operation())
     }
 
@@ -776,6 +796,35 @@ impl Pull for Rc4Data<'_> {
     }
 }
 
+/// What a value [`embedded_files`] walks is.
+#[derive(Clone, Copy)]
+enum Role {
+    /// An annotation.
+    Annotation,
+    /// A page's `Annots`.
+    Annotations,
+    /// The catalog.
+    Catalog,
+    /// A value of a file specification's `EF`.
+    File,
+    /// A file specification's `EF`.
+    Files,
+    /// The catalog's `Names`.
+    Names,
+    /// A name tree node this deep.
+    Node(u32),
+    /// The `Kids` of a name tree node this deep.
+    NodeKids(u32),
+    /// A page tree node or page this deep.
+    Page(u32),
+    /// The `Kids` of a page tree node this deep.
+    PageKids(u32),
+    /// A name tree node's `Names`.
+    Pairs,
+    /// A file specification.
+    Specification,
+}
+
 /// Whether `P` value `bits` grants `permission` in `revision` (ISO 32000-2:2020, Table 22).
 fn allows(bits: u32, revision: i64, permission: Permission) -> bool {
     let set = |bit: u32| bits & 1_u32.wrapping_shl(bit.wrapping_sub(1)) != 0;
@@ -854,7 +903,7 @@ fn candidates(password: &str) -> Vec<Vec<u8>> {
 }
 
 /// The cipher of the first of `methods` that encrypts.
-fn cipher(methods: [Method; 2]) -> Cipher {
+fn cipher(methods: [Method; 3]) -> Cipher {
     match methods.into_iter().find(|used| *used != Method::Identity) {
         Some(Method::Aes128) => Cipher::Aes128,
         Some(Method::Aes256) => Cipher::Aes256,
@@ -868,6 +917,125 @@ fn digest(bytes: &[u8]) -> [u8; 16] {
     let mut md5 = Md5::default();
     md5.update(bytes);
     md5.finish()
+}
+
+/// The numbers of the embedded file streams that file specifications name in their `EF`, charged
+/// to `kept` (ISO 32000-2:2020, 7.11.3, 7.11.4).
+///
+/// The file specifications are those reached from `root`, the catalog, through its
+/// `EmbeddedFiles` name tree or a `FileAttachment` annotation's `FS` on a page; `follow` reads
+/// the object an id names. Each object is read once, a reference to one read before skipped, so
+/// a cycle too; what [`unreadable`] fails is skipped (7.3.10, 7.7.3.2, 7.9.6, 12.5.6.15).
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] for a tree deeper than the depth limit, past a limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget; as `follow`, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
+pub(crate) fn embedded_files(
+    objects: Objects<'_>,
+    root: Object,
+    follow: &dyn Fn(ObjectId) -> Result<Object, PdfError>,
+    kept: &mut Charge<'_>,
+) -> Result<BTreeSet<u32>, PdfError> {
+    let (operation, limit) = (objects.operation(), objects.depth_limit());
+    let (mut seen, mut held, mut listed) = (BTreeSet::new(), objects.memory(), objects.memory());
+    let mut read = |value: Object| -> Result<Option<(Object, Option<ObjectId>)>, PdfError> {
+        if let Some(work) = objects.work() {
+            work.take(1, operation)?;
+        }
+        let (mut found, mut id) = (value, None);
+        while let Object::Reference(reached) = found {
+            if seen.contains(&reached.number) {
+                return Ok(None);
+            }
+            held.take(mapped::<u32, ()>(1), operation)?;
+            let _new = seen.insert(reached.number);
+            found = match follow(reached) {
+                Err(error) if unreadable(&error) => return Ok(None),
+                read => read?,
+            };
+            id = Some(reached);
+        }
+        Ok(Some((found, id)))
+    };
+    let (mut found, mut stack) = (BTreeSet::new(), vec![(root, Role::Catalog)]);
+    while let Some((value, role)) = stack.pop() {
+        let Some((object, id)) = read(value)? else {
+            continue;
+        };
+        let deep = |depth: u32| {
+            if depth > limit {
+                Err(PdfError::new(ErrorCode::LimitExceeded, operation))
+            } else {
+                Ok(depth.saturating_add(1))
+            }
+        };
+        let entry = |key: &[u8], each: Role| object.get(key).map(|item| (item, each));
+        let next: Vec<(Object, Role)> = match role {
+            Role::Catalog => [entry(b"Names", Role::Names), entry(b"Pages", Role::Page(0))]
+                .into_iter()
+                .flatten()
+                .collect(),
+            Role::Names => entry(b"EmbeddedFiles", Role::Node(0)).into_iter().collect(),
+            Role::Node(depth) => {
+                let below = deep(depth)?;
+                [
+                    entry(b"Names", Role::Pairs),
+                    entry(b"Kids", Role::NodeKids(below)),
+                ]
+                .into_iter()
+                .flatten()
+                .collect()
+            }
+            Role::NodeKids(depth) => items(object, Role::Node(depth)),
+            Role::Pairs => items(object, Role::Specification)
+                .into_iter()
+                .skip(1)
+                .step_by(2)
+                .collect(),
+            // A node has `Kids`, a page none (7.7.3.2).
+            Role::Page(depth) => entry(b"Kids", Role::PageKids(deep(depth)?))
+                .or_else(|| entry(b"Annots", Role::Annotations))
+                .into_iter()
+                .collect(),
+            Role::PageKids(depth) => items(object, Role::Page(depth)),
+            Role::Annotations => items(object, Role::Annotation),
+            Role::Annotation => {
+                let attached = object.get(b"Subtype").is_some_and(
+                    |kind| matches!(kind, Object::Name(ref name) if name == b"FileAttachment"),
+                );
+                entry(b"FS", Role::Specification)
+                    .filter(|_| attached)
+                    .into_iter()
+                    .collect()
+            }
+            Role::Specification => entry(b"EF", Role::Files).into_iter().collect(),
+            Role::Files => match object {
+                Object::Dictionary(entries) => entries
+                    .into_iter()
+                    .map(|(_, file)| (file, Role::File))
+                    .collect(),
+                Object::Array(_)
+                | Object::Boolean(_)
+                | Object::Integer(_)
+                | Object::Name(_)
+                | Object::Null
+                | Object::Real(_)
+                | Object::Reference(_)
+                | Object::Stream(..)
+                | Object::String(_) => Vec::new(),
+            },
+            Role::File => {
+                if let (Object::Stream(..), Some(stream)) = (object, id) {
+                    kept.take(mapped::<u32, ()>(1), operation)?;
+                    let _new = found.insert(stream.number);
+                }
+                Vec::new()
+            }
+        };
+        listed.reserve(&mut stack, next.len(), operation)?;
+        stack.extend(next);
+    }
+    Ok(found)
 }
 
 /// Encrypts `data` in place with AES-128-CBC, unpadded, the key and IV the first 32 bytes of
@@ -911,6 +1079,35 @@ fn file_id(objects: Objects<'_>, trailer: At) -> Result<Vec<u8>, PdfError> {
     })
 }
 
+/// The value of `key` in the dictionary at `dictionary`, strings as stored; a reference the
+/// object it names, none where that is not at an offset (ISO 32000-2:2020, 7.3.10).
+///
+/// # Errors
+///
+/// As [`Objects::get`].
+fn followed(objects: Objects<'_>, dictionary: At, key: &[u8]) -> Result<Option<Value>, PdfError> {
+    match objects.get(dictionary, key)? {
+        Some(Value::Reference(id)) => stored(objects, id),
+        found => Ok(found),
+    }
+}
+
+/// The items of `object`, an array, each as `each`; none where it is not one.
+fn items(object: Object, each: Role) -> Vec<(Object, Role)> {
+    match object {
+        Object::Array(items) => items.into_iter().map(|item| (item, each)).collect(),
+        Object::Boolean(_)
+        | Object::Dictionary(_)
+        | Object::Integer(_)
+        | Object::Name(_)
+        | Object::Null
+        | Object::Real(_)
+        | Object::Reference(_)
+        | Object::Stream(..)
+        | Object::String(_) => Vec::new(),
+    }
+}
+
 /// `value`'s bytes, least significant first.
 fn low_first(value: u32) -> [u8; 4] {
     let mut bytes = [0; 4];
@@ -943,7 +1140,7 @@ fn method(objects: Objects<'_>, filters: Option<At>, name: &[u8]) -> Result<Meth
         return Ok(Method::Identity);
     };
     let filter = objects.dictionary(Some(found))?;
-    match objects.get(filter, b"CFM")? {
+    match followed(objects, filter, b"CFM")? {
         None => Ok(Method::Identity),
         Some(Value::Name(cfm)) => match cfm.as_slice() {
             b"None" => Ok(Method::Identity),
@@ -977,17 +1174,16 @@ pub(crate) fn open(
     let unsupported = || PdfError::new(ErrorCode::Unsupported, operation);
     let dictionary = entry.reference();
     let encrypt = objects.dictionary(Some(entry))?;
-    if !objects
-        .get(encrypt, b"Filter")?
-        .is_some_and(|filter| filter.is_name(b"Standard"))
-    {
+    if !followed(objects, encrypt, b"Filter")?.is_some_and(|filter| filter.is_name(b"Standard")) {
         return Err(unsupported());
     }
     let integer = |key: &[u8]| -> Result<Option<i64>, PdfError> {
-        Ok(objects.get(encrypt, key)?.as_ref().and_then(Value::integer))
+        Ok(followed(objects, encrypt, key)?
+            .as_ref()
+            .and_then(Value::integer))
     };
     let string = |key: &[u8]| -> Result<Vec<u8>, PdfError> {
-        Ok(match objects.get(encrypt, key)? {
+        Ok(match followed(objects, encrypt, key)? {
             Some(Value::String(bytes)) => bytes,
             Some(_) | None => Vec::new(),
         })
@@ -998,7 +1194,7 @@ pub(crate) fn open(
         .map(|found| objects.dictionary(Some(found)))
         .transpose()?;
     let named = |key: &[u8], default: Method| -> Result<Method, PdfError> {
-        match objects.get(encrypt, key)? {
+        match followed(objects, encrypt, key)? {
             Some(Value::Name(name)) => method(objects, filters, &name),
             Some(_) | None => Ok(default),
         }
@@ -1030,7 +1226,7 @@ pub(crate) fn open(
         length,
         metadata: version < 4
             || !matches!(
-                objects.get(encrypt, b"EncryptMetadata")?,
+                followed(objects, encrypt, b"EncryptMetadata")?,
                 Some(Value::Boolean(false))
             ),
         owner: string(b"O")?,
@@ -1060,7 +1256,7 @@ pub(crate) fn open(
         embedded,
         encryption: Encryption {
             certificate: false,
-            cipher: cipher([stream, strings]),
+            cipher: cipher([stream, strings, embedded]),
             restrictions,
         },
         filters,
@@ -1169,12 +1365,32 @@ fn random(ivs: &RefCell<Vec<u8>>, operation: &'static str) -> Result<[u8; BLOCK]
         .map_err(|_error| PdfError::new(ErrorCode::Io, operation))
 }
 
+/// Object `id`, strings as stored; none where it is not at an offset (ISO 32000-2:2020, 7.3.10).
+///
+/// # Errors
+///
+/// As [`Objects::get`].
+pub(crate) fn stored(objects: Objects<'_>, id: ObjectId) -> Result<Option<Value>, PdfError> {
+    let Some(mut reader) = objects.located(id)? else {
+        return Ok(None);
+    };
+    reader.set_keep(true);
+    let value = reader.head(objects.depth_limit())?;
+    objects.charge(&mut reader)?;
+    Ok(Some(value))
+}
+
 /// Whether `entries`' `Type` is `name`, as [`Handler::stream`] reads it: direct.
 pub(crate) fn typed(entries: &[(Vec<u8>, Object)], name: &[u8]) -> bool {
     entries
         .iter()
         .find(|entry| entry.0 == b"Type")
         .is_some_and(|entry| matches!(entry.1, Object::Name(ref found) if found == name))
+}
+
+/// Whether `error` is of a part that cannot be read, which a walk skips: malformed or unsupported.
+pub(crate) const fn unreadable(error: &PdfError) -> bool {
+    matches!(error.code(), ErrorCode::Malformed | ErrorCode::Unsupported)
 }
 
 /// The file encryption key `wrapped` (`OE` or `UE`) holds, decrypted with `key` by AES-256-CBC

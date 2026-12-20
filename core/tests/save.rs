@@ -1265,6 +1265,27 @@ fn corpus(relative: &str) -> PathBuf {
     PathBuf::from(format!("{CORPUS}/{relative}"))
 }
 
+/// The data of the stream `value` refers to in `document`, decoded by the library (ISO
+/// 32000-2:2020, 7.4).
+///
+/// # Errors
+///
+/// When `value` is not a reference or the call fails.
+fn decoded(document: &Document, value: Option<&Value>) -> Result<Vec<u8>, String> {
+    let Some(&Value::Reference(number)) = value else {
+        return Err(String::from("not a reference"));
+    };
+    let sink = Sink::in_memory(&MemorySinkOptions::default()).map_err(|error| failure(&error))?;
+    let mut stream = StreamDataOptions::default();
+    stream.id = ObjectId::default();
+    stream.id.number = number;
+    stream.decode = true;
+    document
+        .stream_data(&sink, &stream)
+        .map_err(|error| failure(&error))?;
+    sink.take_bytes().map_err(|error| failure(&error))
+}
+
 /// Emptying the only info entry leaves no information dictionary (ISO 32000-2:2020, 14.3.3).
 ///
 /// # Errors
@@ -1285,30 +1306,64 @@ fn emptied_info_is_left_out() -> Result<(), String> {
     )
 }
 
-/// `Encrypt` entries given by reference save meaning what they meant (ISO 32000-2:2020, 7.6.2,
-/// 7.6.6).
+/// `Encrypt` entries given by reference read the same once saved (ISO 32000-2:2020, 7.3.10,
+/// 7.6.2, 7.6.4, 7.6.6).
 ///
-/// `CF` refers to crypt filters sharing one object; `StmF`, a reference, is taken as absent, so
-/// the content is stored plain. The content and title read back.
+/// Each file, its crypt filter entries by reference too, saved keeping its encryption, opens as
+/// [`kept`] checks and reads the same content, title, plain metadata (`EncryptMetadata` false) and
+/// embedded file (`EFF`) with either password.
 ///
 /// # Errors
 ///
-/// If a call fails or the content or title does not read back.
+/// If a call or check fails or the content, title, metadata or embedded file does not read back.
 #[test]
-fn encrypt_entries_by_reference_save_as_read() -> Result<(), String> {
-    let document = opened(
-        user_save("encryption/r4-aes-128-referenced-entries.pdf")?,
-        "user",
-    )
-    .map_err(|error| failure(&error))?;
-    ensure(
-        shown(&document)? == [b"Plain".to_vec()],
-        "the content does not read back",
-    )?;
-    ensure(
-        title(&document)? == "Secret title",
-        "the title does not read back",
-    )
+fn encrypt_entries_by_reference_read_the_same_once_saved() -> Result<(), String> {
+    /// The generator's XMP packet (ISO 16684-1:2019, 7.3).
+    const XMP: &[u8] = br#"<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?><x:xmpmeta xmlns:x="adobe:ns:meta/"/><?xpacket end="r"?>"#;
+    for (path, cipher) in [
+        (
+            "encryption/r4-aes-128-referenced-entries.pdf",
+            Cipher::Aes128,
+        ),
+        (
+            "encryption/r6-aes-256-referenced-entries.pdf",
+            Cipher::Aes256,
+        ),
+    ] {
+        let checked = || -> Result<(), String> {
+            let bytes = user_save(path)?;
+            let file = parse(&bytes)?;
+            let root = file.root()?;
+            let names = file.dictionary(file.get(&root, "Names"))?;
+            let tree = file.dictionary(file.get(&names, "EmbeddedFiles"))?;
+            let leaf = file.get(&tree, "Names").array().unwrap_or_default();
+            let spec = file.dictionary(leaf.get(1).cloned().unwrap_or(Value::Null))?;
+            let embedded = file.dictionary(file.get(&spec, "EF"))?;
+            let user = kept(&bytes, ("user", "owner"), cipher)?;
+            let owner = opened(bytes, "owner").map_err(|error| failure(&error))?;
+            for document in [user, owner] {
+                ensure(
+                    shown(&document)? == [b"Secret page".to_vec()],
+                    "the content does not read back",
+                )?;
+                ensure(
+                    title(&document)? == "Secret title",
+                    "the title does not read back",
+                )?;
+                ensure(
+                    decoded(&document, root.get(b"Metadata".as_slice()))? == XMP,
+                    "the metadata does not read back",
+                )?;
+                ensure(
+                    decoded(&document, embedded.get(b"F".as_slice()))? == b"Attached file",
+                    "the embedded file does not read back",
+                )?;
+            }
+            Ok(())
+        };
+        checked().map_err(|error| format!("{path}: {error}"))?;
+    }
+    Ok(())
 }
 
 /// Fails with `message` unless `holds`.
@@ -2429,16 +2484,7 @@ fn shown(document: &Document) -> Result<Vec<Vec<u8>>, String> {
         let Value::Reference(number) = part else {
             return Err(String::from("content not a reference"));
         };
-        let sink =
-            Sink::in_memory(&MemorySinkOptions::default()).map_err(|error| failure(&error))?;
-        let mut stream = StreamDataOptions::default();
-        stream.id = ObjectId::default();
-        stream.id.number = number;
-        stream.decode = true;
-        document
-            .stream_data(&sink, &stream)
-            .map_err(|error| failure(&error))?;
-        let data = sink.take_bytes().map_err(|error| failure(&error))?;
+        let data = decoded(document, Some(&Value::Reference(number)))?;
         let mut content = Lexer {
             at: 0,
             bytes: &data,
