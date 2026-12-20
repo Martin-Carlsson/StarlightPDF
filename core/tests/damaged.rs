@@ -25,6 +25,9 @@ const ADLER: u32 = 0xFFF1;
 /// The issue's bound: a header starting this many bytes in or later is not searched for.
 const BOUND: usize = 1024 * 1024;
 
+/// A memory budget below the 4,096-byte string of `object-stream-over-budget.pdf`.
+const BUDGET: u64 = 2048;
+
 /// The generator's catalog of `cut-before-xref.pdf`, `cut-in-xref.pdf` and `lost-xref-stream.pdf`.
 const CATALOG: u32 = 4;
 
@@ -362,6 +365,62 @@ fn a_stream_in_stream_data_hides_nothing_past_that_data() {
     assert_eq!(read(bytes, 4), Ok(String::from("(real)")));
 }
 
+/// A rebuild under each memory budget from 1 byte to 2 KiB fails `BudgetExceeded` or takes
+/// cross-reference stream 9 as the trailer, not the catalog found by scanning (ISO 32000-2:2020,
+/// 7.5.5, 7.5.8).
+///
+/// # Panics
+///
+/// If the file cannot be read or a budget gives another outcome.
+#[test]
+fn a_trailer_past_the_budget_fails_the_open_or_is_taken() {
+    let wrong = corpus("trailer-over-budget.pdf").map(|bytes| {
+        (1..=BUDGET)
+            .map(|budget| (budget, taken(bytes.clone(), budget)))
+            .find(|outcome| {
+                !matches!(
+                    &outcome.1,
+                    Err(ErrorCode::BudgetExceeded) | Ok((false, Err(ErrorCode::BudgetExceeded)))
+                ) && !matches!(&outcome.1, Ok((false, Ok(title))) if title == "New")
+            })
+    });
+    assert_eq!(wrong.map_err(|error| error.to_string()), Ok(None));
+}
+
+/// A rebuild under a 2 KiB memory budget fails `BudgetExceeded` on a trailer whose direct `Root`
+/// it cannot hold, rather than take the older trailer (ISO 32000-2:2020, 7.5.5).
+///
+/// # Panics
+///
+/// If the file cannot be read or the code differs.
+#[test]
+fn a_trailer_root_past_the_budget_fails_the_open() {
+    let code = corpus("trailer-root-over-budget.pdf")
+        .map(|bytes| budgeted(bytes, BUDGET).err().as_ref().map(PdfError::code));
+    assert_eq!(
+        code.map_err(|error| error.to_string()),
+        Ok(Some(ErrorCode::BudgetExceeded))
+    );
+}
+
+/// A rebuild under the default policy takes cross-reference stream 9 as the trailer: its `Info`
+/// gives the title `New` (ISO 32000-2:2020, 7.5.8, 14.3.3).
+///
+/// # Panics
+///
+/// If a call fails or the title differs.
+#[test]
+fn a_trailer_within_the_budget_gives_its_info() {
+    let title = corpus("trailer-over-budget.pdf").and_then(|bytes| {
+        let info = open(bytes, false)?.info_dictionary()?;
+        Ok(info.title)
+    });
+    assert_eq!(
+        title.map_err(|error| error.to_string()),
+        Ok(String::from("New"))
+    );
+}
+
 /// Without a trailer, an encryption dictionary stops the catalog search before any object stream
 /// is decoded: two streams over the decoded limit in all open (ISO 32000-2:2020, 7.6.1).
 ///
@@ -372,6 +431,78 @@ fn a_stream_in_stream_data_hides_nothing_past_that_data() {
 fn an_encrypted_file_without_a_trailer_decodes_no_object_stream() {
     let code = streams(2, true).err().as_ref().map(PdfError::code);
     assert_eq!(code, None);
+}
+
+/// A rebuild under a memory budget below an object stream's 4,096-byte string fails the open
+/// `BudgetExceeded` rather than leave out its members (ISO 32000-2:2020, 7.5.4, 7.5.7).
+///
+/// # Panics
+///
+/// If the file cannot be read or the code differs.
+#[test]
+fn an_object_stream_past_the_budget_fails_the_open() {
+    let code = corpus("object-stream-over-budget.pdf")
+        .map(|bytes| budgeted(bytes, BUDGET).err().as_ref().map(PdfError::code));
+    assert_eq!(
+        code.map_err(|error| error.to_string()),
+        Ok(Some(ErrorCode::BudgetExceeded))
+    );
+}
+
+/// A rebuild under the default policy gives that object stream's members: page 4 and `(five)`
+/// (ISO 32000-2:2020, 7.5.4, 7.5.7).
+///
+/// # Panics
+///
+/// If a call fails or an object or the page count differs.
+#[test]
+fn an_object_stream_within_the_budget_gives_its_members() {
+    let found = corpus("object-stream-over-budget.pdf").and_then(|bytes| {
+        let document = open(bytes, false)?;
+        Ok((members(&document), document.page_count()?))
+    });
+    assert!(
+        matches!(
+            &found,
+            Ok(([Ok(four), Ok(five)], 1)) if four.starts_with("<< /Type /Page ") && five == "(five)"
+        ),
+        "{:?}",
+        found.map_err(|error| error.to_string())
+    );
+}
+
+/// An object stream whose data is no Flate data is left out, under a 2 KiB memory budget and the
+/// default policy: objects 4 and 5 are null (ISO 32000-2:2020, 7.4.4, 7.5.7).
+///
+/// # Panics
+///
+/// If the file cannot be read, an open fails or an object differs.
+#[test]
+fn an_undecodable_object_stream_is_left_out_under_a_budget() {
+    let found = corpus("object-stream-not-flate.pdf").map(|bytes| {
+        [budgeted(bytes.clone(), BUDGET), open(bytes, false)].map(|opened| {
+            opened
+                .map(|document| members(&document))
+                .map_err(|error| error.code())
+        })
+    });
+    let null = Ok([Ok(String::from("null")), Ok(String::from("null"))]);
+    assert_eq!(
+        found.map_err(|error| error.to_string()),
+        Ok([null.clone(), null]),
+        "2 KiB, then the default policy"
+    );
+}
+
+/// Opens `bytes` leniently under a memory budget of `budget` bytes.
+///
+/// # Errors
+///
+/// If the open fails.
+fn budgeted(bytes: Vec<u8>, budget: u64) -> Result<Document, PdfError> {
+    let mut limits = ResourcePolicyOptions::default();
+    limits.memory_budget = Some(budget);
+    limited(bytes, &limits)
 }
 
 /// The bytes of `name` under `tests/corpus/repair`.
@@ -470,6 +601,15 @@ fn limited(bytes: Vec<u8>, limits: &ResourcePolicyOptions) -> Result<Document, P
         Some(&ResourcePolicy::new(limits)?),
         &OpenOptions::default(),
     )
+}
+
+/// Objects 4 and 5 of `document`.
+fn members(document: &Document) -> [Result<String, ErrorCode>; 2] {
+    [4, 5].map(|number| {
+        let mut options = ObjectOptions::default();
+        options.id.number = number;
+        document.object(&options).map_err(|error| error.code())
+    })
 }
 
 /// `%PDF-1.7`, then `objects` and a cross-reference table of `size` entries, each at its object's
@@ -822,6 +962,23 @@ fn strict_refuses_bytes_before_the_header() {
         [Some(ErrorCode::Malformed); 2],
         "4,000, then nearly 1 MiB"
     );
+}
+
+/// `bytes` opened leniently under a memory budget of `budget` bytes: whether it warns that it found
+/// catalog 1 by scanning (ISO 32000-2:2020, 7.5.5), and the title of its `Info` or the code that
+/// read failed.
+///
+/// # Errors
+///
+/// The code of the open or warnings, if either fails.
+fn taken(bytes: Vec<u8>, budget: u64) -> Result<(bool, Result<String, ErrorCode>), ErrorCode> {
+    let document = budgeted(bytes, budget).map_err(|error| error.code())?;
+    let scanned = warnings(&document)
+        .map_err(|error| error.code())?
+        .iter()
+        .any(|&(ref clause, number, _)| clause == "ISO 32000-2:2020, 7.5.5" && number == Some(1));
+    let title = document.info_dictionary().map(|info| info.title);
+    Ok((scanned, title.map_err(|error| error.code())))
 }
 
 /// Without a trailer, a byte both the member and the catalog search decode counts once
