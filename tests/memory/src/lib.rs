@@ -1,4 +1,4 @@
-//! Counts each thread's heap allocations, and builds and runs inputs, for tests of the memory rule.
+//! Counts heap allocations, and builds and runs inputs, for tests of the memory rule.
 
 extern crate alloc;
 
@@ -10,6 +10,7 @@ use alloc::sync::Arc;
 use core::alloc::{GlobalAlloc, Layout};
 use core::cell::Cell;
 use core::error::Error;
+use core::sync::atomic::{AtomicUsize, Ordering};
 use std::alloc::System;
 use std::io;
 
@@ -27,11 +28,27 @@ const ADLER: u64 = 0xFFF1;
 #[global_allocator]
 static COUNTING: Counting = Counting;
 
+/// The first serial the measurement counts; `usize::MAX` if none.
+static FIRST: AtomicUsize = AtomicUsize::new(usize::MAX);
+
+/// Bytes the measurement counts as held now.
+static HELD: AtomicUsize = AtomicUsize::new(0);
+
+/// The serial of the thread measuring; 0 if none.
+static MEASURER: AtomicUsize = AtomicUsize::new(0);
+
+/// The next serial.
+static NEXT: AtomicUsize = AtomicUsize::new(1);
+
+/// The most of [`HELD`].
+static TOP: AtomicUsize = AtomicUsize::new(0);
+
+/// Bytes the measurement counts as allocated in all.
+static TOTAL: AtomicUsize = AtomicUsize::new(0);
+
 thread_local! {
-    /// The thread's bytes allocated since [`peak`] started and their peak.
-    static HELD: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
-    /// The thread's bytes allocated since [`allocated`] started.
-    static TOTAL: Cell<usize> = const { Cell::new(0) };
+    /// The thread's serial, from [`NEXT`] at its first allocation; 0 before.
+    static SERIAL: Cell<usize> = const { Cell::new(0) };
 }
 
 /// Bits gathered into bytes.
@@ -104,7 +121,7 @@ impl Bits {
     }
 }
 
-/// [`System`], counting allocations on the allocating thread.
+/// [`System`], counting the allocations a measurement counts.
 struct Counting;
 
 #[expect(
@@ -193,15 +210,14 @@ pub fn adler_value(state: (u64, u64)) -> Option<u32> {
     u32::try_from(state.1.checked_mul(0x0001_0000)?.checked_add(state.0)?).ok()
 }
 
-/// Runs `work` and returns its result and the bytes it allocated on this thread in all, each
-/// reallocation counting its new size.
+/// Runs `work` and returns its result and the bytes it allocated in all, on this thread and those
+/// it starts, each reallocation counting its new size.
 pub fn allocated<F, T>(work: F) -> (T, usize)
 where
     F: FnOnce() -> T,
 {
-    TOTAL.set(0);
-    let result = work();
-    (result, TOTAL.get())
+    let (result, [_, _, total]) = measure(work);
+    (result, total)
 }
 
 /// `value`'s 4 bytes, the highest first.
@@ -209,6 +225,14 @@ where
 pub fn big_endian(value: usize) -> [u8; 4] {
     [24_u32, 16, 8, 0]
         .map(|shift| u8::try_from(value.wrapping_shr(shift) & 0xFF).unwrap_or_default())
+}
+
+/// Whether the measurement counts this thread's allocations: it is the measuring thread or first
+/// allocated after the measurement began.
+fn counted() -> bool {
+    let serial = serial();
+    serial != 0
+        && (serial == MEASURER.load(Ordering::SeqCst) || serial >= FIRST.load(Ordering::SeqCst))
 }
 
 /// A sink dropping the output.
@@ -221,14 +245,17 @@ pub fn dropped() -> Result<Sink, PdfError> {
     Sink::from_append(&append, &AppendSinkOptions::default())
 }
 
-/// Adds `size` bytes to the thread's count.
+/// Adds `size` bytes to the count, if [`counted`].
 fn grow(size: usize) {
-    let _ignored = HELD.try_with(|held| {
-        let (current, top) = held.get();
-        let now = current.saturating_add(size);
-        held.set((now, top.max(now)));
-    });
-    let _counted = TOTAL.try_with(|total| total.set(total.get().saturating_add(size)));
+    if counted() {
+        let _total = TOTAL.update(Ordering::SeqCst, Ordering::SeqCst, |total| {
+            total.saturating_add(size)
+        });
+        let held = HELD.update(Ordering::SeqCst, Ordering::SeqCst, |held| {
+            held.saturating_add(size)
+        });
+        let _top = TOP.fetch_max(held.saturating_add(size), Ordering::SeqCst);
+    }
 }
 
 /// A box of `kind` holding `parts` (ISO/IEC 15444-1, I.4).
@@ -236,6 +263,34 @@ fn grow(size: usize) {
 fn jp2_box(kind: [u8; 4], parts: &[&[u8]]) -> Vec<u8> {
     let body = parts.concat();
     [&big_endian(body.len().saturating_add(8))[..], &kind, &body].concat()
+}
+
+/// Runs `work` and returns its result and the bytes held after it, held at most and allocated in
+/// all, by this thread and every thread whose first allocation falls within.
+///
+/// # Panics
+///
+/// If another measurement is running.
+fn measure<F, T>(work: F) -> (T, [usize; 3])
+where
+    F: FnOnce() -> T,
+{
+    let me = serial();
+    assert!(
+        MEASURER
+            .compare_exchange(0, me, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok(),
+        "measurements overlap: run memory tests with ci/memory-tests.sh"
+    );
+    FIRST.store(NEXT.load(Ordering::SeqCst), Ordering::SeqCst);
+    for counter in [&HELD, &TOP, &TOTAL] {
+        counter.store(0, Ordering::SeqCst);
+    }
+    let result = work();
+    let counts = [&HELD, &TOP, &TOTAL].map(|counter| counter.load(Ordering::SeqCst));
+    FIRST.store(usize::MAX, Ordering::SeqCst);
+    MEASURER.store(0, Ordering::SeqCst);
+    (result, counts)
 }
 
 /// A codestream of `length` bytes: a grey image of `width` by `height` of one tile whose one packet is empty, padded
@@ -265,15 +320,13 @@ pub fn padded_codestream([width, height]: [usize; 2], length: usize) -> Vec<u8> 
     stream
 }
 
-/// Runs `work` and returns its result and the most bytes it held allocated at once on this
-/// thread; frees of earlier allocations count down to zero, never below.
+/// Runs `work` and returns its result and the most bytes it held allocated at once, on this thread
+/// and those it starts; frees of earlier allocations count down to zero, never below.
 pub fn peak<F, T>(work: F) -> (T, usize)
 where
     F: FnOnce() -> T,
 {
-    HELD.set((0, 0));
-    let result = work();
-    let (_, top) = HELD.get();
+    let (result, [_, top, _]) = measure(work);
     (result, top)
 }
 
@@ -362,24 +415,35 @@ pub fn render_work(file: Vec<u8>) -> Made<u64> {
     Ok(starlightpdf::work_spent().saturating_sub(start))
 }
 
-/// Runs `work` and returns its result and the bytes it allocated on this thread still held after
-/// it; frees of earlier allocations count down to zero, never below.
+/// Runs `work` and returns its result and the bytes it allocated, on this thread and those it
+/// starts, still held after it; frees of earlier allocations count down to zero, never below.
 pub fn retained<F, T>(work: F) -> (T, usize)
 where
     F: FnOnce() -> T,
 {
-    HELD.set((0, 0));
-    let result = work();
-    let (now, _) = HELD.get();
-    (result, now)
+    let (result, [held, _, _]) = measure(work);
+    (result, held)
 }
 
-/// Removes `size` bytes from the thread's count.
+/// The thread's serial, taken at its first call; 0 once its thread-locals are gone.
+fn serial() -> usize {
+    SERIAL
+        .try_with(|serial| {
+            if serial.get() == 0 {
+                serial.set(NEXT.fetch_add(1, Ordering::SeqCst));
+            }
+            serial.get()
+        })
+        .unwrap_or_default()
+}
+
+/// Removes `size` bytes from the count, if [`counted`].
 fn shrink(size: usize) {
-    let _ignored = HELD.try_with(|held| {
-        let (current, top) = held.get();
-        held.set((current.saturating_sub(size), top));
-    });
+    if counted() {
+        let _held = HELD.update(Ordering::SeqCst, Ordering::SeqCst, |held| {
+            held.saturating_sub(size)
+        });
+    }
 }
 
 /// `LEN` and `NLEN` of a stored block of `length` bytes, after its header (RFC 1951, 3.2.4).

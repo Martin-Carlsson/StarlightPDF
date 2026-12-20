@@ -198,6 +198,13 @@ class AreasTest(unittest.TestCase):
             "REUSE.toml": {"ci-licenses", "licenses"},
             "ci/fuzz-areas.txt": {*FUZZ, "ci-areas", "licenses"},
             "ci/mypy.sh": {"corpus", "licenses", "python", "ruff", "shell"},
+            "ci/memory-tests.sh": {
+                "ci-memory-tests",
+                "licenses",
+                "memory",
+                "memory-pages",
+                "shell",
+            },
             "tests/corpus-generators/generate.py": {"corpus", "licenses", "ruff"},
             "bindings/python/requirements-dev.txt": {
                 "corpus",
