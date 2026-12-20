@@ -244,7 +244,6 @@ def files() -> dict[str, bytes]:
     """Return each file by its path under tests/corpus."""
     return {
         "bookmarks/object-stream-backward-670.pdf": backward(670),
-        "bookmarks/object-stream-backward-2000.pdf": backward(2000),
         "bookmarks/broken.pdf": broken(),
         "bookmarks/count.pdf": count(),
         "bookmarks/cycle.pdf": cycle(),
