@@ -9,6 +9,9 @@ use crate::store::Objects;
 use crate::syntax::{At, Located, Reader, Token, Value};
 use crate::{ErrorCode, PdfError};
 
+/// Bytes of rows a [`Section`] holds in one piece at most, so that it grows without copying them.
+const CHUNK: usize = 1 << 16;
+
 /// Bytes of the widest entry: three fields of at most 8 bytes.
 const ENTRY_MAX: usize = 24;
 
@@ -26,6 +29,16 @@ pub(crate) const PLACE: usize = size_of::<Place>();
 /// Bytes a [`Run`] takes held.
 const RUN: usize = size_of::<Run>();
 
+/// What [`hold`] reads of a stream's dictionary before its data.
+pub(crate) struct Layout<'store> {
+    /// The widths.
+    fields: [usize; 3],
+    /// The first subsection with entries.
+    first: Option<(u64, u64)>,
+    /// The subsections after it.
+    subsections: Subsections<'store>,
+}
+
 /// A cross-reference table's subsection: its first object number, its count, where its first
 /// entry starts and the bytes each takes (ISO 32000-2:2020, 7.5.4).
 pub(crate) type Place = (u64, u64, u64, u64);
@@ -33,7 +46,7 @@ pub(crate) type Place = (u64, u64, u64, u64);
 /// Entries of a section numbered on from `first`: free, or held as rows from `at`.
 #[derive(Clone, Copy, Debug)]
 struct Run {
-    /// Where their rows start in [`Section::rows`]; none where all are free.
+    /// The first's row in [`Section::rows`]; none where all are free.
     at: Option<usize>,
     /// How many.
     count: u64,
@@ -54,8 +67,8 @@ pub(crate) struct Section {
     links: (Option<u64>, Option<u64>),
     /// A table's subsections, sorted by number; none for a stream.
     places: Option<Box<[Place]>>,
-    /// The rows of the entries held, as decoded.
-    rows: Box<[u8]>,
+    /// The rows of the entries held, as decoded, in pieces of whole rows of at most [`CHUNK`] bytes.
+    rows: Box<[Box<[u8]>]>,
     /// Its runs, sorted by number.
     runs: Box<[Run]>,
 }
@@ -68,7 +81,11 @@ impl Section {
             .len()
             .saturating_mul(RUN)
             .saturating_add(places.saturating_mul(PLACE))
-            .saturating_add(self.rows.len())
+            .saturating_add(self.rows.iter().fold(0, |bytes, chunk| {
+                bytes
+                    .saturating_add(chunk.len())
+                    .saturating_add(size_of::<Box<[u8]>>())
+            }))
             .saturating_add(OVERHEAD)
     }
 
@@ -109,11 +126,16 @@ impl Section {
             }));
         };
         let width = self.fields.iter().sum::<usize>();
-        let from = usize::try_from(at)
+        let per = per(width);
+        let held = usize::try_from(at)
             .unwrap_or(usize::MAX)
-            .saturating_mul(width)
             .saturating_add(start);
-        let mut row = self.rows.get(from..).unwrap_or_default();
+        let mut row = held
+            .checked_div(per)
+            .and_then(|chunk| self.rows.get(chunk))
+            .zip(held.checked_rem(per))
+            .and_then(|(chunk, place)| chunk.get(place.saturating_mul(width)..))
+            .unwrap_or_default();
         entry(&mut row, self.fields, number, operation).map(Some)
     }
 
@@ -257,6 +279,20 @@ pub(crate) fn count(
     Ok(used)
 }
 
+/// Cuts `rows`, in pieces of `per` rows of `width` bytes, all but the last full, to their first
+/// `held`.
+fn cut(rows: &mut Vec<Vec<u8>>, held: usize, (per, width): (usize, usize)) {
+    rows.truncate(
+        held.saturating_add(per.saturating_sub(1))
+            .checked_div(per)
+            .unwrap_or_default(),
+    );
+    let kept = held.saturating_sub(per.saturating_mul(rows.len().saturating_sub(1)));
+    if let Some(last) = rows.last_mut() {
+        last.truncate(kept.saturating_mul(width));
+    }
+}
+
 /// The entries the stream whose dictionary is at `dictionary` declares, the sum of its
 /// subsections' counts, and one more than the highest object number they declare.
 ///
@@ -275,18 +311,13 @@ pub(crate) fn declared(objects: Objects<'_>, dictionary: At) -> Result<(u64, u64
     Ok((total, size))
 }
 
-/// `runs`, of rows `width` bytes each, sorted and cut where they overlap, the later kept; past
-/// `bytes` of runs, [`ErrorCode::LimitExceeded`].
+/// `runs` sorted and cut where they overlap, the later kept; past `bytes` of runs,
+/// [`ErrorCode::LimitExceeded`].
 ///
 /// # Errors
 ///
 /// [`ErrorCode::LimitExceeded`] past `bytes` of runs.
-fn disjoint(
-    runs: Vec<Run>,
-    width: usize,
-    bytes: usize,
-    operation: &'static str,
-) -> Result<Vec<Run>, PdfError> {
+fn disjoint(runs: Vec<Run>, bytes: usize, operation: &'static str) -> Result<Vec<Run>, PdfError> {
     // Numbers taken by later runs: from, to.
     let mut taken = BTreeMap::<u64, u64>::new();
     let mut kept = Vec::new();
@@ -297,9 +328,7 @@ fn disjoint(
                 reserve(&mut kept, 1, bytes, operation)?;
                 let skipped = usize::try_from(from.saturating_sub(run.first)).unwrap_or(usize::MAX);
                 kept.push(Run {
-                    at: run
-                        .at
-                        .map(|at| at.saturating_add(skipped.saturating_mul(width))),
+                    at: run.at.map(|at| at.saturating_add(skipped)),
                     count: to.saturating_sub(from),
                     first: from,
                 });
@@ -384,26 +413,29 @@ fn entry(
     })
 }
 
-/// The section of the stream whose dictionary is at `dictionary`, which links on to `links`.
+/// The section of the stream whose dictionary is at `dictionary`, laid out as `layout`, which
+/// links on to `links`.
 ///
 /// Its entries are read from its decoded `data` no further than `W` and `Index` declare them,
 /// where a later subsection wins over an earlier it overlaps; past `room` bytes held, but for two
-/// runs per subsection, is [`ErrorCode::LimitExceeded`] (ISO 32000-2:2020, 7.5.8.2, 7.5.8.3).
+/// runs per subsection and a header per piece of rows, is [`ErrorCode::LimitExceeded`]
+/// (ISO 32000-2:2020, 7.5.8.2, 7.5.8.3).
 ///
 /// # Errors
 ///
-/// [`ErrorCode::Malformed`] for a damaged dictionary or data, a `W`, `Size` or `Index` out of range, data cut short or, when strict, data past the entries, [`ErrorCode::LimitExceeded`] past `room`, the decoded limit, a limit, a field wider than 8 bytes or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
+/// [`ErrorCode::Malformed`] for a damaged dictionary or data, an `Index` out of range, data cut short or, when strict, data past the entries, [`ErrorCode::LimitExceeded`] past `room`, the decoded limit, a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
 pub(crate) fn hold(
     objects: Objects<'_>,
-    (dictionary, links): (At, (Option<u64>, Option<u64>)),
+    (dictionary, links, layout): (At, (Option<u64>, Option<u64>), Layout<'_>),
     data: &mut dyn Pull,
     room: usize,
 ) -> Result<Section, PdfError> {
     let operation = objects.operation();
     let malformed = || PdfError::new(ErrorCode::Malformed, operation);
-    let fields = widths(objects, dictionary)?;
+    let (fields, mut next, mut subsections) = (layout.fields, layout.first, layout.subsections);
     let [kind, ..] = fields;
     let width = fields.iter().sum::<usize>();
+    let per = per(width);
     // Free entries past this many cost more as rows than `bytes` of runs.
     let short = |bytes: usize| {
         u64::try_from(bytes.checked_div(width).unwrap_or_default()).unwrap_or(u64::MAX)
@@ -412,13 +444,14 @@ pub(crate) fn hold(
     // by the pairs `Index` holds read, and in what cutting free entries from rows gives them: a
     // room of its decoded size fits it. Overlapping subsections cut one more run each.
     let (mut for_rows, mut for_runs, mut overlaps) = (room, 0_usize, 0_usize);
-    let mut subsections = Subsections::of(objects, dictionary)?;
-    let (mut rows, mut runs) = (Vec::new(), Vec::<Run>::new());
+    let (mut rows, mut runs) = (Vec::<Vec<u8>>::new(), Vec::<Run>::new());
+    // Rows held; pieces but the last are full.
+    let mut held = 0_usize;
     // Free entries ending the last run of rows.
     let mut streak = 0_u64;
     let mut row = [0; ENTRY_MAX];
     let bytes = row.get_mut(..width).ok_or_else(malformed)?;
-    while let Some((first, count)) = subsections.next()? {
+    while let Some((first, count)) = next {
         if count > 0 {
             for_runs = for_runs.saturating_add(RUN);
             overlaps = overlaps.saturating_add(RUN);
@@ -446,17 +479,17 @@ pub(crate) fn hold(
                 }
                 continue;
             }
-            reserve(&mut rows, width, for_rows, operation)?;
+            let capacity = push(&mut rows, (held, per), bytes, for_rows, operation)?;
             if joined != Some(true) {
                 reserve(&mut runs, 1, for_runs, operation)?;
                 runs.push(Run {
-                    at: Some(rows.len()),
+                    at: Some(held),
                     count: 0,
                     first: number,
                 });
                 streak = 0;
             }
-            rows.extend_from_slice(bytes);
+            held = held.saturating_add(1);
             streak = if free { streak.saturating_add(1) } else { 0 };
             let Some(run) = runs.last_mut() else {
                 continue;
@@ -465,11 +498,11 @@ pub(crate) fn hold(
             // Cut, they cost the run after them, and from a run's middle a free run too.
             let whole = run.count == streak;
             let cost = if whole { RUN } else { RUN.saturating_mul(2) };
-            if streak > short(cost) && rows.capacity().saturating_add(cost) <= for_rows {
+            if streak > short(cost) && capacity.saturating_add(cost) <= for_rows {
                 for_rows = for_rows.saturating_sub(cost);
                 for_runs = for_runs.saturating_add(cost);
-                let cut = usize::try_from(streak).unwrap_or(usize::MAX);
-                rows.truncate(rows.len().saturating_sub(cut.saturating_mul(width)));
+                held = held.saturating_sub(usize::try_from(streak).unwrap_or(usize::MAX));
+                cut(&mut rows, held, (per, width));
                 if whole {
                     run.at = None;
                 } else {
@@ -484,6 +517,7 @@ pub(crate) fn hold(
                 streak = 0;
             }
         }
+        next = subsections.next()?;
     }
     // A byte more reaches the end where the data ends with the entries, so that its checks are
     // made; data past them is left undecoded, and malformed when strict.
@@ -495,16 +529,74 @@ pub(crate) fn hold(
     if !runs.windows(2).all(
         |pair| matches!(pair, [one, other] if one.first.saturating_add(one.count) <= other.first),
     ) {
-        runs = disjoint(runs, width, for_runs.saturating_add(overlaps), operation)?;
+        runs = disjoint(runs, for_runs.saturating_add(overlaps), operation)?;
     }
     Ok(Section {
         dictionary,
         fields,
         links,
         places: None,
-        rows: rows.into_boxed_slice(),
+        rows: rows.into_iter().map(Vec::into_boxed_slice).collect(),
         runs: runs.into_boxed_slice(),
     })
+}
+
+/// The [`Layout`] of the stream whose dictionary is at `dictionary` (ISO 32000-2:2020, 7.5.8.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged dictionary or a `W`, `Size` or `Index` out of range, [`ErrorCode::LimitExceeded`] for a field wider than 8 bytes, past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
+pub(crate) fn layout(objects: Objects<'_>, dictionary: At) -> Result<Layout<'_>, PdfError> {
+    let fields = widths(objects, dictionary)?;
+    let mut subsections = Subsections::of(objects, dictionary)?;
+    let mut first = subsections.next()?;
+    while first.is_some_and(|(_, count)| count == 0) {
+        first = subsections.next()?;
+    }
+    Ok(Layout {
+        fields,
+        first,
+        subsections,
+    })
+}
+
+/// Rows of `width` bytes a piece of a [`Section`]'s rows holds.
+const fn per(width: usize) -> usize {
+    match CHUNK.checked_div(width) {
+        Some(rows) => rows,
+        None => CHUNK,
+    }
+}
+
+/// Adds `row` to `rows`, which hold `held` in pieces of `per`, all but the last full, holding at
+/// most `room` bytes; the bytes then held.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] past `room`.
+fn push(
+    rows: &mut Vec<Vec<u8>>,
+    (held, per): (usize, usize),
+    row: &[u8],
+    room: usize,
+    operation: &'static str,
+) -> Result<usize, PdfError> {
+    if held.checked_rem(per) == Some(0) {
+        rows.push(Vec::new());
+    }
+    let piece = per.saturating_mul(row.len());
+    let full = piece.saturating_mul(rows.len().saturating_sub(1));
+    let Some(last) = rows.last_mut() else {
+        return Ok(full);
+    };
+    reserve(
+        last,
+        row.len(),
+        room.saturating_sub(full).min(piece),
+        operation,
+    )?;
+    last.extend_from_slice(row);
+    Ok(full.saturating_add(last.capacity()))
 }
 
 /// Makes room in `items` for `more` more, growing it at most twofold and to at most `bytes`; past

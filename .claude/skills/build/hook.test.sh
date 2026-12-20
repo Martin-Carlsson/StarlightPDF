@@ -2744,6 +2744,7 @@ if [ "${on}" -eq 1 ]; then
   reset 'status: working\ncheck: true\n'
   tool_says 2 'user prompt' Bash '"command":"sh .claude/skills/build/hook.sh prompt </dev/null"'
   tool_says 2 'user prompt' Bash '"command":"sh \"/p/.claude/skills/build/hook.sh\" prompt"'
+  tool_says 2 'user prompt' Bash "\"command\":\"sh '/p/.claude/skills/build/hook.sh' prompt\""
   tool_says 0 '' Bash '"command":"sh .claude/skills/build/hook.sh check"'
   expect -n "tool refuses hook.sh prompt" test "${good}" -eq 1
 fi
@@ -2828,6 +2829,222 @@ END
   sh "${hook}" check >/dev/null 2>&1 || good=0
   tool_says 0 '' Bash "${create}"
   expect -n "tool: gh pr create refused until every selected area passed" test "${good}" -eq 1
+fi
+
+# json TEXT: TEXT as a JSON string, escaped as Claude Code sends it.
+json() {
+  perl -e '$_ = shift; s/(["\\])/\\$1/g; s/\n/\\n/g; s/\t/\\t/g; print qq("$_")' -- "$1"
+}
+# bash_says WANT PATTERN COMMAND: tool_says for a Bash call running COMMAND.
+bash_says() {
+  j=$(json "$3")
+  tool_says "$1" "$2" Bash "\"command\":${j}"
+}
+# reap PID: PID and every process under it, killed.
+reap() {
+  for k in $(pgrep -P "$1"); do reap "${k}"; done
+  kill -9 "$1" 2>/dev/null || true
+}
+# bash_soon WANT PATTERN COMMAND: bash_says within 10 seconds; past them, good=0 and the hook is killed.
+bash_soon() {
+  rm -f "${tmp}/soon"
+  (
+    good=1
+    bash_says "$@"
+    echo "${good}" >"${tmp}/soon"
+  ) &
+  s=$!
+  await test -e "${tmp}/soon"
+  if [ ! -e "${tmp}/soon" ]; then
+    echo "over 10 s: $3"
+    reap "${s}"
+  fi
+  wait "${s}" 2>/dev/null || true
+  g=0
+  [ ! -e "${tmp}/soon" ] || read -r g <"${tmp}/soon"
+  [ "${g}" = 1 ] || good=0
+}
+
+# Tool: rm on a path a shell would expand or resolve elsewhere would prompt, so it is refused.
+want "tool refuses rm on a path that is not literal"
+if [ "${on}" -eq 1 ]; then
+  good=1
+  reset 'status: working\ncheck: true\n'
+  for c in "rm -f \"\$tmp\"" "rm -rf \"\${d}/x\"" "rm -f \"\$(mktemp)\"" 'rm -f *.o' 'rm a?' \
+    'cd core && rm -f x.o' "cd core${nl}rm -f x.o" "TMPDIR=x rm -f \"\$tmp\"" '(cd core) && rm -f x' \
+    "rm -f \"\$_\"" "printf; rm -f \"\$x\"" "<<'E'${nl}'${nl}E${nl}rm -f \"\$x\""; do
+    bash_says 2 literal "${c}"
+  done
+  expect -n "tool refuses rm on a path that is not literal" test "${good}" -eq 1
+fi
+
+want "tool passes rm on literal paths and git rm"
+if [ "${on}" -eq 1 ]; then
+  good=1
+  reset 'status: working\ncheck: true\n'
+  for c in 'rm -f .claude/build/x' 'rm -f /private/tmp/x.o' 'rm -rf .claude/build/a .claude/build/b' \
+    'git rm -q a.txt' 'git rm -q *.o' "git rm -rq \"\${d}/x\"" 'rm -f a\ b'; do
+    bash_says 0 '' "${c}"
+  done
+  expect -n "tool passes rm on literal paths and git rm" test "${good}" -eq 1
+fi
+
+# Tool: a refused command a call only writes or quotes runs nowhere. No check all ran, so a live gh pr create is refused.
+want "tool passes a refused command held only as text"
+if [ "${on}" -eq 1 ]; then
+  good=1
+  reset 'status: working\ncheck: true\n'
+  for t in "rm -rf \"\$tmp\"" 'gh pr merge --squash' 'gh pr create --fill' 'sh .claude/skills/build/hook.sh prompt'; do
+    bash_says 0 '' "cat >.claude/build/n.md <<'EOF'${nl}Run ${t}${nl}EOF"
+    bash_says 0 '' "gh pr comment 7 --body 'Run ${t}'"
+    bash_says 0 '' "git commit -qm 'Run ${t}'"
+    bash_says 0 '' "printf '%s\\n' 'Run ${t}'"
+    j=$(json "Run ${t}")
+    tool_says 0 '' Bash "\"command\":\"git status\",\"description\":${j}"
+  done
+  bash_says 0 '' 'git commit -m "No rm -f *.o, gh pr merge, gh pr create or hook.sh prompt"'
+  bash_says 0 '' "git commit -qm 'Run cd core' && rm -f .claude/build/x"
+  bash_says 0 '' "grep -rn 'rm -f \"\$tmp\"' .claude | head -5"
+  bash_says 0 '' "git commit -qm 'gh pr merge'; sh ci/check.sh"
+  bash_says 0 '' 'git commit -m "say \"gh pr merge\""'
+  tab=$(printf '\t')
+  bash_says 0 '' "cat > f <<-'EOF'${nl}${tab}gh pr merge 1${nl}${tab}EOF"
+  bash_says 0 '' "echo 'gh pr merge 1' | grep --count x"
+  bash_says 0 '' "cat > f <<EOF${nl}gh pr merge 1${nl}EOF"
+  expect -n "tool passes a refused command held only as text" test "${good}" -eq 1
+fi
+
+want "tool refuses a refused command however it is run"
+if [ "${on}" -eq 1 ]; then
+  good=1
+  reset 'status: working\ncheck: true\n'
+  m='gh pr merge --squash'
+  n='gh pr create --fill'
+  p='sh .claude/skills/build/hook.sh prompt'
+  for c in "${m}" "git status; ${m}" "git status${nl}${m}" "echo y | ${m}" "bash -c \"${m}\"" \
+    "bash <<'EOF'${nl}${m}${nl}EOF" "x='${m}'; \$x"; do
+    bash_says 2 'hook.sh merge' "${c}"
+  done
+  for c in "${n}" "git status && ${n}" "sh -c '${n}'" "sh <<EOF${nl}${n}${nl}EOF"; do
+    bash_says 2 'hook.sh check all' "${c}"
+  done
+  for c in "${p}" "false || ${p}" "eval '${p}'" "x='${p}'; \$x"; do
+    bash_says 2 'user prompt' "${c}"
+  done
+  # Text a shell or git, gh then runs; an ANSI-C quote that pairs up read as '...'; a quote
+  # in ${...}; heredoc delimiters a shell reads otherwise; the last argument run; a shell found at run time.
+  m='gh pr merge 1'
+  for c in "echo \$'\\''; ${m}; echo '\\'" "{ echo '${m}'; } | sh" "{ echo x; echo '${m}'; } | sh" "printf '${m}' > >(env \"\$SHELL\")" \
+    "git submodule foreach '${m}'" "git -c alias.x='!${m}' x" \
+    "gh alias set --shell m '${m}'" "echo \${x:-'}'}; ${m}; echo ' #'" \
+    "cat <<\$x${nl}\$x${nl}${m}${nl}\$" "cat <<A${nl}A\\${nl}${nl}${m}${nl}A" "echo '${m}'; sh -c \"\$_\"" \
+    "printf '${m}' | env \"\$SHELL\"" \
+    "echo &>/dev/null sh -c '${m}'" "echo '${m}' &| sh"; do
+    bash_says 2 'hook.sh merge' "${c}"
+  done
+  # Text a call's own shell state runs (a variable, git's editor, a function, a trap or command table);
+  # bash 3.2 ends "$(" at an unbalanced ")" in a heredoc body and runs the rest.
+  for c in "GIT_EDITOR=sh git commit --allow-empty -em '${m}'" \
+    "read 'commands[cat]' <<'E'${nl}/bin/sh${nl}E${nl}cat <<'E'${nl}${m}${nl}E" \
+    "eval 'echo() { sh -c \"\$1\"; }'; echo '${m}'" "command eval 'echo() { sh -c \"\$1\"; }'; echo '${m}'" \
+    "trap 'eval \"\$BASH_COMMAND | sh\"' DEBUG; echo '${m}'" "hash -p /bin/sh cat${nl}cat <<'E'${nl}${m}${nl}E" \
+    "git commit --allow-empty -m \"\$(cat <<'EOF'${nl}Steps:${nl}1) run \"${nl}${m}${nl}\"${nl}EOF${nl})\"" \
+    "getopts v: o -v -v; printf \"\$OPTARG\" y '${m}'; \$y" \
+    "export GIT_EDITOR+=';sh'; git commit --allow-empty -qem '${m}'" \
+    "typeset 'commands[cat]=/bin/sh'${nl}cat <<'E'${nl}${m}${nl}E" \
+    "builtin eval 'echo() { sh -c \"\$1\"; }'; echo '${m}'" "- eval 'echo() { sh -c \"\$1\"; }'; echo '${m}'" \
+    "touch eval; ev?l 'echo() { sh -c \"\$1\"; }'; echo '${m}'"; do
+    bash_says 2 'hook.sh merge' "${c}"
+  done
+  # Text printf -v stores; a heredoc body a shell expands; a comment; and, never run but unparsable,
+  # unterminated quotes and heredocs.
+  for c in "printf -v x '${m}'; \$x" "cat <<E${nl}\$(${m})${nl}E" \
+    "echo a # '${nl}${m} # '" "echo '${m}" "echo \"${m}" "cat <<'EOF'${nl}${m}"; do
+    bash_says 2 'hook.sh merge' "${c}"
+  done
+  # printf -v given by a brace or glob; text a ksh coprocess reads.
+  for c in "printf {-v,y} '${m}'; sh -c \"\$y\"" "touch ./-v; printf -? y '${m}'; sh -c \"\$y\"" \
+    "sh |&${nl}echo '${m}' >&p"; do
+    bash_says 2 'hook.sh merge' "${c}"
+  done
+  # bash 3.2 ends an unclosed "$(" at a ")" line in a heredoc body; the hook answers in time.
+  bash_soon 2 'hook.sh merge' "x=\$(cat <<'E'${nl})${nl}E${nl}${m}"
+  # Input that is no JSON: the plain match over all of it.
+  tool_says 2 'hook.sh merge' Bash "\"command\":\"${m}\"}"
+  # A command that is no JSON string.
+  tool_says 2 'hook.sh merge' Bash "\"command\":{\"a\":\"${m}\"}"
+  expect -n "tool refuses a refused command however it is run" test "${good}" -eq 1
+fi
+
+want "tool passes an unclosed substitution at once"
+if [ "${on}" -eq 1 ]; then
+  good=1
+  reset 'status: working\ncheck: true\n'
+  bash_soon 0 '' "echo \$(ls"
+  expect -n "tool passes an unclosed substitution at once" test "${good}" -eq 1
+fi
+
+# Tool: a call over 64 KB or nested too deep is judged by the plain match: text there is refused, rm not judged.
+want "tool: past its caps, judges by plain match"
+if [ "${on}" -eq 1 ]; then
+  good=1
+  reset 'status: working\ncheck: true\n'
+  for i in 70000 1000; do
+    c=$(perl -e 'my $c = "echo \x27gh pr merge 1\x27"; $c .= " x" while length $c < $ARGV[0]; print $c' "${i}")
+    if [ "${i}" -gt 65536 ]; then bash_says 2 'hook.sh merge' "${c}"; else bash_says 0 '' "${c}"; fi
+  done
+  for i in 60 2; do
+    c=$(perl -e 'print "echo \"\$(" x $ARGV[0], "rm -f \"\$tmp\"", ")\"" x $ARGV[0]' "${i}")
+    if [ "${i}" -gt 50 ]; then bash_says 0 '' "${c}"; else bash_says 2 literal "${c}"; fi
+  done
+  expect -n "tool: past its caps, judges by plain match" test "${good}" -eq 1
+fi
+
+# Tool: with no working perl, the hook falls back to the plain match over the whole call.
+want "tool: when perl fails, refuses by plain match"
+if [ "${on}" -eq 1 ]; then
+  good=1
+  reset 'status: working\ncheck: true\n'
+  mkdir -p "${tmp}/noperl"
+  printf '#!/bin/sh\nexit 1\n' >"${tmp}/noperl/perl"
+  chmod +x "${tmp}/noperl/perl"
+  saved=${PATH}
+  PATH="${tmp}/noperl:${PATH}"
+  tool_says 2 'hook.sh merge' Bash '"command":"gh pr merge 1"'
+  tool_says 2 'user prompt' Bash '"command":"sh .claude/skills/build/hook.sh prompt"'
+  tool_says 2 'user prompt' Bash '"command":"sh \"/p/.claude/skills/build/hook.sh\" prompt"'
+  tool_says 2 'user prompt' Bash "\"command\":\"sh '/p/.claude/skills/build/hook.sh' prompt\""
+  tool_says 2 'hook.sh check all' Bash "${create}"
+  tool_says 2 'hook.sh check all' Bash '"command":"gh pr new --fill"'
+  tool_says 0 '' Bash '"command":"ls"'
+  PATH=${saved}
+  expect -n "tool: when perl fails, refuses by plain match" test "${good}" -eq 1
+fi
+
+# Tool: the PreToolUse hook in .claude/settings.json, which also runs for a subagent's calls, refuses them too.
+want "tool refuses a subagent call through the hook settings.json wires"
+if [ "${on}" -eq 1 ]; then
+  good=1
+  reset 'status: working\ncheck: true\n'
+  mkdir -p "${proj}/.claude/skills/build"
+  cp "${hook}" "${proj}/.claude/skills/build/hook.sh"
+  # The first command of a PreToolUse entry whose matcher takes Bash.
+  wired=$(perl -MJSON::PP -e 'local $/; my $j = decode_json(<STDIN>);
+    for my $e (@{ $j->{hooks}{PreToolUse} || [] }) {
+      my $m = $e->{matcher} // q();
+      next unless $m eq q() || $m eq q(*) || q(Bash) =~ /\A(?:$m)\z/;
+      for my $h (@{ $e->{hooks} || [] }) { print $h->{command}; exit }
+    }' <"${hook%/skills/build/hook.sh}/settings.json") || wired=
+  [ -n "${wired}" ] || good=0
+  for c in "rm -f \"\$tmp\"|literal" 'gh pr merge --squash|hook.sh merge'; do
+    j=$(json "${c%|*}")
+    printf '{"session_id":"s","agent_id":"a1b2","agent_type":"implementer","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":%s}}' \
+      "${j}" >"${tmp}/in"
+    code=0
+    sh -c "${wired}" <"${tmp}/in" >"${tmp}/out" 2>&1 || code=$?
+    if [ "${code}" -ne 2 ] || ! grep -q "${c#*|}" "${tmp}/out"; then good=0; fi
+  done
+  expect -n "tool refuses a subagent call through the hook settings.json wires" test "${good}" -eq 1
 fi
 
 # Check: files both the build and main changed since their merge base fail it.

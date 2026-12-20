@@ -1,8 +1,9 @@
-"""Writes the third-party notices of a package: each crate built in, and std.
+"""Writes the third-party notices of a package: each crate built in, std, npm packages.
 
-Per crate: version, license used (Apache-2.0 where an OR offers it), any NOTICE file
-(Apache License 2.0, 4(d)). Each license text follows once, then the
-THIRD-PARTY-NOTICES.txt of each workspace crate built in, for the data it bundles.
+Per crate or `--npm` package: version, license used (Apache-2.0 where an OR offers it),
+any NOTICE file (Apache License 2.0, 4(d)); an npm package's own license files too.
+Each license text follows once, then the THIRD-PARTY-NOTICES.txt of each workspace
+crate built in with its `[package.metadata.notices] feature`, for the data it bundles.
 """
 
 import argparse
@@ -27,6 +28,7 @@ class Package(TypedDict):
     version: str
     license: str | None
     manifest_path: str
+    metadata: dict[str, dict[str, str]] | None
 
 
 class Metadata(TypedDict):
@@ -127,13 +129,22 @@ def text_file(package: Package, files: list[pathlib.Path], term: str) -> pathlib
 
 
 def bundled(
-    metadata: Metadata, members: set[str], built: set[str], terms: set[Term]
+    metadata: Metadata, members: set[str], built: dict[str, set[str]], terms: set[Term]
 ) -> list[str]:
-    """Return each `built` member's notices file; add its license to `terms`."""
+    """Return each `built` member's notices file if its data's feature is on.
+
+    Add its license to `terms`.
+    """
     data = []
     for p in metadata["packages"]:
         path = pathlib.Path(p["manifest_path"]).parent / "THIRD-PARTY-NOTICES.txt"
-        if p["id"] in members and p["name"] in built and path.is_file():
+        feature = (p["metadata"] or {}).get("notices", {}).get("feature")
+        if (
+            p["id"] in members
+            and p["name"] in built
+            and (feature is None or feature in built[p["name"]])
+            and path.is_file()
+        ):
             terms.update(resolve(p["license"] or ""))
             data.append(f"{'=' * 72}\n{path.read_text(encoding='utf-8')}")
     return data
@@ -150,14 +161,74 @@ def lacks(metadata: Metadata, members: set[str], name: str, terms: set[Term]) ->
         sys.exit(f"{name}: license lacks {lacking}, which its notices use")
 
 
+def npm(directory: pathlib.Path) -> Package:
+    """Return npm package `directory` as a `Package`."""
+    manifest = directory / "package.json"
+    data = cast("dict[str, str]", json.loads(manifest.read_text(encoding="utf-8")))
+    return {
+        "id": str(directory),
+        "name": data["name"],
+        "version": data["version"],
+        "license": data.get("license"),
+        "manifest_path": str(manifest),
+        "metadata": None,
+    }
+
+
+# Each license text: its number and identifier.
+Texts = dict[str, tuple[int, str]]
+
+
+def label(texts: Texts, path: pathlib.Path, term: str) -> str:
+    """Return `term` and the number of `path`'s text in `texts`, adding it."""
+    number, _ = texts.setdefault(read(path), (len(texts) + 1, term))
+    return f"{term} [{number}]"
+
+
+def entry(package: Package, *, is_npm: bool, texts: Texts) -> str:
+    """Return the entry of `package`, adding its license texts to `texts`."""
+    key = package["name"], package["version"]
+    if package["license"] is None:
+        sys.exit(f"{key[0]} {key[1]}: no license expression")
+    directory = pathlib.Path(package["manifest_path"]).parent
+    files = sorted(f for f in directory.iterdir() if f.is_file())
+    licenses = [
+        f for f in files if re.match(r"(LICEN[CS]E|COPYING)", f.name, re.IGNORECASE)
+    ]
+    if is_npm and not licenses:
+        sys.exit(f"{key[0]} {key[1]}: no license file")
+    used = " AND ".join(
+        label(texts, text_file(package, licenses, term), term)
+        + (
+            f" WITH {label(texts, text_file(package, licenses, exception), exception)}"
+            if exception
+            else ""
+        )
+        for term, exception in resolve(package["license"])
+    )
+    # An npm package's own license texts hold its copyright: each is passed on.
+    notices = "".join(
+        f"\n{f.name}:\n{read(f)}\n"
+        for f in files
+        if f.name.upper().startswith("NOTICE")
+        or (is_npm and f in licenses and read(f) not in texts)
+    )
+    return f"{key[0]} {key[1]}: {used}\n{notices}"
+
+
 def main() -> None:
     """Write the notices."""
     parser = argparse.ArgumentParser(description=__doc__)
     for option in ("manifest-path", "package", "target", "output"):
         parser.add_argument(f"--{option}", required=True)
+    parser.add_argument("--no-default-features", action="store_true")
+    parser.add_argument("--npm", help="a file of npm package directories, one a line")
     args = parser.parse_args()
     manifest, name = cast("str", args.manifest_path), cast("str", args.package)
     target, output = cast("str", args.target), cast("str", args.output)
+    npm_list = cast("str | None", args.npm)
+    no_defaults = cast("bool", args.no_default_features)
+    defaults = ("--no-default-features",) if no_defaults else ()
     cargo = ("cargo", "--offline")
     metadata = cast(
         "Metadata",
@@ -178,7 +249,8 @@ def main() -> None:
     packages = {(p["name"], p["version"]): p for p in metadata["packages"]}
     own = {p["name"] for p in metadata["packages"] if p["id"] in members}
     built: set[tuple[str, str]] = set()
-    members_built: set[str] = set()
+    # Each member built in: its features.
+    members_built: dict[str, set[str]] = {}
     tree = run(
         *cargo,
         "tree",
@@ -192,50 +264,32 @@ def main() -> None:
         name,
         "--target",
         target,
+        "--format",
+        "{p}|{f}",
+        *defaults,
     )
     for line in tree.splitlines():
-        parts = line.split(" ")
+        package, _, features = line.removesuffix(" (*)").partition("|")
+        parts = package.split(" ")
         if len(parts) > 1 and parts[0] not in own:
             built.add((parts[0], parts[1].removeprefix("v")))
         elif parts[0] in own:
-            members_built.add(parts[0])
+            members_built[parts[0]] = set(features.split(","))
 
-    # Each license text: its number and identifier.
-    texts: dict[str, tuple[int, str]] = {}
-
-    def label(path: pathlib.Path, term: str) -> str:
-        number, _ = texts.setdefault(read(path), (len(texts) + 1, term))
-        return f"{term} [{number}]"
-
-    entries = []
+    texts: Texts = {}
+    crates = [packages[key] for key in sorted(built)]
+    lines = (
+        pathlib.Path(npm_list).read_text(encoding="utf-8").splitlines()
+        if npm_list
+        else []
+    )
+    entries = [entry(c, is_npm=False, texts=texts) for c in crates] + [
+        entry(npm(pathlib.Path(line)), is_npm=True, texts=texts) for line in lines
+    ]
     # Each license the notices use.
     terms = set(resolve(STD))
-    for key in sorted(built):
-        package = packages[key]
-        if package["license"] is None:
-            sys.exit(f"{key[0]} {key[1]}: no license expression")
-        directory = pathlib.Path(package["manifest_path"]).parent
-        files = sorted(f for f in directory.iterdir() if f.is_file())
-        licenses = [
-            f for f in files if re.match(r"(LICEN[CS]E|COPYING)", f.name, re.IGNORECASE)
-        ]
-        resolved = resolve(package["license"])
-        terms.update(resolved)
-        used = " AND ".join(
-            label(text_file(package, licenses, term), term)
-            + (
-                f" WITH {label(text_file(package, licenses, exception), exception)}"
-                if exception
-                else ""
-            )
-            for term, exception in resolved
-        )
-        notices = "".join(
-            f"\n{f.name}:\n{read(f)}\n"
-            for f in files
-            if f.name.upper().startswith("NOTICE")
-        )
-        entries.append(f"{key[0]} {key[1]}: {used}\n{notices}")
+    for crate in crates:
+        terms.update(resolve(crate["license"] or ""))
 
     sysroot = pathlib.Path(run("rustc", "--print", "sysroot").strip())
     std_licenses = sysroot / "share/doc/rust/licenses"
@@ -244,7 +298,7 @@ def main() -> None:
         path = std_licenses / f"{term}.txt"
         if not path.is_file():
             sys.exit(f"Rust standard library: no {path}")
-        return label(path, term)
+        return label(texts, path, term)
 
     version = run("rustc", "--version").split()[1]
     used = " AND ".join(
@@ -253,16 +307,19 @@ def main() -> None:
     )
     entries.append(f"Rust standard library {version}: {used}\n")
 
+    data = bundled(metadata, members, members_built, terms)
     head = (
         "Third-party notices: each crate built into this package and the Rust standard"
         "\nlibrary, with its version, the license it is used under and any notice file"
-        "\nof its own. [n] names a license text below. Then the data built in.\n"
+        "\nof its own. [n] names a license text below."
+        + (" Then the data built in." if data else "")
+        + ("\nEach npm package served with it is named the same way." if lines else "")
+        + "\n"
     )
     license_texts = (
         f"{'=' * 72}\n[{number}] {term}\n\n{text}\n"
         for text, (number, term) in texts.items()
     )
-    data = bundled(metadata, members, members_built, terms)
     lacks(metadata, members, name, terms)
     pathlib.Path(output).write_text(
         "\n".join([head, *entries, *license_texts, *data]),

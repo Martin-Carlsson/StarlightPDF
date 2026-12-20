@@ -166,6 +166,11 @@ bookmarks_file	tests/corpus/bookmarks/pages.pdf	-
 # 7.9.5, 12.3.2.2: a destination without a position reads and is added on a page whose MediaBox is no rectangle
 bookmarks_bytes	tests/corpus/bookmarks/unboxed.pdf	add title=B target=#page=1&view=Fit	0:A:#page=1&view=Fit | 0:B:#page=1&view=Fit
 bookmarks_file	tests/corpus/bookmarks/unboxed.pdf	add title=B target=#page=1&view=Fit	0:A:#page=1&view=Fit | 0:B:#page=1&view=Fit
+# 7.7.3.3, 12.3.2.2: positions on a page whose MediaBox is no rectangle are measured from US Letter's top-left, warning; strict fails
+bookmarks_bytes	tests/corpus/bookmarks/unboxed-position.pdf	0:A:#page=1&zoom=0,10,642 warnings=ISO 32000-2:2020, 7.7.3.3
+bookmarks_file	tests/corpus/bookmarks/unboxed-position.pdf	0:A:#page=1&zoom=0,10,642 warnings=ISO 32000-2:2020, 7.7.3.3
+bookmarks_bytes	tests/corpus/bookmarks/unboxed-position.pdf	strict	Malformed
+bookmarks_file	tests/corpus/bookmarks/unboxed-position.pdf	strict	Malformed
 # 12.3.2.2: a destination's page outside the page tree goes nowhere
 bookmarks_bytes	tests/corpus/bookmarks/orphan.pdf	0:A: warnings=ISO 32000-2:2020, 12.3.2.2
 bookmarks_file	tests/corpus/bookmarks/orphan.pdf	0:A: warnings=ISO 32000-2:2020, 12.3.2.2

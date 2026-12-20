@@ -303,9 +303,6 @@ pub(crate) trait Links {
     /// Reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn dests(&self, objects: Objects<'_>) -> Result<Arc<Named>, PdfError>;
 
-    /// The document's catalog.
-    fn document_catalog(&self) -> &Object;
-
     /// Whether object `number` is an annotation only pages not kept list.
     fn foreign(&self, number: u32) -> bool;
 
@@ -331,7 +328,7 @@ pub(crate) struct Named {
 
 impl Named {
     /// The value of `key`, the first when held twice.
-    fn find(&self, key: &[u8]) -> Option<Object> {
+    pub(crate) fn find(&self, key: &[u8]) -> Option<Object> {
         let at = self
             .entries
             .partition_point(|entry| entry.0.as_slice() < key);
@@ -1203,7 +1200,7 @@ impl Part {
                 },
             )?;
         }
-        let resolved = resolve(self, objects, keys)?;
+        let resolved = resolve(objects, (&self.source, &self.catalog), keys)?;
         self.resolved = Some(resolved);
         let Some(charged) = held else {
             return Ok(());
@@ -1255,10 +1252,6 @@ impl Part {
 impl Links for Part {
     fn dests(&self, objects: Objects<'_>) -> Result<Arc<Named>, PdfError> {
         dests(objects, (&self.source, &self.catalog), &self.pages.dests)
-    }
-
-    fn document_catalog(&self) -> &Object {
-        &self.catalog
     }
 
     fn foreign(&self, number: u32) -> bool {
@@ -1762,12 +1755,11 @@ pub(crate) fn gotos(
 ///
 /// Reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::StaleHandle`] for a part of a document since changed.
 pub(crate) fn kid(
-    links: &dyn Links,
+    source: &Overlay,
     objects: Objects<'_>,
     (kids, limits): (&[Object], &mut [Bounds]),
     key: &[u8],
 ) -> Result<Option<(Object, Vec<u8>)>, PdfError> {
-    let source = links.source();
     let (mut low, mut high) = (0, kids.len());
     while low < high {
         let middle =
@@ -2116,8 +2108,8 @@ pub(crate) fn refuse_links(
     })
 }
 
-/// The destinations `keys`, sorted and each once, name in the catalog's `Dests` name tree, null
-/// when none.
+/// The destinations `keys`, sorted and each once, name in the `Dests` name tree of `catalog` of
+/// the document of `objects` and `source`, null when none.
 ///
 /// Read in one pass: each node once, only those whose `Limits` hold a key, a kid's `Limits`
 /// read at most twice per key; a node reached twice is malformed (ISO 32000-2:2020, 7.9.6,
@@ -2127,8 +2119,8 @@ pub(crate) fn refuse_links(
 ///
 /// [`ErrorCode::Malformed`] for a node reached twice, [`ErrorCode::LimitExceeded`] for a tree deeper than the depth limit; reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::StaleHandle`] for a part of a document since changed.
 pub(crate) fn resolve(
-    links: &dyn Links,
     objects: Objects<'_>,
+    (source, catalog): (&Overlay, &Object),
     mut keys: Vec<Vec<u8>>,
 ) -> Result<Named, PdfError> {
     keys.sort_unstable();
@@ -2136,11 +2128,10 @@ pub(crate) fn resolve(
     if keys.is_empty() {
         return Ok(Named::new(Vec::new()));
     }
-    let source = links.source();
     let malformed = || objects.malformed();
     let mut values = vec![Object::Null; keys.len()];
     let mut filled = vec![false; keys.len()];
-    let names = source.entry(objects, links.document_catalog(), b"Names")?;
+    let names = source.entry(objects, catalog, b"Names")?;
     let root = names.get(b"Dests").unwrap_or(Object::Null);
     let mut stack = vec![(root, 0..keys.len(), 0_u32)];
     let mut seen = BTreeSet::new();
@@ -2178,7 +2169,7 @@ pub(crate) fn resolve(
         let mut limits = vec![Bounds::Unread; kids.len()];
         let mut at = range.start;
         while let Some(key) = keys.get(at).filter(|_| at < range.end) {
-            let Some((kid, last)) = kid(links, objects, (&kids, &mut limits), key)? else {
+            let Some((kid, last)) = kid(source, objects, (&kids, &mut limits), key)? else {
                 at = at.saturating_add(1);
                 continue;
             };

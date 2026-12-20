@@ -772,6 +772,99 @@ impl Value {
     }
 }
 
+/// A bookmark to a name only the catalog's `Dests` holds, not the `Dests` name tree, is written as
+/// that name (ISO 32000-2:2020, 7.3.10 and 12.3.2.4).
+///
+/// # Errors
+///
+/// If a call fails or a `Dest` is not the name `/Chap1`.
+#[test]
+fn a_bookmark_to_a_name_only_the_catalog_dests_holds_is_written_as_a_name() -> Result<(), String> {
+    for catalog in [
+        "<< /Type /Catalog /Pages 2 0 R /Dests << /Chap1 [3 0 R /Fit] >> >>",
+        "<< /Type /Catalog /Pages 2 0 R /Dests 5 0 R >>",
+        // Read from memory: the first bookmark changed the catalog.
+        "<< /Type /Catalog /Pages 2 0 R /Dests 1 0 R /Chap1 [3 0 R /Fit] >>",
+    ] {
+        ensure(
+            named_dest(catalog)? == name("Chap1"),
+            &format!("{catalog}: Dest not /Chap1"),
+        )?;
+    }
+    Ok(())
+}
+
+/// A bookmark to a name the `Dests` name tree holds, even if the catalog's `Dests` holds it too,
+/// or that neither holds, is written as a string (ISO 32000-2:2020, 12.3.2.4).
+///
+/// # Errors
+///
+/// If a call fails or a `Dest` is not the string `(Chap1)`.
+#[test]
+fn a_bookmark_to_a_name_the_dests_tree_holds_or_nothing_holds_is_written_as_a_string()
+-> Result<(), String> {
+    for catalog in [
+        "<< /Type /Catalog /Pages 2 0 R /Dests << /Chap1 [3 0 R /Fit] >> /Names << /Dests << /Names [(Chap1) [3 0 R /Fit]] >> >> >>",
+        "<< /Type /Catalog /Pages 2 0 R /Dests << /Chap2 [3 0 R /Fit] >> /Names << /Dests << /Names [(Chap2) [3 0 R /Fit]] >> >> >>",
+        // A stream is no dictionary (7.3.8).
+        "<< /Type /Catalog /Pages 2 0 R /Dests 4 0 R >>",
+    ] {
+        ensure(
+            named_dest(catalog)? == Value::String(b"Chap1".to_vec()),
+            &format!("{catalog}: Dest not (Chap1)"),
+        )?;
+    }
+    Ok(())
+}
+
+/// Outside strict, a bookmark with a view is added on a page whose `MediaBox` is no rectangle.
+///
+/// Positions are measured as on a page without one, from US Letter's top-left, with a warning,
+/// and the target reads back (ISO 32000-2:2020, 7.7.3.3, 12.3.2.2).
+///
+/// # Errors
+///
+/// If a call fails, no 7.7.3.3 warning is listed or the target does not read back.
+#[test]
+fn a_bookmark_with_a_view_is_added_on_a_page_with_a_malformed_box() -> Result<(), String> {
+    const TARGET: &str = "#page=1&zoom=0,10,642";
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200] >>",
+    ];
+    let document =
+        opened(pdf::file("2.0", "\r\n", &objects), "").map_err(|error| failure(&error))?;
+    let mut options = AddBookmarkOptions::default();
+    options.title = String::from("A");
+    options.target = String::from(TARGET);
+    drop(
+        document
+            .add_bookmark(None, &options)
+            .map_err(|error| failure(&error))?,
+    );
+    let warnings = document.warnings().map_err(|error| failure(&error))?;
+    let mut clauses = Vec::new();
+    while let Some(deviation) = warnings.next().map_err(|error| failure(&error))? {
+        clauses.push(deviation.clause);
+    }
+    ensure(
+        clauses
+            .iter()
+            .any(|clause| clause == "ISO 32000-2:2020, 7.7.3.3"),
+        &format!("warnings {}", clauses.join("; ")),
+    )?;
+    let target = opened(save(&document)?, "")
+        .and_then(|reopened| reopened.bookmarks())
+        .and_then(|bookmarks| bookmarks.next())
+        .map_err(|error| failure(&error))?
+        .ok_or("no bookmark")?
+        .info()
+        .map_err(|error| failure(&error))?
+        .target;
+    ensure(target == TARGET, &format!("target {target}"))
+}
+
 /// A document opened with the user password alone saves to a file that opens with the source's
 /// passwords (ISO 32000-2:2020, 7.6.4.3).
 ///
@@ -1753,6 +1846,45 @@ fn mode(path: &Path) -> io::Result<u32> {
 /// The name `text`.
 fn name(text: &str) -> Value {
     Value::Name(text.as_bytes().to_vec())
+}
+
+/// The `Dest` both of two bookmarks to `#nameddest=Chap1` hold (ISO 32000-2:2020, 12.3.3).
+///
+/// Added to the one page of a file whose catalog is `catalog`, object 4 a stream whose dictionary
+/// holds `Chap1` and object 5 a dictionary that does.
+///
+/// # Errors
+///
+/// When a call fails, the saved file has no bookmark or the two `Dest`s differ.
+fn named_dest(catalog: &str) -> Result<Value, String> {
+    let objects = [
+        catalog,
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>",
+        "<< /Length 0 /Chap1 [3 0 R /Fit] >>\nstream\n\nendstream",
+        "<< /Chap1 [3 0 R /Fit] >>",
+    ];
+    let document =
+        opened(pdf::file("2.0", "\r\n", &objects), "").map_err(|error| failure(&error))?;
+    let mut options = AddBookmarkOptions::default();
+    options.title = String::from("A");
+    options.target = String::from("#nameddest=Chap1");
+    for _ in 0_u8..2 {
+        drop(
+            document
+                .add_bookmark(None, &options)
+                .map_err(|error| failure(&error))?,
+        );
+    }
+    let file = parse(&save(&document)?)?;
+    let outlines = file.dictionary(file.get(&file.root()?, "Outlines"))?;
+    let first = file.dictionary(file.get(&outlines, "First"))?;
+    let last = file.dictionary(file.get(&outlines, "Last"))?;
+    let dest = file.get(&last, "Dest");
+    if file.get(&first, "Dest") != dest {
+        return Err(String::from("bookmark Dests differ"));
+    }
+    Ok(dest)
 }
 
 /// A number's text without sign on zero, leading or trailing zeros.

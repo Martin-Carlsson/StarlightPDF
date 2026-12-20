@@ -14,6 +14,7 @@ import unittest
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 NOTICE = "The dep fixture, notice line 4d."
 DATA = "The data fixture's bundled data: BSD-3-Clause"
+COPYRIGHT = "Copyright the pkg fixture, under the MIT License."
 
 
 def write(path: pathlib.Path, text: str) -> None:
@@ -35,6 +36,40 @@ def manifest(name: str, license_: str, extra: str) -> str:
         f'[package]\nname = "{name}"\nversion = "0.1.0"\nedition = "2024"\n'
         f'license = "{license_}"\n{extra}'
     )
+
+
+def generate(
+    tmp: pathlib.Path, *options: str
+) -> tuple[subprocess.CompletedProcess[str], pathlib.Path]:
+    """Run the generator with `options` on package `app` of `tmp`/app."""
+    out = tmp / "THIRD-PARTY-NOTICES.txt"
+    rustc = subprocess.run(
+        ["rustc", "-vV"], cwd=ROOT, check=True, capture_output=True, text=True
+    ).stdout
+    host = rustc.split("host: ")[1].split()[0]
+    result = subprocess.run(
+        [
+            "sh",
+            "-c",
+            (
+                'exec "${PY}" ci/notices.py --manifest-path "${APP}"'
+                ' --package app --target "${HOST}" --output "${OUT}" ${OPTIONS}'
+            ),
+        ],
+        cwd=ROOT,
+        env={
+            **os.environ,
+            "PY": sys.executable,
+            "APP": str(tmp / "app/Cargo.toml"),
+            "HOST": host,
+            "OUT": str(out),
+            "OPTIONS": " ".join(options),
+        },
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    return result, out
 
 
 def notices(
@@ -59,33 +94,40 @@ def notices(
     write(dep / "Cargo.toml", manifest("dep", "MIT", ""))
     write(dep / "src/lib.rs", "")
     write(dep / "NOTICE", f"{NOTICE}\n")
-    out = tmp / "THIRD-PARTY-NOTICES.txt"
-    rustc = subprocess.run(
-        ["rustc", "-vV"], cwd=ROOT, check=True, capture_output=True, text=True
-    ).stdout
-    host = rustc.split("host: ")[1].split()[0]
-    result = subprocess.run(
-        [
-            "sh",
-            "-c",
-            (
-                'exec "${PY}" ci/notices.py --manifest-path "${APP}"'
-                ' --package app --target "${HOST}" --output "${OUT}"'
-            ),
-        ],
-        cwd=ROOT,
-        env={
-            **os.environ,
-            "PY": sys.executable,
-            "APP": str(app / "Cargo.toml"),
-            "HOST": host,
-            "OUT": str(out),
-        },
-        check=False,
-        capture_output=True,
-        text=True,
+    return generate(tmp)
+
+
+def featured(tmp: pathlib.Path) -> None:
+    """Write `app`, whose default feature turns on member `data`'s feature `fonts`.
+
+    `fonts` bundles `data`'s data and adds `opt`, an optional dependency.
+    """
+    app = tmp / "app"
+    write(
+        app / "Cargo.toml",
+        manifest(
+            "app",
+            LICENSE,
+            '\n[features]\ndefault = ["fonts"]\nfonts = ["data/fonts"]\n'
+            '\n[dependencies]\ndata = { path = "data", default-features = false }\n',
+        )
+        + "\n[workspace]\n",
     )
-    return result, out
+    write(app / "src/lib.rs", "")
+    write(
+        app / "data/Cargo.toml",
+        manifest(
+            "data",
+            "BSD-3-Clause",
+            '\n[features]\ndefault = ["fonts"]\nfonts = ["dep:opt"]\n'
+            '\n[dependencies]\nopt = { path = "../../opt", optional = true }\n'
+            '\n[package.metadata.notices]\nfeature = "fonts"\n',
+        ),
+    )
+    write(app / "data/src/lib.rs", "")
+    write(app / "data/THIRD-PARTY-NOTICES.txt", f"{DATA}\n")
+    write(tmp / "opt/Cargo.toml", manifest("opt", "MIT", ""))
+    write(tmp / "opt/src/lib.rs", "")
 
 
 class Notices(unittest.TestCase):
@@ -109,6 +151,35 @@ class Notices(unittest.TestCase):
                     pathlib.Path(tmp), LICENSE.replace(f" AND {lacking}", "")
                 )
                 self.assertNotEqual(result.returncode, 0)
+
+    def test_data_and_dependency_of_a_feature_follow_it(self) -> None:
+        """A member's data notices and an optional dependency follow the feature."""
+        opt = re.compile(r"^opt 0\.1\.0: ", re.MULTILINE)
+        for options, present in (((), True), (("--no-default-features",), False)):
+            with self.subTest(options), tempfile.TemporaryDirectory() as tmp:
+                featured(pathlib.Path(tmp))
+                result, out = generate(pathlib.Path(tmp), *options)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                text = out.read_text(encoding="utf-8")
+                self.assertEqual(bool(opt.search(text)), present, text)
+                self.assertEqual(f"\n{DATA}\n" in text, present, text)
+
+    def test_npm_license_file_the_license_used_lacks_is_passed_on(self) -> None:
+        """An npm package's MIT file, its copyright, follows though Apache is used."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            featured(root)
+            package = root / "node_modules/pkg"
+            write(
+                package / "package.json",
+                '{"name": "pkg", "version": "1.0.0", "license": "MIT OR Apache-2.0"}',
+            )
+            write(package / "LICENSE-APACHE", "The pkg fixture's Apache License 2.0.\n")
+            write(package / "LICENSE-MIT", f"{COPYRIGHT}\n")
+            write(root / "npm.txt", f"{package}\n")
+            result, out = generate(root, "--npm", str(root / "npm.txt"))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(COPYRIGHT, out.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":
