@@ -11,7 +11,7 @@ use core::fmt::{self, Debug, Formatter};
 use core::mem::take;
 use core::ptr;
 use std::collections::HashSet;
-use std::sync::{Mutex, PoisonError, RwLock};
+use std::sync::{Mutex, MutexGuard, PoisonError, RwLock};
 
 use crate::compliance::Deviation;
 use crate::decryption::{self, Handler};
@@ -1591,6 +1591,15 @@ impl<'store> Objects<'store> {
             reader.decoder = Some(decoder);
         }
         Ok(())
+    }
+
+    /// Waits until no other thread repairs or decodes a cross-reference stream's rows; this one
+    /// decodes them until the guard drops.
+    pub(crate) fn hold_rows(self) -> MutexGuard<'store, (bool, bool)> {
+        self.store
+            .repairing
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The bytes the save's changes hold beside reads, where it counts them.
@@ -3443,6 +3452,21 @@ impl<'store> Objects<'store> {
         self.alone(reader, extent)
     }
 
+    /// These objects, reporting no progress, nor the document asking.
+    pub(crate) const fn unpaced(self) -> Self {
+        Self {
+            asked: match self.asked {
+                Some(meter) => Some(Meter {
+                    pace: None,
+                    ..meter
+                }),
+                None => None,
+            },
+            pace: None,
+            ..self
+        }
+    }
+
     /// The decoded data of the object stream at `extent`, its failures carrying its number
     /// (ISO 32000-2:2020, 7.5.7).
     ///
@@ -3899,7 +3923,8 @@ pub(crate) struct Store {
     rebuilt: RwLock<Option<Vec<XrefEntry>>>,
     /// The entry looked up last, so reading it again needs no new lookup.
     recent: Mutex<Option<XrefEntry>>,
-    /// Held while [`Objects::repair`] runs; whether it recorded the table damaged, and whether it
+    /// Held while [`Objects::repair`] runs or a cross-reference stream's rows are decoded, so that
+    /// one thread does either at a time; whether it recorded the table damaged, and whether it
     /// failed past a policy limit.
     repairing: Mutex<(bool, bool)>,
     /// Cross-reference streams' sections held, as [`Objects::keep_section`] keeps them.

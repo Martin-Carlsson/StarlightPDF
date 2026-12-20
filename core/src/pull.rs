@@ -100,6 +100,20 @@ impl<P: Pull + ?Sized> Pull for &mut P {
     }
 }
 
+impl<P: Pull> Pull for (&[u8], P) {
+    fn pass(&mut self, _count: u64) -> Result<u64, PdfError> {
+        Ok(0)
+    }
+
+    fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
+        if self.0.is_empty() {
+            self.1.pull(buf)
+        } else {
+            self.0.pull(buf)
+        }
+    }
+}
+
 impl Pull for &[u8] {
     fn pass(&mut self, count: u64) -> Result<u64, PdfError> {
         let passed = usize::try_from(count).unwrap_or(usize::MAX).min(self.len());

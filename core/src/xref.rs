@@ -2,6 +2,7 @@
 
 use crate::objects::{XrefEntry, XrefKind};
 
+use crate::pull;
 use crate::store::{Lengths, Meter, Objects};
 use crate::stream::decoder;
 use crate::syntax::{At, Input, Keyword, Reader, Token, is_white_space};
@@ -102,7 +103,7 @@ fn decimal(digits: &[u8]) -> Option<u64> {
 ///
 /// # Errors
 ///
-/// [`ErrorCode::Malformed`] for a damaged section, trailer or entry, or a loop in the `Prev` chain, [`ErrorCode::Unsupported`] for a stream in an image or unknown filter, [`ErrorCode::LimitExceeded`] past a limit, a field wider than 8 bytes, a stream's entries past the room or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
+/// [`ErrorCode::Malformed`] for a damaged section, trailer or entry, a loop in the `Prev` chain or the entries rebuilt meanwhile, [`ErrorCode::Unsupported`] for a stream in an image or unknown filter, [`ErrorCode::LimitExceeded`] past a limit, a field wider than 8 bytes, a stream's entries past the room or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
 pub(crate) fn entry(
     objects: Objects<'_>,
     newest: u64,
@@ -353,7 +354,7 @@ fn read_entry(
 ///
 /// # Errors
 ///
-/// [`ErrorCode::Malformed`] for a damaged section, trailer or entry or, when strict, table entries not 20 bytes, [`ErrorCode::Unsupported`] for a stream in an image or unknown filter, [`ErrorCode::LimitExceeded`] past a limit, a field wider than 8 bytes, a stream's entries past the room or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
+/// [`ErrorCode::Malformed`] for a damaged section, trailer or entry, the entries rebuilt meanwhile or, when strict, table entries not 20 bytes, [`ErrorCode::Unsupported`] for a stream in an image or unknown filter, [`ErrorCode::LimitExceeded`] past a limit, a field wider than 8 bytes, a stream's entries past the room or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
 fn section(objects: Objects<'_>, offset: u64, want: Want) -> Result<Lookup, PdfError> {
     // Held: a table's entry read alone, a stream's nothing.
     if let Want::Entry(number) = want
@@ -492,7 +493,7 @@ pub(crate) fn startxref(objects: Objects<'_>) -> Result<u64, PdfError> {
 ///
 /// # Errors
 ///
-/// [`ErrorCode::Malformed`] for a damaged object, dictionary or entry, one no `XRef` stream, an indirect `Filter` or `DecodeParms` or, when strict, data past the entries, [`ErrorCode::Unsupported`] for a stream in an image or unknown filter, [`ErrorCode::LimitExceeded`] past a limit, a field wider than 8 bytes, a stream's entries past the room or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
+/// [`ErrorCode::Malformed`] for a damaged object, dictionary or entry, one no `XRef` stream, an indirect `Filter` or `DecodeParms`, the entries rebuilt meanwhile or, when strict, data past the entries, [`ErrorCode::Unsupported`] for a stream in an image or unknown filter, [`ErrorCode::LimitExceeded`] past a limit, a field wider than 8 bytes, a stream's entries past the room or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
 fn stream_section(objects: Objects<'_>, offset: u64, want: Want) -> Result<Lookup, PdfError> {
     let operation = objects.operation();
     let mut reader = Reader::new(objects.source(), offset, operation);
@@ -521,33 +522,56 @@ fn stream_section(objects: Objects<'_>, offset: u64, want: Want) -> Result<Looku
         Lengths::Direct,
         u32::try_from(id).ok(),
     )?;
-    let room = objects.section_room();
-    if matches!(want, Want::Entry(_)) && objects.refused_section(offset, room) {
-        return Err(PdfError::new(ErrorCode::LimitExceeded, operation));
-    }
-    let mut data = decoder(objects, None, start, length, dictionary, true)?;
     let Want::Entry(number) = want else {
+        let mut data = decoder(objects, None, start, length, dictionary, true)?;
         let used = xref_stream::count(objects, dictionary, &mut *data)?;
         return Ok(Lookup::Trailer(dictionary, used, 0));
     };
-    // Looked in for every object: held, decoded once; past the room or the decoded limit, refused
-    // without decoding it again.
+    let room = objects.section_room();
+    if objects.refused_section(offset, room) {
+        return Err(PdfError::new(ErrorCode::LimitExceeded, operation));
+    }
+    // Not paced, as a progress callback may look up an object while the rows' lock is held.
+    let unpaced = objects.unpaced();
+    let mut data = decoder(unpaced, None, start, length, dictionary, true)?;
     let links = (
         offset_at(objects, dictionary, b"XRefStm")?,
         offset_at(objects, dictionary, b"Prev")?,
     );
-    let held =
-        xref_stream::hold(objects, (dictionary, links), &mut *data, room).inspect_err(|error| {
-            if error.code() == ErrorCode::LimitExceeded
-                && !objects.work().is_some_and(Meter::exhausted)
-            {
-                objects.refuse_section(offset, room);
-            }
-        })?;
+    let refuse = |within: usize, error: &PdfError| {
+        if error.code() == ErrorCode::LimitExceeded && !objects.work().is_some_and(Meter::exhausted)
+        {
+            objects.refuse_section(offset, within);
+        }
+    };
+    // Read before waiting, as a source may hold a read until other threads make theirs; the
+    // layout first, as `hold` reads it before the data.
+    let layout =
+        xref_stream::layout(unpaced, dictionary).inspect_err(|error| refuse(room, error))?;
+    let mut first = [0; 1];
+    let read = pull::fill(&mut *data, &mut first).inspect_err(|error| refuse(room, error))?;
+    // Looked in for every object, decoded once by one thread at a time: held, or past the room or
+    // the decoded limit refused, also by another meanwhile.
+    let rows = objects.hold_rows();
+    // Rebuilt meanwhile, its entries are read in place of sections, as after a damaged one.
+    if objects.rebuilt() {
+        return Err(objects.malformed());
+    }
+    let held = if let Some(held) = objects.held(offset) {
+        held
+    } else {
+        let now = objects.section_room();
+        if objects.refused_section(offset, now) {
+            return Err(PdfError::new(ErrorCode::LimitExceeded, operation));
+        }
+        let mut rest = (first.get(..read).unwrap_or_default(), &mut *data);
+        let held = xref_stream::hold(unpaced, (dictionary, links, layout), &mut rest, now)
+            .inspect_err(|error| refuse(now, error))?;
+        objects.keep_section(offset, held)
+    };
+    drop(rows);
     drop(data);
-    let found = objects
-        .keep_section(offset, held)
-        .entry(number, objects.operation())?;
+    let found = held.entry(number, objects.operation())?;
     Ok(found.map_or(Lookup::Trailer(dictionary, 0, 0), Lookup::Entry))
 }
 
