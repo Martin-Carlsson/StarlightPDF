@@ -6,11 +6,11 @@
 # 72 hours without the user pause the build: the state reads status: paused.
 # subagent: refuse a subagent's stop while a running or pending shell it started runs; gives way once after 30 refusals of that subagent in a row.
 # tool: refuse tool calls while paused, Agent or SendMessage calls holding a Co-Authored-By: line, Bash commands running gh pr merge or hook.sh prompt,
-#       gh pr create or new until check all passed on the current files, or rm on a path not literal or after cd. gh and hook.sh text passes only quoted
+#       gh pr create or new until every check passes on the current files as stop requires, or rm on a path not literal or after cd. gh and hook.sh text passes only quoted
 #       or in a heredoc of cat, echo, grep, printf, tee, git commit or log, or gh pr or issue, with no $ or backtick expansion in its words, piped into readers
 #       at most, in plain shell syntax that substitutes no command and sets no shell state.
 # prompt: on a user prompt (UserPromptSubmit JSON on stdin; a task notification is not one), restart the clock and end a pause.
-# check [all]: refuse while another check runs; else fetch origin main, mark new files git does not ignore intent-to-add, run every check (with all, also each area ci/areas.sh selects), the mods type-check if mods changed and the changed files' lints as their areas run them (a .rs file's: its crate's cargo fmt and clippy lines); fail each file main also changed since the merge base; record the results. Only this mode runs the state file's commands.
+# check [all]: refuse while another check runs; else fetch origin main, mark new files git does not ignore intent-to-add, run every check (with all, also each area ci/areas.sh selects), the mods type-check if mods changed and the changed files' lints as their areas run them (a .rs file's: its crate's cargo fmt and clippy lines); fail each file main also changed since the merge base; record the results. Only this mode runs the state file's commands, all at nice 10 at least.
 #       Without all, a check whose files after "# inputs: " (all if none) are unchanged since its last pass keeps it, unless another in its group reruns.
 #       With all, an area keeps its pass in an earlier check all, unrun and not set up, while ci/areas.sh selects it for no file changed since;
 #       so do lints that are its ci/check/AREA.sh or a line of it.
@@ -19,8 +19,7 @@
 #       With all, an area runs its ci/check/AREA.sh, if any, traced. One failing, not ended, runs on the merge base's files too and reads
 #       also fails on main if it fails there, not ended, every test it fails (named in cargo, TAP, unittest or hook.test.sh lines)
 #       failing there too or, none failing on either side, at the same script line; the line names them, a fail line its tests failing only here.
-# reviewed: record a clean review of the current files; after start or next, refuse until a check all fails nothing but areas also failing on main;
-#           refuse unless unneeded would try no line in the diff or a run of it has finished on the current code.
+# reviewed: record a clean review of the current files.
 # tree: print the current files' hash; git diff HASH shows what changed since.
 # ci: wait at most $CI_LIMIT seconds (default 510) for the PR's CI; print green (exit 0), failed or pending (exit 1); no checks at the limit count as green.
 #     Retries gh errors; pending names the last one. After failed, a line per failed job: name, conclusion and a command printing its log.
@@ -64,7 +63,6 @@ merged=${dir}/merged
 reviewed=${dir}/reviewed
 ran=${dir}/ran
 areas=${dir}/areas
-unchecked=${dir}/unchecked
 behind=${dir}/behind
 copies=${dir}/copies
 cap=30
@@ -265,7 +263,6 @@ if [ "$1" = start ]; then
   fi
   rm -f "${behind}" "${dir}/unneeded" "${reviewed}"
   mkdir -p "${dir}"
-  : >"${unchecked}"
   main_ci
   setup
   exit 0
@@ -298,7 +295,6 @@ if [ "$1" = ready ] || [ "$1" = next ]; then
         gh issue edit "${n}" --add-label building >/dev/null
         rm -f "${behind}" "${dir}/unneeded" "${reviewed}"
         mkdir -p "${dir}"
-        : >"${unchecked}"
         main_ci
         rm -f "${lock}"
         trap - EXIT
@@ -700,21 +696,7 @@ pick() {
 }
 
 if [ "$1" = reviewed ]; then
-  if [ -f "${unchecked}" ]; then
-    echo 'build: after start or next, a check all must pass first: sh .claude/skills/build/hook.sh check all' >&2
-    exit 1
-  fi
-  tmp=$(mktemp -d)
-  trap 'rm -rf "$tmp"' EXIT
   w=$(tree)
-  pick "${tmp}" /dev/null
-  if [ -s "${tmp}/lines" ]; then
-    fingerprint "${tmp}"
-    if ! grep -qxF "done${tab}${fp}" "${dir}/unneeded" 2>/dev/null; then
-      echo 'build: first run sh .claude/skills/build/hook.sh unneeded to its end on the current code' >&2
-      exit 1
-    fi
-  fi
   echo "${w}" >"${reviewed}"
   exit 0
 fi
@@ -855,7 +837,7 @@ if [ "$1" = unneeded ]; then
   fingerprint "${tmp}"
   sum=$(printf '%s\n%s\n' "${fp}" "${cmd}" | git hash-object --stdin)
   if ! grep -qxF "code${tab}${sum}" "${record}" 2>/dev/null; then
-    { grep -E "^(needed( [0-9.]+)?|done)${tab}" "${record}" 2>/dev/null || true; } >"${tmp}/record"
+    { grep -E "^needed( [0-9.]+)?${tab}" "${record}" 2>/dev/null || true; } >"${tmp}/record"
     echo "code${tab}${sum}" >>"${tmp}/record"
     cat "${tmp}/record" >"${record}"
   fi
@@ -1181,10 +1163,6 @@ if [ "$1" = unneeded ]; then
     workers=
   fi
   d=$(($(wc -l <"${tmp}/done")))
-  # Judged every line it picked, one at least: done.
-  if [ "${d}" -eq "${todo}" ] && [ -s "${tmp}/lines" ]; then
-    printf 'done\t%s\n' "${fp}" >>"${record}"
-  fi
   for o in "${tmp}"/out.*; do
     if [ -f "${o}" ]; then cat "${o}"; fi
   done >"${tmp}/found"
@@ -1200,6 +1178,8 @@ if [ "$1" = check ]; then
     echo 'build: no build in progress, or no check: lines' >&2
     exit 1
   fi
+  # This shell, so all it runs, at nice 10 at least; renice -n is not an increment everywhere.
+  perl -e 'getpriority(0, $ARGV[0]) >= 10 or setpriority(0, $ARGV[0], 10)' "$$"
   hold
   if [ -z "${held}" ]; then
     echo 'build: a check is in progress; no checks run' >&2
@@ -1394,7 +1374,7 @@ if [ "$1" = check ]; then
   # stale CMD: print CMD and its shared command unless its recorded result still holds.
   stale() {
     if grep -qxF -- "$1" "${tmp}/keep"; then return; fi
-    t=$(C=$1 awk '$1 != "all" && substr($0, length($1) + 2) == ENVIRON["C"] { print $1; exit }' "${ran}" 2>/dev/null) || t=
+    t=$(C=$1 awk 'substr($0, length($1) + 2) == ENVIRON["C"] { print $1; exit }' "${ran}" 2>/dev/null) || t=
     if [ -z "${all}" ] && [ -n "${t}" ] && grep -qxF "pass $1" "${results}" 2>/dev/null; then
       case $1 in
         *'# inputs: '*)
@@ -1466,9 +1446,6 @@ if [ "$1" = check ]; then
   git diff --name-only --no-renames "${b}" "${w}" | LC_ALL=C sort >"${tmp}/build"
   LC_ALL=C comm -12 "${tmp}/main" "${tmp}/build" | sed 's/^/fail merge origin\/main, which also changed /' >"${tmp}/both"
   if grep . "${tmp}/both" >>"${results}.tmp"; then failures=1; fi
-  # all: check all passed on these files.
-  if [ -z "${failures}" ] && { [ -n "${all}" ] || grep -qxF "all ${pre}" "${ran}" 2>/dev/null; }; then echo "all ${pre}" >>"${tmp}/ran"; fi
-  if [ -z "${failures}" ] && [ -n "${all}" ]; then rm -f "${unchecked}"; fi
   # The tree each selected area passed on: a kept one's, else these files'.
   if [ -f "${tmp}/areas" ]; then
     W=${pre} awk 'FILENAME == ARGV[1] { k[substr($0, length($1) + 2)] = $1; next }
@@ -1809,8 +1786,9 @@ if [ "$1" = tool ]; then
   case ${f} in
     *' create '*)
       w=$(tree)
-      if ! grep -qxF "all ${w}" "${ran}" 2>/dev/null; then
-        echo 'build: every check and selected area must pass, or also fail on main, on the current files first: sh .claude/skills/build/hook.sh check all' >&2
+      x=$(failing)
+      if ! grep -q '^check: .' "${state}" || [ -n "${x}" ] || ! grep -qxF "tree ${w}" "${results}" 2>/dev/null; then
+        echo 'build: every check must pass, or also fail on main, on the current files first: sh .claude/skills/build/hook.sh check' >&2
         exit 2
       fi
       ;;

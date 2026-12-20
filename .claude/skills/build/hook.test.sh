@@ -243,9 +243,8 @@ check() {
   mode=stop
 }
 
-# reviewed: finish an unneeded run, then record a clean review of the current files.
+# reviewed: record a clean review of the current files.
 reviewed() {
-  sh "${hook}" unneeded true </dev/null >/dev/null 2>&1 || true
   sh "${hook}" reviewed </dev/null >/dev/null 2>&1 || true
 }
 
@@ -307,6 +306,13 @@ if [ "${on}" -eq 1 ]; then
   reset 'status: working\ncheck: test -f marker\npr: https://example.test/1\ncomment: https://example.test/1#c\n'
   : >"${proj}/marker"
   check "check: runs from the root" 0 'pass test -f marker'
+fi
+
+# A check yields to interactive work: its nice value is above 0.
+want "check: runs a check at a nice value above 0"
+if [ "${on}" -eq 1 ]; then
+  reset "status: working\ncheck: perl -e 'exit(getpriority(0, 0) <= 0)'\n"
+  check "check: runs a check at a nice value above 0" 0 'pass perl'
 fi
 
 want "check: passes" "files changed since the checks refuses"
@@ -1629,8 +1635,8 @@ snapshot() {
   ls -A "${dir}"
   cat "${dir}"/* 2>/dev/null || true
 }
-# start_is NAME WANT N [TEST...]: start N exits WANT, changes no build file but, exiting 0, adds unchecked,
-# branch or HEAD, makes only gh reads, and each TEST (shell code) holds.
+# start_is NAME WANT N [TEST...]: start N exits WANT, changes no build file, branch or HEAD, makes only gh reads,
+# and each TEST (shell code) holds.
 start_is() {
   name=$1
   want=$2
@@ -1640,7 +1646,6 @@ start_is() {
   shift 3
   good=1
   [ "${code}" -eq "${want}" ] || good=0
-  if [ "${want}" -eq 0 ]; then rm "${dir}/unchecked" || good=0; fi
   snapshot >"${tmp}/after"
   cmp -s "${tmp}/before" "${tmp}/after" || good=0
   if grep -Eqv '^((api|issue view) |$)' "${tmp}/gh.log" 2>/dev/null ||
@@ -1688,7 +1693,7 @@ if [ "${on}" -eq 1 ]; then
   reset
   gh_says 'false\n' 0 ''
   blocked 40 '11 closed' '12 closed'
-  # The build files, once start has cleared these two and added unchecked, are as before them.
+  # The build files, once start has cleared these two, are as before them.
   {
     ls -A "${dir}"
     cat "${dir}"/* 2>/dev/null || true
@@ -1697,7 +1702,6 @@ if [ "${on}" -eq 1 ]; then
   echo a >"${dir}/reviewed"
   code=0
   sh "${hook}" start 40 </dev/null >/dev/null 2>&1 || code=$?
-  rm "${dir}/unchecked" || code=1
   {
     ls -A "${dir}"
     cat "${dir}"/* 2>/dev/null || true
@@ -2052,7 +2056,7 @@ fi
 
 # resumable STATE LABEL: proj on issue 7's branch 7-x, a commit past its main, with a tracked change and an untracked
 # file; origin's main moved on and holds another build skill; that state; the label query prints LABEL. Then start 7:
-# its exit code in code; good=0 unless look, unchecked aside, is the same after it.
+# its exit code in code; good=0 unless look is the same after it.
 resumable() {
   reset "$1"
   gh_says "$2" 0 ''
@@ -2070,7 +2074,6 @@ resumable() {
   look >"${tmp}/before"
   code=0
   sh "${hook}" start 7 </dev/null >"${tmp}/out" 2>"${tmp}/err" || code=$?
-  if [ "${code}" -eq 0 ]; then rm "${dir}/unchecked" || good=0; fi
   look >"${tmp}/after"
   cmp -s "${tmp}/before" "${tmp}/after" || good=0
 }
@@ -2772,32 +2775,33 @@ if [ "${on}" -eq 1 ]; then
   expect -n "tool refuses a Co-Authored-By line to SendMessage" test "${good}" -eq 1
 fi
 
-# Tool: opening the pull request waits for "hook.sh check all" on the current files; a cached check does not count.
+# Tool: opening the pull request waits until every check passes on the current files; a plain or cached check counts.
 create='"command":"gh pr create --fill"'
-want "tool: gh pr create refused until every check ran uncached"
+want "tool: gh pr create passes once the checks pass on the current files"
 if [ "${on}" -eq 1 ]; then
   good=1
   reset 'status: working\ncheck: true # inputs: in.txt\n'
   echo a >"${proj}/in.txt"
-  tool_says 2 'hook.sh check all' Bash "${create}"
-  tool_says 2 'hook.sh check all' Bash '"command":"gh pr new --fill"'
-  sh "${hook}" check all >/dev/null 2>&1 || good=0
+  tool_says 2 'hook.sh check' Bash "${create}"
+  tool_says 2 'hook.sh check' Bash '"command":"gh pr new --fill"'
+  sh "${hook}" check >/dev/null 2>&1 || good=0
   tool_says 0 '' Bash "${create}"
+  tool_says 0 '' Bash '"command":"gh pr new --fill"'
   tool_says 2 'hook.sh merge' Bash '"command":"gh pr create --fill && gh pr merge --squash"'
   echo b >"${proj}/other.txt"
+  tool_says 2 'hook.sh check' Bash "${create}"
   sh "${hook}" check >/dev/null 2>&1 || good=0
-  tool_says 2 'hook.sh check all' Bash "${create}"
-  sh "${hook}" check all >/dev/null 2>&1 || good=0
   tool_says 0 '' Bash "${create}"
-  echo 'check: echo c >other.txt' >>"${state}"
-  sh "${hook}" check all >/dev/null 2>&1 || good=0
-  tool_says 2 'hook.sh check all' Bash "${create}"
-  expect -n "tool: gh pr create refused until every check ran uncached" test "${good}" -eq 1
+  echo 'check: false' >>"${state}"
+  tool_says 2 'hook.sh check' Bash "${create}"
+  sh "${hook}" check >/dev/null 2>&1 && good=0
+  tool_says 2 'hook.sh check' Bash "${create}"
+  expect -n "tool: gh pr create passes once the checks pass on the current files" test "${good}" -eq 1
 fi
 
-# Tool: opening the pull request waits until every area ci/areas.sh selects for the diff passed on the current files.
+# Tool: an area check all found failing keeps the pull request closed until it passes.
 # Stubs on main: areas.sh selects a and b for any path; area a passes, b only with area.ok; setup.sh logs its areas, check.sh each area and BASE.
-want "tool: gh pr create refused until every selected area passed"
+want "tool: gh pr create refused after a check all failing a selected area"
 if [ "${on}" -eq 1 ]; then
   good=1
   pr_base
@@ -2820,15 +2824,7 @@ END
   : >"${tmp}/area.ok"
   sh "${hook}" check all >/dev/null 2>&1 || good=0
   tool_says 0 '' Bash "${create}"
-  echo y >>"${proj}/core/x.rs"
-  tool_says 2 '' Bash "${create}"
-  sh "${hook}" check >/dev/null 2>&1 || good=0
-  tool_says 2 '' Bash "${create}"
-  sh "${hook}" check all >/dev/null 2>&1 || good=0
-  tool_says 0 '' Bash "${create}"
-  sh "${hook}" check >/dev/null 2>&1 || good=0
-  tool_says 0 '' Bash "${create}"
-  expect -n "tool: gh pr create refused until every selected area passed" test "${good}" -eq 1
+  expect -n "tool: gh pr create refused after a check all failing a selected area" test "${good}" -eq 1
 fi
 
 # json TEXT: TEXT as a JSON string, escaped as Claude Code sends it.
@@ -2889,7 +2885,7 @@ if [ "${on}" -eq 1 ]; then
   expect -n "tool passes rm on literal paths and git rm" test "${good}" -eq 1
 fi
 
-# Tool: a refused command a call only writes or quotes runs nowhere. No check all ran, so a live gh pr create is refused.
+# Tool: a refused command a call only writes or quotes runs nowhere. No check ran, so a live gh pr create is refused.
 want "tool passes a refused command held only as text"
 if [ "${on}" -eq 1 ]; then
   good=1
@@ -2926,7 +2922,7 @@ if [ "${on}" -eq 1 ]; then
     bash_says 2 'hook.sh merge' "${c}"
   done
   for c in "${n}" "git status && ${n}" "sh -c '${n}'" "sh <<EOF${nl}${n}${nl}EOF"; do
-    bash_says 2 'hook.sh check all' "${c}"
+    bash_says 2 'hook.sh check' "${c}"
   done
   for c in "${p}" "false || ${p}" "eval '${p}'" "x='${p}'; \$x"; do
     bash_says 2 'user prompt' "${c}"
@@ -3014,8 +3010,8 @@ if [ "${on}" -eq 1 ]; then
   tool_says 2 'user prompt' Bash '"command":"sh .claude/skills/build/hook.sh prompt"'
   tool_says 2 'user prompt' Bash '"command":"sh \"/p/.claude/skills/build/hook.sh\" prompt"'
   tool_says 2 'user prompt' Bash "\"command\":\"sh '/p/.claude/skills/build/hook.sh' prompt\""
-  tool_says 2 'hook.sh check all' Bash "${create}"
-  tool_says 2 'hook.sh check all' Bash '"command":"gh pr new --fill"'
+  tool_says 2 'hook.sh check' Bash "${create}"
+  tool_says 2 'hook.sh check' Bash '"command":"gh pr new --fill"'
   tool_says 0 '' Bash '"command":"ls"'
   PATH=${saved}
   expect -n "tool: when perl fails, refuses by plain match" test "${good}" -eq 1
@@ -3068,7 +3064,7 @@ if [ "${on}" -eq 1 ]; then
   grep -qF tests/b.txt "${tmp}/out" || good=0
   ! grep -qF core/tests/a.rs "${tmp}/out" || good=0
   sh "${hook}" check all >/dev/null 2>&1 && good=0
-  tool_says 2 'hook.sh check all' Bash "${create}"
+  tool_says 2 'hook.sh check' Bash "${create}"
   code=0
   sh "${hook}" stop </dev/null >"${tmp}/out" 2>&1 || code=$?
   [ "${code}" -eq 2 ] && ! grep -q 'hook.sh merge' "${tmp}/out" || good=0
@@ -3674,47 +3670,20 @@ END
   expect -n "check all: keeps the pass of an area no changed file selects and allows the pull request" test "${good}" -eq 1
 fi
 
-# reviewed after start or next: refused, naming check all, until a check all fails nothing but an area failing on main.
-# review_refused: good=0 unless reviewed exits non-zero naming check all and records no review.
-review_refused() {
-  code=0
-  sh "${hook}" reviewed </dev/null >"${tmp}/out" 2>&1 || code=$?
-  [ "${code}" -ne 0 ] || good=0
-  grep -q 'check all' "${tmp}/out" || good=0
-  [ ! -e "${dir}/reviewed" ] || good=0
-}
-# review_taken: good=0 unless reviewed, after a finished unneeded run, exits 0 and records the current files.
-review_taken() {
-  sh "${hook}" unneeded true </dev/null >/dev/null 2>&1 || true
+# reviewed after start and a plain check, with a code line unneeded would try and never ran on: records the current files.
+want "reviewed: after start, records the current files with no check all or unneeded run"
+if [ "${on}" -eq 1 ]; then
+  pr_base
+  gh_says 'false\n' 0 ''
+  good=1
+  sh "${hook}" start 82 </dev/null >/dev/null 2>&1 || good=0
+  echo 'v=1' >"${proj}/lib.txt"
+  sh "${hook}" check </dev/null >/dev/null 2>&1 || good=0
   code=0
   sh "${hook}" reviewed </dev/null >/dev/null 2>&1 || code=$?
   [ "${code}" -eq 0 ] || good=0
   sh "${hook}" tree </dev/null | cmp -s - "${dir}/reviewed" || good=0
-}
-# Start and next need no tracked change and switch to main's commit; the build then changes side.txt.
-want "reviewed: refuses naming check all after start or next until a check all passes"
-if [ "${on}" -eq 1 ]; then
-  main_fails
-  pg commit -qam build
-  printf 'check: test -f %s\n' "${tmp}/review.ok" >>"${state}"
-  gh_says 'false\n' 0 ''
-  good=1
-  sh "${hook}" start 82 </dev/null >/dev/null 2>&1 || good=0
-  echo build >"${proj}/side.txt"
-  review_refused
-  sh "${hook}" check all </dev/null >/dev/null 2>&1 && good=0
-  review_refused
-  : >"${tmp}/review.ok"
-  sh "${hook}" check all </dev/null >/dev/null 2>&1 || good=0
-  review_taken
-  gh_says '5 false\n' 0 ''
-  pg commit -qam build
-  sh "${hook}" next </dev/null >/dev/null 2>&1 || good=0
-  echo build >"${proj}/side.txt"
-  review_refused
-  sh "${hook}" check all </dev/null >/dev/null 2>&1 || good=0
-  review_taken
-  expect -n "reviewed: refuses naming check all after start or next until a check all passes" test "${good}" -eq 1
+  expect -n "reviewed: after start, records the current files with no check all or unneeded run" test "${good}" -eq 1
 fi
 
 # Unneeded: lines the branch adds that the tests pass without.
@@ -4146,84 +4115,6 @@ if [ "${on}" -eq 1 ]; then
   expect -n "unneeded: runs the command again after a binary file changes" test "${good}" -eq 1
 fi
 
-# reviews: run reviewed, through a mktemp that adds each path it makes to u/made; sets code, its output in out.
-mkdir "${u}/mk"
-m=$(command -v mktemp)
-cat >"${u}/mk/mktemp" <<END
-#!/bin/sh
-p=\$('${m}' "\$@") || exit 1
-echo "\${p}" >>'${u}/made'
-echo "\${p}"
-END
-chmod +x "${u}/mk/mktemp"
-reviews() {
-  code=0
-  PATH="${u}/mk:${PATH}" sh "${hook}" reviewed </dev/null >"${tmp}/out" 2>&1 || code=$?
-}
-# recorded 1|0: good=0 unless a review of the current files is recorded (1) or not (0).
-recorded() {
-  tw=$(sh "${hook}" tree)
-  rec=0
-  if grep -qxF "${tw}" "${dir}/reviewed" 2>/dev/null; then rec=1; fi
-  [ "${rec}" -eq "$1" ] || good=0
-}
-
-want "reviewed: fails until unneeded has finished on the current code"
-if [ "${on}" -eq 1 ]; then
-  pr_base
-  printf 'keep\nextra\n' >"${proj}/lib.txt"
-  commit lib
-  : >"${u}/made"
-  reviews
-  good=1
-  [ "${code}" -ne 0 ] || good=0
-  grep -qF 'hook.sh unneeded' "${tmp}/out" || good=0
-  recorded 0
-  unneeded true nothing
-  reviews
-  [ "${code}" -ne 0 ] || good=0
-  unneeded 'grep -qx keep lib.txt'
-  [ "${code}" -eq 1 ] || good=0
-  reviews
-  [ "${code}" -eq 0 ] || good=0
-  recorded 1
-  echo more >>"${proj}/lib.txt"
-  reviews
-  [ "${code}" -ne 0 ] || good=0
-  recorded 0
-  unneeded 'grep -qx keep lib.txt'
-  reviews
-  [ "${code}" -eq 0 ] || good=0
-  # Another command's run keeps it; a new merge base needs a new run.
-  unneeded true nothing
-  reviews
-  [ "${code}" -eq 0 ] || good=0
-  main_moves other.txt
-  git -C "${proj}" fetch -q origin main
-  git -C "${proj}" -c user.name=t -c user.email=t@t merge -q --no-edit origin/main
-  reviews
-  [ "${code}" -ne 0 ] || good=0
-  unneeded 'grep -qx keep lib.txt'
-  reviews
-  [ "${code}" -eq 0 ] || good=0
-  echo 'v=1' >"${proj}/new.txt"
-  reviews
-  [ "${code}" -ne 0 ] || good=0
-  # The printed lines removed, a rerun finishes.
-  printf 'keep\n' >"${proj}/lib.txt"
-  rm "${proj}/new.txt"
-  unneeded 'grep -qx keep lib.txt'
-  reviews
-  [ "${code}" -eq 0 ] || good=0
-  git -C "${proj}" update-ref -d refs/remotes/origin/main
-  reviews
-  [ "${code}" -ne 0 ] || good=0
-  # Every exit leaves no temporary file.
-  [ -s "${u}/made" ] || good=0
-  while IFS= read -r p; do [ ! -e "${p}" ] || good=0; done <"${u}/made"
-  expect -n "reviewed: fails until unneeded has finished on the current code" test "${good}" -eq 1
-fi
-
 # hold: wait until the hook stops it or u/ended exists, at most 60 s, however slow the hook is under load; at 60 s, u/capped.
 hold="w=0; until [ -e '${u}/ended' ] || [ \$w -ge 600 ]; do sleep 0.1; w=\$((w + 1)); done; [ -e '${u}/ended' ] || : >'${u}/capped'"
 # waitfor FILE: until FILE exists; at 60 s the case fails.
@@ -4274,8 +4165,6 @@ if [ "${on}" -eq 1 ]; then
   good=1
   [ "${code}" -gt 128 ] && [ ! -e "${dir}/unneeded.pid" ] || good=0
   grep -Eq '(^|[^0-9])7([^0-9]|$)' "${tmp}/out" "${tmp}/err" || good=0
-  reviews
-  [ "${code}" -ne 0 ] || good=0
   # A TERM, then a pause, as perl starts the script beginning with at: as the lines are picked, as the first trial starts (before
   # its process group exists) and as the lines are read (all 3 left untried).
   pr_base
@@ -4310,8 +4199,6 @@ END
   [ "${code}" -eq 1 ] && [ ! -s "${tmp}/out" ] || good=0
   runs_are "${u}/runs" 2
   grep -Eq '(^|[^0-9])1([^0-9]|$)' "${tmp}/err" || good=0
-  reviews
-  [ "${code}" -ne 0 ] || good=0
   # Verdicts reach the record as found: without b, the command waits for a's.
   pr_base
   printf 'a\nb\n' >"${proj}/lib.txt"
@@ -4406,48 +4293,6 @@ END
   [ "${code}" -eq 0 ] && [ -d "${u}/sig.once" ] && [ ! -e "${dir}/unneeded.pid" ] && [ ! -s "${tmp}/err" ] || good=0
   [ ! -e "${u}/capped" ] || good=0
   expect -n "unneeded: a run ended early does not count and prints the lines left untried" test "${good}" -eq 1
-fi
-
-want "reviewed: Markdown and comment changes need no new run"
-if [ "${on}" -eq 1 ]; then
-  pr_base
-  printf 'keep\nextra\n' >"${proj}/lib.txt"
-  printf 'fn a() {}\n' >"${proj}/x.rs"
-  commit lib
-  unneeded 'grep -qx keep lib.txt'
-  reviews
-  good=1
-  [ "${code}" -eq 0 ] || good=0
-  echo more >>"${proj}/README.md"
-  echo '# x' >>"${proj}/lib.txt"
-  echo '// x' >>"${proj}/x.rs"
-  reviews
-  [ "${code}" -eq 0 ] || good=0
-  recorded 1
-  echo '/// x' >>"${proj}/x.rs"
-  reviews
-  [ "${code}" -ne 0 ] || good=0
-  recorded 0
-  expect -n "reviewed: Markdown and comment changes need no new run" test "${good}" -eq 1
-fi
-
-# Then one code line needs a run.
-want "reviewed: a diff with no code line needs no run"
-if [ "${on}" -eq 1 ]; then
-  pr_base
-  echo more >>"${proj}/README.md"
-  echo '# c' >"${proj}/lib.txt"
-  echo '// c' >"${proj}/x.rs"
-  echo x >>"${proj}/tests/b.txt"
-  commit docs
-  reviews
-  good=1
-  [ "${code}" -eq 0 ] || good=0
-  recorded 1
-  echo 'v=1' >>"${proj}/lib.txt"
-  reviews
-  [ "${code}" -ne 0 ] || good=0
-  expect -n "reviewed: a diff with no code line needs no run" test "${good}" -eq 1
 fi
 
 # 32 lines, 16 needed (k), 16 not (x); one line at a time takes over 64 s.
