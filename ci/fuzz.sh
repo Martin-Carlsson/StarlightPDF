@@ -113,7 +113,8 @@ replay() {
   list=$2
   set --
   while IFS= read -r file; do set -- "$@" "${file}"; done <"${list}"
-  if ! cargo "+${nightly}" fuzz run "${target}" "$@" -- -timeout=5 -malloc_limit_mb=256 >"${tmp}/replay" 2>&1 </dev/null; then
+  if ! cargo "+${nightly}" fuzz run --no-trace-compares "${target}" "$@" -- -timeout=5 -malloc_limit_mb=256 \
+    >"${tmp}/replay" 2>&1 </dev/null; then
     tail -n 30 "${tmp}/replay" >&2
     # The seed last run.
     sed -n 's/^Running: //p' "${tmp}/replay" >"${tmp}/ran"
@@ -209,8 +210,9 @@ while read -r set target mutations; do
   # libFuzzer counts the seeds as runs.
   runs=$(($(wc -l <"${tmp}/files") + mutations))
   ran=0
-  cargo "+${nightly}" fuzz run "${target}" "${tmp}/found-${target}" "${seeds}" -- "-seed=${seed}" "-runs=${runs}" \
-    -use_cmp=0 -reload=0 -timeout=10 -malloc_limit_mb=256 -report_slow_units=5 -print_funcs=0 >"${tmp}/run" 2>&1 </dev/null || ran=$?
+  cargo "+${nightly}" fuzz run --no-trace-compares "${target}" "${tmp}/found-${target}" "${seeds}" -- "-seed=${seed}" \
+    "-runs=${runs}" -use_cmp=0 -reload=0 -timeout=10 -malloc_limit_mb=256 -report_slow_units=5 -print_funcs=0 \
+    >"${tmp}/run" 2>&1 </dev/null || ran=$?
   if [ "${ran}" != 0 ] || ! grep -q INITED "${tmp}/run" || grep -q '^Slowest unit: ' "${tmp}/run"; then
     cat "${tmp}/run" >&2
     units

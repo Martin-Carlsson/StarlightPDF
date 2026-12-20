@@ -34,7 +34,7 @@ case " $* " in
   *) exit 0 ;;
 esac
 while [ "$1" != run ]; do shift; done
-shift 2
+shift 3
 for arg in "$@"; do
   case ${arg} in
     -runs=*)
