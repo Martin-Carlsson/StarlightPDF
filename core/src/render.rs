@@ -313,6 +313,7 @@ pub(crate) fn page(
     };
     let mut job = Job {
         area: image,
+        beside: Cell::new(0),
         damaged: Cell::new(false),
         device: sized.device,
         known: RefCell::default(),

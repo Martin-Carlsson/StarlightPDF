@@ -161,9 +161,12 @@ fn filled(job: &Job<'_>, bytes: u64, value: u8) -> Result<Vec<u8>, PdfError> {
     )
 }
 
-/// The most bytes a codec may take.
+/// The most bytes a codec may take, beside [`Job::beside`].
 fn most(job: &Job<'_>) -> u64 {
-    job.objects.decoded_limit().min(HELD)
+    job.objects
+        .decoded_limit()
+        .saturating_sub(job.beside.get())
+        .min(HELD)
 }
 
 /// The most bytes to gather for a codec: no decoder is given more.

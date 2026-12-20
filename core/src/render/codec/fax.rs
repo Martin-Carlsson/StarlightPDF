@@ -25,7 +25,7 @@ const CHANGE: u64 = 24;
 const COLUMNS: u32 = 0x100_0000;
 
 /// Work of a row beside its bytes: about 80 ns.
-const ROW_WORK: u64 = 16;
+pub(crate) const ROW_WORK: u64 = 16;
 
 /// CCITT data whose rows are decoded only as they are read.
 pub(crate) struct Coded {

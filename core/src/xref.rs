@@ -6,6 +6,7 @@ use crate::pull;
 use crate::store::{Lengths, Meter, Objects};
 use crate::stream::decoder;
 use crate::syntax::{At, Input, Keyword, Reader, Token, is_white_space};
+use crate::writer::doubtful;
 use crate::xref_stream::{self, PLACE, Place, Section};
 use crate::{ErrorCode, PdfError};
 
@@ -67,6 +68,8 @@ impl Chain {
 enum Lookup {
     /// The entry asked for.
     Entry(XrefEntry),
+    /// A table's free entry for it, and its trailer.
+    Free(XrefEntry, At),
     /// No such entry: the section's trailer, its entries, declared or, for [`Want::Count`], in
     /// use, and one more than the highest object number it declares.
     Trailer(At, u64, u64),
@@ -116,9 +119,10 @@ pub(crate) fn entry(
         let held = objects.held(offset);
         // A stream's section costs a decode unless held: as walking further.
         further |= held.is_none() && !is_table(objects, offset)?;
-        let trailer = match section(objects, offset, Want::Entry(number))? {
+        let (trailer, free) = match section(objects, offset, Want::Entry(number))? {
             Lookup::Entry(entry) => return Ok((Some(entry), further)),
-            Lookup::Trailer(trailer, ..) => trailer,
+            Lookup::Free(entry, trailer) => (trailer, Some(entry)),
+            Lookup::Trailer(trailer, ..) => (trailer, None),
         };
         let links = match held {
             Some(section) => section.links(),
@@ -127,10 +131,18 @@ pub(crate) fn entry(
                 offset_at(objects, trailer, b"Prev")?,
             ),
         };
-        if let Some(hybrid) = links.0
-            && let Lookup::Entry(entry) = section(objects, hybrid, Want::Entry(number))?
-        {
-            return Ok((Some(entry), true));
+        if let Some(hybrid) = links.0 {
+            match section(objects, hybrid, Want::Entry(number)) {
+                Ok(Lookup::Entry(entry) | Lookup::Free(entry, _)) => {
+                    return Ok((Some(entry), true));
+                }
+                Err(error) if free.is_none() || !doubtful(&error) => return Err(error),
+                // Unreadable, a table's free entry stands.
+                Ok(Lookup::Trailer(..)) | Err(_) => {}
+            }
+        }
+        if free.is_some() {
+            return Ok((free, further));
         }
         match links.1 {
             Some(prev) => {
@@ -364,10 +376,11 @@ fn section(objects: Objects<'_>, offset: u64, want: Want) -> Result<Lookup, PdfE
             held.place(number)
                 .map(|(at, step)| read_entry(objects, at, Some(number), step))
                 .transpose()?
+                .map(|entry| table_lookup(entry, held.dictionary()))
         } else {
-            held.entry(number, objects.operation())?
+            held.entry(number, objects.operation())?.map(Lookup::Entry)
         };
-        return Ok(found.map_or_else(|| Lookup::Trailer(held.dictionary(), 0, 0), Lookup::Entry));
+        return Ok(found.unwrap_or_else(|| Lookup::Trailer(held.dictionary(), 0, 0)));
     }
     let malformed = || objects.malformed();
     let mut keyword = [0; XREF.len() + 1];
@@ -552,7 +565,7 @@ fn stream_section(objects: Objects<'_>, offset: u64, want: Want) -> Result<Looku
     let read = pull::fill(&mut *data, &mut first).inspect_err(|error| refuse(room, error))?;
     // Looked in for every object, decoded once by one thread at a time: held, or past the room or
     // the decoded limit refused, also by another meanwhile.
-    let rows = objects.hold_rows();
+    let rows = objects.hold_rows()?;
     // Rebuilt meanwhile, its entries are read in place of sections, as after a damaged one.
     if objects.rebuilt() {
         return Err(objects.malformed());
@@ -647,7 +660,8 @@ fn table_entry(objects: Objects<'_>, offset: u64, number: u32) -> Result<Lookup,
                 .checked_sub(first)
                 .filter(|index| *index < entries)
         {
-            found = Some((index.saturating_mul(step).saturating_add(start), step));
+            let at = index.saturating_mul(step).saturating_add(start);
+            found = Some(read_entry(objects, at, Some(number), step)?);
         }
         if let Some(list) = places.as_mut().filter(|_| entries > 0) {
             if list.len().saturating_add(1).saturating_mul(PLACE) > room {
@@ -657,8 +671,11 @@ fn table_entry(objects: Objects<'_>, offset: u64, number: u32) -> Result<Lookup,
             }
         }
         // Not held, the first subsection that has it wins, as when held; found in the first, a
-        // lookup reads no other, and holding would cost more than it saves.
-        if found.is_some() && (places.is_none() || first_read) {
+        // lookup reads no other, and holding would cost more than it saves. Free, it reads on to
+        // the trailer, for `XRefStm`.
+        if found.is_some_and(|entry| entry.kind != XrefKind::Free)
+            && (places.is_none() || first_read)
+        {
             break None;
         }
         first_read = false;
@@ -674,9 +691,19 @@ fn table_entry(objects: Objects<'_>, offset: u64, number: u32) -> Result<Lookup,
         }
     }
     match (found, ended) {
-        (Some((at, step)), _) => read_entry(objects, at, Some(number), step).map(Lookup::Entry),
+        (Some(entry), Some(trailer)) => Ok(table_lookup(entry, trailer)),
+        (Some(entry), None) => Ok(Lookup::Entry(entry)),
         (None, Some(trailer)) => Ok(Lookup::Trailer(trailer, 0, 0)),
         (None, None) => Err(malformed()),
+    }
+}
+
+/// A table's `entry`, with its `trailer` where free, for `XRefStm` (ISO 32000-2:2020, 7.5.8.4).
+fn table_lookup(entry: XrefEntry, trailer: At) -> Lookup {
+    if entry.kind == XrefKind::Free {
+        Lookup::Free(entry, trailer)
+    } else {
+        Lookup::Entry(entry)
     }
 }
 

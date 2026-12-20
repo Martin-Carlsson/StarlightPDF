@@ -451,6 +451,7 @@ fn explicit(
         return Ok(String::new());
     };
     let index = if let Some(found) = outline.filter(|held| held.fresh(objects, overlay)) {
+        objects.ensure_free()?;
         let mut pages = found.pages.lock().unwrap_or_else(PoisonError::into_inner);
         if pages.is_none() {
             *pages = Some(Pages::read(objects, overlay, store)?);

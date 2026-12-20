@@ -1120,25 +1120,30 @@ where
     }
 
     /// The start of a stream's data after its dictionary: `stream` and LF or CR LF
-    /// (ISO 32000-2:2020, 7.3.8.1); the offset, and whether only a CR ended the line.
+    /// (ISO 32000-2:2020, 7.3.8.1); the offset, and what deviates: spaces or tabs before the end
+    /// of line, else a CR alone ending it.
     ///
     /// # Errors
     ///
     /// [`ErrorCode::Malformed`] for damaged syntax, no `stream` or no end of line after it, [`ErrorCode::LimitExceeded`] for a string or name past the keep limit, or [`ErrorCode::BudgetExceeded`] where that is the budget's room; reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for damaged decoded data, [`ErrorCode::LimitExceeded`] past the decoded limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
-    pub(crate) fn stream_start(&mut self) -> Result<(u64, bool), PdfError> {
+    pub(crate) fn stream_start(&mut self) -> Result<(u64, Option<&'static str>), PdfError> {
         if self.token()? != Token::Keyword(Keyword::Stream) {
             return Err(self.malformed());
         }
-        let lone_cr = match self.next_byte()? {
-            Some(b'\n') => false,
-            Some(b'\r') if self.peek()? == Some(b'\n') => {
-                self.bump();
-                false
+        let mut deviation = None;
+        while matches!(self.peek()?, Some(b' ' | b'\t')) {
+            self.bump();
+            deviation = Some("stream keyword followed by spaces or tabs");
+        }
+        match self.next_byte()? {
+            Some(b'\n') => {}
+            Some(b'\r') if self.peek()? == Some(b'\n') => self.bump(),
+            Some(b'\r') => {
+                deviation = deviation.or(Some("stream keyword ends with CR alone"));
             }
-            Some(b'\r') => true,
             Some(_) | None => return Err(self.malformed()),
-        };
-        Ok((self.position, lone_cr))
+        }
+        Ok((self.position, deviation))
     }
 
     /// The byte a `\` escape in a literal string stands for, after the `\`; `None` for a line

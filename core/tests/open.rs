@@ -4,10 +4,12 @@ extern crate alloc;
 
 use alloc::sync::Arc;
 use core::error::Error;
+use core::mem;
 use core::sync::atomic::{AtomicUsize, Ordering};
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::PathBuf;
+use std::sync::Mutex;
 
 use starlightpdf::arrange::InsertBlankPageOptions;
 use starlightpdf::document::{CreateOptions, Document, OpenOptions, PageOptions};
@@ -81,6 +83,38 @@ impl ReadAt for Header {
 
     fn size(&self) -> io::Result<u64> {
         u64::try_from(self.size).map_err(io::Error::other)
+    }
+}
+
+/// A `valid` source whose first read opens each of `opens` and keeps the codes.
+struct Nesting {
+    /// The data.
+    data: Header,
+    /// The sources to open, taken by the first read.
+    opens: Mutex<Vec<Source>>,
+    /// Per source opened, its failure.
+    outcomes: Mutex<Vec<Result<(), ErrorCode>>>,
+}
+
+impl ReadAt for Nesting {
+    fn read_at(&self, offset: u64, buffer: &mut [u8]) -> io::Result<usize> {
+        let opens = self
+            .opens
+            .lock()
+            .map_or_else(|_| Vec::new(), |mut held| mem::take(&mut *held));
+        for source in opens {
+            let outcome = Document::open(&source, None, &OpenOptions::default())
+                .map(drop)
+                .map_err(|error| error.code());
+            if let Ok(mut held) = self.outcomes.lock() {
+                held.push(outcome);
+            }
+        }
+        self.data.read_at(offset, buffer)
+    }
+
+    fn size(&self) -> io::Result<u64> {
+        self.data.size()
     }
 }
 
@@ -236,6 +270,57 @@ fn open_forward_only_without_policy_fails_not_seekable() {
             .map(|opened| opened.map_err(|(code, _)| code)),
         Ok(Err(ErrorCode::NotSeekable)),
         "open"
+    );
+}
+
+/// A read may open other sources, nested three deep; opening one whose read is in progress on
+/// this thread fails `Busy`, as it would wait for itself, also after a nested read returned.
+///
+/// # Panics
+///
+/// If a source cannot be made or an outcome differs.
+#[test]
+fn open_from_a_read_fails_busy_only_for_sources_being_read() {
+    let levels = [(); 3].map(|()| {
+        Arc::new(Nesting {
+            data: valid(0x1000),
+            opens: Mutex::new(Vec::new()),
+            outcomes: Mutex::new(Vec::new()),
+        })
+    });
+    let sources = levels
+        .iter()
+        .filter_map(|level| {
+            let read_at: Arc<dyn ReadAt> = Arc::<Nesting>::clone(level);
+            Source::from_read_at(&read_at, &ReadAtSourceOptions::default()).ok()
+        })
+        .collect::<Vec<_>>();
+    let opens = [vec![1], vec![2, 0], vec![0, 1]];
+    for (level, indexes) in levels.iter().zip(opens) {
+        let picked = indexes
+            .iter()
+            .filter_map(|&index| sources.get(index).cloned());
+        if let Ok(mut held) = level.opens.lock() {
+            held.extend(picked);
+        }
+    }
+    assert_eq!(
+        sources.first().map(|source| {
+            Document::open(source, None, &OpenOptions::default())
+                .map(drop)
+                .map_err(|error| error.code())
+        }),
+        Some(Ok(())),
+        "outermost"
+    );
+    assert_eq!(
+        levels.map(|level| level.outcomes.lock().map(|held| held.clone()).ok()),
+        [
+            Some(vec![Ok(())]),
+            Some(vec![Ok(()), Err(ErrorCode::Busy)]),
+            Some(vec![Err(ErrorCode::Busy), Err(ErrorCode::Busy)])
+        ],
+        "outcomes"
     );
 }
 
