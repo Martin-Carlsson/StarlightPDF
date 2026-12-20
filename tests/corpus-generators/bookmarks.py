@@ -3,12 +3,15 @@
 ISO 32000-2:2020, 7.9.2.2, 12.3.2, 12.3.3 and 12.6.4.
 """
 
-from pdf import document
+from pdf import V20, document, flate, numbered, objects, packed
+from xref import FREE, member, used
 
 TRAILER = "<< /Size {size} /Root 1 0 R >>"
 CATALOG = "<< /Type /Catalog /Pages 2 0 R /Outlines 4 0 R >>"
 ONE_PAGE = "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>"
 PAGE = "<< /Type /Page /Parent 2 0 R >>"
+# Bytes of each item of `backward()`, padded with spaces.
+ITEM = 110
 
 
 def write(bodies: list[str]) -> bytes:
@@ -208,9 +211,39 @@ def deep() -> bytes:
     return outline(items, 5, 5, f" /Count {levels}")
 
 
+def backward(count: int) -> bytes:
+    """Return `count` top-level items, objects 5 on, in Flate object stream 5 + `count`.
+
+    Each item's Next is the member before it, so the walk runs toward the stream's
+    start (7.5.7, 12.3.3); a Flate cross-reference stream follows (7.5.8).
+    """
+    holder = 5 + count
+    items = []
+    for index in range(count):
+        number = 5 + index
+        prev = f" /Prev {number + 1} 0 R" if index < count - 1 else ""
+        after = f" /Next {number - 1} 0 R" if index > 0 else ""
+        item = f"<< /Title ({index}) /Parent 4 0 R{prev}{after} >>"
+        items.append((number, item.ljust(ITEM)))
+    root = f"<< /Type /Outlines /First {holder - 1} 0 R /Last 5 0 R /Count {count} >>"
+    out = bytearray(V20)
+    rows = FREE + b"".join(
+        used(offset) for offset in objects(out, [CATALOG, ONE_PAGE, PAGE, root])
+    )
+    rows += b"".join(member(holder, index) for index in range(count))
+    (stream,) = numbered(out, [(holder, packed(items, "\n", 9))])
+    start = len(out)
+    keys = f"<< /Type /XRef /Size {holder + 2} /W [1 4 2] /Root 1 0 R "
+    keys += "/Filter /FlateDecode "
+    numbered(out, [(holder + 1, flate(keys, rows + used(stream) + used(start)))])
+    out += f"startxref\n{start}\n%%EOF\n".encode()
+    return bytes(out)
+
+
 def files() -> dict[str, bytes]:
     """Return each file by its path under tests/corpus."""
     return {
+        "bookmarks/object-stream-backward-670.pdf": backward(670),
         "bookmarks/broken.pdf": broken(),
         "bookmarks/count.pdf": count(),
         "bookmarks/cycle.pdf": cycle(),
