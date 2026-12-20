@@ -36,7 +36,8 @@ select_fuzz() {
 while IFS= read -r path || [ -n "${path}" ]; do
   select_areas licenses
   case ${path} in
-    # ci-release checks every workflow's permissions and secrets.
+    # ci-release checks every workflow's permissions and secrets; ci-checkout these two's check-out steps.
+    .github/workflows/ci.yml | .github/workflows/release.yml) select_areas workflows ci-checkout ci-release ;;
     .github/workflows/*) select_areas workflows ci-release ;;
     .github/actionlint.yaml) select_areas workflows ;;
     .claude/settings.json | .claude/skills/build/hook.sh | .claude/skills/build/hook.test.sh) select_areas hook ;;
