@@ -1,10 +1,13 @@
 """Threads, the GIL and callbacks."""
 
+import io
 import itertools
 import pathlib
+import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from collections.abc import Callable
 from typing import NamedTuple
@@ -15,12 +18,26 @@ CORPUS = pathlib.Path(__file__).resolve().parents[3] / "tests" / "corpus"
 BLANK = CORPUS / "render" / "output-blank.pdf"
 MARKLESS = CORPUS / "redact" / "no-marks.pdf"
 STREAMS = CORPUS / "streams" / "filters.pdf"
+ANNOTATED = CORPUS / "redact" / "annotations.pdf"
+# Its first annotation, by its generator: Link, Rect [60 110 90 130] on a page 200
+# high, y down.
+ANNOTATED_LINK = "Link 60 70 30 20"
+# Annotation 4's table entry gives page 3's offset.
+REBUILT = CORPUS / "repair" / "xref-entry-wrong-annotation.pdf"
+# Its annotation, by its generator: Text, Rect [10 20 30 40] on a page 792 high, in
+# page coordinates, y down.
+REBUILT_NOTE = "Note 10 752 20 20"
 # Object 3 of `STREAMS` is a stream.
 STREAM = starlightpdf.ObjectId(3, 0)
 # Calls a thread may need before another gets the GIL.
 ATTEMPTS = 10_000
 # Seconds before a close or a call counts as hung.
 HANG_GUARD = 60
+# Seconds a blocking read waits, and two threads may take to get an annotation.
+BLOCK = 0.5
+TAKE_LIMIT = 5
+# Seconds a child may take on top of `TAKE_LIMIT` to start.
+START_UP = 5
 # A file sink's target before any call.
 BEFORE = b"before"
 Progress = Callable[[int, int], bool]
@@ -72,6 +89,67 @@ def started(call: Callable[[], object]) -> tuple[threading.Thread, list[str]]:
     thread = threading.Thread(target=lambda: codes.append(code_of(call)), daemon=True)
     thread.start()
     return thread, codes
+
+
+class Blocking:
+    """A file object over `data` whose first read once `armed` waits `BLOCK` s."""
+
+    def __init__(self, data: bytes) -> None:
+        """Start unarmed."""
+        self.file = io.BytesIO(data)
+        self.armed = False
+        self.entered = threading.Event()
+
+    def read(self, size: int = -1, /) -> bytes:
+        """Read up to `size` bytes."""
+        if self.armed and not self.entered.is_set():
+            self.entered.set()
+            time.sleep(BLOCK)
+        return self.file.read(size)
+
+    def seek(self, offset: int, whence: int = 0, /) -> int:
+        """Move to `offset` from `whence`."""
+        return self.file.seek(offset, whence)
+
+    def seekable(self) -> bool:
+        """Return true."""
+        return True
+
+
+def described(annotation: starlightpdf.Annotation) -> str:
+    """Return `annotation`'s kind and rectangle."""
+    info = annotation.info
+    return f"{info.kind} {info.x:g} {info.y:g} {info.width:g} {info.height:g}"
+
+
+def take_twice(path: pathlib.Path, *, blocks: bool) -> str:
+    """Take page 0's first annotation of `path`, from a file object, on two threads.
+
+    Each uses a cursor of its own. With `blocks`, the second takes it while the first
+    waits in its read. Returns whether that read was entered as asked, each
+    annotation, and whether both came within `TAKE_LIMIT` s.
+    """
+    # A thread waiting for the GIL gets it at the holder's next release.
+    sys.setswitchinterval(1e-6)
+    reader = Blocking(path.read_bytes())
+    page = starlightpdf.Document.open(starlightpdf.Source.from_reader(reader)).page(
+        index=0
+    )
+    cursors = [page.annotations, page.annotations]
+    first: list[str] = []
+    reader.armed = blocks
+    start = time.monotonic()
+    thread = threading.Thread(
+        target=lambda: first.append(described(next(cursors[0]))), daemon=True
+    )
+    thread.start()
+    if blocks:
+        reader.entered.wait(TAKE_LIMIT)
+    second = described(next(cursors[1]))
+    thread.join(max(0, TAKE_LIMIT - (time.monotonic() - start)))
+    late = time.monotonic() - start >= TAKE_LIMIT
+    lines = [reader.entered.is_set() == blocks, *first, second, not late]
+    return "".join(f"{line}\n" for line in lines)
 
 
 def writes() -> dict[str, Write]:
@@ -128,6 +206,41 @@ class Shared(NamedTuple):
 
 class Threads(unittest.TestCase):
     """Threads, the GIL and callbacks."""
+
+    def assert_both_take(
+        self, path: pathlib.Path, expected: str, *, blocks: bool
+    ) -> None:
+        """`take_twice` on `path` gives `expected` twice, in a child that may hang."""
+        flags = ["-W", "error", "-X", "dev", "-bb"]
+        args = [sys.executable, *flags, __file__, str(path), *(["block"] * blocks)]
+        try:
+            child = subprocess.run(  # noqa: S603 arguments are this file's
+                args,
+                capture_output=True,
+                text=True,
+                timeout=TAKE_LIMIT + START_UP,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            self.fail("hung")
+        self.assertEqual(
+            (child.returncode, child.stdout),
+            (0, f"True\n{expected}\n{expected}\nTrue\n"),
+            child.stderr,
+        )
+
+    def test_two_threads_each_take_first_annotation(self) -> None:
+        """Two threads each get the first annotation through a cursor of their own."""
+        self.assert_both_take(ANNOTATED, ANNOTATED_LINK, blocks=False)
+
+    def test_two_threads_take_annotation_through_rebuild_while_read_blocks(
+        self,
+    ) -> None:
+        """So, while the first waits in a read of the file's rebuild.
+
+        ISO 32000-2:2020, 7.5.4: the annotation's table entry is wrong.
+        """
+        self.assert_both_take(REBUILT, REBUILT_NOTE, blocks=True)
 
     def test_another_thread_runs_during_each_call(self) -> None:
         """Each call into the core releases the GIL."""
@@ -285,3 +398,7 @@ class Threads(unittest.TestCase):
             return Shared(sink, None, lambda: len(chunks), taken)
 
         self.assert_busy(WRITES, made)
+
+
+if __name__ == "__main__":
+    sys.stdout.write(take_twice(pathlib.Path(sys.argv[1]), blocks="block" in sys.argv))

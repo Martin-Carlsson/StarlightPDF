@@ -2,7 +2,7 @@
 
 from collections.abc import Sequence
 
-from document import write
+from document import NOTE, write
 from malformed import HTTP
 from pdf import BINARY, TRAILER, V17, numbered, objects, packed, stream, table
 from xref import FREE, TREE, ending, member, used
@@ -34,6 +34,14 @@ LINED: list[str | bytes] = [
 UNSIZED: list[str | bytes] = [*LINED[:3], misstated(stream("<< ", LINE), "")]
 # Object 4 to misplace, and object 5 after it.
 ANSWER = [*TREE[:2], page(), "<< /Answer 42 >>", "<< /Producer (StarlightPDF tests) >>"]
+# Annotation 4 on page 3; stream 5 fills 48 KiB, so a rebuild reads what opening did
+# not.
+ANNOTATED: list[str | bytes] = [
+    *TREE[:2],
+    page(" /Annots [4 0 R]"),
+    NOTE,
+    stream("<< ", bytes(3 << 14)),
+]
 
 
 def entry(data: bytes, number: int, text: bytes) -> bytes:
@@ -176,6 +184,26 @@ def deep() -> bytes:
     return (head + nested + end + rows).replace(b"\nstartxref", trailer)
 
 
+def generation_wide() -> bytes:
+    """Return a file whose stream 6 of /W [1 4 4] gives annotation 4 generation 65536.
+
+    Past 65535 (7.5.8.3).
+    """
+    out = bytearray(b"%PDF-2.0\n")
+    offsets = objects(out, ANNOTATED)
+    start = len(out)
+
+    def row(kind: int, offset: int, generation: int) -> bytes:
+        return bytes([kind]) + offset.to_bytes(4, "big") + generation.to_bytes(4, "big")
+
+    rows = [row(0, 0, 65535), *(row(1, at, 0) for at in offsets), row(1, start, 0)]
+    rows[4] = row(1, offsets[3], 1 << 16)
+    keys = "<< /Type /XRef /Size 7 /W [1 4 4] /Root 1 0 R "
+    numbered(out, [(6, stream(keys, b"".join(rows)))])
+    out += f"startxref\n{start}\n%%EOF\n".encode()
+    return bytes(out)
+
+
 def stream_startxref_wrong() -> bytes:
     """Return a file whose only cross-reference data is stream 4, and startxref 123.
 
@@ -221,6 +249,7 @@ def files() -> dict[str, bytes]:
     """Return each file by its path under tests/corpus."""
     lined = write(LINED)
     answer = write(ANSWER)
+    annotated = write(ANNOTATED)
     return {
         # Offsets count from the first byte, 33 before %PDF- (7.5.2).
         "repair/leading-bytes.pdf": write(LINED, header=HTTP + V17),
@@ -239,6 +268,10 @@ def files() -> dict[str, bytes]:
         # Each the table's entry of object 4, mid-subsection (7.5.4).
         "repair/xref-entry-garbled.pdf": entry(answer, 4, b"garbled!!!"),
         "repair/xref-entry-wrong.pdf": entry(answer, 4, offset_of(answer, 3)),
+        # So, of annotation 4 on page 3.
+        "repair/xref-entry-wrong-annotation.pdf": entry(
+            annotated, 4, offset_of(annotated, 3)
+        ),
         "repair/trailer-long-keyword.pdf": long_keyword(),
         "repair/object-stream-length-wrong.pdf": length_wrong_object_stream(),
         "repair/object-stream-length-wrong-after-open.pdf": length_wrong_after_open(),
@@ -246,6 +279,7 @@ def files() -> dict[str, bytes]:
         "repair/scan-false-matches.pdf": false_matches(),
         "repair/xref-stream-deep.pdf": deep(),
         "repair/xref-stream-startxref-wrong.pdf": stream_startxref_wrong(),
+        "repair/xref-stream-generation-wide.pdf": generation_wide(),
         "repair/endstream-missing.pdf": emptied(
             b"5 0 obj " + ENDLESS + b"\nendobj\n8 0 obj (lost) endobj\n"
             b"9 0 obj << /Length 3 >> stream\nabc\nendstream endobj\n"

@@ -471,7 +471,6 @@ impl Held {
     }
 
     /// Holds `bytes` of `charge`, taken from this document's memory budget, while this lives.
-    #[cfg(feature = "rendering")]
     pub(crate) const fn keep(&mut self, charge: &mut Charge<'_>, bytes: u64) {
         self.bytes = self.bytes.saturating_add(charge.keep(bytes));
     }
@@ -1175,6 +1174,16 @@ impl<'store> Objects<'store> {
                 .unwrap_or_default()
         });
         usize::try_from(most).unwrap_or(usize::MAX)
+    }
+
+    /// Checks, before a lock held across reads, that this thread is not inside a read of the
+    /// source, where the lock may be held.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Busy`] inside one.
+    pub(crate) fn ensure_free(self) -> Result<(), PdfError> {
+        self.store.source.ensure_free(self.operation)
     }
 
     /// The entry of object `number`, the newest; a malformed table rebuilds it
@@ -3093,6 +3102,7 @@ impl<'store> Objects<'store> {
         // Reads charged to the operation, which repairs again if it ends first, the entries to
         // the store, whose they are; not paced, as the lock is held.
         let objects = Self { pace: None, ..self };
+        self.ensure_free()?;
         let mut held = self
             .store
             .repairing

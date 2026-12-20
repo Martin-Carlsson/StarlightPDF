@@ -2294,6 +2294,7 @@ if [ "${on}" -eq 1 ]; then
   pr_ready
   stops tests
   body_names tests/conformance/c.tsv
+  printf 'r1\t1\r\n' >>"${tmp}/gh.body"
   merges
   pr_tests
   echo x >"${proj}/src/a.test.js"
@@ -2311,6 +2312,120 @@ if [ "${on}" -eq 1 ]; then
   pr_ready
   merges
   expect -n "merge: a changed or removed test line or conformance row fails unless the body names its file" test "${good}" -eq 1
+fi
+
+# Tests: an assertion line main has, removed or changed, needs its text quoted in the body.
+# pr_asserts: pr_tests, main's test files holding assertion lines of each kind.
+pr_asserts() {
+  pr_tests
+  printf '%s\n' 'fn t() {' '    let doc = open();' '    assert_page_count(&doc, 2); ' '    assert_eq!(' \
+    '        parse("x"),' '        Some(Name("old")),' '    );' '    assert_eq!(f(), 1);' '    assert_eq!(g(), 2);' \
+    "    assert_eq!(kind::<'static>(), 1);" '    assert!(ok(' '        1)); assert!(t());' '    assert_eq!(' \
+    '        out, "a)' 'b",' '        3);' '    drop(doc);' '}' >"${proj}/core/tests/a.rs"
+  printf '%s\n' 'test("g", () => {' '  expect(g()).toBe(3);' '  assert.equal(h(), 4);' '  expect(v)' '    .toBe(5);' \
+    '  run(() => expect(w).toBe(0));' '  assert.equal(' "    f(\")\", ')')," '    3,' '  );' \
+    "  assert.deepEqual(f(x), // it's" "    g(y, // y's" '      z),' '    30);' "  assert.ok(a, // it's" "    b) // b's" \
+    '}); assert.equal(x,' '  3);' '  expect(y)' "    .not // it's (" "    // y's" '    7);' >"${proj}/src/a.test.js"
+  printf '%s\n' 'class T(unittest.TestCase):' '    def test_x(self):' '        assert x == 5' \
+    '        self.assertEqual(y, 6)' "        assert z == \\" '            7' \
+    "        assert y \\" "            or z  # it's (" "            # w's" '            9)' >"${proj}/src/test_x.py"
+  printf '%s\n' 'good=1' 'grep -q seven out || good=0' '[ -s out ] || failed=1' \
+    'expect -n "has out" test -s out' "expect -n \"runs\" sh -c '[ -s out ] &&" '  grep -q a out &&' \
+    "  grep -q b out'" "sed 's/assert(x)/y/' in >out" 'wc -l out' 'rm out' >"${proj}/tests/run.sh"
+  printf 'case\twant\nr1\t8\n #r2\t1\n' >"${proj}/tests/conformance/c.tsv"
+  commit asserts
+  git -C "${proj}" push -q origin HEAD:main
+  git -C "${proj}" fetch -q origin main
+}
+# edit PATH SCRIPT: apply the sed SCRIPT to PATH on the branch.
+edit() {
+  sed "$2" "${proj}/$1" >"${tmp}/edit"
+  mv "${tmp}/edit" "${proj}/$1"
+}
+# asserted: on the branch, remove or change one assertion line of each kind and a plain line, and name each file in the body.
+asserted() {
+  edit core/tests/a.rs '/page_count/d; /drop/d'
+  edit src/a.test.js 's/toBe(3)/toBe(4)/; /h(), 4/d'
+  edit src/test_x.py 's/x == 5/x != 5/; /assertEqual/d'
+  edit tests/run.sh '/seven/d; /failed=1/d; /has out/d; /rm out/d'
+  printf 'case\twant\nr1\t9\n' >"${proj}/tests/conformance/c.tsv"
+  pr_ready
+  for f in core/tests/a.rs src/a.test.js src/test_x.py tests/run.sh tests/conformance/c.tsv; do body_names "${f}"; done
+}
+# lost COMMAND...: run COMMAND with each line asserted removes or changes, stripped, as further arguments.
+lost() {
+  "$@" 'assert_page_count(&doc, 2);' 'expect(g()).toBe(3);' 'assert.equal(h(), 4);' 'assert x == 5' \
+    'self.assertEqual(y, 6)' 'grep -q seven out || good=0' '[ -s out ] || failed=1' \
+    'expect -n "has out" test -s out' "$(printf 'r1\t8')" "$(printf '#r2\t1')"
+}
+# quotes TEXT...: the pull request body quotes each TEXT.
+quotes() {
+  printf '%s\r\n' "$@" >>"${tmp}/gh.body"
+}
+# holds CONDITION TEXT...: good=0 unless the output's CONDITION line holds each TEXT.
+holds() {
+  line=$(grep "^$1: " "${tmp}/out") || line=
+  shift
+  for s in "$@"; do
+    case ${line} in *"${s}"*) ;; *) good=0 ;; esac
+  done
+}
+
+want "merge tests fails on an unquoted assertion line, quoting it and its file"
+if [ "${on}" -eq 1 ]; then
+  good=1
+  pr_asserts
+  asserted
+  awk 'BEGIN { for (i = 0; i < 30000; i++) printf "Filler line %d, making the body longer than ARG_MAX.\r\n", i }' >>"${tmp}/gh.body"
+  stops tests
+  holds tests core/tests/a.rs src/a.test.js src/test_x.py tests/run.sh tests/conformance/c.tsv
+  lost holds tests
+  expect -n "merge tests fails on an unquoted assertion line, quoting it and its file" test "${good}" -eq 1
+fi
+
+want "merge tests counts every line of an assertion spanning several lines"
+if [ "${on}" -eq 1 ]; then
+  good=1
+  pr_asserts
+  edit core/tests/a.rs 's/"old"/"new"/'
+  edit src/a.test.js 's/toBe(5)/toBe(6)/; s/^    3,/    4,/; s/30);/31);/; s/^  3);/  4);/; s/^    7);/    8);/'
+  edit src/test_x.py 's/^            7/            8/; s/^            9)/            0)/'
+  edit core/tests/a.rs 's/^        3);/        4);/'
+  edit tests/run.sh 's/q b out/q c out/'
+  pr_ready
+  for f in core/tests/a.rs src/a.test.js src/test_x.py tests/run.sh; do body_names "${f}"; done
+  quotes 'Fixes #263, more'
+  stops tests
+  holds tests core/tests/a.rs src/a.test.js src/test_x.py tests/run.sh 'Some(Name("old")),' '.toBe(5);' '3,' '7' '3);' \
+    "grep -q b out'" '30);' 'src/a.test.js: 3);' 'src/a.test.js: 7);' 'src/test_x.py: 9)'
+  quotes 'Some(Name("old")),' '.toBe(5);' '3,' '7' '3);' "grep -q b out'" '30);' '7);' '9)'
+  merges
+  expect -n "merge tests counts every line of an assertion spanning several lines" test "${good}" -eq 1
+fi
+
+want "merge tests needs no quote for an assertion line added again unchanged"
+if [ "${on}" -eq 1 ]; then
+  good=1
+  pr_asserts
+  edit core/tests/a.rs 's/^    assert_eq!(f/        assert_eq!(f/; /g(), 2/d'
+  pr_ready
+  body_names core/tests/a.rs
+  stops tests
+  holds tests core/tests/a.rs 'assert_eq!(g(), 2);'
+  case $(grep '^tests: ' "${tmp}/out") in *'assert_eq!(f(), 1);'*) good=0 ;; *) ;; esac
+  expect -n "merge tests needs no quote for an assertion line added again unchanged" test "${good}" -eq 1
+fi
+
+want "merge tests passes and lists the assertions once each is quoted"
+if [ "${on}" -eq 1 ]; then
+  good=1
+  pr_asserts
+  asserted
+  lost quotes
+  merges
+  holds tests core/tests/a.rs src/a.test.js src/test_x.py tests/run.sh tests/conformance/c.tsv
+  lost holds tests
+  expect -n "merge tests passes and lists the assertions once each is quoted" test "${good}" -eq 1
 fi
 
 # API and dependencies: no dependency label, the body's exact Dependencies none line, and an API line its labels agree with.
