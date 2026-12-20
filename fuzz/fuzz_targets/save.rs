@@ -1,30 +1,36 @@
-//! Opens arbitrary bytes, saves the document as it is and with the options its first bytes pick,
-//! reopening and saving what that wrote, then splits it into a part per page and saves the first
-//! parts the same way. Those bytes may also pick doing so again after edits, and opening strictly.
-//! Last it inserts the document into itself and saves it so.
+//! Opens arbitrary bytes, with the password `user` where the empty one fails, saves the document as
+//! it is and with the options its first bytes pick, reopening and saving what that wrote, then
+//! splits it into a part per page and saves the first parts the same way. Those bytes may also pick
+//! doing so again after edits, and opening strictly. An encrypted document is also saved keeping
+//! its encryption. Last it inserts pages those bytes pick, then the whole document, into itself and
+//! saves it so.
 
 #![no_main]
 
 extern crate alloc;
 
+mod opened;
 mod policy;
 
 use alloc::sync::Arc;
 
-use starlightpdf::PdfError;
+use opened::{open, opened};
 use starlightpdf::annotations::DeleteAnnotationOptions;
 use starlightpdf::arrange::{InsertBlankPageOptions, InsertPagesOptions, SplitBy, SplitOptions};
-use starlightpdf::document::{Document, OpenOptions, Optimization, PageOptions, SaveOptions};
+use starlightpdf::document::{Document, Optimization, PageOptions, SaveOptions};
 use starlightpdf::drawing::DrawImageOptions;
 use starlightpdf::input::{BytesSourceOptions, Source};
-use starlightpdf::limits::ResourcePolicy;
 use starlightpdf::metadata::SetInfoDictionaryOptions;
 use starlightpdf::output::{MemorySinkOptions, Sink};
 use starlightpdf::rendering::ColorSpace;
 use starlightpdf::security::Cipher;
+use starlightpdf::{ErrorCode, PdfError};
 
 /// An image drawn on an opened page.
 const IMAGE: &[u8] = include_bytes!("../../tests/corpus/render/image-grey-alpha.png");
+
+/// The most pages a listed insert copies.
+const LISTED: usize = 4;
 
 /// The optimizations, each with the bit of the first byte picking it.
 const OPTIMIZATIONS: [(u8, Optimization); 4] = [
@@ -97,32 +103,54 @@ fn edit(document: &Document) {
     drop(document.info_dictionary());
 }
 
-/// Inserts every page of `document` after its own, allowing loss, and saves it as [`saves`] does.
-fn joined(document: &Document, options: &SaveOptions) {
+/// Inserts pages of `document` into itself, then every page after its own, allowing loss, and
+/// saves it as [`saves`] does if either inserted.
+///
+/// The first pages go before the page `picked`'s fourth byte gives, else the first; its next
+/// [`LISTED`] bytes give them, else the last page alone; each byte modulo the page count.
+fn joined(document: &Document, options: &SaveOptions, picked: &[u8]) {
     let mut insert = InsertPagesOptions::default();
     insert.allow_loss = true;
-    if document.insert_pages(document, &insert).is_ok() {
+    let listed = if let Ok(count) = document.page_count()
+        && let Some(last) = count.checked_sub(1)
+    {
+        let page = |byte: &u8| u32::from(*byte).checked_rem(count).unwrap_or_default();
+        let pages: Vec<u32> = picked.iter().skip(4).take(LISTED).map(page).collect();
+        let mut some = InsertPagesOptions::default();
+        some.allow_loss = true;
+        some.index = Some(picked.get(3).map_or(0, page));
+        some.pages = Some(if pages.is_empty() { vec![last] } else { pages });
+        document.insert_pages(document, &some).is_ok()
+    } else {
+        false
+    };
+    if document.insert_pages(document, &insert).is_ok() || listed {
         saves(document, options, false);
     }
 }
 
-/// The document in `bytes`, its decoded data and objects limited, opened strictly if `strict`.
+/// Saves `document`, if encrypted, keeping its encryption, and reopens that with `password`, which
+/// opened it.
 ///
-/// # Errors
+/// # Panics
 ///
-/// [`ErrorCode::InvalidHeader`](starlightpdf::ErrorCode::InvalidHeader), [`ErrorCode::InvalidPassword`](starlightpdf::ErrorCode::InvalidPassword), [`ErrorCode::Io`](starlightpdf::ErrorCode::Io), [`ErrorCode::LimitExceeded`](starlightpdf::ErrorCode::LimitExceeded), [`ErrorCode::Malformed`](starlightpdf::ErrorCode::Malformed), [`ErrorCode::NotSeekable`](starlightpdf::ErrorCode::NotSeekable), [`ErrorCode::Unsupported`](starlightpdf::ErrorCode::Unsupported).
-fn open(bytes: Vec<u8>, strict: bool) -> Result<Document, PdfError> {
-    let mut source = BytesSourceOptions::default();
-    source.bytes = Arc::new(bytes);
-    let mut limits = policy::limits();
-    limits.object_limit = Some(1 << 16_u32);
-    let mut options = OpenOptions::default();
-    options.strict = strict;
-    Document::open(
-        &Source::from_bytes(&source)?,
-        Some(&ResourcePolicy::new(&limits)?),
-        &options,
-    )
+/// When `password` does not open it (ISO 32000-2:2020, 7.6.4).
+fn kept(document: &Document, password: &str) {
+    let mut options = SaveOptions::default();
+    options.break_signatures = true;
+    if document
+        .encryption()
+        .is_ok_and(|found| found.cipher != Cipher::Unencrypted)
+        && let Ok(sink) = Sink::in_memory(&MemorySinkOptions::default())
+        && document.save(&sink, None, &options).is_ok()
+        && let Ok(bytes) = sink.take_bytes()
+        && let Err(error) = open(bytes, false, password)
+    {
+        assert!(
+            error.code() != ErrorCode::InvalidPassword,
+            "a save keeping the encryption does not open with the password that opened its source"
+        );
+    }
 }
 
 /// Saves `document`, then the first [`PARTS`] parts split from it a page apiece, reopening strictly
@@ -150,15 +178,16 @@ libfuzzer_sys::fuzz_target!(|data: &[u8]| {
         .unwrap_or(data.len());
     let (picked, file) = data.split_at_checked(start).unwrap_or((&[], data));
     let (options, strict, edits) = chosen(picked);
-    if let Ok(document) = open(file.to_vec(), false) {
+    if let Some((document, password)) = opened(file, false) {
+        kept(&document, password);
         run(&document, &options, false);
         if edits {
             edit(&document);
             run(&document, &options, false);
         }
-        joined(&document, &options);
+        joined(&document, &options, picked);
     }
-    if strict && let Ok(document) = open(file.to_vec(), true) {
+    if strict && let Some((document, _)) = opened(file, true) {
         run(&document, &options, true);
     }
 });
@@ -167,7 +196,7 @@ libfuzzer_sys::fuzz_target!(|data: &[u8]| {
 ///
 /// # Errors
 ///
-/// [`ErrorCode::BudgetExceeded`](starlightpdf::ErrorCode::BudgetExceeded), [`ErrorCode::CapabilityMissing`](starlightpdf::ErrorCode::CapabilityMissing), [`ErrorCode::DocumentClosed`](starlightpdf::ErrorCode::DocumentClosed), [`ErrorCode::IncrementalRefused`](starlightpdf::ErrorCode::IncrementalRefused), [`ErrorCode::InvalidArgument`](starlightpdf::ErrorCode::InvalidArgument), [`ErrorCode::Io`](starlightpdf::ErrorCode::Io), [`ErrorCode::LimitExceeded`](starlightpdf::ErrorCode::LimitExceeded), [`ErrorCode::LossRefused`](starlightpdf::ErrorCode::LossRefused), [`ErrorCode::Malformed`](starlightpdf::ErrorCode::Malformed), [`ErrorCode::NotImplemented`](starlightpdf::ErrorCode::NotImplemented), [`ErrorCode::NotSeekable`](starlightpdf::ErrorCode::NotSeekable), [`ErrorCode::StaleHandle`](starlightpdf::ErrorCode::StaleHandle).
+/// [`ErrorCode::BudgetExceeded`], [`ErrorCode::CapabilityMissing`], [`ErrorCode::DocumentClosed`], [`ErrorCode::IncrementalRefused`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::LossRefused`], [`ErrorCode::Malformed`], [`ErrorCode::NotImplemented`], [`ErrorCode::NotSeekable`], [`ErrorCode::StaleHandle`].
 fn save(document: &Document, options: &SaveOptions) -> Result<Vec<u8>, PdfError> {
     let mut given = options.clone();
     given.break_signatures = true;
@@ -184,7 +213,7 @@ fn saves(document: &Document, options: &SaveOptions, strict: bool) {
     drop(save(document, &plain));
     drop(
         save(document, options)
-            .and_then(|bytes| open(bytes, strict))
+            .and_then(|bytes| open(bytes, strict, ""))
             .and_then(|saved| save(&saved, &plain)),
     );
 }
