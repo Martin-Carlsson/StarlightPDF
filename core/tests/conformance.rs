@@ -25,6 +25,7 @@ mod suite;
 
 use alloc::collections::BTreeSet;
 use alloc::sync::Arc;
+use core::cell::RefCell;
 use core::fmt::Write as _;
 use core::mem;
 use core::num::NonZero;
@@ -82,6 +83,9 @@ const COLOR_SPACES: [(ColorSpace, &str); 3] = [
     (ColorSpace::Gray, "Gray"),
     (ColorSpace::Rgb, "Rgb"),
 ];
+
+/// Held while a line is appended to the file `STARLIGHTPDF_DIGESTS` names.
+static DIGESTS: Mutex<()> = Mutex::new(());
 
 /// The keys without a value.
 const FLAGS: [&str; 15] = [
@@ -287,6 +291,11 @@ const SAVE: [&str; 15] = [
 const SAVED_RENDER: &str =
     "render_bytes\ttests/corpus/optimize/objects.pdf\tsaved\toptimizations=ObjectStreams";
 
+thread_local! {
+    /// The `save.tsv` case this thread runs while `STARLIGHTPDF_DIGESTS` is set: its position, arguments and saves.
+    static SAVING: RefCell<Option<(String, String, u32)>> = const { RefCell::new(None) };
+}
+
 /// The `set_<entry>=` keys.
 const SET_INFO: [&str; 8] = [
     "set_author",
@@ -471,6 +480,9 @@ fn attempt(&(ref position, line): &(String, &str)) -> Result<(), String> {
         return Err(format!("{position}: malformed line '{line}'"));
     };
     let args: Vec<&str> = fields.collect();
+    let digests =
+        position.starts_with("save.tsv:") && env::var_os("STARLIGHTPDF_DIGESTS").is_some();
+    SAVING.set(digests.then(|| (position.clone(), args.join("\t"), 0)));
     check(operation, &args, expected).map_err(|error| format!("{position}: {error}"))
 }
 
@@ -753,6 +765,51 @@ fn decrypted(bytes: &[u8], case: &Case) -> Result<Option<Vec<u8>>, PdfError> {
     let mut options = SaveOptions::default();
     options.cipher = Some(Cipher::Unencrypted);
     save_bytes(&document, &options, None).map(Some)
+}
+
+/// Appends a line of the SHA-256 of `bytes` to the file `STARLIGHTPDF_DIGESTS` names.
+///
+/// Only for the `save.tsv` case this thread runs, as `position[#N]\targuments\tdigest` with N counting its saves from
+/// the second, and unless `document` saved `bytes` encrypted with `options`.
+///
+/// # Errors
+///
+/// The failure of [`Document::encryption`], or a case failure if the file cannot be written.
+pub(crate) fn digest(
+    document: &Document,
+    options: &SaveOptions,
+    bytes: &[u8],
+) -> Result<(), Failure> {
+    let Some(path) = env::var_os("STARLIGHTPDF_DIGESTS") else {
+        return Ok(());
+    };
+    if SAVING.with_borrow(Option::is_none)
+        || (options.cipher != Some(Cipher::Unencrypted)
+            && document.encryption()?.cipher != Cipher::Unencrypted)
+    {
+        return Ok(());
+    }
+    let line = SAVING.with_borrow_mut(|saving| {
+        saving.as_mut().map_or_else(
+            String::new,
+            |&mut (ref position, ref args, ref mut count)| {
+                *count = count.wrapping_add(1);
+                let at = if *count == 1 {
+                    String::new()
+                } else {
+                    format!("#{count}")
+                };
+                format!("{position}{at}\t{args}\t{}\n", sha256(bytes))
+            },
+        )
+    });
+    let _held = DIGESTS.lock().unwrap_or_else(PoisonError::into_inner);
+    fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .and_then(|mut file| file.write_all(line.as_bytes()))
+        .map_err(|err| Failure::Case(format!("{}: {err}", path.display())))
 }
 
 /// Each of `cases` whose expected value differs from an earlier one's of the same family and arguments, by
@@ -1837,6 +1894,7 @@ fn perform(
             let counted = case.cancel.map(After::onward);
             let stop = counted.as_ref().map(|after| -> &dyn Progress { after });
             let report = document.save(&sink, stop, &case.save)?;
+            digest(&document, &case.save, &sink.take_bytes()?)?;
             return Ok(if report.broken_signatures.is_empty() {
                 String::from("ok")
             } else {
@@ -2818,6 +2876,8 @@ fn twice(
 ) -> Result<Vec<u8>, Failure> {
     let first = save_bytes(document, options, cancel)?;
     let second = save_bytes(document, options, cancel)?;
+    digest(document, options, &first)?;
+    digest(document, options, &second)?;
     if first != second {
         let plain = decrypted(&first, case)?;
         if plain.is_none() || plain != decrypted(&second, case)? {

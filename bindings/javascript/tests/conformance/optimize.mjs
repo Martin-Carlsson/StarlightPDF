@@ -1,6 +1,6 @@
 // Reads a saved file's layout and size, for `read=layout` and `read=size`, and checks a save without rendering.
 import { inflate } from "./decode.mjs";
-import { entry, filters, find, latin1, names, parseObject, save, snapshot, tokens, white } from "../runner.mjs";
+import { digest, entry, filters, find, latin1, names, parseObject, save, snapshot, tokens, white } from "../runner.mjs";
 
 /**
  * @import { Obj } from "../runner.mjs"
@@ -52,7 +52,9 @@ export async function withoutRendering(api, document, given, expected) {
 async function written(api, document, given) {
   const sink = await api.Sink.inMemory();
   const report = await save(document, sink, given);
-  const count = (await sink.takeBytes()).length;
+  const saved = await sink.takeBytes();
+  await digest(document, given, saved);
+  const count = saved.length;
   if (report.length !== count) {
     throw new Error(`a report of ${report.length} bytes for ${count} written`);
   }

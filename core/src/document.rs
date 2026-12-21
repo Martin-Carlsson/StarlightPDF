@@ -1206,6 +1206,10 @@ impl Document {
     ///
     /// A failed save to a file leaves the previous file intact.
     ///
+    /// A rewrite of the same document with the same options and library version gives the
+    /// same bytes on every platform, native or WebAssembly, unless the output is encrypted (its
+    /// initialization vectors are random).
+    ///
     /// # Errors
     ///
     /// [`ErrorCode::NotImplemented`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Busy`] while the sink is in use, [`ErrorCode::Cancelled`], [`ErrorCode::CapabilityMissing`], [`ErrorCode::DocumentClosed`], [`ErrorCode::IncrementalRefused`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::SignaturesWouldBreak`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].

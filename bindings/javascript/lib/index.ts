@@ -1041,7 +1041,9 @@ export class Document {
 
   /**
    * Writes the document to `sink`, calling `progress` on this thread; rethrows what a callback throws. On a page's
-   * main thread, `progress` needs cross-origin isolation.
+   * main thread, `progress` needs cross-origin isolation. A `Rewrite` of the same document with the same options and
+   * library version gives the same bytes on every platform, native or WebAssembly, unless the output is encrypted
+   * (its initialization vectors are random).
    */
   async save(sink: Sink, progress: Progress | null = null, options: SaveOptions = {}): Promise<SaveReport> {
     const thrown: unknown[] = [];
