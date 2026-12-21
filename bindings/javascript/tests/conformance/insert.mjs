@@ -8,6 +8,7 @@ import {
   objectAt,
   open,
   parse,
+  policyOf,
   reopen,
   resolve,
   sourceOf,
@@ -28,11 +29,12 @@ import {
 const DEPTH = 32;
 
 /** The keys of an insert case. */
-const KEYS = new Set(["allow_loss", "from", "index", "pages", "password"]);
+const KEYS = new Set(["allow_loss", "from", "index", "memory_budget", "pages", "password"]);
 
 /**
- * Inserts the pages of `from=` into the file first in `args` and describes the result, saved twice and reopened
- * without a password; a failed insert must leave the target unchanged.
+ * Inserts the pages of `from=` into the file first in `args`, or `-` for a created one, opened or created under the
+ * case's policy, and describes the result, saved twice and reopened without a password; a failed insert must leave
+ * the target unchanged.
  * @param {Api} api
  * @param {Environment} environment
  * @param {boolean} file
@@ -45,12 +47,13 @@ export async function insertPages(api, environment, file, args) {
     throw new Error("takes a path");
   }
   const given = parse(options, KEYS, ["from"]);
-  const made = await sourceOf(api, environment, file, path);
+  const made = path === "-" ? null : await sourceOf(api, environment, file, path);
   if (typeof made === "string") {
     return made;
   }
-  const target = await open(api, made, new Map());
-  const count = await target.pageCount();
+  const policy = await policyOf(api, given);
+  const target = made === null ? await api.Document.create(policy) : await api.Document.open(made, policy);
+  const [changed, count] = [await target.hasChanges(), await target.pageCount()];
   const from = given.get("from") ?? "";
   const password = given.get("password");
   let added = target;
@@ -74,7 +77,10 @@ export async function insertPages(api, environment, file, args) {
   try {
     await target.insertPages(added, chosen);
   } catch (error) {
-    if (error instanceof api.PdfError && ((await target.hasChanges()) || (await target.pageCount()) !== count)) {
+    if (
+      error instanceof api.PdfError &&
+      ((await target.hasChanges()) !== changed || (await target.pageCount()) !== count)
+    ) {
       throw new Error(`failing with ${error.code}, the insert changed the target`);
     }
     throw error;
