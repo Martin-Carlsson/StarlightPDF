@@ -7,6 +7,7 @@ cargo fmt --check -p starlightpdf
 cargo clippy --all-targets --locked -p starlightpdf
 cargo clippy --all-targets --locked -p starlightpdf --features work-count
 cargo test --locked -p starlightpdf
+sh ci/save-digests.sh native >/dev/null
 # Fails if the default build lost rendering, which the suite would accept.
 cargo test --locked -p starlightpdf --test render -- --list |
   awk '$0 == "render_writes_baseline_jpeg: test" { found = 1 } END { exit !found }'

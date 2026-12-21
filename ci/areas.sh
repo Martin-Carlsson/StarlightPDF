@@ -90,6 +90,7 @@ while IFS= read -r path || [ -n "${path}" ]; do
       ;;
     ci/workflows.sh) select_areas ci-workflows workflows ;;
     ci/release.py) select_areas ci-release ;;
+    ci/digests.py) select_areas ci-digests ;;
     ci/unit.py)
       select_areas python
       list_areas
@@ -188,4 +189,9 @@ while read -r a seeds; do
   seeded "${seeds}" <"${tmp}/corpus" >"${tmp}/held"
   if [ -s "${tmp}/held" ]; then select_areas "${a}"; fi
 done <"${tmp}/sets"
+# Native and WebAssembly save digests meet in CI.
+case ${nl}${selected} in
+  *"${nl}core${nl}"* | *"${nl}javascript-node${nl}"*) select_areas core javascript-node ;;
+  *) ;;
+esac
 printf '%s' "${selected}" | awk 'NF' | LC_ALL=C sort -u

@@ -8,6 +8,7 @@ import {
   SPLIT,
   TURNS,
   U8,
+  digest,
   hex,
   image,
   integer,
@@ -72,7 +73,9 @@ export async function withinRender(api, document, fresh, given, expected) {
   if (expected !== WITHIN) {
     throw new Error(`bad expected value '${expected}'`);
   }
-  await save(document, await api.Sink.inMemory(), given);
+  const sink = await api.Sink.inMemory();
+  await save(document, sink, given);
+  await digest(document, given, await sink.takeBytes());
   const saved = await recorded(document);
   await everyPage(api, fresh, {});
   const drawn = await recorded(fresh);

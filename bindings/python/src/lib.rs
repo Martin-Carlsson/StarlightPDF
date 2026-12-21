@@ -813,6 +813,10 @@ impl Document {
     /// Writes the document to `sink`; `progress(done, total)` returns `True` to go on; anything
     /// else cancels.
     ///
+    /// A `Rewrite` of the same document with the same options and library version gives the
+    /// same bytes on every platform, native or WebAssembly, unless the output is encrypted (its
+    /// initialization vectors are random).
+    ///
     /// # Errors
     ///
     /// The exception `progress` or `sink`'s callable raised; a `TypeError` for an unknown keyword or a value of the wrong type; a `ValueError` for an unknown name; else a `PdfError` from [`document::Document::save`]: [`ErrorCode::InvalidArgument`] for a document without pages, an image quality or resolution out of range or an integer out of range, [`ErrorCode::Cancelled`] when `progress` returns other than `True`, [`ErrorCode::NotImplemented`] for options it does not implement, [`ErrorCode::CapabilityMissing`] for image or font work without rendering built in, [`ErrorCode::BudgetExceeded`], [`ErrorCode::Busy`] while the sink is in use, [`ErrorCode::DocumentClosed`], [`ErrorCode::IncrementalRefused`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::SignaturesWouldBreak`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].

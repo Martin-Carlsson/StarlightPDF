@@ -113,6 +113,15 @@ jobs:
               ;;
             *) sh ci/check.sh "${AREA}" ;;
           esac
+      # actions/upload-artifact (MIT): the standard way to hand files to a later job.
+      - name: Keep the save digests for the comparison
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: digests-${{ matrix.area }}-${{ matrix.os }}
+          path: target/digests/*.txt
+          if-no-files-found: ignore
+          retention-days: 1
+          overwrite: true
   ci:
     name: All checks pass
     needs: [changes, check]
@@ -129,6 +138,35 @@ jobs:
             'success success' | 'success skipped') ;;
             *) exit 1 ;;
           esac
+      - name: Check out
+        run: |
+          git init -q .
+          git config core.autocrlf false
+          for n in 1 2 3 4; do
+            rm -f .git/*.lock
+            git fetch -q --depth=1 "${URL}" "${GITHUB_SHA}" &
+            for ((s = 0; s < FETCH_LIMIT; s++)); do kill -0 "$!" 2>/dev/null || break; sleep 1; done
+            kill "$!" 2>/dev/null || true
+            wait "$!" && break
+            ((n < 4)) || exit 1
+          done
+          git checkout -q --detach FETCH_HEAD
+      # actions/download-artifact (MIT): the standard way to take files from earlier jobs.
+      # Each artifact in a directory of its name when more than one matches; none matching passes.
+      - name: Fetch the save digests
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: digests-*
+          path: ${{ runner.temp }}/digests
+      - name: Fail unless every platform and build saved the same bytes
+        env:
+          MATRIX: ${{ needs.changes.outputs.matrix }}
+        run: |
+          . ci/lib.sh
+          py=$(set -e; python_311)
+          # One list per matrix entry of an area that saves; xargs runs the script even with none.
+          jq -r '.include[] | select(.area == "core" or .area == "javascript-node") | "digests-\(.area)-\(.os)"' <<<"${MATRIX}" |
+            xargs "${py}" -I ci/digests.py "${RUNNER_TEMP}/digests"
   tag:
     name: Tag the nightly
     needs: [changes, check]

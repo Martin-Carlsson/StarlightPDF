@@ -8,7 +8,9 @@ use starlightpdf::progress::Progress;
 use starlightpdf::security::Cipher;
 
 use crate::decode::inflate;
-use crate::{After, Failure, Object, entry, failed, filter, parse_object, save_bytes, tokens};
+use crate::{
+    After, Failure, Object, digest, entry, failed, filter, parse_object, save_bytes, tokens,
+};
 
 /// The expected value of a save no larger than one with the same options but `color_space`.
 const PLAIN: &str = "no-larger-than-plain";
@@ -263,7 +265,9 @@ pub(crate) fn size(
         let counted = stop.map(After::onward);
         let progress = counted.as_ref().map(|after| -> &dyn Progress { after });
         let report = document.save(&sink, progress, given)?;
-        let bytes = u64::try_from(sink.take_bytes()?.len()).unwrap_or(u64::MAX);
+        let saved = sink.take_bytes()?;
+        digest(document, given, &saved)?;
+        let bytes = u64::try_from(saved.len()).unwrap_or(u64::MAX);
         if bytes == report.length {
             Ok(bytes)
         } else {
