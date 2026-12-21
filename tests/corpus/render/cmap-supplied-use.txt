@@ -1,0 +1,4 @@
+begincmap
+/SL-Base usecmap
+1 begincidchar <8260> 264 endcidchar
+endcmap

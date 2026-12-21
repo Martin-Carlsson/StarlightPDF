@@ -60,6 +60,7 @@ use starlightpdf::{
     ErrorCode, Version, annotations, compliance, document, input, limits, navigation, output, page,
 };
 use wasm_bindgen::JsCast as _;
+use wasm_bindgen::convert::TryFromJsValue as _;
 use wasm_bindgen::prelude::{JsValue, wasm_bindgen};
 
 #[wasm_bindgen(raw_module = "../table.js")]
@@ -384,14 +385,16 @@ impl Document {
             .map_err(|error| to_js(&error))
     }
 
-    /// A new document with no pages, with `policy`, which it takes (see `ResourcePolicy::share`), and
-    /// `version`, `[major, minor]`.
+    /// A new document with no pages, with `policy`, which it takes (see `ResourcePolicy::share`), `cmapNames`, `cmaps`,
+    /// whose sources it takes, and `version`, `[major, minor]`.
     ///
     /// # Errors
     ///
     /// The core's, as details; `InvalidArgument` for an integer out of range; a `TypeError` for a wrong option.
     pub fn create(policy: Option<ResourcePolicy>, options: &JsValue) -> Result<Self, JsValue> {
         let made = options!(|key| CreateOptions {
+            cmap_names: strings(options, key)?,
+            cmaps: sources(options, key)?,
             version: version(options, key, "Document.create")?,
         });
         let core_policy = policy.map(|held| held.0);
@@ -522,7 +525,8 @@ impl Document {
         self.0.object(&options).map_err(|error| to_js(&error))
     }
 
-    /// Opens `source` with `policy`, which it takes (see `ResourcePolicy::share`), `password` and `strict`.
+    /// Opens `source` with `policy`, which it takes (see `ResourcePolicy::share`), `cmap_names`, `cmaps`, `password`
+    /// and `strict`.
     ///
     /// # Errors
     ///
@@ -530,10 +534,14 @@ impl Document {
     pub fn open(
         source: &Source,
         policy: Option<ResourcePolicy>,
+        cmap_names: Vec<String>,
+        cmaps: Vec<Source>,
         password: String,
         strict: bool,
     ) -> Result<Self, JsValue> {
         let options = record!(OpenOptions {
+            cmap_names: cmap_names,
+            cmaps: cmaps.into_iter().map(|held| held.0).collect(),
             password: password,
             strict: strict,
         });
@@ -1054,7 +1062,7 @@ impl Source {
             .map_err(|error| to_js(&error))
     }
 
-    /// The same source, for `Page::draw_image` or `Page::add_annotation` to take.
+    /// The same source, for a call that takes it.
     #[must_use]
     pub fn share(&self) -> Self {
         Self(self.0.clone())
@@ -1467,6 +1475,37 @@ fn save_options(options: &JsValue) -> Result<SaveOptions, JsValue> {
         user_password: text(options, key)?.unwrap_or_default(),
         version: version(options, key, SAVE)?,
     }))
+}
+
+/// The sources of array `key` of `options`, which it takes.
+///
+/// # Errors
+///
+/// As [`list`]; a `TypeError` for an item that is not a `Source`.
+fn sources(options: &JsValue, key: &str) -> Result<Vec<input::Source>, JsValue> {
+    list(options, key)?
+        .iter()
+        .map(|item| {
+            Source::try_from_js_value_ref(item)
+                .map(|held| held.0)
+                .ok_or_else(|| wrong(key, "an array of Sources"))
+        })
+        .collect()
+}
+
+/// The strings of array `key` of `options`.
+///
+/// # Errors
+///
+/// As [`list`]; a `TypeError` for an item that is not a string.
+fn strings(options: &JsValue, key: &str) -> Result<Vec<String>, JsValue> {
+    list(options, key)?
+        .iter()
+        .map(|item| {
+            item.as_string()
+                .ok_or_else(|| wrong(key, "an array of strings"))
+        })
+        .collect()
 }
 
 /// String `key` of `options`; `None` when undefined.

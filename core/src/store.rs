@@ -875,6 +875,12 @@ impl<'store> Objects<'store> {
         }
     }
 
+    /// The `CMap` file supplied as `name`.
+    #[cfg(feature = "rendering")]
+    pub(crate) fn cmap(self, name: &[u8]) -> Option<&'store Source> {
+        self.store.cmaps.get(name)
+    }
+
     /// The data of object stream `number` and where it is (ISO 32000-2:2020, 7.5.7).
     ///
     /// # Errors
@@ -4162,6 +4168,9 @@ struct Sections {
 /// A document's shared state: its source, limits, where its objects are and its warnings.
 #[derive(Debug)]
 pub(crate) struct Store {
+    /// The predefined `CMap` files supplied, by name.
+    #[cfg(feature = "rendering")]
+    cmaps: BTreeMap<Vec<u8>, Source>,
     /// One more than the highest object number the cross-reference sections declare.
     declared: u64,
     /// Where the last page lookup kept stopped, whether the store was rebuilt then and the page
@@ -4241,9 +4250,14 @@ impl Store {
     pub(crate) fn create(
         policy: Option<&ResourcePolicy>,
         version: Version,
+        cmaps: BTreeMap<Vec<u8>, Source>,
     ) -> Result<Self, PdfError> {
         let limits = Policy::new(policy);
+        #[cfg(not(feature = "rendering"))]
+        drop(cmaps);
         Ok(Self {
+            #[cfg(feature = "rendering")]
+            cmaps,
             declared: 0,
             descent: Mutex::default(),
             dictionary: Mutex::default(),
@@ -4403,10 +4417,14 @@ impl Store {
         source: &Source,
         policy: Option<&ResourcePolicy>,
         strict: bool,
-        password: &str,
+        (password, cmaps): (&str, BTreeMap<Vec<u8>, Source>),
     ) -> Result<Self, PdfError> {
         let limits = Policy::new(policy);
+        #[cfg(not(feature = "rendering"))]
+        drop(cmaps);
         let mut store = Self {
+            #[cfg(feature = "rendering")]
+            cmaps,
             declared: 0,
             descent: Mutex::default(),
             dictionary: Mutex::default(),

@@ -420,7 +420,11 @@ class Documents:
 class Document:
     @staticmethod
     def create(
-        policy: ResourcePolicy | None = None, *, version: tuple[int, int] | None = None
+        policy: ResourcePolicy | None = None,
+        *,
+        version: tuple[int, int] | None = None,
+        cmap_names: list[str] = ...,
+        cmaps: list[Source] = ...,
     ) -> Document: ...
     @staticmethod
     def open(
@@ -429,6 +433,8 @@ class Document:
         *,
         strict: bool = False,
         password: str = "",
+        cmap_names: list[str] = ...,
+        cmaps: list[Source] = ...,
     ) -> Document: ...
     def close(self) -> None: ...
     def __enter__(self) -> Self: ...

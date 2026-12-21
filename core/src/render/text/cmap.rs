@@ -1,9 +1,10 @@
-//! Embedded `CMaps` and maps of ranges (ISO 32000-2:2020, 9.7.5, 9.7.6).
+//! Embedded and supplied `CMaps` and maps of ranges (ISO 32000-2:2020, 9.7.5, 9.7.6).
 
 use alloc::collections::BTreeMap;
 use core::mem;
 
 use crate::PdfError;
+use crate::input::Reads;
 use crate::overlay::Object;
 use crate::pull::number;
 use crate::render::OPERATION;
@@ -11,7 +12,7 @@ use crate::render::data::{self, Resolved};
 use crate::render::interpret::Run;
 use crate::render::job::{self, Job};
 use crate::stream::Feeder;
-use crate::syntax::{Reader, Token};
+use crate::syntax::{Input, Reader, Token};
 
 /// How far `UseCMap` nests.
 const DEPTH: u8 = 8;
@@ -76,16 +77,25 @@ impl Cmap {
         self.vertical
     }
 
-    /// The predefined `CMap` `name`; `None` when it is not Identity-H or Identity-V (9.7.5.2).
-    pub(super) fn named(name: &[u8]) -> Option<Self> {
+    /// The predefined `CMap` `name`, Identity-H, Identity-V or one supplied, as
+    /// [`Cmap::supplied`] `below`; `None` for another (9.7.5.2).
+    ///
+    /// # Errors
+    ///
+    /// As [`Cmap::supplied`]: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed), [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded), [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded), [`ErrorCode::Io`](crate::ErrorCode::Io), [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
+    pub(super) fn named(
+        job: &Job<'_>,
+        name: &[u8],
+        below: (u8, u64),
+    ) -> Result<Option<Self>, PdfError> {
         let vertical = match name {
             b"Identity-H" => false,
             b"Identity-V" => true,
-            _ => return None,
+            _ => return Self::supplied(job, name, below),
         };
         let mut cmap = Self::default();
         cmap.identify(vertical);
-        Some(cmap)
+        Ok(Some(cmap))
     }
 
     /// The CID and the length of the code that starts `bytes` (9.7.6.2, 9.7.6.3); `None` when it
@@ -159,6 +169,41 @@ impl Cmap {
         Ok(Some(cmap))
     }
 
+    /// The file supplied as `name`, `depth` down, with `held` bytes held above it, over those it
+    /// uses; `None` when it or one it uses is not supplied.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed), strict or not, when it is no `CMap`, and under strict for a damaged one; [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past [`DEPTH`] levels, a limit or the work, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Io`](crate::ErrorCode::Io) when the file cannot be read, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`.
+    fn supplied(
+        job: &Job<'_>,
+        name: &[u8],
+        (depth, held): (u8, u64),
+    ) -> Result<Option<Self>, PdfError> {
+        let Some(source) = job.objects.cmap(name) else {
+            return Ok(None);
+        };
+        if depth >= DEPTH {
+            return Err(job.limit());
+        }
+        let mut reading = Reading::new(false, (depth, held));
+        let input = Supplied {
+            job,
+            reads: Reads::new(source, job.objects.work()),
+        };
+        let read = reading.all(job, input);
+        let _read: Option<()> = job.tolerate(read, "9.7.5.3", "a CMap is damaged")?;
+        if reading.predefined {
+            return Ok(None);
+        }
+        if reading.cmap.spaces.is_empty() {
+            // Not a CMap: no warning, so that nothing tolerates it.
+            job.refused.set(true);
+            return Err(job.objects.malformed());
+        }
+        Ok(Some(reading.cmap))
+    }
+
     /// The `CMap` in `stream` over those it uses, `depth` down.
     ///
     /// # Errors
@@ -168,7 +213,7 @@ impl Cmap {
         let job = run.job;
         let owner = stream.value();
         let base = data::entry(job, owner, b"UseCMap")?;
-        let mut reading = Reading::new(true);
+        let mut reading = Reading::new(true, (depth, 0));
         if let Some(name) = data::name(base.value()) {
             reading.used(job, Some(name))?;
             if reading.predefined {
@@ -282,6 +327,10 @@ struct Reading {
     cmap: Cmap,
     /// The codes before a CID or in a codespace range.
     codes: Vec<(u32, usize)>,
+    /// The levels of `UseCMap` above.
+    depth: u8,
+    /// The bytes the readings above hold.
+    held: u64,
     /// Whether the token just read is a name, which [`Reader::named`] gives.
     named: bool,
     /// It uses a predefined `CMap` other than Identity.
@@ -296,7 +345,10 @@ impl Reading {
     /// # Errors
     ///
     /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for damaged syntax or, under strict, a malformed range, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`, and the errors of `input`.
-    fn all(&mut self, job: &Job<'_>, input: Feeder<'_>) -> Result<(), PdfError> {
+    fn all<I>(&mut self, job: &Job<'_>, input: I) -> Result<(), PdfError>
+    where
+        I: Input,
+    {
         let mut reader = Reader::new(input, 0, OPERATION);
         reader.set_content();
         reader.set_keep(true);
@@ -333,17 +385,23 @@ impl Reading {
     }
 
     /// Counts one range more and takes its work; fails unless two map entries more fit beside
-    /// all that is held, as a range may split another.
+    /// all that is held, `beside` bytes too, as a range may split another.
     ///
     /// # Errors
     ///
     /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) under strict past [`RANGES`] ranges, else [`ErrorCode::Malformed`](crate::ErrorCode::Malformed); [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) also when they do not fit or the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`.
-    fn counted(&mut self, job: &Job<'_>) -> Result<(), PdfError> {
+    fn counted(&mut self, job: &Job<'_>, beside: u64) -> Result<(), PdfError> {
         self.cmap.count = self.cmap.count.saturating_add(1);
         if self.cmap.count > RANGES {
             return Err(job.capped());
         }
-        job.fits(self.cmap.bytes().saturating_add(RANGE.saturating_mul(2)))?;
+        job.fits(
+            self.cmap
+                .bytes()
+                .saturating_add(self.held)
+                .saturating_add(beside)
+                .saturating_add(RANGE.saturating_mul(2)),
+        )?;
         job.spend(RANGE_WORK)
     }
 
@@ -371,12 +429,15 @@ impl Reading {
         Ok(())
     }
 
-    /// A reading of nothing yet; `based` where the dictionary names the `CMap` used.
-    fn new(based: bool) -> Self {
+    /// A reading of nothing yet, `depth` down, with `held` bytes held above it; `based` where
+    /// the dictionary names the `CMap` used.
+    fn new(based: bool, (depth, held): (u8, u64)) -> Self {
         Self {
             based,
             cmap: Cmap::default(),
             codes: Vec::new(),
+            depth,
+            held,
             named: false,
             predefined: false,
             section: Section::Other,
@@ -401,7 +462,7 @@ impl Reading {
         if length != width || first > last {
             return job.warn("9.7.5.4", "a range of a CMap is malformed");
         }
-        self.counted(job)?;
+        self.counted(job, 0)?;
         let (from, until) = (keyed(first, length), keyed(last, width));
         if self.section == Section::Cid {
             self.cmap.cids.put(from, until, (from, target));
@@ -447,14 +508,22 @@ impl Reading {
         Ok(())
     }
 
-    /// Uses `name`, Identity-H or Identity-V: takes its codespace and ranges; another is
-    /// predefined (9.7.5.3).
+    /// Uses `name`, Identity-H, Identity-V or one supplied: takes its codespace and ranges;
+    /// another is predefined (9.7.5.3).
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) under strict past [`SPACES`] codespace ranges or [`RANGES`] ranges, else [`ErrorCode::Malformed`](crate::ErrorCode::Malformed); [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) also when they do not fit or the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`.
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) under strict past [`SPACES`] codespace ranges or [`RANGES`] ranges, else [`ErrorCode::Malformed`](crate::ErrorCode::Malformed); [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) also when they do not fit or the work runs out; as [`Cmap::named`]: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed), [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded), [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded), [`ErrorCode::Io`](crate::ErrorCode::Io), [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
     fn used(&mut self, job: &Job<'_>, name: Option<&[u8]>) -> Result<(), PdfError> {
-        let Some(base) = name.and_then(Cmap::named) else {
+        let below = (
+            self.depth.saturating_add(1),
+            self.held.saturating_add(self.cmap.bytes()),
+        );
+        let found = match name {
+            Some(named) => Cmap::named(job, named, below)?,
+            None => None,
+        };
+        let Some(base) = found else {
             self.predefined = true;
             return Ok(());
         };
@@ -462,9 +531,14 @@ impl Reading {
             return Err(job.capped());
         }
         self.cmap.spaces.extend_from_slice(&base.spaces);
+        let size = base.bytes();
         for (first, &(last, value)) in &base.cids.map {
-            self.counted(job)?;
+            self.counted(job, size)?;
             self.cmap.cids.put(*first, last, value);
+        }
+        for (first, &(last, value)) in &base.missing.map {
+            self.counted(job, size)?;
+            self.cmap.missing.put(*first, last, value);
         }
         Ok(())
     }
@@ -481,6 +555,31 @@ enum Section {
     Other,
     /// Codespace ranges.
     Space,
+}
+
+/// A supplied `CMap` file, its bytes taken as work as an embedded one's.
+struct Supplied<'job, 'doc> {
+    /// The job.
+    job: &'job Job<'doc>,
+    /// The file.
+    reads: Reads<'doc>,
+}
+
+impl Input for Supplied<'_, '_> {
+    fn fill(
+        &mut self,
+        offset: u64,
+        buffer: &mut [u8],
+        operation: &'static str,
+    ) -> Result<usize, PdfError> {
+        let count = self.reads.read(offset, buffer, operation)?;
+        self.job.spend(u64::try_from(count).unwrap_or(u64::MAX))?;
+        Ok(count)
+    }
+
+    fn in_source(&self) -> bool {
+        false
+    }
 }
 
 /// The bytes of a code of `length` from its first.

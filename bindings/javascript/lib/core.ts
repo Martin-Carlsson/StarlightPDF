@@ -6,6 +6,7 @@ import type {
   BookmarkInfo,
   Boundary,
   Capability,
+  CreateOptions,
   Deviation,
   DrawImageOptions,
   Encryption,
@@ -58,7 +59,7 @@ export interface Signatures {
   catalog: [number, ObjectId];
   children: [number, number];
   close: [number, undefined];
-  create: [{ options: { readonly version?: readonly [number, number] }; policy: number | null }, number];
+  create: [{ cmaps: number[]; options: Omit<CreateOptions, "cmaps">; policy: number | null }, number];
   deleteAnnotation: [number, undefined];
   drawImage: [{ image: number; mask: number | null; options: DrawImageOptions; page: number }, undefined];
   droppedWarnings: [number, number];
@@ -75,7 +76,7 @@ export interface Signatures {
   nextPart: [number, number | null];
   nextWarning: [number, Deviation | null];
   object: [{ document: number; id: ObjectId }, string];
-  open: [{ options: OpenOptions; policy: number | null; source: number }, number];
+  open: [{ cmaps: number[]; options: Omit<OpenOptions, "cmaps">; policy: number | null; source: number }, number];
   page: [{ document: number; index: number }, number];
   pageCount: [number, number];
   pageId: [number, ObjectId];
@@ -197,9 +198,10 @@ const operations: { [K in Name]: (arg: Signatures[K][0]) => Signatures[K][1] } =
   close(document) {
     get(documents, document).close();
   },
-  create({ options, policy }) {
+  create({ cmaps, options, policy }) {
+    const taken = cmaps.map((cmap) => get(sources, cmap).share());
     const shared = policy === null ? undefined : get(policies, policy).share();
-    return hold(documents, Document.create(shared, options));
+    return hold(documents, Document.create(shared, { ...options, cmaps: taken }));
   },
   deleteAnnotation(annotation) {
     get(annotations, annotation).delete();
@@ -260,11 +262,19 @@ const operations: { [K in Name]: (arg: Signatures[K][0]) => Signatures[K][1] } =
   object({ document, id }) {
     return get(documents, document).object(id);
   },
-  open({ options, policy, source }) {
+  open({ cmaps, options, policy, source }) {
+    const [opened, taken] = [get(sources, source), cmaps.map((cmap) => get(sources, cmap).share())];
     const shared = policy === null ? undefined : get(policies, policy).share();
     return hold(
       documents,
-      Document.open(get(sources, source), shared, options.password ?? "", options.strict ?? false),
+      Document.open(
+        opened,
+        shared,
+        [...(options.cmapNames ?? [])],
+        taken,
+        options.password ?? "",
+        options.strict ?? false,
+      ),
     );
   },
   page({ document, index }) {

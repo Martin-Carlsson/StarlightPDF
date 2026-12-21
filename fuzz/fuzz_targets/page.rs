@@ -21,6 +21,16 @@ pub(crate) use file::stream;
 ///
 /// One input in five also opens strictly and renders again. Returns the clauses each render warned of.
 pub(crate) fn render(content: &[u8], resources: &str, objects: Vec<Vec<u8>>) -> Vec<Vec<String>> {
+    rendered(content, resources, objects, &OpenOptions::default())
+}
+
+/// As [`render`], opened with `options`.
+pub(crate) fn rendered(
+    content: &[u8],
+    resources: &str,
+    objects: Vec<Vec<u8>>,
+    options: &OpenOptions,
+) -> Vec<Vec<String>> {
     let mut all = vec![
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
         Vec::new(),
@@ -49,7 +59,7 @@ pub(crate) fn render(content: &[u8], resources: &str, objects: Vec<Vec<u8>>) -> 
     let limits = policy::limits();
     let mut rendered = Vec::new();
     for strict in [false, true].into_iter().take(modes) {
-        let mut opening = OpenOptions::default();
+        let mut opening = options.clone();
         opening.strict = strict;
         if let Ok(document) = Source::from_bytes(&source)
             .and_then(|made| Document::open(&made, Some(&ResourcePolicy::new(&limits)?), &opening))

@@ -358,10 +358,24 @@ export class ResourcePolicy {
 
 /** Options for `Document.open`. */
 export interface OpenOptions {
+  /** The names of `cmaps`, one each; a name given twice: the last. */
+  readonly cmapNames?: readonly string[];
+  /** Predefined CMap files, which text in a font naming one needs; Identity-H and Identity-V are built in. */
+  readonly cmaps?: readonly Source[];
   /** The user or owner password; unset is the empty one. */
   readonly password?: string;
   /** Fail with `Malformed` on any deviation instead of tolerating it. */
   readonly strict?: boolean;
+}
+
+/** Options for `Document.create`. */
+export interface CreateOptions {
+  /** As `OpenOptions.cmapNames`. */
+  readonly cmapNames?: readonly string[];
+  /** As `OpenOptions.cmaps`. */
+  readonly cmaps?: readonly Source[];
+  /** The PDF version, `[major, minor]`; unset 2.0. */
+  readonly version?: readonly [number, number];
 }
 
 /** Each append sink's callback. */
@@ -919,19 +933,23 @@ export class Document {
     );
   }
 
-  /** A new document with no pages, with `policy`, or the default one, of PDF `version` `[major, minor]`, unset 2.0. */
-  static async create(
-    policy?: ResourcePolicy | null,
-    options: { readonly version?: readonly [number, number] } = {},
-  ): Promise<Document> {
-    const arg = { options, policy: policy === undefined || policy === null ? null : (handles.get(policy) ?? 0) };
+  /** A new document with no pages, with `policy`, or the default one. */
+  static async create(policy?: ResourcePolicy | null, options: CreateOptions = {}): Promise<Document> {
+    const { cmaps = [], ...rest } = options;
+    const arg = {
+      cmaps: cmaps.map((cmap) => handles.get(cmap) ?? 0),
+      options: rest,
+      policy: policy === undefined || policy === null ? null : (handles.get(policy) ?? 0),
+    };
     return hold(new Document(), await call("create", arg));
   }
 
   /** Opens `source` with `policy`, or the default one. */
   static async open(source: Source, policy?: ResourcePolicy | null, options: OpenOptions = {}): Promise<Document> {
+    const { cmaps = [], ...rest } = options;
     const arg = {
-      options,
+      cmaps: cmaps.map((cmap) => handles.get(cmap) ?? 0),
+      options: rest,
       policy: policy === undefined || policy === null ? null : (handles.get(policy) ?? 0),
       source: handles.get(source) ?? 0,
     };

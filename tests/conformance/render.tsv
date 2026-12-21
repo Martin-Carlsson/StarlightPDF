@@ -656,6 +656,10 @@ render_bytes	tests/corpus/render/text-type0-identity-opentype.pdf	100x100 50,50=
 render_bytes	tests/corpus/render/text-type0-identity-widths.pdf	100x100 12,20=ff0000 62,26=ff0000 37,26=ffffff 62,14=ffffff 12,76=ff0000 87,70=ff0000 62,70=ffffff
 # ISO 32000-2:2020, 9.7.4.3: Identity-V moves down by W1 and hangs each glyph from its position vector.
 render_bytes	tests/corpus/render/text-type0-identity-vertical.pdf	100x100 40,20=ff0000 50,60=ff0000 50,41=ffffff 75,20=ffffff
+# ISO 32000-2:2020, 9.7.5.2: the standard defines Identity-H and Identity-V, so a file supplied under either, here no
+#   CMap, is not read.
+render_bytes	tests/corpus/render/text-type0-identity.pdf	cmaps=Identity-H@tests/corpus/render/cmap-supplied-not.txt	100x100 50,50=ff0000 13,50=ff0000 86,50=ff0000 4,50=ffffff 50,4=ffffff 50,96=ffffff
+render_bytes	tests/corpus/render/text-type0-identity-vertical.pdf	cmaps=Identity-V@tests/corpus/render/cmap-supplied-not.txt	100x100 40,20=ff0000 50,60=ff0000 50,41=ffffff 75,20=ffffff
 # ISO 32000-2:2020, 9.7.5.3, 9.7.6.2: an embedded CMap of one- and two-byte codes, CIDToGIDMap, and UseCMap.
 render_bytes	tests/corpus/render/text-type0-cmap.pdf	100x100 16,50=ff0000 49,50=ffffff 49,65=ff0000 82,50=ff0000
 render_file	tests/corpus/render/text-type0-cmap.pdf	100x100 16,50=ff0000 49,50=ffffff 49,65=ff0000 82,50=ff0000
@@ -829,12 +833,37 @@ render_bytes	tests/corpus/render/bundled-symbolic.pdf	100x100 15,40=ffffff 25,60
 render_bytes	tests/corpus/render/bundled-symbolic.pdf	read=warnings	ISO 32000-2:2020, 9.6.5.4
 render_bytes	tests/corpus/render/bundled-symbolic.pdf	strict	Unsupported
 # ISO 32000-2:2020, 9.7.5.2, 9.7.5.3: an embedded Type 0 font whose CMap is predefined, but not Identity-H or Identity-V,
-#   maps codes by a table no standard prints: named, or under an embedded CMap's UseCMap or usecmap, it fails where it
-#   would paint or clip.
+#   maps codes by a table no standard prints: unless the caller supplies it, named, or under an embedded CMap's UseCMap
+#   or usecmap, it fails where it would paint or clip.
 render_bytes	tests/corpus/render/predefined-cmap.pdf	Unsupported
 render_bytes	tests/corpus/render/predefined-usecmap.pdf	Unsupported
 render_bytes	tests/corpus/render/bundled-notdef.pdf	Unsupported
 render_bytes	tests/corpus/render/predefined-cmap-clip.pdf	Unsupported
+# Supplied by name (cmaps=), this project's file maps <41> to CID 790 and <8260> to 264 (9.7.6.2, 9.7.6.3). Both CIDs
+#   are glyph 1, the square 100..900 by 0..800, W 1250; every other CID is the empty glyph 0, DW 1000. At 40 pt from
+#   5,30 the squares hold 25,50 and 75,50 and 50,50 stays white; a first code drawing nothing (notdef, identity) leaves
+#   25,50 white and, advancing 1000, puts the second square on 50,50.
+render_bytes	tests/corpus/render/predefined-cmap.pdf	cmaps=90ms-RKSJ-H@tests/corpus/render/cmap-supplied.txt	100x100 25,50=ff0000 75,50=ff0000 50,50=ffffff
+render_bytes	tests/corpus/render/predefined-cmap.pdf	cmaps=90ms-RKSJ-H@tests/corpus/render/cmap-supplied.txt	strict	100x100 25,50=ff0000 75,50=ff0000 50,50=ffffff
+render_file	tests/corpus/render/predefined-cmap.pdf	cmaps=90ms-RKSJ-H@tests/corpus/render/cmap-supplied.txt	100x100 25,50=ff0000 75,50=ff0000 50,50=ffffff
+#   9.7.5.3: <8260> by the supplied file, then <a0>, which the embedded CMap maps to 264 over the supplied codespace
+#   through usecmap: the same squares.
+render_bytes	tests/corpus/render/predefined-usecmap.pdf	cmaps=90ms-RKSJ-H@tests/corpus/render/cmap-supplied.txt	100x100 25,50=ff0000 75,50=ff0000 50,50=ffffff
+#   9.7.5.3: a supplied file using another, SL-Base, which holds the codespace and <41>: the same squares; without
+#   SL-Base it fails as any unknown predefined CMap.
+render_bytes	tests/corpus/render/predefined-cmap.pdf	cmaps=90ms-RKSJ-H@tests/corpus/render/cmap-supplied-use.txt;SL-Base@tests/corpus/render/cmap-supplied-base.txt	100x100 25,50=ff0000 75,50=ff0000 50,50=ffffff
+render_bytes	tests/corpus/render/predefined-cmap.pdf	cmaps=90ms-RKSJ-H@tests/corpus/render/cmap-supplied-use.txt	Unsupported
+#   A supplied file that is not a CMap fails, strict or not.
+render_bytes	tests/corpus/render/predefined-cmap.pdf	cmaps=90ms-RKSJ-H@tests/corpus/render/cmap-supplied-not.txt	Malformed
+render_bytes	tests/corpus/render/predefined-cmap.pdf	cmaps=90ms-RKSJ-H@tests/corpus/render/cmap-supplied-not.txt	strict	Malformed
+#   A usecmap chain of supplied files counts, as an embedded one, the CMap named and each below it: 8 draw, 9 fail, as
+#   does a loop (SL-Chain-2 uses itself), strict or not.
+render_bytes	tests/corpus/render/predefined-cmap.pdf	cmaps=90ms-RKSJ-H@tests/corpus/render/cmap-supplied-chain-1.txt;SL-Chain-2@tests/corpus/render/cmap-supplied-chain-2.txt;SL-Chain-3@tests/corpus/render/cmap-supplied-chain-3.txt;SL-Chain-4@tests/corpus/render/cmap-supplied-chain-4.txt;SL-Chain-5@tests/corpus/render/cmap-supplied-chain-5.txt;SL-Chain-6@tests/corpus/render/cmap-supplied-chain-6.txt;SL-Chain-7@tests/corpus/render/cmap-supplied-chain-7.txt;SL-Chain-8@tests/corpus/render/cmap-supplied.txt	100x100 25,50=ff0000 75,50=ff0000 50,50=ffffff
+render_bytes	tests/corpus/render/predefined-cmap.pdf	cmaps=90ms-RKSJ-H@tests/corpus/render/cmap-supplied-chain-1.txt;SL-Chain-2@tests/corpus/render/cmap-supplied-chain-2.txt;SL-Chain-3@tests/corpus/render/cmap-supplied-chain-3.txt;SL-Chain-4@tests/corpus/render/cmap-supplied-chain-4.txt;SL-Chain-5@tests/corpus/render/cmap-supplied-chain-5.txt;SL-Chain-6@tests/corpus/render/cmap-supplied-chain-6.txt;SL-Chain-7@tests/corpus/render/cmap-supplied-chain-7.txt;SL-Chain-8@tests/corpus/render/cmap-supplied.txt	strict	100x100 25,50=ff0000 75,50=ff0000 50,50=ffffff
+render_bytes	tests/corpus/render/predefined-cmap.pdf	cmaps=90ms-RKSJ-H@tests/corpus/render/cmap-supplied-chain-1.txt;SL-Chain-2@tests/corpus/render/cmap-supplied-chain-2.txt;SL-Chain-3@tests/corpus/render/cmap-supplied-chain-3.txt;SL-Chain-4@tests/corpus/render/cmap-supplied-chain-4.txt;SL-Chain-5@tests/corpus/render/cmap-supplied-chain-5.txt;SL-Chain-6@tests/corpus/render/cmap-supplied-chain-6.txt;SL-Chain-7@tests/corpus/render/cmap-supplied-chain-7.txt;SL-Chain-8@tests/corpus/render/cmap-supplied-chain-8.txt;SL-Chain-9@tests/corpus/render/cmap-supplied.txt	LimitExceeded
+render_bytes	tests/corpus/render/predefined-cmap.pdf	cmaps=90ms-RKSJ-H@tests/corpus/render/cmap-supplied-chain-1.txt;SL-Chain-2@tests/corpus/render/cmap-supplied-chain-2.txt;SL-Chain-3@tests/corpus/render/cmap-supplied-chain-3.txt;SL-Chain-4@tests/corpus/render/cmap-supplied-chain-4.txt;SL-Chain-5@tests/corpus/render/cmap-supplied-chain-5.txt;SL-Chain-6@tests/corpus/render/cmap-supplied-chain-6.txt;SL-Chain-7@tests/corpus/render/cmap-supplied-chain-7.txt;SL-Chain-8@tests/corpus/render/cmap-supplied-chain-8.txt;SL-Chain-9@tests/corpus/render/cmap-supplied.txt	strict	LimitExceeded
+render_bytes	tests/corpus/render/predefined-cmap.pdf	cmaps=90ms-RKSJ-H@tests/corpus/render/cmap-supplied-chain-1.txt;SL-Chain-2@tests/corpus/render/cmap-supplied-chain-1.txt	LimitExceeded
+render_bytes	tests/corpus/render/predefined-cmap.pdf	cmaps=90ms-RKSJ-H@tests/corpus/render/cmap-supplied-chain-1.txt;SL-Chain-2@tests/corpus/render/cmap-supplied-chain-1.txt	strict	LimitExceeded
 # ISO 32000-2:2020, 9.7.4: a composite font not embedded draws nothing, with a warning, and later text is placed by W
 #   and DW; strict fails. A cell of DW 1000 by FontBBox 0 to 1000 at 12 pt from 10,50 holds 16,44; as a clip (9.3.6) it
 #   adds nothing, so the fill after it paints nothing. Codes of W 500 and DW 1000 at 20 pt from 10,50, by Identity-H,
