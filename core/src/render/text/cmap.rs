@@ -85,6 +85,18 @@ impl Cmap {
         self.cids.put(first, keyed(0xFFFF, 2), (first, 0));
     }
 
+    /// The predefined `CMap` `name`; `None` when it is not Identity-H or Identity-V (9.7.5.2).
+    fn identity(name: &[u8]) -> Option<Self> {
+        let vertical = match name {
+            b"Identity-H" => false,
+            b"Identity-V" => true,
+            _ => return None,
+        };
+        let mut cmap = Self::default();
+        cmap.identify(vertical);
+        Some(cmap)
+    }
+
     /// Whether it writes downwards.
     pub(super) const fn is_vertical(&self) -> bool {
         self.vertical
@@ -101,22 +113,7 @@ impl Cmap {
         name: &[u8],
         below: (u8, u64),
     ) -> Result<Option<Self>, PdfError> {
-        match Self::identity(name) {
-            Some(cmap) => Ok(Some(cmap)),
-            None => Self::supplied(job, name, below),
-        }
-    }
-
-    /// The predefined `CMap` `name`; `None` when it is not Identity-H or Identity-V (9.7.5.2).
-    fn identity(name: &[u8]) -> Option<Self> {
-        let vertical = match name {
-            b"Identity-H" => false,
-            b"Identity-V" => true,
-            _ => return None,
-        };
-        let mut cmap = Self::default();
-        cmap.identify(vertical);
-        Some(cmap)
+        Self::identity(name).map_or_else(|| Self::supplied(job, name, below), |cmap| Ok(Some(cmap)))
     }
 
     /// The CID and the length of the code that starts `bytes` (9.7.6.2, 9.7.6.3); `None` when it
