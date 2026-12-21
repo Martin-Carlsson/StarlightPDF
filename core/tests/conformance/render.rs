@@ -13,8 +13,8 @@ use starlightpdf::{ErrorCode, PdfError};
 use crate::decode::Image;
 use crate::optimize;
 use crate::{
-    COLOR_SPACES, Case, Failure, OPEN, SAVE, SPLIT, TURNS, combine, failed, has, integer, lookup,
-    open, parse, picked, reopen, save_bytes, source, turned, twice, warnings,
+    COLOR_SPACES, Case, Failure, OPEN, SAVE, SPLIT, TURNS, combine, digest, failed, has, integer,
+    lookup, open, parse, picked, reopen, save_bytes, source, turned, twice, warnings,
 };
 
 /// The keys of a render besides those of open.
@@ -510,7 +510,11 @@ pub(crate) fn within_render(
     if expected != WITHIN {
         return Err(Failure::Case(format!("bad expected value '{expected}'")));
     }
-    drop(save_bytes(document, &case.save, case.cancel)?);
+    digest(
+        document,
+        &case.save,
+        &save_bytes(document, &case.save, case.cancel)?,
+    )?;
     let saved = recorded(document)?;
     drop(rendered(fresh, &RenderOptions::default())?);
     let drawn = recorded(fresh)?;

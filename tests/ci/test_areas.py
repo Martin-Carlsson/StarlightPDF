@@ -222,21 +222,24 @@ class AreasTest(unittest.TestCase):
                 "python",
                 "ruff",
             },
-            "core/tests/open.rs": {"core", "licenses"},
+            "core/tests/open.rs": {"core", "javascript-node", "licenses"},
             "core/tests/conformance/inflate.rs": {
                 "core",
                 "fuzz",
                 "fuzz-redact",
+                "javascript-node",
                 "licenses",
             },
             "core/tests/support/syntax.rs": {
                 "core",
                 "fuzz",
                 "fuzz-redact",
+                "javascript-node",
                 "licenses",
             },
             "core/tests/support/pdf.rs": {
                 "core",
+                "javascript-node",
                 "licenses",
                 "memory",
                 "memory-pages",
@@ -254,7 +257,7 @@ class AreasTest(unittest.TestCase):
             "ci/tools/cargo-fuzz/Cargo.lock": {"licenses", "tool-dependencies"},
             "website/src/app.css": {"licenses", "website"},
             "bindings/javascript/README.md": {"licenses"},
-            "bindings/javascript/tests/api.test.mts": {*JAVASCRIPT, "licenses"},
+            "bindings/javascript/tests/api.test.mts": {*JAVASCRIPT, "core", "licenses"},
             ".claude/skills/build/SKILL.md": {"licenses"},
             ".claude/skills/build/hook.sh": {"hook", "licenses", "shell"},
             ".claude/skills/build/hook.test.sh": {"hook", "licenses", "shell"},
@@ -271,9 +274,10 @@ class AreasTest(unittest.TestCase):
             },
             "ci/shellcheck.sh": {"licenses", "shell", "workflows"},
             "ci/fuzz.sh": {*FUZZ, "ci-fuzz", "licenses", "shell"},
-            "ci/javascript-package.sh": {*JAVASCRIPT, "licenses", "shell"},
+            "ci/javascript-package.sh": {*JAVASCRIPT, "core", "licenses", "shell"},
             "ci/notices.py": {
                 *JAVASCRIPT,
+                "core",
                 "ci-notices",
                 "licenses",
                 "python",
@@ -284,6 +288,7 @@ class AreasTest(unittest.TestCase):
                 "core",
                 "fuzz",
                 "javascript",
+                "javascript-node",
                 "licenses",
                 "memory",
                 "python",
@@ -293,6 +298,7 @@ class AreasTest(unittest.TestCase):
                 "core",
                 "fuzz",
                 "javascript",
+                "javascript-node",
                 "licenses",
                 "memory",
                 "python",
@@ -317,6 +323,8 @@ class AreasTest(unittest.TestCase):
             }
         cases["ci/check/corpus.sh"].add("ci-corpus")
         cases["ci/check/website-dependencies.sh"].add("ci-website-dependencies")
+        cases["ci/check/core.sh"].add("javascript-node")
+        cases["ci/check/javascript-node.sh"].add("core")
         cases["ci/unit.py"] = {"licenses", "python", "ruff"} | {
             f"ci-{test.stem.removeprefix('test_').replace('_', '-')}"
             for test in (ROOT / "tests" / "ci").glob("test_*.py")
@@ -391,13 +399,22 @@ class AreasTest(unittest.TestCase):
         self.assertSetEqual({"licenses"}, areas("GLOSSARY.md"))
 
     def test_binding_without_core(self) -> None:
-        """A binding alone skips core, fuzz and the other binding."""
+        """A binding alone skips fuzz, the other binding and, for Python, core."""
         every = {"core", "memory", "memory-pages", *FUZZ, *JAVASCRIPT, "python"}
-        for binding, own in (("javascript", JAVASCRIPT), ("python", {"python"})):
+        for binding, own in (
+            ("javascript", {*JAVASCRIPT, "core"}),
+            ("python", {"python"}),
+        ):
             with self.subTest(binding=binding):
                 skipped = every - own
                 path = f"bindings/{binding}/src/lib.rs"
                 self.assertSetEqual(set(), skipped & areas(path))
+
+    def test_native_with_wasm(self) -> None:
+        """Core and javascript-node run together, so their save digests meet."""
+        for path in ("bindings/javascript/tests/api.test.mts", "ci/check/core.sh"):
+            with self.subTest(path=path):
+                self.assertLessEqual({"core", "javascript-node"}, areas(path))
 
     def test_systems(self) -> None:
         """Each area runs on its systems; one naming none fails to list."""

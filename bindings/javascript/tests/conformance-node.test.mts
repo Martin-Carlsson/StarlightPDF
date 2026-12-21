@@ -1,13 +1,18 @@
 // The conformance suite in Node.js, and its runner.
 import { deepEqual } from "node:assert/strict";
+import { appendFile } from "node:fs/promises";
 import { test } from "node:test";
 import { node, suites } from "./conformance.mts";
 import { installed, withoutRendering } from "./harness.mts";
 import { run } from "./runner.mjs";
 
+// With STARLIGHTPDF_DIGESTS, the SHA-256 of each unencrypted save.tsv save is appended to the file it names.
 test("conformance passes in Node.js", async () => {
   const { api } = await installed();
-  deepEqual(await run(api, node(api), await suites(), process.env["STARLIGHTPDF_CASE"]), []);
+  const digests = process.env["STARLIGHTPDF_DIGESTS"];
+  const environment =
+    digests === undefined ? node(api) : { ...node(api), digest: async (line: string) => appendFile(digests, line) };
+  deepEqual(await run(api, environment, await suites(), process.env["STARLIGHTPDF_CASE"]), []);
 });
 
 // Save, render and redact cases that need rendering pass on CapabilityMissing with the document unchanged.

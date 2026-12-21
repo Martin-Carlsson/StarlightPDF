@@ -15,6 +15,7 @@ import { bookmarks } from "./conformance/bookmarks.mjs";
  * @property {(path: string) => Promise<Uint8Array>} bytes The bytes of the file at `path`.
  * @property {(path: string) => Promise<Source | string>} file A source over the file at `path`, or the outcome.
  * @property {(position: string) => Promise<void>} announce Prints `position` before its case runs.
+ * @property {(line: string) => Promise<void>} [digest] Takes each line of a `save.tsv` save's SHA-256; without it none is made.
  * @typedef {(api: Api, document: Document, given: Map<string, string>, close: () => Promise<void>) => Promise<string>} Read
  * @typedef {{ needs: string[], read: Read, takes: string[] }} Family
  * @typedef {{ high: number, left: number, low: number, right: number }} Area An axis-aligned area between two x and two y.
@@ -827,6 +828,22 @@ export async function save(document, sink, given) {
   return document.save(sink, progress, /** @type {SaveOptions} */ (Object.fromEntries(entries)));
 }
 
+/** The `save.tsv` case running while its digests are wanted: its position, arguments, saves and where they go. @type {{ position: string, args: string, count: number, digest: (line: string) => Promise<void> } | undefined} */
+let digesting;
+
+/** Gives a line of the SHA-256 of `bytes`, `position[#N]\targuments\tdigest` with N counting the saves from the second, for the `save.tsv` case running, unless `document` saved `bytes` encrypted with `given` options. @type {(document: Document, given: Map<string, string>, bytes: Uint8Array) => Promise<void>} */
+export async function digest(document, given, bytes) {
+  if (
+    digesting === undefined ||
+    (given.get("cipher") !== "Unencrypted" && (await document.encryption()).cipher !== "Unencrypted")
+  ) {
+    return;
+  }
+  digesting.count += 1;
+  const at = digesting.count === 1 ? "" : `#${digesting.count}`;
+  await digesting.digest(`${digesting.position}${at}\t${digesting.args}\t${await sha256(bytes)}\n`);
+}
+
 /** Saves `document` twice to memory; the bytes, failing unless both are the same, or, as AES output differs by its random initialization vectors (ISO 32000-2:2020, 7.6.3), the same once reopened with the open options `opening` and saved unencrypted. @type {(api: Api, document: Document, given: Map<string, string>, opening?: Map<string, string>) => Promise<Uint8Array>} */
 export async function twice(api, document, given, opening = given) {
   const saved = [];
@@ -836,6 +853,8 @@ export async function twice(api, document, given, opening = given) {
     saved.push(await sink.takeBytes());
   }
   const [first = new Uint8Array(), second = new Uint8Array()] = saved;
+  await digest(document, given, first);
+  await digest(document, given, second);
   if (!same(first, second)) {
     const [plain, again] = [await decrypted(api, first, opening), await decrypted(api, second, opening)];
     if (plain === null || again === null || !same(plain, again)) {
@@ -979,7 +998,9 @@ async function perform(api, environment, file, name, args, expected) {
     throw new Error(`save cannot read ${read}`);
   }
   if (name === "save") {
-    const report = await save(document, await api.Sink.inMemory(), given);
+    const sink = await api.Sink.inMemory();
+    const report = await save(document, sink, given);
+    await digest(document, given, await sink.takeBytes());
     return report.brokenSignatures.join(",") || "ok";
   }
   if (name === "split") {
@@ -1642,7 +1663,7 @@ async function check(api, environment, operation, args, expected) {
 }
 
 /**
- * Runs every case of the named suites, or only those `only` names by `file:line` or path, announcing each position first;
+ * Runs every case of the named suites, or only those `only` names by file, `file:line` or path, announcing each position first;
  * one line per bad case or disagreeing pair, by `file:line`.
  * @param {Api} api
  * @param {Environment} environment
@@ -1664,7 +1685,7 @@ export async function run(api, environment, suites, only) {
     for (const [index, raw] of lines.entries()) {
       const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
       const position = `${name}:${index + 1}`;
-      if (line.startsWith("#") || (only !== undefined && only !== position && only !== line.split("\t")[1])) {
+      if (line.startsWith("#") || (only !== undefined && ![name, position, line.split("\t")[1]].includes(only))) {
         continue;
       }
       found = true;
@@ -1682,6 +1703,10 @@ export async function run(api, environment, suites, only) {
       } else if (earlier[1] !== expected) {
         failures.push(`${position}: expects '${expected}', ${earlier[0]} expects '${earlier[1]}'`);
       }
+      digesting =
+        environment.digest === undefined || name !== "save.tsv"
+          ? undefined
+          : { position, args: rest.join("\t"), count: 0, digest: environment.digest };
       const failure = await check(api, environment, operation, rest, expected);
       if (failure !== undefined) {
         failures.push(`${position}: ${failure}`);
