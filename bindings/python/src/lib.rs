@@ -52,6 +52,7 @@ use starlightpdf::arrange::{InsertBlankPageOptions, InsertPagesOptions, SplitOpt
 use starlightpdf::document::{CreateOptions, OpenOptions, PageOptions, SaveOptions};
 use starlightpdf::drawing::DrawImageOptions;
 use starlightpdf::edit::ApplyRedactionsOptions;
+use starlightpdf::extract::BlocksOptions;
 use starlightpdf::input::{FileSourceOptions, ReadAt, ReadAtSourceOptions};
 use starlightpdf::limits::ResourcePolicyOptions;
 use starlightpdf::metadata::SetInfoDictionaryOptions;
@@ -62,8 +63,8 @@ use starlightpdf::page::{BoundaryOptions, RotateByOptions, SetRotationOptions};
 use starlightpdf::progress::Progress;
 use starlightpdf::rendering::RenderOptions;
 use starlightpdf::{
-    Capability, ErrorCode, Version, annotations, compliance, document, input, limits, navigation,
-    objects, output, page,
+    Capability, ErrorCode, Version, annotations, compliance, document, extract, input, limits,
+    navigation, objects, output, page,
 };
 
 create_exception!(
@@ -201,6 +202,78 @@ impl Annotations {
                 found.map(|each| Annotation {
                     _document: self.1.clone_ref(py),
                     annotation: each,
+                })
+            })
+            .into_py_result()
+    }
+}
+
+/// A block's text and place in points from the top-left.
+#[pyclass(eq, frozen, module = "starlightpdf")]
+#[derive(PartialEq)]
+struct Block {
+    /// Heading level, 0 for none.
+    #[pyo3(get)]
+    heading: u8,
+    /// The height.
+    #[pyo3(get)]
+    height: f64,
+    /// The text.
+    #[pyo3(get)]
+    text: String,
+    /// The width.
+    #[pyo3(get)]
+    width: f64,
+    /// The left edge.
+    #[pyo3(get)]
+    x: f64,
+    /// The top edge.
+    #[pyo3(get)]
+    y: f64,
+}
+
+#[pymethods]
+impl Block {
+    /// `Block(text=..., ...)`.
+    ///
+    /// # Errors
+    ///
+    /// When getting or showing a field raises.
+    fn __repr__(slf: &Bound<'_, Self>) -> PyResult<String> {
+        shown(
+            slf,
+            "Block",
+            &["text", "x", "y", "width", "height", "heading"],
+        )
+    }
+}
+
+/// A page's blocks, iterated.
+#[pyclass(frozen, module = "starlightpdf")]
+struct Blocks(extract::Blocks);
+
+#[pymethods]
+impl Blocks {
+    /// Itself.
+    const fn __iter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
+        slf
+    }
+
+    /// The next block.
+    ///
+    /// # Errors
+    ///
+    /// A `PdfError` from [`extract::Blocks::next`]: [`ErrorCode::NotImplemented`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
+    fn __next__(&self, py: Python<'_>) -> PyResult<Option<Block>> {
+        py.detach(|| self.0.next())
+            .map(|found| {
+                found.map(|block| Block {
+                    heading: block.heading,
+                    height: block.height,
+                    text: block.text,
+                    width: block.width,
+                    x: block.x,
+                    y: block.y,
                 })
             })
             .into_py_result()
@@ -1273,6 +1346,19 @@ impl Page {
             .into_py_result()
     }
 
+    /// The blocks of `unit`: `"Character"`, `"Column"`, `"Line"`, `"Paragraph"` or `"Word"`.
+    ///
+    /// # Errors
+    ///
+    /// A `ValueError` for an unknown `unit`; else a `PdfError` from [`page::Page::blocks`]: [`ErrorCode::NotImplemented`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
+    #[pyo3(signature = (*, unit = "Paragraph"))]
+    fn blocks(&self, py: Python<'_>, unit: &str) -> PyResult<Blocks> {
+        let options = record!(BlocksOptions { unit: value(unit)? });
+        py.detach(|| self.0.blocks(&options))
+            .map(Blocks)
+            .into_py_result()
+    }
+
     /// The boundary `kind`: `"Art"`, `"Bleed"`, `"Crop"`, `"Media"` or `"Trim"`.
     ///
     /// # Errors
@@ -1848,6 +1934,8 @@ fn init(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<Annotation>()?;
     module.add_class::<AnnotationInfo>()?;
     module.add_class::<Annotations>()?;
+    module.add_class::<Block>()?;
+    module.add_class::<Blocks>()?;
     module.add_class::<Bookmark>()?;
     module.add_class::<BookmarkInfo>()?;
     module.add_class::<Bookmarks>()?;

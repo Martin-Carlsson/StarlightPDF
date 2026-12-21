@@ -148,5 +148,10 @@ name = "redact"
 path = "fuzz_targets/redact.rs"
 test = false
 
+[[bin]]
+name = "to-unicode"
+path = "fuzz_targets/to_unicode.rs"
+test = false
+
 [lints]
 workspace = true

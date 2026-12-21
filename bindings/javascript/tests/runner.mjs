@@ -6,6 +6,7 @@ import { layout, needsRendering, size, withoutRendering } from "./conformance/op
 import { rendered, withinRender } from "./conformance/render.mjs";
 import { annotate, redact } from "./conformance/redact.mjs";
 import { insertPages } from "./conformance/insert.mjs";
+import { blocks } from "./conformance/blocks.mjs";
 import { bookmarks } from "./conformance/bookmarks.mjs";
 
 /**
@@ -1600,7 +1601,7 @@ async function check(api, environment, operation, args, expected) {
   const known =
     name !== undefined &&
     (FAMILIES.has(name) ||
-      ["annotate", "bookmarks", "insert_pages", "redact", "render", "save", "split"].includes(name));
+      ["annotate", "blocks", "bookmarks", "insert_pages", "redact", "render", "save", "split"].includes(name));
   if (!known && !["create", "draw_image", "header_version", "insert_blank_page"].includes(operation)) {
     return `unknown operation '${operation}'`;
   }
@@ -1610,6 +1611,8 @@ async function check(api, environment, operation, args, expected) {
       actual = await rendered(api, environment, kind === "file", args, expected);
     } else if (known && name === "redact") {
       actual = await redact(api, environment, kind === "file", args, expected);
+    } else if (known && name === "blocks") {
+      actual = await blocks(api, environment, kind === "file", args, expected);
     } else if (known && name === "bookmarks") {
       actual = await bookmarks(api, environment, kind === "file", args);
     } else if (known && name === "insert_pages") {

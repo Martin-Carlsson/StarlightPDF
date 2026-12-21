@@ -47,6 +47,7 @@ use starlightpdf::arrange::{InsertBlankPageOptions, InsertPagesOptions, SplitOpt
 use starlightpdf::document::{CloseOptions, CreateOptions, OpenOptions, PageOptions, SaveOptions};
 use starlightpdf::drawing::DrawImageOptions;
 use starlightpdf::edit::ApplyRedactionsOptions;
+use starlightpdf::extract::BlocksOptions;
 use starlightpdf::input::{ReadAt, ReadAtSourceOptions};
 use starlightpdf::limits::ResourcePolicyOptions;
 use starlightpdf::metadata::SetInfoDictionaryOptions;
@@ -57,7 +58,8 @@ use starlightpdf::page::{BoundaryOptions, RotateByOptions, SetRotationOptions};
 use starlightpdf::progress::Progress;
 use starlightpdf::rendering::RenderOptions;
 use starlightpdf::{
-    ErrorCode, Version, annotations, compliance, document, input, limits, navigation, output, page,
+    ErrorCode, Version, annotations, compliance, document, extract, input, limits, navigation,
+    output, page,
 };
 use wasm_bindgen::JsCast as _;
 use wasm_bindgen::prelude::{JsValue, wasm_bindgen};
@@ -147,6 +149,38 @@ impl Annotations {
             .next()
             .map(|found| found.map(Annotation))
             .map_err(|error| to_js(&error))
+    }
+}
+
+/// A cursor over a page's blocks.
+#[wasm_bindgen]
+#[derive(Debug)]
+pub struct Blocks(extract::Blocks);
+
+#[wasm_bindgen]
+impl Blocks {
+    /// The next block; `undefined` after the last.
+    ///
+    /// # Errors
+    ///
+    /// The core's, as details.
+    #[wasm_bindgen(
+        unchecked_return_type = "{ heading: number; height: number; text: string; width: number; x: number; y: number } | undefined"
+    )]
+    pub fn next(&self) -> Result<JsValue, JsValue> {
+        self.0
+            .next()
+            .map_err(|error| to_js(&error))?
+            .map_or(Ok(JsValue::UNDEFINED), |block| {
+                record([
+                    ("heading", block.heading.into()),
+                    ("height", block.height.into()),
+                    ("text", block.text.into()),
+                    ("width", block.width.into()),
+                    ("x", block.x.into()),
+                    ("y", block.y.into()),
+                ])
+            })
     }
 }
 
@@ -820,6 +854,21 @@ impl Page {
         self.0
             .annotations()
             .map(Annotations)
+            .map_err(|error| to_js(&error))
+    }
+
+    /// The blocks in `unit`, a `BlockUnit` name.
+    ///
+    /// # Errors
+    ///
+    /// The core's, as details; a `TypeError` for an unknown `unit`.
+    pub fn blocks(&self, unit: &str) -> Result<Blocks, JsValue> {
+        let options = record!(BlocksOptions {
+            unit: parsed("unit", unit)?,
+        });
+        self.0
+            .blocks(&options)
+            .map(Blocks)
             .map_err(|error| to_js(&error))
     }
 

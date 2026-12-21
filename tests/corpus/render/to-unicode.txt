@@ -1,0 +1,7 @@
+/CIDInit /ProcSet findresource begin 12 dict begin begincmap
+/CMapName /SL-UCS def /CMapType 2 def
+1 begincodespacerange <0000> <FFFF> endcodespacerange
+2 beginbfchar <0041> <0058> <41> <00660069> endbfchar
+2 beginbfrange <0102> <0104> <00E9> <FFFF> <FFFF> [<D83DDE00>] endbfrange
+1 beginbfrange <42> <43> [<0061> <0062>] endbfrange
+endcmap CMapName currentdict /CMap defineresource pop end end

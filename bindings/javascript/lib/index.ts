@@ -76,6 +76,7 @@ function unloaded<K extends Name>(name: K, arg: Signatures[K][0], why: string): 
     annotations: "Page.annotations",
     appendSink: "Sink.fromAppend",
     applyRedactions: "Document.applyRedactions",
+    blocks: "Page.blocks",
     bookmarkInfo: "Bookmark.info",
     bookmarks: "Document.bookmarks",
     boundary: "Page.boundary",
@@ -96,6 +97,7 @@ function unloaded<K extends Name>(name: K, arg: Signatures[K][0], why: string): 
     insertPages: "Document.insertPages",
     libraryVersion: "libraryVersion",
     nextAnnotation: "Annotations.next",
+    nextBlock: "Blocks.next",
     nextBookmark: "Bookmarks.next",
     nextPart: "Documents.next",
     nextWarning: "Deviations.next",
@@ -431,6 +433,9 @@ export interface Rect {
   readonly y: number;
 }
 
+/** A block's unit. */
+export type BlockUnit = "Character" | "Column" | "Line" | "Paragraph" | "Word";
+
 /** A page boundary (ISO 32000-2:2020, 14.11.2). */
 export type Boundary = "Art" | "Bleed" | "Crop" | "Media" | "Trim";
 
@@ -701,6 +706,17 @@ export interface AnnotationInfo {
   readonly y: number;
 }
 
+/** A block's text and place in points from the top-left of the displayed page. */
+export interface Block {
+  /** Heading level, 0 for none. */
+  readonly heading: number;
+  readonly height: number;
+  readonly text: string;
+  readonly width: number;
+  readonly x: number;
+  readonly y: number;
+}
+
 /** Options for `Page.addAnnotation`; points from the top-left of the displayed page. */
 export interface AddAnnotationOptions {
   /** For `Redact`, its interior colour: `#rgb`, `#rrggbb` or `device-cmyk()`; unset or empty none. */
@@ -816,6 +832,16 @@ export class Page {
       async () => call("annotations", handles.get(this) ?? 0),
       async (handle) => call("nextAnnotation", handle),
       newAnnotation,
+    );
+  }
+
+  /** The blocks in `unit`, unset `Paragraph`, as the page shows them now; only `Character` is implemented. */
+  blocks(options: { readonly unit?: BlockUnit } = {}): AsyncIterable<Block> {
+    return cursor(
+      this,
+      async () => call("blocks", { page: handles.get(this) ?? 0, unit: options.unit ?? "Paragraph" }),
+      async (handle) => call("nextBlock", handle),
+      (block) => block,
     );
   }
 

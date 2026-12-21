@@ -336,6 +336,28 @@ pub(super) fn missing(job: &Job<'_>, owner: &Object) -> Result<Fixed, PdfError> 
     Ok(Fixed::from_object(found.value()).unwrap_or_default())
 }
 
+/// Each code's text by the name the encoding of the simple font `owner` gives it, `built_in`'s
+/// where that names none (9.10.2).
+///
+/// # Errors
+///
+/// As [`Encoding::read`].
+pub(super) fn named(
+    job: &Job<'_>,
+    owner: &Object,
+    built_in: Option<Base>,
+) -> Result<Vec<Option<char>>, PdfError> {
+    let encoding = Encoding::read(job, owner)?;
+    looked_up(job)?;
+    Ok((0..=u8::MAX)
+        .map(|code| {
+            let own = encoding.base.is_none().then_some(built_in).flatten();
+            let name = encoding.name(code).or_else(|| own?.glyph_name(code));
+            name.and_then(encoding::text)
+        })
+        .collect())
+}
+
 /// The faces searched for a glyph `face` lacks: the families in its style, then Symbol and Dingbats.
 fn others(face: Face) -> impl Iterator<Item = Face> {
     let family = match face {
@@ -515,11 +537,12 @@ fn substituted(
     if symbolic && truetype {
         tables.stand_in = StandIn::Symbolic;
     }
-    let built_in = |code: u8| match standard {
-        Some(found) => found.built_in.glyph_name(code),
+    tables.built_in = match standard {
+        Some(found) => Some(found.built_in),
         None if symbolic => None,
-        None => Base::Standard.glyph_name(code),
+        None => Some(Base::Standard),
     };
+    let built_in = |code: u8| tables.built_in?.glyph_name(code);
     let named = |code: u8| {
         let own = encoding.base.is_none().then(|| built_in(code));
         encoding.name(code).or_else(|| own.flatten())
