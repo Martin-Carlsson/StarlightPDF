@@ -207,6 +207,7 @@ class ResourcePolicy:
         *,
         decoded_limit: int | None = None,
         depth_limit: int | None = None,
+        memory_budget: int | None = None,
         object_limit: int | None = None,
         warning_limit: int | None = None,
     ) -> Self: ...
