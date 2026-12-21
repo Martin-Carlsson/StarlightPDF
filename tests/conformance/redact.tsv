@@ -559,6 +559,10 @@ redact_bytes	tests/corpus/redact/text-widths-first.pdf	marks=1@61,90,70,30	read=
 # Text in an embedded Type 0 font of a predefined CMap other than Identity-H and Identity-V, 90ms-RKSJ-H, whose code to
 #   CID table no standard prints, fails (12.5.6.23, 9.7.5.2).
 redact_bytes	tests/corpus/redact/predefined-cmap.pdf	marks=0@15,90,50,30	read=ok	Unsupported
+# Supplied by name, this project's CMap gives the codes their lengths (9.7.6.2): <8260> S E C <8261> K E E P, each glyph
+#   10 wide at 10 pt from 20,100; the mark over 15 to 65 takes SEC and leaves KEEP.
+redact_bytes	tests/corpus/redact/predefined-cmap.pdf	cmaps=90ms-RKSJ-H@tests/corpus/render/cmap-supplied.txt	marks=0@15,90,50,30	read=text	bytes=534543	absent
+redact_bytes	tests/corpus/redact/predefined-cmap.pdf	cmaps=90ms-RKSJ-H@tests/corpus/render/cmap-supplied.txt	marks=0@15,90,50,30	read=text	bytes=4b454550	present
 # What cannot be removed fails and leaves the document unchanged: a composite font not embedded (9.7.4, 9.9), an image of an unknown filter (7.4), text in a pattern cell (8.7.3); so does a cancel.
 redact_bytes	tests/corpus/redact/composite-not-embedded.pdf	marks=0@15,90,60,30	read=ok	Unsupported
 redact_file	tests/corpus/redact/composite-not-embedded.pdf	marks=0@15,90,60,30	read=ok	Unsupported

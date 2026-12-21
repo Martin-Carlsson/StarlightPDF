@@ -31,7 +31,9 @@ const LIMITS = [
   ["warning_limit", "warningLimit"],
 ];
 /** The keys every operation that opens a file takes. */
-export const OPEN = new Set(["password", "strict", ...LIMITS.map(([key]) => key)]);
+export const OPEN = new Set(["cmaps", "password", "strict", ...LIMITS.map(([key]) => key)]);
+/** Where `open` reads `cmaps=` files: the environment `run` runs in. @type {Environment | undefined} */
+let files;
 /** The keys without a value. */
 const FLAGS = new Set([
   "allow_loss",
@@ -217,6 +219,15 @@ export function real(text) {
  */
 export function listOf(item, separator, empty) {
   return (text) => (empty && text === "" ? [] : text.split(separator).map((part) => item(part)));
+}
+
+/** The name and path of `NAME@path`. @type {(text: string) => [string, string]} */
+function supplied(text) {
+  const at = text.indexOf("@");
+  if (at < 0) {
+    throw new Error(`bad pair '${text}'`);
+  }
+  return [text.slice(0, at), text.slice(at + 1)];
 }
 
 /** `text`, failing unless `names` holds it. @type {(names: readonly string[]) => (text: string) => string} */
@@ -662,6 +673,7 @@ const VALUES = new Map(
     ["by", oneOf(SPLITS)],
     ["bytes", (text) => hexBytes(text, false)],
     ["cipher", oneOf(CIPHERS)],
+    ["cmaps", listOf(supplied, ";", false)],
     ["color_space", oneOf(COLOR_SPACES)],
     ["delete", listOf(integer, ",", false)],
     ["except", listOf(places, ";", false)],
@@ -892,7 +904,16 @@ export async function policyOf(api, given) {
 export async function open(api, made, given) {
   const policy = await policyOf(api, given);
   const password = given.get("password");
+  const pairs = listOf(supplied, ";", true)(given.get("cmaps") ?? "");
+  const cmaps = [];
+  for (const [, path] of pairs) {
+    if (files === undefined) {
+      throw new Error("cmaps= outside run");
+    }
+    cmaps.push(await api.Source.fromBytes(await files.bytes(path)));
+  }
   const options = {
+    ...(pairs.length === 0 ? {} : { cmapNames: pairs.map(([name]) => name), cmaps }),
     ...(password === undefined ? {} : { password }),
     ...(given.has("strict") ? { strict: true } : {}),
   };
@@ -1672,6 +1693,7 @@ async function check(api, environment, operation, args, expected) {
  * @returns {Promise<string[]>}
  */
 export async function run(api, environment, suites, only) {
+  files = environment;
   /** @type {string[]} */
   const failures = [];
   /** @type {Map<string, readonly [string, string]>} */

@@ -673,19 +673,25 @@ impl Document {
             .into_py_result()
     }
 
-    /// An empty document; `version` is `(major, minor)`, `None` 2.0.
+    /// An empty document; `version` is `(major, minor)`, `None` 2.0; `cmaps` as `open`'s.
     ///
     /// # Errors
     ///
-    /// A `TypeError` unless `version` is a tuple of two integers; a `PdfError` [`ErrorCode::InvalidArgument`] for a version other than 1.0 to 1.7 or 2.0.
+    /// A `TypeError` unless `version` is a tuple of two integers, `cmap_names` a sequence of strings and `cmaps` of
+    /// sources; a `PdfError` [`ErrorCode::InvalidArgument`] for a version other than 1.0 to 1.7 or 2.0 or for
+    /// `cmap_names` and `cmaps` of different lengths.
     #[staticmethod]
-    #[pyo3(signature = (policy = None, *, version = None))]
+    #[pyo3(signature = (policy = None, *, version = None, cmap_names = Vec::new(), cmaps = Vec::new()))]
     fn create(
         py: Python<'_>,
         policy: Option<&ResourcePolicy>,
         version: Option<&Bound<'_, PyAny>>,
+        cmap_names: Vec<String>,
+        cmaps: Vec<Bound<'_, Source>>,
     ) -> PyResult<Self> {
         let options = record!(CreateOptions {
+            cmap_names: cmap_names,
+            cmaps: cmaps.iter().map(|each| each.get().0.clone()).collect(),
             version: version
                 .map(|given| to_version(given, "Document.create"))
                 .transpose()?,
@@ -693,7 +699,12 @@ impl Document {
         py.detach(|| document::Document::create(policy.map(|given| &given.0), &options))
             .map(|document| Self {
                 inner: document,
-                kept: Mutex::new(Vec::new()),
+                kept: Mutex::new(
+                    cmaps
+                        .into_iter()
+                        .map(|each| each.into_any().unbind())
+                        .collect(),
+                ),
                 source: None,
             })
             .into_py_result()
@@ -829,21 +840,28 @@ impl Document {
         py.detach(|| self.inner.object(&options)).into_py_result()
     }
 
-    /// Opens `source`.
+    /// Opens `source`; `cmaps` are predefined `CMap` files, named by `cmap_names`, one each.
     ///
     /// # Errors
     ///
-    /// A `PdfError` from [`document::Document::open`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::InvalidHeader`], [`ErrorCode::InvalidPassword`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::Unsupported`].
+    /// A `TypeError` unless `cmap_names` is a sequence of strings and `cmaps` of sources; else a `PdfError` from
+    /// [`document::Document::open`]: [`ErrorCode::InvalidArgument`] for `cmap_names` and `cmaps` of different
+    /// lengths, [`ErrorCode::BudgetExceeded`], [`ErrorCode::InvalidHeader`], [`ErrorCode::InvalidPassword`],
+    /// [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::Unsupported`].
     #[staticmethod]
-    #[pyo3(signature = (source, policy = None, *, strict = false, password = ""))]
+    #[pyo3(signature = (source, policy = None, *, strict = false, password = "", cmap_names = Vec::new(), cmaps = Vec::new()))]
     fn open(
         py: Python<'_>,
         source: &Bound<'_, Source>,
         policy: Option<&ResourcePolicy>,
         strict: bool,
         password: &str,
+        cmap_names: Vec<String>,
+        cmaps: Vec<Bound<'_, Source>>,
     ) -> PyResult<Self> {
         let options = record!(OpenOptions {
+            cmap_names: cmap_names,
+            cmaps: cmaps.iter().map(|each| each.get().0.clone()).collect(),
             password: password.to_owned(),
             strict: strict,
         });
@@ -851,7 +869,12 @@ impl Document {
         py.detach(|| document::Document::open(core, policy.map(|given| &given.0), &options))
             .map(|document| Self {
                 inner: document,
-                kept: Mutex::new(Vec::new()),
+                kept: Mutex::new(
+                    cmaps
+                        .into_iter()
+                        .map(|each| each.into_any().unbind())
+                        .collect(),
+                ),
                 source: Some(source.clone().unbind()),
             })
             .into_py_result()

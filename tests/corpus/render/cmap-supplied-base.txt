@@ -1,0 +1,4 @@
+begincmap
+3 begincodespacerange <00> <7f> <a0> <df> <8140> <9ffc> endcodespacerange
+1 begincidchar <41> 790 endcidchar
+endcmap

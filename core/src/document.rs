@@ -1,5 +1,6 @@
 //! Documents: open, inspect, change and save.
 
+use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
 use core::fmt::{self, Debug, Formatter};
 use std::path::PathBuf;
@@ -109,9 +110,13 @@ pub struct ConvertFromOptions {
 }
 
 /// Options for [`Document::create`].
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 #[non_exhaustive]
 pub struct CreateOptions {
+    /// As [`OpenOptions::cmap_names`].
+    pub cmap_names: Vec<String>,
+    /// As [`OpenOptions::cmaps`].
+    pub cmaps: Vec<Source>,
     /// The PDF version; `None`: 2.0.
     pub version: Option<Version>,
 }
@@ -475,7 +480,8 @@ impl Document {
         if !matches!((version.major, version.minor), (1, 0..=7) | (2, 0)) {
             return Err(PdfError::new(ErrorCode::InvalidArgument, CREATE));
         }
-        let store = Arc::new(Store::create(policy, version)?);
+        let cmaps = supplied(&options.cmap_names, &options.cmaps, CREATE)?;
+        let store = Arc::new(Store::create(policy, version, cmaps)?);
         let overlay = Overlay::new(1, store.hold(0, CREATE)?);
         let pages = overlay.add(
             Object::Dictionary(vec![
@@ -1011,7 +1017,7 @@ impl Document {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::InvalidHeader`], [`ErrorCode::InvalidPassword`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::NotSeekable`], [`ErrorCode::Unsupported`].
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::InvalidArgument`], [`ErrorCode::InvalidHeader`], [`ErrorCode::InvalidPassword`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::NotSeekable`], [`ErrorCode::Unsupported`].
     pub fn open(
         source: &Source,
         policy: Option<&ResourcePolicy>,
@@ -1020,11 +1026,12 @@ impl Document {
         if source.forward_only() {
             return Err(PdfError::new(ErrorCode::NotSeekable, "Document::open"));
         }
+        let cmaps = supplied(&options.cmap_names, &options.cmaps, "Document::open")?;
         let store = Arc::new(Store::open(
             source,
             policy,
             options.strict,
-            &options.password,
+            (&options.password, cmaps),
         )?);
         let next = store.objects("Document::open").size();
         Ok(Self {
@@ -1950,6 +1957,11 @@ names!(InputFormat {
 #[derive(Clone, Default)]
 #[non_exhaustive]
 pub struct OpenOptions {
+    /// The names of `cmaps`, one each (ISO 32000-2:2020, 9.7.5.2); a name given twice: the last.
+    pub cmap_names: Vec<String>,
+    /// Predefined `CMap` files, which text in a font naming one needs; Identity-H and Identity-V
+    /// are built in.
+    pub cmaps: Vec<Source>,
     /// The user or owner password.
     pub password: String,
     /// For certificate-encrypted files, the recipient's private key (PKCS #8, DER).
@@ -2313,4 +2325,24 @@ pub(crate) fn place(
         path.push((id, overlay.resolve(objects, id)?));
     }
     Ok(Some((path, position)))
+}
+
+/// `cmaps` by their `names`; lengths that differ are [`ErrorCode::InvalidArgument`].
+///
+/// # Errors
+///
+/// [`ErrorCode::InvalidArgument`].
+fn supplied(
+    names: &[String],
+    cmaps: &[Source],
+    operation: &'static str,
+) -> Result<BTreeMap<Vec<u8>, Source>, PdfError> {
+    if names.len() != cmaps.len() {
+        return Err(PdfError::new(ErrorCode::InvalidArgument, operation));
+    }
+    Ok(names
+        .iter()
+        .map(|name| name.as_bytes().to_vec())
+        .zip(cmaps.iter().cloned())
+        .collect())
 }

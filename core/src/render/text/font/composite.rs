@@ -92,7 +92,7 @@ impl Composite {
         let job = run.job;
         let encoding = data::entry(job, owner, b"Encoding")?;
         let cmap = if let Some(name) = data::name(encoding.value()) {
-            Cmap::named(name)
+            Cmap::named(job, name, (0, 0))?
         } else if matches!(*encoding.value(), Object::Stream(..)) {
             Cmap::read(run, &encoding)?
         } else {

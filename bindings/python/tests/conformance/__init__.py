@@ -61,7 +61,7 @@ LIMITS = (
     "object_limit",
     "warning_limit",
 )
-OPEN = {"strict", "password", *LIMITS}
+OPEN = {"cmaps", "strict", "password", *LIMITS}
 FLAGS = {
     "allow_loss",
     "break_signatures",
@@ -957,6 +957,8 @@ class OpenOptions(TypedDict, total=False):
 
     strict: bool
     password: str
+    cmap_names: list[str]
+    cmaps: list[starlightpdf.Source]
 
 
 def policy_of(given: dict[str, str]) -> starlightpdf.ResourcePolicy | None:
@@ -970,6 +972,15 @@ def open_document(
 ) -> starlightpdf.Document:
     """Open `made` with the open options `given`, only those."""
     options = cast("OpenOptions", chosen(given, {"strict": flag, "password": str}))
+    if "cmaps" in given:
+        options["cmap_names"], options["cmaps"] = [], []
+        for each in given["cmaps"].split(";"):
+            name, at, path = each.partition("@")
+            if not at:
+                msg = f"bad cmaps {given['cmaps']!r}"
+                raise ValueError(msg)
+            options["cmap_names"].append(name)
+            options["cmaps"].append(starlightpdf.Source.from_file(ROOT / path))
     return starlightpdf.Document.open(made, policy_of(given), **options)
 
 

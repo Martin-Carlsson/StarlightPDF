@@ -147,7 +147,8 @@ const MODES: [(SaveMode, &str); 3] = [
 ];
 
 /// The keys every family that opens a file takes.
-const OPEN: [&str; 7] = [
+const OPEN: [&str; 8] = [
+    "cmaps",
     "decoded_limit",
     "depth_limit",
     "memory_budget",
@@ -372,6 +373,8 @@ impl Progress for After {
 struct Case {
     /// `cancel` (0) or `cancel=N`: the progress calls let through.
     cancel: Option<u64>,
+    /// `cmaps=NAME@path;...`: each name and its file's path from the repository root.
+    cmaps: Vec<(String, String)>,
     /// `decode`.
     decode: bool,
     /// `x=`, `y=`, `width=`, `height=`, `ignore_orientation`, `format=`, `frame=`, `opacity=`.
@@ -614,6 +617,17 @@ fn check(operation: &str, args: &[&str], expected: &str) -> Result<(), String> {
             "{operation}: expected '{expected}', got '{actual}'"
         ))
     }
+}
+
+/// A `cmaps=` value's names and paths; `None` for a pair without `@`.
+fn cmaps(value: &str) -> Option<Vec<(String, String)>> {
+    value
+        .split(';')
+        .map(|pair| {
+            let (name, path) = pair.split_once('@')?;
+            Some((String::from(name), String::from(path)))
+        })
+        .collect()
 }
 
 /// The color space `value` names: `DeviceGray`, `DeviceRGB`, `DeviceCMYK`, `ICCBased N`, or
@@ -1626,6 +1640,12 @@ fn object_at(document: &Document, id: ObjectId) -> Result<Object, Failure> {
 fn open(source: &Source, case: &Case) -> Result<Document, PdfError> {
     let policy = case.policy.as_ref().map(ResourcePolicy::new).transpose()?;
     let mut options = OpenOptions::default();
+    for pair in &case.cmaps {
+        let mut file = FileSourceOptions::default();
+        file.file = PathBuf::from(format!("{ROOT}/{}", pair.1));
+        options.cmap_names.push(pair.0.clone());
+        options.cmaps.push(Source::from_file(&file)?);
+    }
     options.password.clone_from(&case.password);
     options.strict = case.strict;
     Document::open(source, policy.as_ref(), &options)
@@ -2187,20 +2207,9 @@ fn set(case: &mut Case, key: &str, value: &str) -> Option<()> {
         "strict" => case.strict = true,
         "decode" => case.decode = true,
         "password" => case.password = String::from(value),
-        "decoded_limit" => {
-            case.policy.get_or_insert_default().decoded_limit = Some(integer(value)?);
-        }
-        "depth_limit" => {
-            case.policy.get_or_insert_default().depth_limit = Some(integer(value)?);
-        }
-        "memory_budget" => {
-            case.policy.get_or_insert_default().memory_budget = Some(integer(value)?);
-        }
-        "object_limit" => {
-            case.policy.get_or_insert_default().object_limit = Some(integer(value)?);
-        }
-        "warning_limit" => {
-            case.policy.get_or_insert_default().warning_limit = Some(integer(value)?);
+        "cmaps" => case.cmaps = cmaps(value)?,
+        "decoded_limit" | "depth_limit" | "memory_budget" | "object_limit" | "warning_limit" => {
+            set_limit(case.policy.get_or_insert_default(), key, value)?;
         }
         "id" => {
             case.ids = ids(value)?;
@@ -2280,6 +2289,18 @@ fn set(case: &mut Case, key: &str, value: &str) -> Option<()> {
         "closed" | "counted" | "details" | "saved" | "filter" | "inflate" | "sfnt_checksums"
         | "sha256" | "unlzw" => {}
         _ => set_save(&mut case.save, key, value)?,
+    }
+    Some(())
+}
+
+/// Sets the limit `key`'s `value` in `policy`; `None` when the value is bad.
+fn set_limit(policy: &mut ResourcePolicyOptions, key: &str, value: &str) -> Option<()> {
+    match key {
+        "decoded_limit" => policy.decoded_limit = Some(integer(value)?),
+        "depth_limit" => policy.depth_limit = Some(integer(value)?),
+        "memory_budget" => policy.memory_budget = Some(integer(value)?),
+        "object_limit" => policy.object_limit = Some(integer(value)?),
+        _ => policy.warning_limit = Some(integer(value)?),
     }
     Some(())
 }
