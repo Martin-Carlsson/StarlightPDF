@@ -51,7 +51,13 @@ if TYPE_CHECKING:
 
 ROOT = pathlib.Path(__file__).resolve().parents[4]
 SUITE_DIR = ROOT / "tests" / "conformance"
-LIMITS = ("decoded_limit", "depth_limit", "object_limit", "warning_limit")
+LIMITS = (
+    "decoded_limit",
+    "depth_limit",
+    "memory_budget",
+    "object_limit",
+    "warning_limit",
+)
 OPEN = {"strict", "password", *LIMITS}
 FLAGS = {
     "allow_loss",
@@ -709,7 +715,7 @@ VALUES: dict[str, Callable[[str], object]] = {
     "starts": functools.partial(integers, most=U32),
     "usage": one_of(USAGES),
     "version": lambda text: pair(text, ".", (U8, U8)),
-    **dict.fromkeys(("decoded_limit", "do", "object_limit"), integer),
+    **dict.fromkeys(("decoded_limit", "do", "memory_budget", "object_limit"), integer),
     **dict.fromkeys(("image_quality", "quality"), functools.partial(integer, most=U8)),
     **dict.fromkeys(
         (
