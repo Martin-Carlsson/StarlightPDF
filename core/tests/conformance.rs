@@ -2142,20 +2142,8 @@ fn set(case: &mut Case, key: &str, value: &str) -> Option<()> {
         "decode" => case.decode = true,
         "password" => case.password = String::from(value),
         "cmaps" => case.cmaps = cmaps(value)?,
-        "decoded_limit" => {
-            case.policy.get_or_insert_default().decoded_limit = Some(integer(value)?);
-        }
-        "depth_limit" => {
-            case.policy.get_or_insert_default().depth_limit = Some(integer(value)?);
-        }
-        "memory_budget" => {
-            case.policy.get_or_insert_default().memory_budget = Some(integer(value)?);
-        }
-        "object_limit" => {
-            case.policy.get_or_insert_default().object_limit = Some(integer(value)?);
-        }
-        "warning_limit" => {
-            case.policy.get_or_insert_default().warning_limit = Some(integer(value)?);
+        "decoded_limit" | "depth_limit" | "memory_budget" | "object_limit" | "warning_limit" => {
+            set_limit(case.policy.get_or_insert_default(), key, value)?;
         }
         "id" => {
             case.ids = ids(value)?;
@@ -2235,6 +2223,18 @@ fn set(case: &mut Case, key: &str, value: &str) -> Option<()> {
         "closed" | "counted" | "details" | "saved" | "filter" | "inflate" | "sfnt_checksums"
         | "sha256" | "unlzw" => {}
         _ => set_save(&mut case.save, key, value)?,
+    }
+    Some(())
+}
+
+/// Sets the limit `key`'s `value` in `policy`; `None` when the value is bad.
+fn set_limit(policy: &mut ResourcePolicyOptions, key: &str, value: &str) -> Option<()> {
+    match key {
+        "decoded_limit" => policy.decoded_limit = Some(integer(value)?),
+        "depth_limit" => policy.depth_limit = Some(integer(value)?),
+        "memory_budget" => policy.memory_budget = Some(integer(value)?),
+        "object_limit" => policy.object_limit = Some(integer(value)?),
+        _ => policy.warning_limit = Some(integer(value)?),
     }
     Some(())
 }
