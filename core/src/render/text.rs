@@ -505,7 +505,7 @@ fn painted(run: &mut Run<'_, '_>, cover: Option<&Plane<u8>>, which: Which) -> Re
     })
 }
 
-/// Fails as showing `code` of `shown` at `text`'s matrix does, were it visible (9.3.6).
+/// Fails as showing `code` of `shown` at `text`'s matrix does, were it visible and painted, whatever the mode (9.3.6).
 ///
 /// # Errors
 ///
@@ -521,9 +521,8 @@ pub(crate) fn refused(
     if shown.lacks_width(code) {
         return Err(job.unsupported());
     }
-    let marking = Marking::of(run, shown.procedures().is_some());
     let space = scaled(&run.state.text, code.origin);
-    if marking.draws() && !flat(&space.then(&text.matrix).then(&run.state.matrix)) {
+    if !flat(&space.then(&text.matrix).then(&run.state.matrix)) {
         let _drawn: bool = drawable(job, shown, code, false)?;
     }
     Ok(())

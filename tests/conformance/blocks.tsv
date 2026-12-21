@@ -70,6 +70,10 @@ blocks_bytes	tests/corpus/redact/text-widths-absent.pdf	index=0	unit=Character	U
 blocks_file	tests/corpus/redact/text-widths-absent.pdf	index=0	unit=Character	Unsupported
 blocks_bytes	tests/corpus/render/fallback-unknown-advance.pdf	index=0	unit=Character	Unsupported
 blocks_file	tests/corpus/render/fallback-unknown-advance.pdf	index=0	unit=Character	Unsupported
+# ISO 32000-2:2020, 9.3.6: invisible text fails as visible text would: under strict, a glyph named zzzz that no bundled
+#   face holds, though its font has Widths.
+blocks_bytes	tests/corpus/blocks/unheld-invisible.pdf	strict	index=0	unit=Character	Unsupported
+blocks_file	tests/corpus/blocks/unheld-invisible.pdf	strict	index=0	unit=Character	Unsupported
 # ISO 32000-2:2020, 9.7.4.3: vertical writing is out of scope, so Identity-V text fails, though it renders.
 blocks_bytes	tests/corpus/render/text-type0-identity-vertical.pdf	index=0	unit=Character	Unsupported
 blocks_file	tests/corpus/render/text-type0-identity-vertical.pdf	index=0	unit=Character	Unsupported

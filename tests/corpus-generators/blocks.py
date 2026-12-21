@@ -237,4 +237,11 @@ def files() -> dict[str, bytes]:
         ),
         "blocks/names-builtin.pdf": builtin(),
         "blocks/modes.pdf": shown(b"BT /F 10 Tf 3 Tr 20 100 Td (A) Tj 7 Tr (B) Tj ET"),
+        # No bundled face holds a glyph named zzzz.
+        "blocks/unheld-invisible.pdf": single(
+            "/MediaBox [0 0 200 200] /Resources << /Font << /F 5 0 R >> >>",
+            b"BT /F 10 Tf 3 Tr 20 100 Td (A) Tj ET",
+            sans(65, 65, "/Encoding << /Differences [65 /zzzz] >> "),
+            SANS,
+        ),
     }
