@@ -198,8 +198,8 @@ impl ReadAt for Gate {
 /// panicked.
 type Held = (bool, Option<Result<bool, ErrorCode>>, Option<Outcome>);
 
-/// Per thread, its [`Outcome`] and the most bytes it allocated at once.
-type Lookups = Vec<(Outcome, usize)>;
+/// Each thread's [`Outcome`], and the most bytes they allocated at once together.
+type Lookups = (Vec<Outcome>, usize);
 
 /// A lookup's text or error code.
 type Outcome = Result<String, ErrorCode>;
@@ -352,12 +352,11 @@ fn concurrent_lookups_of_a_long_older_section_stay_within_the_decoded_limit() {
     assert!(
         matches!(
             &found,
-            Ok(runs) if runs
+            Ok((outcomes, held)) if outcomes
                 .iter()
-                .map(|run| run.0.clone())
+                .cloned()
                 .eq((FIRST..).take(THREADS).map(|number| Ok(number.to_string())))
-                && u64::try_from(runs.iter().map(|&(_, held)| held).sum::<usize>())
-                    .is_ok_and(|held| held <= LIMIT)
+                && u64::try_from(*held).is_ok_and(|bytes| bytes <= LIMIT)
         ),
         "outcomes and bytes allocated {found:?}"
     );
@@ -377,8 +376,8 @@ fn concurrent_lookups_past_the_decoded_limit_each_fail_limit_exceeded() {
     assert!(
         matches!(
             &found,
-            Ok(runs) if runs.len() == THREADS
-                && runs.iter().all(|run| run.0 == Err(ErrorCode::LimitExceeded))
+            Ok((outcomes, _)) if outcomes.len() == THREADS
+                && outcomes.iter().all(|outcome| *outcome == Err(ErrorCode::LimitExceeded))
         ),
         "outcomes and bytes allocated {found:?}"
     );
@@ -563,9 +562,8 @@ fn lone_lookup_of_a_long_older_section_stays_within_the_decoded_limit() {
     assert!(
         matches!(
             &found,
-            Ok(runs) if runs.len() == 1
-                && runs.iter().all(|run| run.0 == Ok(FIRST.to_string())
-                    && u64::try_from(run.1).is_ok_and(|bytes| bytes <= LIMIT))
+            Ok((outcomes, held)) if *outcomes == [Ok(FIRST.to_string())]
+                && u64::try_from(*held).is_ok_and(|bytes| bytes <= LIMIT)
         ),
         "outcome and bytes allocated {found:?}"
     );
@@ -704,8 +702,8 @@ fn lookup_waiting_for_a_repair_of_a_hybrid_file_gets_the_object() {
 ///
 /// Opens `file` strict, so a wrong row fails rather than being repaired, under a decoded limit of
 /// `limit`, then looks up objects `first` on, one a thread, from `threads` threads at once, each
-/// thread's first read of `data` held until every thread has made one. Returns per thread its
-/// outcome and the most bytes it allocated at once.
+/// thread's first read of `data` held until every thread has made one. Returns each thread's
+/// outcome and the most bytes they allocated at once together.
 ///
 /// # Errors
 ///
@@ -734,21 +732,23 @@ fn lookups(
         return Err("a set gate".into());
     }
     let shared = &document;
-    thread::scope(|scope| {
-        let mut handles = Vec::new();
-        for number in (first..).take(threads) {
-            handles.push(scope.spawn(move || {
-                let mut options = ObjectOptions::default();
-                options.id.number = number;
-                peak(|| shared.object(&options).map_err(|error| error.code()))
-            }));
-        }
-        handles
-            .into_iter()
-            .map(|handle| handle.join().ok())
-            .collect::<Option<Vec<_>>>()
-    })
-    .ok_or_else(|| "a thread panicked".into())
+    let (outcomes, held) = peak(|| {
+        thread::scope(|scope| {
+            let mut handles = Vec::new();
+            for number in (first..).take(threads) {
+                handles.push(scope.spawn(move || {
+                    let mut options = ObjectOptions::default();
+                    options.id.number = number;
+                    shared.object(&options).map_err(|error| error.code())
+                }));
+            }
+            handles
+                .into_iter()
+                .map(|handle| handle.join().ok())
+                .collect::<Option<Vec<_>>>()
+        })
+    });
+    Ok((outcomes.ok_or("a thread panicked")?, held))
 }
 
 /// [`single`] of [`INTEGERS`], then an update of the catalog whose short stream names it along `Prev`: the file, the
