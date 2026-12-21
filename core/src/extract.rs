@@ -28,6 +28,8 @@ pub struct Block {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum BlockUnit {
+    /// One block per character code shown.
+    Character,
     /// Columns.
     Column,
     /// Lines.
@@ -40,6 +42,7 @@ pub enum BlockUnit {
 }
 
 names!(BlockUnit {
+    Character,
     Column,
     Line,
     Paragraph,
