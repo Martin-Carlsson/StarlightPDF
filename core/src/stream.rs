@@ -231,8 +231,8 @@ pub(crate) fn as_stored<'store>(
     })
 }
 
-/// `data` with the filters of the stream whose dictionary is at `dictionary` undone, each stage at
-/// most the policy's decoded limit.
+/// `data` with the filters of the stream whose dictionary is at `dictionary`, numbered `number`
+/// where known, undone, each stage at most the policy's decoded limit.
 ///
 /// An image or unknown filter is [`ErrorCode::Unsupported`] (ISO 32000-2:2020, 7.4).
 ///
@@ -243,7 +243,7 @@ fn chain<'store>(
     store: Objects<'store>,
     stored: Box<dyn Pull + 'store>,
     dictionary: At,
-    indirect: Indirect,
+    (indirect, number): (Indirect, Option<u32>),
 ) -> Result<Box<dyn Pull + 'store>, PdfError> {
     let operation = store.operation();
     // More than `FILTERS` is too many.
@@ -287,7 +287,10 @@ fn chain<'store>(
                     .ok_or_else(|| store.malformed()),
             }
         };
-        data = limited(store, stage(store, data, &filter, (&integer, &mut held))?);
+        data = limited(
+            store,
+            stage(store, data, (&filter, number), (&integer, &mut held))?,
+        );
     }
     Ok(data)
 }
@@ -376,7 +379,7 @@ pub(crate) fn decoder<'store>(
         )?
         .0,
         dictionary,
-        indirect,
+        (indirect, None),
     )
 }
 
@@ -467,8 +470,8 @@ pub(crate) fn filters(
     Ok(found)
 }
 
-/// Writes `data`, of a stream held in memory whose dictionary is `entries`, to `sink`, decoded
-/// when `decode` by its filters resolved through `overlay`.
+/// Writes `data`, of stream `number` held in memory whose dictionary is `entries`, to `sink`,
+/// decoded when `decode` by its filters resolved through `overlay`.
 ///
 /// The source's stream as [`write()`] writes it (ISO 32000-2:2020, 7.3.8, 7.4).
 ///
@@ -481,6 +484,7 @@ pub(crate) fn held(
     (entries, data): (Dictionary, Data),
     decode: bool,
     sink: &Sink,
+    number: u32,
 ) -> Result<(), PdfError> {
     let operation = store.operation();
     let undo = || {
@@ -492,7 +496,13 @@ pub(crate) fn held(
     };
     match data {
         Data::Stored(id) => write(store, id, decode, sink),
-        Data::Bytes(bytes) => pour(store, overlay, (Box::new(&*bytes), decode), undo()?, sink),
+        Data::Bytes(bytes) => pour(
+            store,
+            overlay,
+            (Box::new(&*bytes), decode),
+            undo()?,
+            (sink, number),
+        ),
         Data::Produced(producer) => {
             let undone = undo()?;
             if undone.is_empty() {
@@ -503,7 +513,7 @@ pub(crate) fn held(
                 overlay,
                 (producer.reader(store)?, true),
                 undone,
-                sink,
+                (sink, number),
             )
         }
     }
@@ -575,6 +585,8 @@ fn limited<'data>(store: Objects<'data>, data: Box<dyn Pull + 'data>) -> Box<dyn
 /// filter, which must be the last, as a reader that borrows the store only
 /// (ISO 32000-2:2020, 7.4, 8.9.5).
 ///
+/// Its decoders' deviations name `number`, where known.
+///
 /// # Errors
 ///
 /// [`ErrorCode::Unsupported`] for an unknown filter, an object stream in an unknown filter or a crypt filter it cannot use, [`ErrorCode::Malformed`] for a damaged object, one no stream, a key the cipher does not take, stored data shorter than declared, an image filter before another, a filter no name, parameters no dictionary or out of range or, when strict, a crypt filter missing from `CF`, [`ErrorCode::LimitExceeded`] past [`FILTERS`] filters, a predictor's limits, the room for its rows, a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
@@ -583,19 +595,20 @@ pub(crate) fn opened<'store>(
     store: Objects<'store>,
     overlay: &Overlay,
     (entries, data): (Dictionary, Data),
+    number: Option<u32>,
 ) -> Result<Opened<'store>, PdfError> {
     let held = match data {
         Data::Produced(ref producer) => producer.held(),
         Data::Bytes(_) | Data::Stored(_) => 0,
     };
     let stored = as_stored(store, &data)?;
-    let mut found = undone(store, overlay, &entries, stored)?;
+    let mut found = undone(store, overlay, &entries, (stored, number))?;
     found.held = found.held.saturating_add(held);
     Ok(found)
 }
 
-/// Writes `stored` to `sink`, when decoding with `filters` and their parameters undone, each
-/// stage at most the policy's decoded limit (ISO 32000-2:2020, 7.4).
+/// Writes `stored`, of stream `number`, to `sink`, when decoding with `filters` and their
+/// parameters undone, each stage at most the policy's decoded limit (ISO 32000-2:2020, 7.4).
 ///
 /// # Errors
 ///
@@ -605,7 +618,7 @@ fn pour<'data>(
     overlay: &Overlay,
     (stored, decode): (Box<dyn Pull + 'data>, bool),
     filters: Vec<(Vec<u8>, Object)>,
-    sink: &Sink,
+    (sink, number): (&Sink, u32),
 ) -> Result<(), PdfError> {
     let operation = store.operation();
     let first = if decode {
@@ -613,7 +626,7 @@ fn pour<'data>(
     } else {
         stored
     };
-    let (mut data, _held) = staged(store, overlay, first, filters)?;
+    let (mut data, _held) = staged(store, overlay, first, filters, Some(number))?;
     let mut buffer = [0; STEP];
     loop {
         let count = data.pull(&mut buffer)?;
@@ -651,13 +664,15 @@ fn resolve(store: Objects<'_>, value: Value, indirect: Indirect) -> Result<Value
 /// `data` with filter `name` undone, with the integer parameters `integer` gives by key and
 /// default; `Crypt` was undone with the stored data (ISO 32000-2:2020, 7.4.2 to 7.4.5 and 7.4.10).
 ///
+/// Its decoders' warnings name stream `number`, where known.
+///
 /// # Errors
 ///
 /// [`ErrorCode::Unsupported`] for an image or unknown filter, [`ErrorCode::Malformed`] for a filter parameter out of range, [`ErrorCode::LimitExceeded`] past a predictor's limits or the room for its rows; reading parameters through `integer`, also [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
 fn stage<'store>(
     store: Objects<'store>,
     data: Box<dyn Pull + 'store>,
-    name: &[u8],
+    (name, number): (&[u8], Option<u32>),
     (integer, held): (&Parameter<'_>, &mut u64),
 ) -> Result<Box<dyn Pull + 'store>, PdfError> {
     let decoded: Box<dyn Pull + 'store> = match name {
@@ -665,7 +680,7 @@ fn stage<'store>(
         b"ASCII85Decode" => return Ok(Box::new(Ascii85::new(data))),
         b"RunLengthDecode" => return Ok(Box::new(RunLength::new(data))),
         b"Crypt" => return Ok(data),
-        b"FlateDecode" => Box::new(Inflate::new(data).within(store)),
+        b"FlateDecode" => Box::new(Inflate::new(data).within(store, number)),
         b"LZWDecode" => {
             let early_change = match integer(b"EarlyChange", 1)? {
                 0 => false,
@@ -687,7 +702,7 @@ fn stage<'store>(
         integer(b"BitsPerComponent", 8)?,
         integer(b"Columns", 1)?,
     )?
-    .within(store);
+    .within(store, number);
     // Its rows, held once it reads beside those of the stages before, must fit the room a render
     // leaves.
     let rows = predicted.held();
@@ -696,8 +711,8 @@ fn stage<'store>(
     Ok(Box::new(predicted))
 }
 
-/// `first` with `filters` and their parameters undone, each stage at most the policy's decoded
-/// limit (ISO 32000-2:2020, 7.4).
+/// `first`, the data of stream `number` where known, with `filters` and their parameters undone,
+/// each stage at most the policy's decoded limit (ISO 32000-2:2020, 7.4).
 ///
 /// # Errors
 ///
@@ -707,6 +722,7 @@ pub(crate) fn staged<'data>(
     overlay: &Overlay,
     first: Box<dyn Pull + 'data>,
     filters: Vec<(Vec<u8>, Object)>,
+    number: Option<u32>,
 ) -> Result<(Box<dyn Pull + 'data>, u64), PdfError> {
     let mut data = first;
     let mut held = 0;
@@ -725,7 +741,10 @@ pub(crate) fn staged<'data>(
                 | Object::String(_) => Err(store.malformed()),
             }
         };
-        data = limited(store, stage(store, data, &name, (&integer, &mut held))?);
+        data = limited(
+            store,
+            stage(store, data, (&name, number), (&integer, &mut held))?,
+        );
     }
     Ok((data, held))
 }
@@ -837,8 +856,8 @@ where
     stored_unnumbered(store, id, reading).map_err(|error| error.in_object(id.number))
 }
 
-/// `stored`, the data as stored of a stream or inline image whose dictionary is `entries`, as
-/// [`opened`] gives a stream's (ISO 32000-2:2020, 7.4, 8.9.7).
+/// `stored`, the data as stored of a stream, numbered `number` where known, or inline image whose
+/// dictionary is `entries`, as [`opened`] gives a stream's (ISO 32000-2:2020, 7.4, 8.9.7).
 ///
 /// # Errors
 ///
@@ -848,12 +867,12 @@ pub(crate) fn undone<'data>(
     store: Objects<'data>,
     overlay: &Overlay,
     entries: &Dictionary,
-    stored: Box<dyn Pull + 'data>,
+    (stored, number): (Box<dyn Pull + 'data>, Option<u32>),
 ) -> Result<Opened<'data>, PdfError> {
     let mut listed = filters(store, overlay, entries)?;
     let image = image_filter(store, &mut listed)?;
     // What its predictors' rows hold counts while it is read.
-    let (data, held) = staged(store, overlay, limited(store, stored), listed)?;
+    let (data, held) = staged(store, overlay, limited(store, stored), listed, number)?;
     Ok(Opened { data, held, image })
 }
 
@@ -905,7 +924,7 @@ fn write_unnumbered(
     )?
     .0;
     if decode {
-        data = chain(store, data, dictionary, Indirect::Any)?;
+        data = chain(store, data, dictionary, (Indirect::Any, Some(id.number)))?;
     }
     let mut buffer = [0; STEP];
     loop {

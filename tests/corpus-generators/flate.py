@@ -7,6 +7,8 @@ from pdf import BINARY, document, objects, stream
 from xref import TREE
 
 HEADER = b"x\x01"
+# Kids of parent_loop's node: each level of a walk up its Parent loop reads them all.
+LOOP_KIDS = 16_000
 TEXT = b"FlateDecode data, cut short or not, in a clean one-page file.\n" * 4
 # A PNG row: its type byte, then 4 one-byte samples (7.4.4.4, ISO/IEC 15948, 9).
 PNG_COLUMNS = 4
@@ -328,6 +330,42 @@ def row_type() -> bytes:
     )
 
 
+def fill_cut() -> bytes:
+    """Return a FlateDecode stream of FILL, the last 2 bytes of its Adler-32 cut."""
+    return flate(zlib.compress(FILL, 9)[:-2])
+
+
+def two_contents_cut() -> bytes:
+    """Return 2 pages: FILL whole, then Contents [6 0 R 7 0 R], each fill_cut."""
+    catalog, _, _ = TREE
+    return version_17(
+        [
+            catalog,
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 100 100] >>",
+            "<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>",
+            "<< /Type /Page /Parent 2 0 R /Contents [6 0 R 7 0 R] >>",
+            flate(zlib.compress(FILL, 9)),
+            fill_cut(),
+            fill_cut(),
+        ]
+    )
+
+
+def parent_loop() -> bytes:
+    """Return a page of fill_cut whose Parent 4, not the root, is its own Parent."""
+    catalog, _, _ = TREE
+    kids = "3 0 R " * LOOP_KIDS
+    return version_17(
+        [
+            catalog,
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 4 0 R /MediaBox [0 0 100 100] /Contents 5 0 R >>",
+            f"<< /Type /Pages /Parent 4 0 R /Kids [{kids}4 0 R] /Count 1 >>",
+            fill_cut(),
+        ]
+    )
+
+
 def used(offset: int) -> bytes:
     """Return a /W [1 4 2] entry of an in-use object at `offset`."""
     return b"\1" + offset.to_bytes(4, "big") + b"\0\0"
@@ -364,6 +402,9 @@ def files() -> dict[str, bytes]:
         "streams/flate-damaged.pdf": damaged(),
         "streams/flate-empty.pdf": pages_file([flate(b"")]),
         "streams/flate-header-cut.pdf": pages_file([flate(HEADER[:1])]),
+        "streams/flate-content-cut.pdf": pages_file([fill_cut()]),
+        "streams/flate-two-contents-cut.pdf": two_contents_cut(),
+        "streams/flate-parent-loop-cut.pdf": parent_loop(),
         # 7.3.8.1: spaces, a space or a tab, then an end-of-line marker.
         "streams/stream-keyword-spaces.pdf": pages_file(
             [spaced(b"  \n")], [spaced(b" \r\n"), spaced(b"\t\r\n")]

@@ -246,10 +246,25 @@ impl Job<'_> {
         clause: &'static str,
         message: &'static str,
     ) -> Result<Option<T>, PdfError> {
+        self.tolerate_in(result, clause, message, None)
+    }
+
+    /// [`Self::tolerate`], its warning in object `number` where known.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::tolerate`].
+    pub(crate) fn tolerate_in<T>(
+        &self,
+        result: Result<T, PdfError>,
+        clause: &'static str,
+        message: &'static str,
+        number: Option<u32>,
+    ) -> Result<Option<T>, PdfError> {
         match result {
             Ok(found) => Ok(Some(found)),
             Err(error) if error.code() == ErrorCode::Malformed && !self.refused.get() => {
-                self.warn(clause, message)?;
+                self.warn_in(clause, message, number)?;
                 Ok(None)
             }
             Err(error) => Err(error),
@@ -267,10 +282,24 @@ impl Job<'_> {
     ///
     /// [`ErrorCode::Malformed`] under strict, else as [`Self::spend`]: [`ErrorCode::LimitExceeded`] once work runs out, [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
     pub(crate) fn warn(&self, clause: &'static str, message: &'static str) -> Result<(), PdfError> {
+        self.warn_in(clause, message, None)
+    }
+
+    /// [`Self::warn`], the deviation in object `number` where known.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::warn`].
+    fn warn_in(
+        &self,
+        clause: &'static str,
+        message: &'static str,
+        number: Option<u32>,
+    ) -> Result<(), PdfError> {
         // Looked up whether recorded or not.
         self.spend(WARN_WORK)?;
         self.objects
-            .deviation(clause, message, None, None)
+            .deviation(clause, message, number, None)
             .inspect_err(|_error| self.refused.set(true))
     }
 }

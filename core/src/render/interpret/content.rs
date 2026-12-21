@@ -1,7 +1,7 @@
 //! Content streams as operations (ISO 32000-2:2020, 7.7.3.3, 7.8.2).
 
 use alloc::rc::Rc;
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 use core::ops::ControlFlow;
 
 use crate::joined::{self, Streams};
@@ -14,6 +14,9 @@ use crate::render::job::{self, Job};
 use crate::stream::Feeder;
 use crate::syntax::{Keyword, Reader, Token, is_white_space};
 use crate::{ErrorCode, PdfError};
+
+/// The deviation of a content stream that cannot be read.
+const DAMAGED: &str = "a content stream is damaged";
 
 /// How deep operands nest, the policy permitting.
 const DEPTH: u32 = 64;
@@ -63,9 +66,7 @@ impl Pull for Ending<'_, '_, '_> {
         if self.ended {
             return Ok(0);
         }
-        let read =
-            self.job
-                .tolerate(self.data.pull(buf), "7.8.2", "a content stream is damaged")?;
+        let read = self.job.tolerate(self.data.pull(buf), "7.8.2", DAMAGED)?;
         self.ended = read.is_none();
         if self.ended {
             self.job.damaged.set(true);
@@ -99,7 +100,15 @@ impl<'run, 'doc> Joined<'run, 'doc> {
         skip: u64,
         track: Option<&'run RefCell<Track>>,
     ) -> Self {
-        Self::starting(Listed { items, job, track }, skip)
+        Self::starting(
+            Listed {
+                items,
+                job,
+                reading: Cell::new(None),
+                track,
+            },
+            skip,
+        )
     }
 
     /// The streams `items` from `skip` bytes into the first, noted in `track`.
@@ -118,6 +127,8 @@ pub(crate) struct Listed<'run, 'doc> {
     items: Items<'run>,
     /// The render.
     job: &'run Job<'doc>,
+    /// The number of the stream being read, where known.
+    reading: Cell<Option<u32>>,
     /// Where each stream's data lies.
     track: Option<&'run RefCell<Track>>,
 }
@@ -149,7 +160,13 @@ impl<'doc> Streams<'doc> for Listed<'_, 'doc> {
     fn open(&self, item: Object) -> Result<Option<Box<dyn Pull + 'doc>>, PdfError> {
         let job = self.job;
         job.spend(1)?;
-        let opened = job.tolerate(begun(job, item), "7.8.2", "a content stream is damaged")?;
+        let number = if let Object::Reference(id) = item {
+            Some(id.number)
+        } else {
+            None
+        };
+        self.reading.set(number);
+        let opened = job.tolerate_in(begun(job, item), "7.8.2", DAMAGED, number)?;
         if opened.is_none() {
             job.damaged.set(true);
             if let Some(track) = self.track {
@@ -162,7 +179,7 @@ impl<'doc> Streams<'doc> for Listed<'_, 'doc> {
     fn read(&self, read: Result<usize, PdfError>) -> Result<Option<usize>, PdfError> {
         let found = self
             .job
-            .tolerate(read, "7.8.2", "a content stream is damaged")?;
+            .tolerate_in(read, "7.8.2", DAMAGED, self.reading.get())?;
         if found.is_none() {
             self.job.damaged.set(true);
         }

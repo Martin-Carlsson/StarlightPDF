@@ -248,13 +248,13 @@ def object_streams(count: int, padding: int) -> bytes:
     return scanned(bytes(out), b"")
 
 
-def endless_with_table() -> bytes:
-    """Return ENDLESS as object 3 before (lost) and stream 5, with a usable table."""
+def endless_with_table(endless: bytes = ENDLESS) -> bytes:
+    """Return `endless` as object 3 before (lost) and stream 5, with a usable table."""
     out = bytearray(V17)
     bodies: list[str | bytes] = [
         CATALOG,
         EMPTY,
-        ENDLESS,
+        endless,
         "(lost)",
         stream("<< ", b"abc"),
     ]
@@ -301,6 +301,10 @@ def files() -> dict[str, bytes]:
             b"9 0 obj << /Length 3 >> stream\nabc\nendstream endobj\n"
         ),
         "repair/endstream-missing-with-table.pdf": endless_with_table(),
+        # So, and spaces after stream (7.3.8.1): two deviations of one clause.
+        "repair/endstream-missing-keyword-space.pdf": endless_with_table(
+            ENDLESS.replace(b"stream\n", b"stream \n")
+        ),
         # Stream 5's Length ends right before endobj in 6's data, past its endstream.
         "repair/endstream-before-length.pdf": emptied(
             b"5 0 obj << /Length 55 >> stream\nXY\nendstream endobj\n"

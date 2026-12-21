@@ -418,7 +418,7 @@ impl Sampled<'_> {
             .flatten();
         let open = || -> Result<Box<dyn Pull + '_>, PdfError> {
             let stored = as_stored(objects, &self.data)?;
-            Ok(staged(objects, &self.overlay, stored, filters.clone())?.0)
+            Ok(staged(objects, &self.overlay, stored, filters.clone(), None)?.0)
         };
         let Some((_, parameters)) = jpeg else {
             return Ok(Rows::Plain(open()?));

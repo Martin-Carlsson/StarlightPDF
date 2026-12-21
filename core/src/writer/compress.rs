@@ -50,7 +50,13 @@ impl Flated<'_> {
         F: FnMut(&[u8], u64) -> Result<(), PdfError>,
     {
         let stored = as_stored(self.objects, &self.data)?;
-        let (mut decoded, _) = staged(self.objects, self.overlay, stored, self.filters.clone())?;
+        let (mut decoded, _) = staged(
+            self.objects,
+            self.overlay,
+            stored,
+            self.filters.clone(),
+            None,
+        )?;
         let (mut packed, mut buffer) = (Vec::new(), vec![0; CHUNK]);
         let mut deflate = Deflate::new(&mut packed);
         let (mut total, mut unreported) = (0_u64, 0_u64);

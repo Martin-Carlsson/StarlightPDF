@@ -164,6 +164,8 @@ pub(crate) struct Bounds {
     /// memory budget.
     #[cfg(feature = "rendering")]
     pub leads: Cell<bool>,
+    /// Where the store keeps the deviations this operation kept, in its warnings.
+    pub noted: RefCell<Vec<usize>>,
     /// In a Gray save, the work its walk and conversions may still take beside their own; none
     /// elsewhere.
     #[cfg(feature = "rendering")]
@@ -181,8 +183,8 @@ pub(crate) struct Bounds {
     /// Whether reads are page lookups: they use what the store keeps decoded for them, and keep
     /// there the streams they read whole, as each would read them again.
     pub unpacking: bool,
-    /// The deviations recorded, by clause and message.
-    pub warned: RefCell<HashSet<(&'static str, &'static str)>>,
+    /// The deviations recorded.
+    pub warned: RefCell<HashSet<Warned>>,
     /// The work left, which reads and decoding take from.
     pub work: Cell<u64>,
 }
@@ -1063,20 +1065,32 @@ impl<'store> Objects<'store> {
                 ..self.malformed()
             });
         }
+        let limit = usize::try_from(self.store.policy.warning_limit()).unwrap_or(usize::MAX);
         // A render reads again for every band, whose count is not the document's.
-        if let Some(bounds) = self.bounds
-            && !bounds.warned.borrow_mut().insert((clause, message))
-        {
-            return Ok(());
+        if let Some(bounds) = self.bounds {
+            let mut warned = bounds.warned.borrow_mut();
+            // Past as many as the limit, each clause and message counts once.
+            let object = object_number.filter(|_| warned.len() < limit);
+            if !warned.insert((clause, message, object)) {
+                return Ok(());
+            }
         }
-        let mut warnings = self
+        let mut held = self
             .store
             .warnings
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if warnings.kept.len()
-            < usize::try_from(self.store.policy.warning_limit()).unwrap_or(usize::MAX)
-        {
+        let warnings = held.get_or_insert_default();
+        let named = object_number.map(|number| (number, message));
+        // A repeat of one kept that names an object is not.
+        if named.is_some_and(|key| warnings.named.contains(&key)) {
+            return Ok(());
+        }
+        if warnings.kept.len() < limit {
+            if let Some(bounds) = self.bounds {
+                bounds.noted.borrow_mut().push(warnings.kept.len());
+            }
+            warnings.named.extend(named);
             warnings.kept.push(Deviation {
                 clause: format!("ISO 32000-2:2020, {clause}"),
                 message: String::from(message),
@@ -1087,7 +1101,7 @@ impl<'store> Objects<'store> {
         } else {
             warnings.dropped = warnings.dropped.saturating_add(1);
         }
-        drop(warnings);
+        drop(held);
         Ok(())
     }
 
@@ -4112,8 +4126,8 @@ pub(crate) struct Store {
     unpacked: Mutex<VecDeque<Arc<Unpacked>>>,
     /// The header's version.
     version: Version,
-    /// The deviations tolerated.
-    warnings: Mutex<Warnings>,
+    /// The deviations tolerated, from the first.
+    warnings: Mutex<Option<Box<Warnings>>>,
 }
 
 impl Store {
@@ -4181,7 +4195,8 @@ impl Store {
         self.warnings
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .dropped
+            .as_ref()
+            .map_or(0, |warnings| warnings.dropped)
     }
 
     /// How the document is protected.
@@ -4348,6 +4363,23 @@ impl Store {
         Ok(store)
     }
 
+    /// Gives the deviations `bounds` kept the page index `page`.
+    #[cfg(feature = "rendering")]
+    pub(crate) fn paged(&self, bounds: &Bounds, page: u32) {
+        if let Some(warnings) = self
+            .warnings
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_mut()
+        {
+            for &at in bounds.noted.borrow().iter() {
+                if let Some(found) = warnings.kept.get_mut(at) {
+                    found.page = Some(page);
+                }
+            }
+        }
+    }
+
     /// Indexes the objects found by scanning the file, the newest of each number, and the last
     /// trailer, else the last catalog and information dictionary unless encrypted, authenticating `password` when encrypted; records the
     /// deviation, of `startxref` when `at_startxref` and the file has cross-reference data, else of
@@ -4459,8 +4491,8 @@ impl Store {
         self.warnings
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .kept
-            .clone()
+            .as_ref()
+            .map_or_else(Vec::new, |warnings| warnings.kept.clone())
     }
 }
 
@@ -4602,6 +4634,9 @@ impl Unpacked {
     }
 }
 
+/// A deviation recorded: its clause, message and object number.
+type Warned = (&'static str, &'static str, Option<u32>);
+
 /// Deviations tolerated.
 #[derive(Debug, Default)]
 struct Warnings {
@@ -4609,6 +4644,8 @@ struct Warnings {
     dropped: u64,
     /// Those kept, in the order found.
     kept: Vec<Deviation>,
+    /// The object number and message of those kept that name an object.
+    named: HashSet<(u32, &'static str)>,
 }
 
 /// An object stream read whole, or why not.
