@@ -21,6 +21,9 @@ if TYPE_CHECKING:
 
     # The stub's names of each kind.
     from starlightpdf import (
+        _BlockUnit as BlockUnit,
+    )
+    from starlightpdf import (
         _Boundary as Boundary,
     )
     from starlightpdf import (
@@ -71,6 +74,7 @@ FLAGS = {
     "unlzw",
 }
 BOXES = {"Art", "Bleed", "Crop", "Media", "Trim"}
+UNITS = {"Character", "Column", "Line", "Paragraph", "Word"}
 # The names each case key takes, as R's tables give them.
 SPLITS = {"Bookmarks", "Pages", "Ranges", "Size"}
 CIPHERS = {"Aes128", "Aes256", "Rc4", "Unencrypted"}
@@ -285,6 +289,23 @@ def boundary(
     shown = page(document, given)
     close()
     return rect(shown.boundary(kind=cast("Boundary", given["box"])))
+
+
+def blocks(document: starlightpdf.Document, given: dict[str, str], close: Close) -> str:
+    """Give each block of the page in `unit=` as `TEXT X Y WIDTH HEIGHT`, or `none`.
+
+    TEXT is its code points as `U+XXXX` joined by `+`, each number rounded to 4
+    fraction digits, then ` heading=N` unless its heading is 0; `close` before.
+    """
+    shown = page(document, given)
+    close()
+    found = []
+    for block in shown.blocks(unit=cast("BlockUnit", given["unit"])):
+        text = "+".join(f"U+{ord(character):04X}" for character in block.text)
+        numbers = (block.x, block.y, block.width, block.height)
+        heading = f" heading={block.heading}" if block.heading else ""
+        found.append(" ".join([text, *map(rounded, numbers)]) + heading)
+    return ";".join(found) or "none"
 
 
 def rotation(
@@ -555,6 +576,7 @@ READS: dict[
     ),
     "image": ({"index", "name", "path", "read"}, {"read"}, read_image),
     "page": ({"closed", "counted", "index"}, {"index"}, read_page),
+    "blocks": ({"index", "unit"}, {"index", "unit"}, blocks),
     "boundary": ({"box", "closed", "counted", "index"}, {"index", "box"}, boundary),
     "rotation": ({"closed", "counted", "index", *TURNS}, {"index"}, rotation),
     "page_id": ({"closed", "counted", "index"}, {"index"}, page_id),
@@ -707,6 +729,7 @@ VALUES: dict[str, Callable[[str], object]] = {
     "restrictions": all_of(PERMISSIONS),
     "standards": all_of(STANDARDS),
     "starts": functools.partial(integers, most=U32),
+    "unit": one_of(UNITS),
     "usage": one_of(USAGES),
     "version": lambda text: pair(text, ".", (U8, U8)),
     **dict.fromkeys(("decoded_limit", "do", "object_limit"), integer),

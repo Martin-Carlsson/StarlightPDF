@@ -531,7 +531,7 @@ pub(crate) fn within_render(
 /// # Errors
 ///
 /// Unless `failed` is `CapabilityMissing`.
-fn without_rendering(
+pub(crate) fn without_rendering(
     operation: &str,
     failed: Option<PdfError>,
     expected: &str,
