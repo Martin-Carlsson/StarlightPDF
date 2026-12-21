@@ -1706,6 +1706,7 @@ impl Document {
                     (entries, data),
                     options.decode,
                     sink,
+                    id.number,
                 )
             }
             Ok(Some(_)) => Err(PdfError::new(ErrorCode::InvalidArgument, STREAM_DATA)),

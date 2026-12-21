@@ -591,6 +591,7 @@ pub(crate) fn insert(
     let base = made
         .checked_add(placed.chain)
         .ok_or_else(|| PdfError::new(ErrorCode::LimitExceeded, OPERATION))?;
+    let length = (from.file_length()?, source.imported());
     let mut import = Import {
         base,
         end: base
@@ -655,7 +656,7 @@ pub(crate) fn insert(
         node.set(b"Count", Some(Object::Integer(pages)));
         changed.push((id, node));
     }
-    let after = reading.import(Arc::new(import), changed, OPERATION)?;
+    let after = reading.import(Arc::new(import), length, changed, OPERATION)?;
     if let Some(found) = right.filter(|_| counts_right) {
         overlay.keep_count((after, rebuilt), found.saturating_add(count));
     }

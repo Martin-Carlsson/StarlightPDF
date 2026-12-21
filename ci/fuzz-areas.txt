@@ -21,11 +21,13 @@ fuzz-fonts render/*.cff,render/*.otf,render/*.ttf font-subset 3500
 fuzz-fonts render/*.ttf font-truetype 3500
 fuzz-fonts render/*.pfa font-type1 3500
 fuzz-fonts render/font-type3*.txt font-type3 3000
+fuzz-rebuild *.pdf rebuild 12000
 fuzz-redact *.pdf,render/content*.txt redact 2000
 fuzz-render *.pdf render-file 3000
-fuzz-save *.pdf:1/4 save 1100
-fuzz-save-2 *.pdf:2/4 save 1100
-fuzz-save-3 *.pdf:3/4 save 1100
-fuzz-save-4 *.pdf:4/4 save 1100
+fuzz-save *.pdf:1/4 save 1100 save-part 1100 save-joined 1100
+fuzz-save-2 *.pdf:2/4 save 1100 save-part 1100 save-joined 1100
+fuzz-save-3 *.pdf:3/4 save 1100 save-part 1100 save-joined 1100
+fuzz-save-4 *.pdf:4/4 save 1100 save-part 1100 save-joined 1100
 fuzz-shading render/shading-*.bin shading 5000
-fuzz-structure *.pdf page-count 45000 rebuild 12000
+fuzz-structure *.pdf:1/2 page-count 22500
+fuzz-structure-2 *.pdf:2/2 page-count 22500

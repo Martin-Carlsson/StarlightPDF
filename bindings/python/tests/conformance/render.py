@@ -148,11 +148,15 @@ def render(kind: str, args: list[str], expected: str) -> str:
     allowed = [integer(count) for count in counts]
     named = ["cancel" if arg.startswith("cancel=") else arg for arg in options]
     values = {"format": one_of(RASTERS), "read": one_of({"warnings"})}
-    given = parse(named, OPEN | RENDER | {"part"} | SPLIT | TURNS, set(), values)
-    if given.keys() & SPLIT and "part" not in given:
-        msg = "split options need part="
-        raise ValueError(msg)
+    given = parse(
+        named, OPEN | RENDER | {"details", "part"} | SPLIT | TURNS, set(), values
+    )
     reads = given.get("read")
+    if (given.keys() & SPLIT and "part" not in given) or (
+        "details" in given and not reads
+    ):
+        msg = "split options need part=, details read=warnings"
+        raise ValueError(msg)
     code = expected.isascii() and expected.isalpha()
     if reads is None and not code and not re.fullmatch(PIXELS, expected):
         msg = f"bad expected value {expected!r}"

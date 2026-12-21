@@ -396,6 +396,8 @@ pub(crate) struct Inflate<'work, P> {
     last: bool,
     /// The literal/length code.
     literal: Huffman,
+    /// The stream its warnings name, where known.
+    number: Option<u32>,
     /// What takes the work and warnings, where something does.
     objects: Option<Objects<'work>>,
     /// Where decoding is.
@@ -677,6 +679,7 @@ impl<'work, P: Pull> Inflate<'work, P> {
             failed: None,
             last: false,
             literal: Huffman::EMPTY,
+            number: None,
             objects: None,
             state: State::Header,
             window: vec![0; WINDOW],
@@ -737,7 +740,7 @@ impl<'work, P: Pull> Inflate<'work, P> {
         objects.deviation(
             "7.4.4.1",
             "Flate data cut short or its checksum wrong",
-            None,
+            self.number,
             None,
         )?;
         self.state = State::Done;
@@ -761,8 +764,10 @@ impl<'work, P: Pull> Inflate<'work, P> {
         Ok(())
     }
 
-    /// The decoder, its blocks' work and its warnings taken by `objects`.
-    pub(crate) const fn within(mut self, objects: Objects<'work>) -> Self {
+    /// The decoder, its blocks' work and its warnings taken by `objects`, the warnings naming
+    /// stream `number` where known.
+    pub(crate) const fn within(mut self, objects: Objects<'work>, number: Option<u32>) -> Self {
+        self.number = number;
         self.objects = Some(objects);
         self
     }

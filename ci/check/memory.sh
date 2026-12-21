@@ -11,7 +11,7 @@ for file in tests/memory/tests/*.rs; do
   name=$(basename "${file}" .rs)
   [ "${name}" = pages_and_streams ] || set -- "$@" --test "${name}"
 done
-cargo test --locked -p starlightpdf-memory "$@"
+sh ci/memory-tests.sh "$@"
 cargo test --locked -p starlightpdf-memory --doc
 # The public view flags links to private items; the private one checks their docs.
 RUSTDOCFLAGS='-D warnings' cargo doc --no-deps --locked -p starlightpdf-memory

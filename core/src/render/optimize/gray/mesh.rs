@@ -1050,7 +1050,7 @@ impl Mesh<'_> {
     fn open<'job>(&self, job: &Job<'job>) -> Result<Box<dyn Pull + 'job>, PdfError> {
         let objects = job.objects;
         let stored = as_stored(objects, &self.data)?;
-        Ok(staged(objects, &job.overlay, stored, self.filters.clone())?.0)
+        Ok(staged(objects, &job.overlay, stored, self.filters.clone(), None)?.0)
     }
 
     /// `polygon` cut where the sums of `weights` meet `at`, as [`Self::crossing`] tells: its parts

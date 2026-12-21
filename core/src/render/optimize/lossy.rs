@@ -31,7 +31,7 @@ fn estimated(
     filters: &[(Vec<u8>, Object)],
 ) -> Result<Option<u8>, PdfError> {
     let before = filters.split_last().map_or(&[][..], |pair| pair.1).to_vec();
-    let mut pulled = staged(objects, overlay, as_stored(objects, data)?, before)?.0;
+    let mut pulled = staged(objects, overlay, as_stored(objects, data)?, before, None)?.0;
     let (mut buffer, mut at, mut held) = (vec![0; CHUNK], 0_usize, 0_usize);
     let mut byte = || -> Result<Option<u8>, PdfError> {
         if at == held {

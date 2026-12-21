@@ -97,6 +97,7 @@ while IFS= read -r path || [ -n "${path}" ]; do
       ;;
     ci/pypi.py) select_areas ci-pypi ;;
     ci/mypy.sh) select_areas corpus python ;;
+    ci/memory-tests.sh) select_areas ci-memory-tests memory memory-pages ;;
     ci/shellcheck.sh) select_areas shell workflows ;;
     ci/fuzz.sh)
       select_fuzz

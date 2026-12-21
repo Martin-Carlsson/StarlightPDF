@@ -370,6 +370,7 @@ fn opened<'doc>(
         overlay,
         as_stored(objects, stored)?,
         filters(objects, overlay, entries)?,
+        None,
     )?;
     Ok(Some(decoded))
 }

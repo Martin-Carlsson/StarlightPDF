@@ -33,6 +33,8 @@ pub(crate) struct Predictor<'work, P> {
     failed: Option<(ErrorCode, Option<PdfError>)>,
     /// The input.
     inner: P,
+    /// The stream its warnings name, where known.
+    number: Option<u32>,
     /// What takes its warnings, where something does.
     objects: Option<Objects<'work>>,
     /// Bytes per pixel, at least 1, for PNG.
@@ -87,7 +89,12 @@ impl<'work, P: Pull> Predictor<'work, P> {
                 let Some(objects) = self.objects else {
                     return Err(malformed());
                 };
-                objects.deviation("7.4.4.4", "Predictor data ends inside a row", None, None)?;
+                objects.deviation(
+                    "7.4.4.4",
+                    "Predictor data ends inside a row",
+                    self.number,
+                    None,
+                )?;
                 self.current.truncate(filled);
                 break;
             }
@@ -221,6 +228,7 @@ impl<'work, P: Pull> Predictor<'work, P> {
             current: Vec::new(),
             failed: None,
             inner,
+            number: None,
             objects: None,
             pixel: usize::try_from(pixel_bits.wrapping_add(7) >> 3_u32)
                 .ok()
@@ -232,8 +240,9 @@ impl<'work, P: Pull> Predictor<'work, P> {
         })
     }
 
-    /// The predictor, its warnings taken by `objects`.
-    pub(crate) const fn within(mut self, objects: Objects<'work>) -> Self {
+    /// The predictor, its warnings taken by `objects` naming stream `number` where known.
+    pub(crate) const fn within(mut self, objects: Objects<'work>, number: Option<u32>) -> Self {
+        self.number = number;
         self.objects = Some(objects);
         self
     }

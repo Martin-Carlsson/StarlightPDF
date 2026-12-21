@@ -302,9 +302,18 @@ export async function sha256(bytes) {
   return hex(new Uint8Array(await crypto.subtle.digest("SHA-256", new Uint8Array(bytes))));
 }
 
-/** The object `id=` names. @type {(given: Map<string, string>) => ObjectId} */
+/** The one object `id=` names. @type {(given: Map<string, string>) => ObjectId} */
 function objectId(given) {
-  return idOf(given.get("id") ?? "");
+  const [id, ...rest] = objectIds(given);
+  if (id === undefined || rest.length > 0) {
+    throw new Error("takes one id=");
+  }
+  return id;
+}
+
+/** Each object of `id=`, a comma list, in order. @type {(given: Map<string, string>) => ObjectId[]} */
+function objectIds(given) {
+  return listOf(idOf, ",", false)(given.get("id") ?? "");
 }
 
 /** The object `id=` names or `path=` reaches. @type {Read} */
@@ -356,11 +365,6 @@ export async function streamBytes(api, document, id, decode) {
   const sink = await api.Sink.inMemory();
   await document.streamData(sink, { decode, id });
   return sink.takeBytes();
-}
-
-/** The data of the stream `id=` names. @type {(api: Api, document: Document, given: Map<string, string>, decode: boolean) => Promise<Uint8Array>} */
-async function streamData(api, document, given, decode) {
-  return streamBytes(api, document, objectId(given), decode);
 }
 
 /** `rect` as `x y width height`. @type {(rect: { x: number, y: number, width: number, height: number }) => string} */
@@ -437,13 +441,13 @@ export async function image(api, document, given) {
   return imageValue(api, document, id, read, undefined);
 }
 
-/** Counts the pages and, with `id=`, reads that object and any stream data, decoded with `decode`. @type {(api: Api, document: Document, given: Map<string, string>) => Promise<void>} */
+/** Counts the pages and reads each object of `id=` and any stream data, in order, decoded with `decode`. @type {(api: Api, document: Document, given: Map<string, string>) => Promise<void>} */
 async function touch(api, document, given) {
   await document.pageCount();
-  if (given.has("id")) {
-    await document.object({ id: objectId(given) });
+  for (const id of given.has("id") ? objectIds(given) : []) {
+    await document.object({ id });
     try {
-      await streamData(api, document, given, given.has("decode"));
+      await streamBytes(api, document, id, given.has("decode"));
     } catch (error) {
       if (!(error instanceof api.PdfError && error.code === "InvalidArgument")) {
         throw error;
@@ -659,7 +663,7 @@ const VALUES = new Map(
     ["delete", listOf(integer, ",", false)],
     ["except", listOf(places, ";", false)],
     ["find", (text) => hexBytes(text, false)],
-    ["id", idOf],
+    ["id", listOf(idOf, ",", false)],
     ["key", oneOf(INFO)],
     ["marks", listOf(mark, ";", false)],
     ["mode", oneOf(MODES)],

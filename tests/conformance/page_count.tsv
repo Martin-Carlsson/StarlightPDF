@@ -556,6 +556,15 @@ page_count_bytes	tests/corpus/page-count/integer-run-not-reference.pdf	Malformed
 page_count_file	tests/corpus/page-count/integer-run-not-reference.pdf	Malformed object=2
 page_count_bytes	tests/corpus/page-count/integer-then-malformed-token.pdf	Malformed
 page_count_file	tests/corpus/page-count/integer-then-malformed-token.pdf	Malformed
+# 7.7.3.2: a page named twice in Kids is two pages
+page_count_bytes	tests/corpus/page-count/page-twice.pdf	2
+page_count_file	tests/corpus/page-count/page-twice.pdf	2
+# 7.7.3.2: walks whose reads outgrow the file fail: the root names node 3 100 times, 3 names 4 so, 4 names one page so,
+#   a free entry 100000 (7.5.4); one page named 1,000,000 times in Kids of a root in an object stream (7.5.7)
+page_count_bytes	tests/corpus/page-count/shared-nodes-free-high.pdf	LimitExceeded
+page_count_file	tests/corpus/page-count/shared-nodes-free-high.pdf	LimitExceeded
+page_count_bytes	tests/corpus/page-count/kid-repeated-1000000-packed.pdf	LimitExceeded
+page_count_file	tests/corpus/page-count/kid-repeated-1000000-packed.pdf	LimitExceeded
 # RFC 1951, 3.2.4 (stored block) and 7.5.8 (Flate data over the 4 KiB read buffer)
 page_count_bytes	tests/corpus/page-count/flate-over-4-kib.pdf	1
 page_count_file	tests/corpus/page-count/flate-over-4-kib.pdf	1

@@ -15,7 +15,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError, RwLock};
 
 use crate::compliance::Deviation;
 use crate::decryption::{self, Handler};
-use crate::input::{BytesSourceOptions, Reads, Source};
+use crate::input::{self, BytesSourceOptions, Reads, Source};
 use crate::limits::{Charge, Ledger, Policy, ResourcePolicy, mapped, reserved};
 use crate::object_stream::{self, Sequences};
 use crate::objects::{ObjectId, XrefEntry, XrefKind};
@@ -102,7 +102,7 @@ pub(crate) const SLOT: usize = 24;
 const TOKEN_WORK: u64 = 10;
 
 /// The most object streams the store keeps decoded for page lookups.
-const UNPACKED_STREAMS: usize = 16;
+const UNPACKED_STREAMS: usize = 64;
 
 /// The most bytes the store keeps of an object stream from a member on, its members' places
 /// included: each is decoded from the stream's start.
@@ -164,6 +164,8 @@ pub(crate) struct Bounds {
     /// memory budget.
     #[cfg(feature = "rendering")]
     pub leads: Cell<bool>,
+    /// Where the store keeps the deviations this operation kept, in its warnings.
+    pub noted: RefCell<Vec<usize>>,
     /// In a Gray save, the work its walk and conversions may still take beside their own; none
     /// elsewhere.
     #[cfg(feature = "rendering")]
@@ -181,8 +183,8 @@ pub(crate) struct Bounds {
     /// Whether reads are page lookups: they use what the store keeps decoded for them, and keep
     /// there the streams they read whole, as each would read them again.
     pub unpacking: bool,
-    /// The deviations recorded, by clause and message.
-    pub warned: RefCell<HashSet<(&'static str, &'static str)>>,
+    /// The deviations recorded.
+    pub warned: RefCell<HashSet<Warned>>,
     /// The work left, which reads and decoding take from.
     pub work: Cell<u64>,
 }
@@ -864,7 +866,11 @@ impl<'store> Objects<'store> {
         self,
         number: u32,
     ) -> Result<(Box<dyn Pull + 'store>, Extent), PdfError> {
-        if let Some(found) = self.unpacked(number).filter(|found| found.holds(0)) {
+        // Only what is kept to its end: past a window, a member read anew moves it there.
+        if let Some(found) = self
+            .unpacked(number)
+            .filter(|found| found.holds(0) && found.after != After::More)
+        {
             let extent = found.extent;
             return Ok((self.windowed(found, 0), extent));
         }
@@ -1059,20 +1065,32 @@ impl<'store> Objects<'store> {
                 ..self.malformed()
             });
         }
+        let limit = usize::try_from(self.store.policy.warning_limit()).unwrap_or(usize::MAX);
         // A render reads again for every band, whose count is not the document's.
-        if let Some(bounds) = self.bounds
-            && !bounds.warned.borrow_mut().insert((clause, message))
-        {
-            return Ok(());
+        if let Some(bounds) = self.bounds {
+            let mut warned = bounds.warned.borrow_mut();
+            // Past as many as the limit, each clause and message counts once.
+            let object = object_number.filter(|_| warned.len() < limit);
+            if !warned.insert((clause, message, object)) {
+                return Ok(());
+            }
         }
-        let mut warnings = self
+        let mut held = self
             .store
             .warnings
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if warnings.kept.len()
-            < usize::try_from(self.store.policy.warning_limit()).unwrap_or(usize::MAX)
-        {
+        let warnings = held.get_or_insert_default();
+        let named = object_number.map(|number| (number, message));
+        // A repeat of one kept that names an object is not.
+        if named.is_some_and(|key| warnings.named.contains(&key)) {
+            return Ok(());
+        }
+        if warnings.kept.len() < limit {
+            if let Some(bounds) = self.bounds {
+                bounds.noted.borrow_mut().push(warnings.kept.len());
+            }
+            warnings.named.extend(named);
             warnings.kept.push(Deviation {
                 clause: format!("ISO 32000-2:2020, {clause}"),
                 message: String::from(message),
@@ -1083,7 +1101,7 @@ impl<'store> Objects<'store> {
         } else {
             warnings.dropped = warnings.dropped.saturating_add(1);
         }
-        drop(warnings);
+        drop(held);
         Ok(())
     }
 
@@ -1350,6 +1368,15 @@ impl<'store> Objects<'store> {
         )?;
         let end = self.find_endstream(start, size)?;
         Ok((start, end.saturating_sub(start)))
+    }
+
+    /// The file's length in bytes; 0 when created.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Io`] if the source fails.
+    pub(crate) fn file_length(self) -> Result<u64, PdfError> {
+        self.store.source.size(self.operation)
     }
 
     /// The end of the data before the first `endstream` from `start`, an end-of-line marker
@@ -1879,27 +1906,55 @@ impl<'store> Objects<'store> {
             if !pieces.complete || listed >= most || held.as_ref().is_some_and(|old| old.whole()) {
                 continue;
             }
-            // Too long to keep whole: from where it was read last, as far as fits.
-            let start = if unpacked_bytes(pieces.length, members.len()) > most {
+            // Too long to keep whole: from the member before where it was read last, as far as
+            // fits, or, read before what was kept, half of that before it.
+            let places = members
+                .iter()
+                .map(|&(_, offset)| first.saturating_add(offset));
+            let (start, beside) = if unpacked_bytes(pieces.length, members.len()) > most {
                 match bounds.read.get() {
-                    Some((read, place)) if read == *number => place,
+                    Some((read, place)) if read == *number => (
+                        place,
+                        (
+                            places.clone().filter(|&at| at < place).max(),
+                            places.filter(|&at| at > place).min(),
+                        ),
+                    ),
                     Some(_) | None => continue,
                 }
             } else {
-                0
+                (0, (None, None))
             };
             // Kept, its members all listed.
-            if held.is_some_and(|old| {
+            if held.as_ref().is_some_and(|old| {
                 old.holds(start) && old.from == 0 && old.members.len() == members.len()
             }) {
                 continue;
             }
-            let from = usize::try_from(start)
+            let last = usize::try_from(start)
                 .unwrap_or(usize::MAX)
                 .min(pieces.length);
-            let until = from
-                .saturating_add(most.saturating_sub(listed))
-                .min(pieces.length);
+            let room = most.saturating_sub(listed);
+            let byte = |place: u64| usize::try_from(place).unwrap_or(usize::MAX);
+            // Read before what was kept, as the read that placed that: the walk runs toward the
+            // stream's start.
+            let back = held
+                .as_ref()
+                .is_some_and(|old| old.start != u64::MAX && start < old.start);
+            let backward = back && held.as_ref().is_some_and(|old| old.back);
+            let until = match beside {
+                (_, next) if backward => byte(next.unwrap_or(start).saturating_add(AHEAD))
+                    .max(last.saturating_add(room >> 1_u32))
+                    .min(last.saturating_add(room))
+                    .max(room),
+                (Some(before), _) if last.saturating_sub(byte(before)) <= room >> 1_u32 => {
+                    byte(before).saturating_add(room)
+                }
+                _ => last.saturating_add(room),
+            }
+            .min(pieces.length);
+            // Room bytes, where the stream is that long.
+            let from = until.saturating_sub(room);
             let mut data = Vec::new();
             if data.try_reserve_exact(until.saturating_sub(from)).is_err() {
                 continue;
@@ -1915,6 +1970,7 @@ impl<'store> Objects<'store> {
                 } else {
                     After::More
                 },
+                back,
                 data: data.into(),
                 extent: found.extent,
                 first,
@@ -2177,10 +2233,11 @@ impl<'store> Objects<'store> {
 
     /// A reader at object `number`, at `entry`'s index in the object stream at `extent`, whose
     /// `First` and `N` are `counts` and whose data from its start is `data`, failing where
-    /// [`object_stream::member`] does. The store keeps that data from the member on, with the
-    /// places of those after, [`WINDOW`] bytes at most, as far as [`Self::lookups_most`] leaves
-    /// room, where it read the entries as when `rebuilt`: each member read after would decode it
-    /// again (ISO 32000-2:2020, 7.5.7).
+    /// [`object_stream::member`] does. The store keeps that data from the member before it on, with
+    /// the places of those after, or, `backward`, half of it before the member, as
+    /// [`window_start`] places it, [`WINDOW`] bytes at most, as far as [`Self::lookups_most`] leaves room, where it
+    /// read the entries as when `rebuilt`, and whether the member lay `back` before what was kept:
+    /// each member read after would decode it again (ISO 32000-2:2020, 7.5.7).
     ///
     /// # Errors
     ///
@@ -2191,7 +2248,7 @@ impl<'store> Objects<'store> {
         extent: Extent,
         (first, count): (u64, u64),
         (entry, number): (XrefEntry, u32),
-        rebuilt: bool,
+        (rebuilt, back, backward): (bool, bool, bool),
     ) -> Result<Reader<Feeder<'store>>, PdfError> {
         let room = self
             .lookups_most()
@@ -2213,7 +2270,7 @@ impl<'store> Objects<'store> {
         };
         // A quarter of the room for places, of 16 bytes each.
         let (from, mut members) =
-            self.members_from(&mut teed, count, (entry, number), room >> 6_u32)?;
+            self.members_from(&mut teed, count, (entry, number), (room >> 6_u32, backward))?;
         let place = usize::try_from(entry.index)
             .ok()
             .and_then(|at| members.get(at.saturating_sub(from)))
@@ -2225,14 +2282,7 @@ impl<'store> Objects<'store> {
             return object_stream::member(self, anew, (first, count), number, entry.index);
         }
         let most = room.saturating_sub(unpacked_bytes(0, members.len()));
-        // From the start of the members where it lies in the first half, so that those before it
-        // are kept too.
-        let near = u64::try_from(most >> 1_u32).unwrap_or(u64::MAX);
-        let begin = if place.saturating_sub(first) <= near {
-            first
-        } else {
-            place
-        };
+        let begin = window_start(place, first, &members, (most, backward));
         let skip = usize::try_from(begin.saturating_sub(first)).unwrap_or(usize::MAX);
         drop(teed.copy.drain(..skip.min(teed.copy.len())));
         teed.from = begin;
@@ -2261,6 +2311,7 @@ impl<'store> Objects<'store> {
         }
         let found = Arc::new(Unpacked {
             after,
+            back,
             data: teed.copy.into(),
             extent,
             first,
@@ -2363,10 +2414,10 @@ impl<'store> Objects<'store> {
     }
 
     /// The index of the first member listed and the places of those listed, at most `most`: all
-    /// where that many, else member `number` at `entry`'s index and those after it; of the object
-    /// stream of `count` members whose data from its start `teed` reads, failing where
-    /// [`object_stream::member`] does; damaged after the member, those before the damage
-    /// (ISO 32000-2:2020, 7.5.7).
+    /// where that many, else from the one before member `number` at `entry`'s index on, or,
+    /// `backward`, half of them before it; of the object stream of `count` members whose data from its
+    /// start `teed` reads, failing where [`object_stream::member`] does; damaged after the member,
+    /// those before the damage (ISO 32000-2:2020, 7.5.7).
     ///
     /// # Errors
     ///
@@ -2376,13 +2427,16 @@ impl<'store> Objects<'store> {
         teed: &mut Teed<'store>,
         count: u64,
         (entry, number): (XrefEntry, u32),
-        most: usize,
+        (most, backward): (usize, bool),
     ) -> Result<(usize, Vec<(u32, u64)>), PdfError> {
         let index = u64::from(entry.index);
-        let mut from = if count <= u64::try_from(most).unwrap_or(u64::MAX) {
+        let wide = u64::try_from(most).unwrap_or(u64::MAX);
+        let mut from = if count <= wide {
             0
+        } else if backward {
+            index.saturating_add(1).saturating_sub(wide >> 1_u32)
         } else {
-            index
+            index.saturating_sub(1)
         };
         let mut members = Vec::new();
         let mut reader = Reader::new(Feeder::new(Box::new(teed)), 0, self.operation);
@@ -2415,7 +2469,7 @@ impl<'store> Objects<'store> {
                     };
                     members.push((found, at));
                 }
-                Ordering::Less if from == 0 => {
+                Ordering::Less if position >= from => {
                     if let (Ok(found), Ok(at)) = converted {
                         members.push((found, at));
                     } else {
@@ -2840,15 +2894,31 @@ impl<'store> Objects<'store> {
         let counts = self.counts(entry.stream, extent.dictionary)?;
         let unkept = self.unpacking() && (self.bounds.is_none() || !self.keeps(entry.stream));
         let index = usize::try_from(entry.index).unwrap_or(usize::MAX);
+        // Before what was kept, or read last.
+        let back = stored.as_ref().is_some_and(|found| {
+            found.place(entry.index, number).map_or_else(
+                || index < found.from,
+                |place| place.is_ok_and(|at| at < found.start),
+            )
+        });
+        // As the read that placed that: the walk runs toward the stream's start.
+        let backward = back && stored.as_ref().is_some_and(|found| found.back);
         let again = stored.is_some_and(|found| found.start != u64::MAX || found.from != index);
         let mut reader = if unkept && again {
             // Another member read before: kept from here on for the reads after.
-            self.member_kept(data, extent, counts, (entry, number), rebuilt)?
+            self.member_kept(
+                data,
+                extent,
+                counts,
+                (entry, number),
+                (rebuilt, back, backward),
+            )?
         } else {
             if unkept {
                 // Marked read at `index`, holding nothing: one member read is not kept.
                 self.keep_window(Arc::new(Unpacked {
                     after: After::More,
+                    back: false,
                     data: Arc::from([]),
                     extent,
                     first: counts.0,
@@ -3732,6 +3802,20 @@ impl<'store> Objects<'store> {
         }
     }
 
+    /// Fails once this thread was served more than `limit` bytes, as
+    /// [`Overlay::walk_limit`](crate::overlay::Overlay::walk_limit) sets it for a page tree walk.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past `limit`.
+    pub(crate) fn within_walk(self, limit: u64) -> Result<(), PdfError> {
+        if input::served() > limit {
+            Err(PdfError::new(ErrorCode::LimitExceeded, self.operation))
+        } else {
+            Ok(())
+        }
+    }
+
     /// The work left, where it is bounded.
     pub(crate) const fn work(self) -> Option<Meter<'store>> {
         match self.bounds {
@@ -4042,8 +4126,8 @@ pub(crate) struct Store {
     unpacked: Mutex<VecDeque<Arc<Unpacked>>>,
     /// The header's version.
     version: Version,
-    /// The deviations tolerated.
-    warnings: Mutex<Warnings>,
+    /// The deviations tolerated, from the first.
+    warnings: Mutex<Option<Box<Warnings>>>,
 }
 
 impl Store {
@@ -4111,7 +4195,8 @@ impl Store {
         self.warnings
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .dropped
+            .as_ref()
+            .map_or(0, |warnings| warnings.dropped)
     }
 
     /// How the document is protected.
@@ -4278,6 +4363,23 @@ impl Store {
         Ok(store)
     }
 
+    /// Gives the deviations `bounds` kept the page index `page`.
+    #[cfg(feature = "rendering")]
+    pub(crate) fn paged(&self, bounds: &Bounds, page: u32) {
+        if let Some(warnings) = self
+            .warnings
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_mut()
+        {
+            for &at in bounds.noted.borrow().iter() {
+                if let Some(found) = warnings.kept.get_mut(at) {
+                    found.page = Some(page);
+                }
+            }
+        }
+    }
+
     /// Indexes the objects found by scanning the file, the newest of each number, and the last
     /// trailer, else the last catalog and information dictionary unless encrypted, authenticating `password` when encrypted; records the
     /// deviation, of `startxref` when `at_startxref` and the file has cross-reference data, else of
@@ -4389,8 +4491,8 @@ impl Store {
         self.warnings
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .kept
-            .clone()
+            .as_ref()
+            .map_or_else(Vec::new, |warnings| warnings.kept.clone())
     }
 }
 
@@ -4476,6 +4578,9 @@ enum Trailer {
 struct Unpacked {
     /// What follows `data`.
     after: After,
+    /// Whether the member whose read placed it lay before what was kept then: read before it
+    /// too, the walk runs toward the stream's start.
+    back: bool,
     /// Its data decoded from `start`.
     data: Arc<[u8]>,
     /// Where it is.
@@ -4529,6 +4634,9 @@ impl Unpacked {
     }
 }
 
+/// A deviation recorded: its clause, message and object number.
+type Warned = (&'static str, &'static str, Option<u32>);
+
 /// Deviations tolerated.
 #[derive(Debug, Default)]
 struct Warnings {
@@ -4536,6 +4644,8 @@ struct Warnings {
     dropped: u64,
     /// Those kept, in the order found.
     kept: Vec<Deviation>,
+    /// The object number and message of those kept that name an object.
+    named: HashSet<(u32, &'static str)>,
 }
 
 /// An object stream read whole, or why not.
@@ -4698,6 +4808,45 @@ fn unpacked_sum(held: &VecDeque<Arc<Unpacked>>) -> usize {
     held.iter().fold(0, |sum, found| {
         sum.saturating_add(unpacked_bytes(found.data.len(), found.members.len()))
     })
+}
+
+/// Where `most` bytes kept of an object stream start to hold the member at `place`
+/// (ISO 32000-2:2020, 7.5.7).
+///
+/// Its `First` is `first` and its members listed `members`. Where the member lies in the first
+/// half, at `First`; else, `backward`, at the first member listed from which they reach half that
+/// past it and [`AHEAD`] past the one after it, so that those before are kept, none in part; else at
+/// the one before it, so that it is kept too.
+fn window_start(
+    place: u64,
+    first: u64,
+    members: &[(u32, u64)],
+    (most, backward): (usize, bool),
+) -> u64 {
+    let half = u64::try_from(most >> 1_u32).unwrap_or(u64::MAX);
+    let places = members.iter().map(|pair| first.saturating_add(pair.1));
+    if backward {
+        let next = places
+            .clone()
+            .filter(|&at| at > place)
+            .min()
+            .unwrap_or(place);
+        let earliest = next
+            .saturating_add(AHEAD)
+            .saturating_sub(u64::try_from(most).unwrap_or(u64::MAX))
+            .max(place.saturating_sub(half));
+        places
+            .filter(|&at| at >= earliest && at <= place)
+            .min()
+            .unwrap_or(place)
+    } else if place.saturating_sub(first) <= half {
+        first
+    } else {
+        places
+            .filter(|&at| at < place && place.saturating_sub(at) <= half)
+            .max()
+            .unwrap_or(place)
+    }
 }
 
 /// A stream's `entries` without a leading `Crypt` filter and its parameters (ISO 32000-2:2020,
