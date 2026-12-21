@@ -20,6 +20,7 @@ import gray
 import images
 import insert
 import jpeg
+import kids
 import malformed
 import masks
 import mesh
@@ -56,6 +57,7 @@ def main() -> None:
         images.files(),
         insert.files(),
         jpeg.files(),
+        kids.files(),
         malformed.files(),
         masks.files(),
         mesh.files(),

@@ -1,7 +1,7 @@
 //! Input: sources.
 
 use alloc::sync::Arc;
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 use core::fmt::{self, Debug, Formatter};
 use std::fs::File;
 use std::io::{self, ErrorKind, Read, Seek};
@@ -25,6 +25,8 @@ std::thread_local! {
             outermost: None,
         })
     };
+    /// The bytes sources have served this thread.
+    static SERVED: Cell<u64> = const { Cell::new(0) };
 }
 
 /// Bytes in memory.
@@ -334,7 +336,13 @@ impl Source {
                 Err(error) => return Err(PdfError::io(&error, operation)),
             }
         }
-        Ok(filled.min(buffer.len()))
+        let read = filled.min(buffer.len());
+        SERVED.set(
+            SERVED
+                .get()
+                .saturating_add(u64::try_from(read).unwrap_or(u64::MAX)),
+        );
+        Ok(read)
     }
 
     /// The size in bytes.
@@ -355,4 +363,9 @@ impl Debug for Source {
             .field("forward_only", &self.forward_only)
             .finish_non_exhaustive()
     }
+}
+
+/// The bytes sources have served this thread.
+pub(crate) fn served() -> u64 {
+    SERVED.get()
 }

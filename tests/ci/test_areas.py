@@ -19,6 +19,7 @@ FUZZ = {
     "fuzz",
     "fuzz-files",
     "fuzz-fonts",
+    "fuzz-rebuild",
     "fuzz-redact",
     "fuzz-render",
     "fuzz-save",
@@ -27,9 +28,11 @@ FUZZ = {
     "fuzz-save-4",
     "fuzz-shading",
     "fuzz-structure",
+    "fuzz-structure-2",
 }
 # Fuzz areas whose seeds are every PDF of the corpus.
 PDF_FUZZ = {
+    "fuzz-rebuild",
     "fuzz-redact",
     "fuzz-render",
     "fuzz-save",
@@ -37,6 +40,7 @@ PDF_FUZZ = {
     "fuzz-save-3",
     "fuzz-save-4",
     "fuzz-structure",
+    "fuzz-structure-2",
 }
 JAVASCRIPT = {
     "javascript",
