@@ -141,10 +141,11 @@ const MODES: [(SaveMode, &str); 3] = [
 ];
 
 /// The keys every family that opens a file takes.
-const OPEN: [&str; 7] = [
+const OPEN: [&str; 8] = [
     "cmaps",
     "decoded_limit",
     "depth_limit",
+    "memory_budget",
     "object_limit",
     "password",
     "strict",
@@ -2146,6 +2147,9 @@ fn set(case: &mut Case, key: &str, value: &str) -> Option<()> {
         }
         "depth_limit" => {
             case.policy.get_or_insert_default().depth_limit = Some(integer(value)?);
+        }
+        "memory_budget" => {
+            case.policy.get_or_insert_default().memory_budget = Some(integer(value)?);
         }
         "object_limit" => {
             case.policy.get_or_insert_default().object_limit = Some(integer(value)?);

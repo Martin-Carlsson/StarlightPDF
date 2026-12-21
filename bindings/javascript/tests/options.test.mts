@@ -10,10 +10,7 @@ const NOT_TAKEN = new Map([
   ["AddAnnotationOptions", ["author", "contents", "icon", "line_ending", "name", "opacity", "path", "popup", "target"]],
   ["OpenOptions", ["private_key"]],
   ["ReadAtSourceOptions", ["forward_only"]],
-  [
-    "ResourcePolicyOptions",
-    ["cache_limit", "concurrency", "memory_budget", "temporary_directory", "temporary_quota", "work_limit"],
-  ],
+  ["ResourcePolicyOptions", ["cache_limit", "concurrency", "temporary_directory", "temporary_quota", "work_limit"]],
   ["SplitOptions", ["level", "max_bytes"]],
 ]);
 

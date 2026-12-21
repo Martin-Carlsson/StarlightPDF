@@ -86,3 +86,7 @@ insert_pages_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/encryption/r
 insert_pages_file	tests/corpus/insert/target.pdf	from=tests/corpus/encryption/r4-aes-128.pdf	password=user	LossRefused
 insert_pages_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/encryption/r4-aes-128.pdf	password=user	allow_loss	100x50 270 /X_Do>0.9_g;100x50 270 3_w_/X_Do>0.8_g;612x792 0 BT_/F1_24_Tf_72_700_Td_(Secret_page)_Tj_ET
 insert_pages_file	tests/corpus/insert/target.pdf	from=tests/corpus/encryption/r4-aes-128.pdf	password=user	allow_loss	100x50 270 /X_Do>0.9_g;100x50 270 3_w_/X_Do>0.8_g;612x792 0 BT_/F1_24_Tf_72_700_Td_(Secret_page)_Tj_ET
+# A target created under the case's memory budget: 150 pages' bookkeeping overruns 4 KiB, 3 pages' fit; a budget of 0 is none
+insert_pages_bytes	-	from=tests/corpus/redact/resources-many-pages.pdf	memory_budget=4096	BudgetExceeded
+insert_pages_bytes	-	from=tests/corpus/insert/inherited.pdf	memory_budget=0	InvalidArgument
+insert_pages_bytes	-	from=tests/corpus/insert/inherited.pdf	memory_budget=4096	200x300 0 /X_Do>0.1_g;180x260 90 1_w_/X_Do>0.2_g;180x260 180 2_w_/X_Do>0.3_g

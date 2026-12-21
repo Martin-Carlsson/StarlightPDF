@@ -967,8 +967,8 @@ pub struct ResourcePolicy(limits::ResourcePolicy);
 
 #[wasm_bindgen]
 impl ResourcePolicy {
-    /// A policy with the limits `decodedLimit`, `depthLimit`, `objectLimit` and `warningLimit` of `options`;
-    /// `undefined` for the default.
+    /// A policy with the limits `decodedLimit`, `depthLimit`, `memoryBudget`, `objectLimit` and `warningLimit` of
+    /// `options`; `undefined` for the default.
     ///
     /// # Errors
     ///
@@ -980,6 +980,7 @@ impl ResourcePolicy {
         let made = options!(|key| ResourcePolicyOptions {
             decoded_limit: whole(options, key, CREATE)?,
             depth_limit: whole(options, key, CREATE)?,
+            memory_budget: whole(options, key, CREATE)?,
             object_limit: whole(options, key, CREATE)?,
             warning_limit: whole(options, key, CREATE)?,
         });

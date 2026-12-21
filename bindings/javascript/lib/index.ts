@@ -340,6 +340,8 @@ export interface ResourcePolicyOptions {
   readonly decodedLimit?: number;
   /** How deep objects may nest. */
   readonly depthLimit?: number;
+  /** Bytes of work its documents may hold together. */
+  readonly memoryBudget?: number;
   /** Objects per document. */
   readonly objectLimit?: number;
   /** Warnings recorded per document. */

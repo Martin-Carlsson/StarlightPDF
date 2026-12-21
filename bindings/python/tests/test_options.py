@@ -37,7 +37,6 @@ NOT_TAKEN = {
     "ResourcePolicyOptions": [
         "cache_limit",
         "concurrency",
-        "memory_budget",
         "temporary_directory",
         "temporary_quota",
         "work_limit",
