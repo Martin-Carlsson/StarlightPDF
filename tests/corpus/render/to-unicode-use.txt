@@ -1,0 +1,6 @@
+/CIDInit /ProcSet findresource begin 12 dict begin begincmap
+/Identity-H usecmap
+1 beginbfchar <00> <> endbfchar
+1 beginbfrange <00> <FF> <D800> endbfrange
+1 beginbfchar <0041> /space endbfchar
+endcmap CMapName currentdict /CMap defineresource pop end end

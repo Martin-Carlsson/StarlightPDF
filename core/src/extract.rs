@@ -1,12 +1,16 @@
 //! Content extraction.
 
+use alloc::collections::VecDeque;
 use alloc::sync::Arc;
+use std::sync::{Mutex, PoisonError};
 
 use crate::layers::Layer;
 use crate::names::names;
+use crate::overlay::Overlay;
+use crate::store::Held;
 use crate::{ErrorCode, PdfError};
 
-/// A word, line, paragraph or column.
+/// A character, word, line, paragraph or column.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct Block {
@@ -28,7 +32,8 @@ pub struct Block {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum BlockUnit {
-    /// One block per character code shown.
+    /// Characters: one per character code shown, in content order, its box the glyph's advance
+    /// from the font's descent to its ascent (ISO 32000-2:2020, 9.4.3, 9.8, 9.10).
     Character,
     /// Columns.
     Column,
@@ -52,20 +57,35 @@ names!(BlockUnit {
 /// Layout blocks.
 #[derive(Clone, Debug)]
 pub struct Blocks {
-    /// Reference to the shared state.
-    _shared: Arc<()>,
+    /// Their bytes, given back once every clone is dropped.
+    _taken: Arc<Held>,
+    /// The document's changes.
+    overlay: Arc<Overlay>,
+    /// Those not yet taken, shared by clones.
+    rest: Arc<Mutex<VecDeque<Block>>>,
 }
 
 impl Blocks {
+    /// Blocks that yield `found` in order while `overlay`'s document is open, `held` while they
+    /// live.
+    #[cfg(feature = "rendering")]
+    pub(crate) fn new(found: Vec<Block>, held: Held, overlay: Arc<Overlay>) -> Self {
+        Self {
+            _taken: Arc::new(held),
+            overlay,
+            rest: Arc::new(Mutex::new(VecDeque::from(found))),
+        }
+    }
+
     /// The next block, or `None` after the last.
-    ///
-    /// Not implemented: fails with [`ErrorCode::NotImplemented`].
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::NotImplemented`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
+    /// [`ErrorCode::DocumentClosed`].
     pub fn next(&self) -> Result<Option<Block>, PdfError> {
-        Err(PdfError::new(ErrorCode::NotImplemented, "Blocks::next"))
+        self.overlay.ensure_open("Blocks::next")?;
+        let mut rest = self.rest.lock().unwrap_or_else(PoisonError::into_inner);
+        Ok(rest.pop_front())
     }
 }
 

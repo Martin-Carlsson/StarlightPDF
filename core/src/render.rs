@@ -3,6 +3,7 @@
 
 mod allocate;
 mod blend;
+pub(crate) mod characters;
 mod codec;
 mod colour;
 mod coverage;

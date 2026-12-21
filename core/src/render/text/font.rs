@@ -9,7 +9,7 @@ pub(super) use cache::load;
 pub(super) use simple::Encoding;
 
 use alloc::rc::Rc;
-use core::cell::Cell;
+use core::cell::{Cell, OnceCell};
 
 use crate::font_program::encoding::{self, Base};
 use crate::font_program::{Outline, Program};
@@ -27,7 +27,7 @@ use crate::render::text::type3::Procedures;
 use crate::{ErrorCode, PdfError};
 use cache::Embedded;
 use composite::Composite;
-use simple::{missing, simple, widths};
+use simple::{missing, named, simple, widths};
 
 /// The bytes a font's dictionary gives at least.
 const TABLE_SIZE: u64 = 0x1100;
@@ -59,6 +59,8 @@ pub(crate) struct Code {
 
 /// A font as text uses it.
 pub(crate) struct Font {
+    /// Its dictionary.
+    given: Resolved,
     /// Its dictionary; none for one given directly.
     id: Option<ObjectId>,
     /// Its program; none is embedded, or it cannot be used.
@@ -274,6 +276,58 @@ impl Font {
         self.tables.procedures.as_ref()
     }
 
+    /// Descent and ascent of a character's box, in text space units of size 1: the descriptor's
+    /// unless absent or both 0, else the bottom and top of its `FontBBox`, else of a standard
+    /// font's face; a Type 3 font's own through its `FontMatrix` (9.6.4, 9.8.1).
+    ///
+    /// # Errors
+    ///
+    /// As [`Font::extent`].
+    fn reach(&self, job: &Job<'_>) -> Result<[Fixed; 2], PdfError> {
+        let procedures = self.procedures();
+        let scaled = |[bottom, top]: [Fixed; 2]| {
+            procedures.map_or_else(
+                || [bottom, top].map(|value| value.over(THOUSAND).unwrap_or_default()),
+                |found| {
+                    let none = Fixed::default();
+                    let [_, low, _, high] = found.matrix().extent([none, bottom, none, top]);
+                    [low, high]
+                },
+            )
+        };
+        let given = if procedures.is_some() {
+            self.given.value().get(b"FontDescriptor")
+        } else {
+            self.tables.descriptor.clone()
+        };
+        if let Some(listed) = given {
+            let descriptor = data::resolve(job, &listed)?;
+            let number = |key: &[u8]| -> Result<Option<Fixed>, PdfError> {
+                let found = data::entry(job, descriptor.value(), key)?;
+                Ok(Fixed::from_object(found.value()))
+            };
+            if let (Some(descent), Some(ascent)) = (number(b"Descent")?, number(b"Ascent")?)
+                && (descent, ascent) != (Fixed::default(), Fixed::default())
+            {
+                return Ok(scaled([descent, ascent]));
+            }
+            if procedures.is_none()
+                && let Some([_, bottom, _, top]) = bounds(job, descriptor.value())?
+            {
+                return Ok(scaled([bottom, top]));
+            }
+        }
+        let own = procedures.and_then(Procedures::bounds);
+        Ok(match (procedures, own.or(self.tables.bbox)) {
+            (Some(found), Some(area)) => {
+                let [_, bottom, _, top] = found.matrix().extent(area);
+                [bottom, top]
+            }
+            (None, Some([_, bottom, _, top])) => scaled([bottom, top]),
+            (_, None) => [Fixed::default(); 2],
+        })
+    }
+
     /// Reads what [`Font::extent`] gives.
     ///
     /// # Errors
@@ -294,6 +348,43 @@ impl Font {
         }
         let [_, bottom, _, top] = bounds(job, descriptor.value())?.unwrap_or_default();
         Ok([bottom, top].map(|value| value.over(THOUSAND).unwrap_or_default()))
+    }
+
+    /// What characters take of it, read once: its `ToUnicode` `CMap`, its codes' text by their
+    /// names and its extent (9.8, 9.10).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged object or, under strict, a damaged `CMap` or encoding, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Io`] when the file cannot be read, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] or [`ErrorCode::StaleHandle`] as `Job::spend`.
+    pub(crate) fn texts(&self, run: &mut Run<'_, '_>) -> Result<Rc<Texts>, PdfError> {
+        if let Some(found) = self.tables.texts.get() {
+            return Ok(Rc::clone(found));
+        }
+        let job = run.job;
+        let owner = self.given.value();
+        let listed = data::entry(job, owner, b"ToUnicode")?;
+        let unicode = if matches!(*listed.value(), Object::Stream(..)) {
+            Cmap::unicode(run, &listed)?
+        } else {
+            None
+        };
+        let names = if self.tables.composite.is_some() {
+            Vec::new()
+        } else {
+            named(job, owner, self.tables.built_in)?
+        };
+        let read = self.reach(job);
+        let extent = job
+            .tolerate(read, "9.8.1", "a font descriptor is malformed")?
+            .unwrap_or_default();
+        let made = Rc::new(Texts {
+            extent,
+            names,
+            unicode,
+        });
+        job.lend(&made, made.bytes())?;
+        let _held: Result<(), Rc<Texts>> = self.tables.texts.set(Rc::clone(&made));
+        Ok(made)
     }
 
     /// The clause and message of a glyph it has no outline for.
@@ -333,6 +424,9 @@ struct Tables {
     bbox: Option<[Fixed; 4]>,
     /// Each code of a simple font whose glyph's name marks nothing.
     blanks: Vec<bool>,
+    /// The encoding a simple font's codes are named by where its own names none: none for its
+    /// program's (9.6.5).
+    built_in: Option<Base>,
     /// Its part as a Type 0 font.
     composite: Option<Composite>,
     /// `FontDescriptor` as given, read only for `Font::extent` (9.8).
@@ -361,6 +455,8 @@ struct Tables {
     rises: Vec<Fixed>,
     /// What kind of simple font not embedded it is.
     stand_in: StandIn,
+    /// What characters take of it, once read.
+    texts: OnceCell<Rc<Texts>>,
     /// The codes whose advance is not known, a bit each.
     unknown: [u64; 4],
     /// Each code's advance.
@@ -415,6 +511,51 @@ impl Tables {
             .saturating_add(procedures)
             .saturating_add(self.descriptor.as_ref().map_or(0, data::size))
             .saturating_add(self.encoding.as_ref().map_or(0, Encoding::bytes))
+    }
+}
+
+/// What characters take of a font (9.8, 9.10).
+pub(crate) struct Texts {
+    /// Descent and ascent of a character's box, in text space units of size 1.
+    extent: [Fixed; 2],
+    /// A simple font's codes' text by their glyph names.
+    names: Vec<Option<char>>,
+    /// `ToUnicode`.
+    unicode: Option<Cmap>,
+}
+
+impl Texts {
+    /// The bytes it holds.
+    fn bytes(&self) -> u64 {
+        let names = self
+            .names
+            .capacity()
+            .saturating_mul(size_of::<Option<char>>());
+        u64::try_from(names)
+            .unwrap_or(u64::MAX)
+            .saturating_add(self.unicode.as_ref().map_or(0, Cmap::bytes))
+    }
+
+    /// Descent and ascent of a character's box, in text space units of size 1 (9.8.1).
+    pub(crate) const fn extent(&self) -> [Fixed; 2] {
+        self.extent
+    }
+
+    /// The text of the code `bytes`: `ToUnicode`'s, else a simple font's by its glyph name, else
+    /// U+FFFD (9.10.2, 9.10.3).
+    pub(crate) fn text(&self, bytes: &[u8]) -> String {
+        let mapped = self.unicode.as_ref().and_then(|cmap| cmap.text(bytes));
+        let named = || {
+            let [byte] = *bytes else {
+                return None;
+            };
+            self.names.get(usize::from(byte)).copied().flatten()
+        };
+        match mapped {
+            Some(found) if !found.is_empty() => found,
+            Some(_) => String::from(char::REPLACEMENT_CHARACTER),
+            None => String::from(named().unwrap_or(char::REPLACEMENT_CHARACTER)),
+        }
     }
 }
 
