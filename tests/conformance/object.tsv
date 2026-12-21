@@ -190,12 +190,20 @@ object_bytes	tests/corpus/repair/xref-entry-garbled.pdf	id=4 0	<< /Answer 42 >>
 object_file	tests/corpus/repair/xref-entry-garbled.pdf	id=4 0	<< /Answer 42 >>
 object_bytes	tests/corpus/repair/xref-entry-garbled.pdf	strict	id=4 0	Malformed object=4 offset=359
 object_file	tests/corpus/repair/xref-entry-garbled.pdf	strict	id=4 0	Malformed object=4 offset=359
+# 7.5.4: a garbled table entry of the page tree root rebuilds the table at open; object 4, whose entry the table reads,
+#   is the table's definition, not the one after it
+object_bytes	tests/corpus/repair/xref-entry-garbled-root.pdf	id=4 0	(table)
+object_file	tests/corpus/repair/xref-entry-garbled-root.pdf	id=4 0	(table)
+# 7.5.4, 7.5.6: an older section that cannot be read rebuilds the table at open, on reading page tree 2 only it gives;
+#   object 4, which the newest section gives, is that section's definition, not the one after it
+object_bytes	tests/corpus/repair/xref-section-old-unreadable.pdf	id=4 0	(table)
+object_file	tests/corpus/repair/xref-section-old-unreadable.pdf	id=4 0	(table)
 # 7.3.10: a stray `)` in object 4's header; strict rejects it at the `)`
 object_bytes	tests/corpus/objects/header-malformed.pdf	strict	id=4 0	Malformed object=4 offset=205
 object_file	tests/corpus/objects/header-malformed.pdf	strict	id=4 0	Malformed object=4 offset=205
-# 7.5.4, 7.5.7: open reads the catalog from the object stream the table gives, then a wrong entry rebuilds the table; the catalog is then read from the object stream defined last
-object_bytes	tests/corpus/repair/object-stream-replaced.pdf	id=1 0	<< /Type /Catalog /Pages 2 0 R /Marker (new) >>
-object_file	tests/corpus/repair/object-stream-replaced.pdf	id=1 0	<< /Type /Catalog /Pages 2 0 R /Marker (new) >>
+# 7.5.4, 7.5.7: open reads the catalog from the object stream the table gives, then a wrong entry rebuilds the table; the catalog is still read from that stream, the one defined first, not the one defined last
+object_bytes	tests/corpus/repair/object-stream-replaced.pdf	id=1 0	<< /Type /Catalog /Pages 2 0 R /Marker (old) >>
+object_file	tests/corpus/repair/object-stream-replaced.pdf	id=1 0	<< /Type /Catalog /Pages 2 0 R /Marker (old) >>
 # ISO 32000-2:2020, 7.3.4.2: parentheses nested and closed across 512-byte boundaries
 object_bytes	tests/corpus/objects/syntax.pdf	id=4 0	(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\(bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\)ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc)
 object_file	tests/corpus/objects/syntax.pdf	id=4 0	(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\(bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\)ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc)
@@ -224,11 +232,13 @@ object_file	tests/corpus/objects/syntax.pdf	id=8 0	Malformed
 # 7.5.8.2: a number past a subsection's count, before the next, is missing (7.3.10), though the entry that far into the data names it
 object_bytes	tests/corpus/objects/syntax.pdf	id=12 0	null
 object_file	tests/corpus/objects/syntax.pdf	id=12 0	null
-# 7.5.4, 7.5.7: an object only in the object stream defined first is missing (7.3.10); one in the stream defined last is read
+# 7.5.4, 7.5.7: after a rebuild, an object the table frees is missing (7.3.10) though the stream the table gives holds it;
+#   one the table gives as a member of that stream, which holds another object there, is not read from the stream
+#   defined last: the pair naming another object is the object stream's fault; decoded data has no offset in the source
 object_bytes	tests/corpus/repair/object-stream-replaced.pdf	id=4 0	null
 object_file	tests/corpus/repair/object-stream-replaced.pdf	id=4 0	null
-object_bytes	tests/corpus/repair/object-stream-replaced.pdf	id=7 0	(seven)
-object_file	tests/corpus/repair/object-stream-replaced.pdf	id=7 0	(seven)
+object_bytes	tests/corpus/repair/object-stream-replaced.pdf	id=7 0	Malformed object=5
+object_file	tests/corpus/repair/object-stream-replaced.pdf	id=7 0	Malformed object=5
 # 7.5.4: a rebuild takes neither 4 0 objx for an object nor a dictionary that names /ObjStm without that Type for an object stream (7.5.7)
 object_bytes	tests/corpus/repair/scan-false-matches.pdf	id=4 0	(real)
 object_file	tests/corpus/repair/scan-false-matches.pdf	id=4 0	(real)

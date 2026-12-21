@@ -280,14 +280,15 @@ stream_data_bytes	tests/corpus/encryption/r4-aes-128-eff-annotations-looped.pdf	
 stream_data_file	tests/corpus/encryption/r4-aes-128-eff-annotations-looped.pdf	password=user	path=Pages/Kids/0/Contents	decode	4254202f463120323420546620373220373030205464202853656372657420706167652920546a204554
 stream_data_bytes	tests/corpus/encryption/r4-aes-128-eff-annotations-looped.pdf	password=user	saved	path=Pages/Kids/0/Contents	decode	4254202f463120323420546620373220373030205464202853656372657420706167652920546a204554
 stream_data_file	tests/corpus/encryption/r4-aes-128-eff-annotations-looped.pdf	password=user	saved	path=Pages/Kids/0/Contents	decode	4254202f463120323420546620373220373030205464202853656372657420706167652920546a204554
-# 7.5.4, 7.6.6, 7.11.4: a read in the walk of EmbeddedFiles rebuilds the table; the walk is done again, so the later
-#   file specification's untyped stream uses EFF (RC4), not StmF (AESV2), at its first read
-stream_data_bytes	tests/corpus/encryption/r4-aes-128-eff-rebuilt-walking.pdf	password=user	id=7 0	decode	4c617465722066696c65
-stream_data_file	tests/corpus/encryption/r4-aes-128-eff-rebuilt-walking.pdf	password=user	id=7 0	decode	4c617465722066696c65
-# 7.5.4, 7.6.6, 7.9.6, 7.11.4: a walk of EmbeddedFiles that rebuilds the table, then fails past the depth limit, is done
-#   again on the later, shallower tree, so the untyped stream uses EFF at its first read
-stream_data_bytes	tests/corpus/encryption/r4-aes-128-eff-rebuilt-tree-walking.pdf	password=user	depth_limit=4	id=6 0	decode	41747461636865642066696c65
-stream_data_file	tests/corpus/encryption/r4-aes-128-eff-rebuilt-tree-walking.pdf	password=user	depth_limit=4	id=6 0	decode	41747461636865642066696c65
+# 7.5.4, 7.6.6, 7.11.4: a read in the walk of EmbeddedFiles rebuilds the table, which keeps the table's file
+#   specification, not the later one; the walk is done again, so its untyped stream uses EFF (RC4), not StmF (AESV2),
+#   at its first read
+stream_data_bytes	tests/corpus/encryption/r4-aes-128-eff-rebuilt-walking.pdf	password=user	id=6 0	decode	41747461636865642066696c65
+stream_data_file	tests/corpus/encryption/r4-aes-128-eff-rebuilt-walking.pdf	password=user	id=6 0	decode	41747461636865642066696c65
+# 7.5.4, 7.6.6, 7.9.6, 7.11.4: a walk of EmbeddedFiles that rebuilds the table, which keeps the table's tree, six nodes
+#   deep, not the later, shallower one, fails past the depth limit again
+stream_data_bytes	tests/corpus/encryption/r4-aes-128-eff-rebuilt-tree-walking.pdf	password=user	depth_limit=4	id=6 0	decode	LimitExceeded
+stream_data_file	tests/corpus/encryption/r4-aes-128-eff-rebuilt-tree-walking.pdf	password=user	depth_limit=4	id=6 0	decode	LimitExceeded
 # 7.5.8.2: a cross-reference stream is not encrypted
 stream_data_bytes	tests/corpus/encryption/r4-aes-128-object-stream.pdf	password=user	id=7 0	0000000000ffff010000000f000002000000080000010000004000000200000008000101000000ef000001000001610000010000034d0000010000029f0000
 stream_data_file	tests/corpus/encryption/r4-aes-128-object-stream.pdf	password=user	id=7 0	0000000000ffff010000000f000002000000080000010000004000000200000008000101000000ef000001000001610000010000034d0000010000029f0000

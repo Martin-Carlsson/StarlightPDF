@@ -29,7 +29,7 @@ use crate::stream::{Feeder, decoder};
 use crate::syntax::{At, Input, Keyword, Located, Reader, Token, Value, is_white_space};
 #[cfg(feature = "work-count")]
 use crate::work;
-use crate::xref;
+use crate::xref::{self, Damaged};
 use crate::xref_stream::Section;
 use crate::{ErrorCode, PdfError, Version, parse_header};
 
@@ -847,6 +847,34 @@ impl<'store> Objects<'store> {
         }
     }
 
+    /// `found`, the entry of object `number` and whether the table gave it after a rebuild, then
+    /// in use: with a reader after its header, else the rebuilt entry where none is at its offset
+    /// (ISO 32000-2:2020, 7.3.10, 7.5.4).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::direct`] but [`ErrorCode::Malformed`].
+    fn checked(
+        self,
+        number: u32,
+        (found, table): (Option<XrefEntry>, bool),
+    ) -> Result<(Option<XrefEntry>, Option<Reader<Reads<'store>>>), PdfError> {
+        let Some(entry) = found.filter(|entry| table && entry.kind == XrefKind::InUse) else {
+            return Ok((found, None));
+        };
+        let id = ObjectId {
+            generation: entry.generation,
+            number,
+        };
+        match self.direct(entry.offset, id) {
+            Ok(reader) => Ok((found, Some(reader))),
+            Err(error) if error.code() == ErrorCode::Malformed => {
+                Ok((self.rebuilt_entry(number), None))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     /// The data of object stream `number` and where it is (ISO 32000-2:2020, 7.5.7).
     ///
     /// # Errors
@@ -1010,6 +1038,17 @@ impl<'store> Objects<'store> {
             found.counts = Some(counts);
         }
         Ok(counts)
+    }
+
+    /// The cross-reference stream at `offset` that failed to load, where kept.
+    pub(crate) fn damaged(self, offset: u64) -> Option<Damaged> {
+        self.store
+            .sections
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .damaged
+            .get(&offset)
+            .copied()
     }
 
     /// Bytes one stream may decode to.
@@ -1255,69 +1294,17 @@ impl<'store> Objects<'store> {
         self.store.source.ensure_free(self.operation)
     }
 
-    /// The entry of object `number`, the newest; a malformed table rebuilds it
-    /// (ISO 32000-2:2020, 7.5.4, 7.5.6 and 7.5.8).
+    /// The entry of object `number`, the newest; a malformed table rebuilds it. Once rebuilt, the
+    /// table's still, but the rebuilt one where the table cannot give it or, in use, no header
+    /// of that object is at its offset, or past the numbers it declares (ISO 32000-2:2020, 7.5.4,
+    /// 7.5.6 and 7.5.8).
     ///
     /// # Errors
     ///
     /// [`ErrorCode::Malformed`] for a damaged table when strict, [`ErrorCode::Unsupported`] for a cross-reference stream in a filter it cannot decode, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn entry(self, number: u32) -> Result<Option<XrefEntry>, PdfError> {
-        let find = |entries: &[XrefEntry]| {
-            entries
-                .binary_search_by_key(&number, |entry| entry.number)
-                .ok()
-                .and_then(|at| entries.get(at))
-                .copied()
-        };
-        let rebuilt = || {
-            self.scanned.map_or_else(
-                || {
-                    self.store
-                        .rebuilt
-                        .read()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .as_deref()
-                        .map(find)
-                },
-                |entries| Some(find(entries)),
-            )
-        };
-        if let Some(found) = rebuilt() {
-            return Ok(found);
-        }
-        let looked = self.bounds.and_then(|bounds| {
-            let held = bounds.entries.borrow();
-            held.get(slot(number, held.len())).copied().flatten()
-        });
-        if let Some((held, found)) = looked
-            && held == number
-        {
-            return Ok(found);
-        }
-        let recent = || {
-            self.store
-                .recent
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-        };
-        let hit = (*recent()).filter(|entry| entry.number == number);
-        if hit.is_some() {
-            return Ok(hit);
-        }
-        let (found, further) = match xref::entry(self, self.store.newest, number) {
-            Err(error) if error.code() == ErrorCode::Malformed => {
-                self.repair(&error)?;
-                return Ok(rebuilt().flatten());
-            }
-            other => other?,
-        };
-        if found.is_some() {
-            *recent() = found;
-        }
-        if further {
-            self.remember(number, found);
-        }
-        Ok(found)
+        self.checked(number, self.looked(number)?)
+            .map(|(found, _)| found)
     }
 
     /// The offset and length of the data of the stream in object `number`, where known, whose
@@ -1787,6 +1774,20 @@ impl<'store> Objects<'store> {
         &self.store.source
     }
 
+    /// Keeps `damaged`, the cross-reference stream at `offset` that failed to load
+    /// (ISO 32000-2:2020, 7.5.8).
+    pub(crate) fn keep_damaged(self, offset: u64, damaged: Damaged) {
+        let mut sections = self
+            .store
+            .sections
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if sections.damaged.insert(offset, damaged).is_none() {
+            sections.bytes = sections.bytes.saturating_add(size_of::<(u64, Damaged)>());
+        }
+        drop(sections);
+    }
+
     /// Keeps where a page lookup stopped, begun when [`Self::rebuilt`] was `rebuilt`, with the page
     /// tree root's id where indirect, unless these reads recorded a deviation, as reading the kids
     /// before again would record it again, or the store was rebuilt since, as it may then lead
@@ -2177,12 +2178,15 @@ impl<'store> Objects<'store> {
         }
         loop {
             let table = self.scanned.is_none() && !self.store.is_rebuilt();
-            let Some(entry) = self
-                .entry(id.number)?
-                .filter(|found| found.kind == XrefKind::InUse && found.generation == id.generation)
+            let (found, read) = self.checked(id.number, self.looked(id.number)?)?;
+            let Some(entry) = found
+                .filter(|kept| kept.kind == XrefKind::InUse && kept.generation == id.generation)
             else {
                 return Ok(None);
             };
+            if read.is_some() {
+                return Ok(read);
+            }
             match self.direct(entry.offset, id) {
                 Ok(reader) => return Ok(Some(reader)),
                 Err(error) if table && error.code() == ErrorCode::Malformed => {
@@ -2215,6 +2219,55 @@ impl<'store> Objects<'store> {
             self.charge(&mut reader)?;
         }
         Ok(true)
+    }
+
+    /// The entry of object `number` the table gives, and whether it gives it after a rebuild;
+    /// the rebuilt one where the table is malformed, which rebuilds it, or past the numbers it
+    /// declares (ISO 32000-2:2020, 7.5.4, 7.5.6 and 7.5.8).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::entry`].
+    fn looked(self, number: u32) -> Result<(Option<XrefEntry>, bool), PdfError> {
+        if self.scanned.is_some()
+            || u64::from(number) >= self.store.declared && self.store.is_rebuilt()
+        {
+            return Ok((self.rebuilt_entry(number), false));
+        }
+        let table = || self.store.is_rebuilt();
+        let looked = self.bounds.and_then(|bounds| {
+            let held = bounds.entries.borrow();
+            held.get(slot(number, held.len())).copied().flatten()
+        });
+        if let Some((held, found)) = looked
+            && held == number
+        {
+            return Ok((found, table()));
+        }
+        let recent = || {
+            self.store
+                .recent
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+        };
+        let hit = (*recent()).filter(|entry| entry.number == number);
+        if hit.is_some() {
+            return Ok((hit, table()));
+        }
+        let (found, further) = match xref::entry(self, self.store.newest, number) {
+            Err(error) if error.code() == ErrorCode::Malformed => {
+                self.repair(&error)?;
+                return Ok((self.rebuilt_entry(number), false));
+            }
+            other => other?,
+        };
+        if found.is_some() {
+            *recent() = found;
+        }
+        if further {
+            self.remember(number, found);
+        }
+        Ok((found, table()))
     }
 
     /// The most bytes page lookups keep in the store: [`CONTAINERS`], a quarter of the decoded
@@ -3180,6 +3233,28 @@ impl<'store> Objects<'store> {
         self.store.is_rebuilt()
     }
 
+    /// The rebuilt entry of object `number`.
+    fn rebuilt_entry(self, number: u32) -> Option<XrefEntry> {
+        let find = |entries: &[XrefEntry]| {
+            entries
+                .binary_search_by_key(&number, |entry| entry.number)
+                .ok()
+                .and_then(|at| entries.get(at))
+                .copied()
+        };
+        self.scanned.map_or_else(
+            || {
+                self.store
+                    .rebuilt
+                    .read()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .as_deref()
+                    .and_then(find)
+            },
+            find,
+        )
+    }
+
     /// Records that the cross-reference stream at `offset` failed with `room`, past it or the
     /// decoded limit.
     pub(crate) fn refuse_section(self, offset: u64, room: usize) {
@@ -3225,8 +3300,8 @@ impl<'store> Objects<'store> {
     }
 
     /// Rebuilds the entries by scanning the file, once, keeping the trailer and security handler,
-    /// and records the deviation, where and in what object `cause` was found
-    /// (ISO 32000-2:2020, 7.5.4).
+    /// for those the table cannot give, and records the deviation, where and in what object
+    /// `cause` was found (ISO 32000-2:2020, 7.5.4).
     ///
     /// # Errors
     ///
@@ -4073,8 +4148,10 @@ pub(crate) type Resumes<'store> = Rc<RefCell<Decoders<'store>>>;
 /// Cross-reference streams' sections held, and their bytes.
 #[derive(Debug, Default)]
 struct Sections {
-    /// The bytes of `held`.
+    /// The bytes of `held` and `damaged`.
     bytes: usize,
+    /// Sections that failed to load, by offset, as [`Objects::keep_damaged`] keeps them.
+    damaged: BTreeMap<u64, Damaged>,
     /// The sections, by offset.
     held: BTreeMap<u64, Arc<Section>>,
     /// Sections past the room or the decoded limit, by offset, at most [`LAZY`]: the most room
@@ -4418,6 +4495,10 @@ impl Store {
         }
         let xref = found.xref();
         self.set_rebuilt(found);
+        *self
+            .sections
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner) = Sections::default();
         let (clause, message) = if at_startxref && xref {
             ("7.5.5", "startxref wrong or missing")
         } else {
@@ -4472,7 +4553,7 @@ impl Store {
     }
 
     /// Sets the rebuilt entries, those `found` with their charge, forgetting the dictionary read
-    /// before and the sections held.
+    /// before.
     fn set_rebuilt(&self, found: repair::Found<'_>) {
         let (entries, mut charge) = found.into_entries();
         let _kept = charge.keep(reserved::<XrefEntry>(entries.capacity()));
@@ -4482,7 +4563,6 @@ impl Store {
             .dictionary
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = None;
-        *self.sections.lock().unwrap_or_else(PoisonError::into_inner) = Sections::default();
         drop(rebuilt);
     }
 

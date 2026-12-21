@@ -624,3 +624,7 @@ redact_bytes	tests/corpus/redact/mark-rect.pdf	mode=Incremental	read=ok	Incremen
 #   objects, holds within decoded_limit=65536
 redact_bytes	tests/corpus/optimize/subset-progress.pdf	decoded_limit=65536	read=ok	ok
 redact_file	tests/corpus/optimize/subset-progress.pdf	decoded_limit=65536	read=ok	ok
+# 7.5.4, 7.7.3.2: a rebuild after open, from reading an object whose table entry is wrong, keeps the table's two-page
+#   tree, not the one-page tree the file holds after it, through applying redactions and a save
+redact_bytes	tests/corpus/repair/rebuild-late-keeps-tree.pdf	marks=0@50,50,100,100	read=annotations	index=1	none
+redact_file	tests/corpus/repair/rebuild-late-keeps-tree.pdf	marks=0@50,50,100,100	read=annotations	index=1	none
