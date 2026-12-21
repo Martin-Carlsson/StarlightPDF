@@ -24,6 +24,7 @@ macro_rules! suites {
 use super::run_file;
 
 suites!(
+    blocks_tsv,
     bookmarks_tsv,
     boundary_tsv,
     catalog_tsv,

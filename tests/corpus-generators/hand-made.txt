@@ -953,6 +953,8 @@ render/text-type3.pdf
 render/text-widths.pdf
 render/text-word-spacing-composite.pdf
 render/text-word-spacing.pdf
+render/to-unicode-use.txt
+render/to-unicode.txt
 render/transparency-alpha.pdf
 render/transparency-blend-color-burn.pdf
 render/transparency-blend-color-dodge.pdf

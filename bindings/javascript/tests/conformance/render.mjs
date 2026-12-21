@@ -213,7 +213,7 @@ export async function rendered(api, environment, file, args, expected) {
 }
 
 /** `expected` when `attempt`, which needs rendering, fails `CapabilityMissing` in a module without it. @type {(api: Api, attempt: Promise<unknown>, expected: string) => Promise<string>} */
-async function missing(api, attempt, expected) {
+export async function missing(api, attempt, expected) {
   try {
     await attempt;
   } catch (error) {

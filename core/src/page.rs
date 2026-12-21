@@ -18,7 +18,9 @@ use crate::annotations::{self, AddAnnotationOptions, Annotation, Annotations};
 use crate::drawing::{
     DrawBarcodeOptions, DrawChartOptions, DrawImageOptions, DrawPathOptions, DrawTextOptions,
 };
-use crate::extract::{Blocks, BlocksOptions, Tables, TablesOptions, TextOptions, TextSpans};
+use crate::extract::{
+    BlockUnit, Blocks, BlocksOptions, Tables, TablesOptions, TextOptions, TextSpans,
+};
 use crate::forms::{AddFieldOptions, Field};
 use crate::images::Images;
 use crate::input::Source;
@@ -397,16 +399,33 @@ impl Page {
         annotations::list(self.id, (&self.store, &self.overlay))
     }
 
-    /// Words, lines, paragraphs or columns, with headings.
-    ///
-    /// Not implemented: fails with [`ErrorCode::NotImplemented`].
+    /// Characters, words, lines, paragraphs or columns, with headings. Only characters are
+    /// implemented: each with its Unicode text and its box, on every layer and in form `XObjects`
+    /// where drawn (ISO 32000-2:2020, 8.10, 9.4.3, 9.10).
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::NotImplemented`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
+    /// [`ErrorCode::NotImplemented`] for a unit other than characters, [`ErrorCode::BudgetExceeded`], [`ErrorCode::CapabilityMissing`] without rendering built in, [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`] also past the work limit, [`ErrorCode::Malformed`] also for a warning under strict, [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`] for text that makes [`Page::render`] fail so, a code of unknown advance, and vertical writing.
     pub fn blocks(&self, options: &BlocksOptions) -> Result<Blocks, PdfError> {
-        let _: &BlocksOptions = options;
-        Err(PdfError::new(ErrorCode::NotImplemented, "Page::blocks"))
+        /// The operation.
+        const BLOCKS: &str = "Page::blocks";
+        if options.unit != BlockUnit::Character {
+            return Err(PdfError::new(ErrorCode::NotImplemented, BLOCKS));
+        }
+        self.overlay.ensure_open(BLOCKS)?;
+        #[cfg(feature = "rendering")]
+        {
+            let mut held = self.store.hold(0, BLOCKS)?;
+            let target = Subject {
+                id: self.id,
+                overlay: &self.overlay,
+                store: &self.store,
+            };
+            let found = render::characters::list(&target, &mut held)?;
+            Ok(Blocks::new(found, held, Arc::clone(&self.overlay)))
+        }
+        #[cfg(not(feature = "rendering"))]
+        Err(PdfError::new(ErrorCode::CapabilityMissing, BLOCKS))
     }
 
     /// A page boundary, in default user space: `MediaBox` and `CropBox` inherited, `CropBox`

@@ -17,6 +17,7 @@ STUB_NAMES = re.compile(r"^_\w+: TypeAlias = Literal\[[^\]]*\]", re.MULTILINE)
 # The core's name lists the binding takes or gives.
 TYPED = {
     "AnnotationKind",
+    "BlockUnit",
     "Boundary",
     "Capability",
     "Cipher",
