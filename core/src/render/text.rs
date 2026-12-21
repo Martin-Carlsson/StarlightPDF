@@ -20,6 +20,7 @@ use crate::render::fixed::Fixed;
 use crate::render::geometry::{Area, Matrix};
 use crate::render::interpret::paint::{self, Which};
 use crate::render::interpret::{Run, numbers};
+use crate::render::job::Job;
 use crate::render::path::Path;
 use crate::render::plane::Plane;
 use crate::render::surface::{Group, Shape};
@@ -207,6 +208,29 @@ pub(crate) fn begin(run: &Run<'_, '_>, key: Place) -> Result<Block, PdfError> {
     })
 }
 
+/// Whether the glyph of `code` of `shown` is drawn, `lost` where the text's place is not known: a
+/// blank of a font not embedded, or one no face holds outside strict, which is warned of, is not.
+///
+/// # Errors
+///
+/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for a glyph it cannot place or, under strict, draw; [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) under strict, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded), [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::warn`.
+fn drawable(job: &Job<'_>, shown: &Font, code: &font::Code, lost: bool) -> Result<bool, PdfError> {
+    let held = shown.has_glyphs() && !shown.lacks(code);
+    if !lost && code.measured && held {
+        return Ok(true);
+    }
+    if !shown.is_embedded() && shown.is_blank(code) {
+        Ok(false)
+    } else if code.measured && !held && !job.objects.strict() {
+        // Drawn as nothing; the advance still places what follows.
+        let (clause, message) = shown.unheld();
+        job.warn(clause, message)?;
+        Ok(false)
+    } else {
+        Err(job.unsupported())
+    }
+}
+
 /// `ET`: ends the knockout group, then clips (9.3.6, 9.3.8).
 ///
 /// # Errors
@@ -387,17 +411,8 @@ fn mark(
     if flat(&space.then(&text.matrix).then(&run.state.matrix)) {
         return Ok(());
     }
-    let held = shown.has_glyphs() && !shown.lacks(code);
-    if text.lost || !code.measured || !held {
-        return if !shown.is_embedded() && shown.is_blank(code) {
-            Ok(())
-        } else if code.measured && !held && !job.objects.strict() {
-            // Drawn as nothing; the advance still places what follows.
-            let (clause, message) = shown.unheld();
-            job.warn(clause, message)
-        } else {
-            Err(job.unsupported())
-        };
+    if !drawable(job, shown, code, text.lost)? {
+        return Ok(());
     }
     // Decided before anything is culled, else pixels would depend on the bands.
     let knocks = run.state.text.knockout && marking.paints() && marking.transparent(run);
@@ -488,6 +503,30 @@ fn painted(run: &mut Run<'_, '_>, cover: Option<&Plane<u8>>, which: Which) -> Re
         };
         paint::fill(run, shape, which)
     })
+}
+
+/// Fails as showing `code` of `shown` at `text`'s matrix does, were it visible (9.3.6).
+///
+/// # Errors
+///
+/// As [`drawable`].
+pub(crate) fn refused(
+    run: &Run<'_, '_>,
+    text: &Block,
+    shown: &Font,
+    code: &font::Code,
+) -> Result<(), PdfError> {
+    let job = run.job;
+    // Where such a glyph leaves what follows is not known (9.6.2.2).
+    if shown.lacks_width(code) {
+        return Err(job.unsupported());
+    }
+    let marking = Marking::of(run, shown.procedures().is_some());
+    let space = scaled(&run.state.text, code.origin);
+    if marking.draws() && !flat(&space.then(&text.matrix).then(&run.state.matrix)) {
+        let _drawn: bool = drawable(job, shown, code, false)?;
+    }
+    Ok(())
 }
 
 /// `T*`.

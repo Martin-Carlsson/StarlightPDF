@@ -245,6 +245,7 @@ pub(in crate::render::text) fn load(
             (None, None) => None,
         };
         return Ok(Rc::new(Font {
+            given: font.clone(),
             id: font.id(),
             program,
             tables,
@@ -272,6 +273,7 @@ pub(in crate::render::text) fn load(
             .put(number, Rc::clone(&tables), size);
     }
     Ok(Rc::new(Font {
+        given: font.clone(),
         id: font.id(),
         program,
         tables,
