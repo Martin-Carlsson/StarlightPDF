@@ -194,7 +194,12 @@ class AreasTest(unittest.TestCase):
             "ci/release.py": {"ci-release", "licenses", "ruff"},
             "ci/pypi.py": {"ci-pypi", "licenses", "ruff"},
             "tests/ci/test_pypi.py": {"ci-areas", "ci-pypi", "licenses", "ruff"},
-            ".github/workflows/release.yml": {"ci-release", "licenses", "workflows"},
+            ".github/workflows/release.yml": {
+                "ci-checkout",
+                "ci-release",
+                "licenses",
+                "workflows",
+            },
             ".github/workflows/building.yml": {"ci-release", "licenses", "workflows"},
             "tests/ci/test_notices.py": {"ci-areas", "ci-notices", "licenses", "ruff"},
             "tests/ci/test_fuzz.py": {"ci-areas", "ci-fuzz", "licenses", "ruff"},

@@ -15,6 +15,7 @@ defaults:
     shell: bash
 env:
   URL: ${{ github.server_url }}/${{ github.repository }}
+  FETCH_LIMIT: 30
 jobs:
   changes:
     name: Find the areas to check
@@ -33,7 +34,14 @@ jobs:
         run: |
           git init -q .
           git config core.autocrlf false
-          git fetch -q --depth=2 "${URL}" "${GITHUB_SHA}"
+          for n in 1 2 3 4; do
+            rm -f .git/*.lock
+            git fetch -q --depth=2 "${URL}" "${GITHUB_SHA}" &
+            for ((s = 0; s < FETCH_LIMIT; s++)); do kill -0 "$!" 2>/dev/null || break; sleep 1; done
+            kill "$!" 2>/dev/null || true
+            wait "$!" && break
+            ((n < 4)) || exit 1
+          done
           git checkout -q --detach FETCH_HEAD
       - name: List the areas of the changed files and their systems
         id: areas
@@ -75,7 +83,14 @@ jobs:
         run: |
           git init -q .
           git config core.autocrlf false
-          git fetch -q --depth=2 "${URL}" "${GITHUB_SHA}"
+          for n in 1 2 3 4; do
+            rm -f .git/*.lock
+            git fetch -q --depth=2 "${URL}" "${GITHUB_SHA}" &
+            for ((s = 0; s < FETCH_LIMIT; s++)); do kill -0 "$!" 2>/dev/null || break; sleep 1; done
+            kill "$!" 2>/dev/null || true
+            wait "$!" && break
+            ((n < 4)) || exit 1
+          done
           git checkout -q --detach FETCH_HEAD
       - name: Install the area's tools
         run: sh ci/setup.sh "${AREA}"
@@ -155,7 +170,14 @@ jobs:
         run: |
           git init -q .
           git config core.autocrlf false
-          git fetch -q --depth=2 "${URL}" "${GITHUB_SHA}"
+          for n in 1 2 3 4; do
+            rm -f .git/*.lock
+            git fetch -q --depth=2 "${URL}" "${GITHUB_SHA}" &
+            for ((s = 0; s < FETCH_LIMIT; s++)); do kill -0 "$!" 2>/dev/null || break; sleep 1; done
+            kill "$!" 2>/dev/null || true
+            wait "$!" && break
+            ((n < 4)) || exit 1
+          done
           git checkout -q --detach FETCH_HEAD
       - name: Install the website's tools
         run: sh ci/setup.sh website
