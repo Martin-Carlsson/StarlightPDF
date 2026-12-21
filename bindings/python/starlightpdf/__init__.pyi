@@ -17,6 +17,8 @@ __all__ = [
     "Annotation",
     "AnnotationInfo",
     "Annotations",
+    "Block",
+    "Blocks",
     "Bookmark",
     "BookmarkInfo",
     "Bookmarks",
@@ -63,6 +65,7 @@ _AnnotationKind: TypeAlias = Literal[
     "Underline",
     "Widget",
 ]
+_BlockUnit: TypeAlias = Literal["Character", "Column", "Line", "Paragraph", "Word"]
 _Boundary: TypeAlias = Literal["Art", "Bleed", "Crop", "Media", "Trim"]
 _Capability: TypeAlias = Literal[
     "Conversion", "Ocr", "Printing", "Rendering", "Signing"
@@ -265,6 +268,28 @@ class Annotations:
     def __next__(self) -> Annotation: ...
 
 @final
+class Block:
+    @override
+    def __eq__(self, other: object, /) -> bool: ...
+    @property
+    def heading(self) -> int: ...
+    @property
+    def height(self) -> float: ...
+    @property
+    def text(self) -> str: ...
+    @property
+    def width(self) -> float: ...
+    @property
+    def x(self) -> float: ...
+    @property
+    def y(self) -> float: ...
+
+@final
+class Blocks:
+    def __iter__(self) -> Self: ...
+    def __next__(self) -> Block: ...
+
+@final
 class BookmarkInfo:
     @override
     def __eq__(self, other: object, /) -> bool: ...
@@ -311,6 +336,7 @@ class Page:
     ) -> Annotation: ...
     @property
     def annotations(self) -> Annotations: ...
+    def blocks(self, *, unit: _BlockUnit = "Paragraph") -> Blocks: ...
     def boundary(self, *, kind: _Boundary = "Crop") -> Rect: ...
     def draw_image(
         self,

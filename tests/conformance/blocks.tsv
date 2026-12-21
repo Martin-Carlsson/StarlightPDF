@@ -1,0 +1,88 @@
+# operation	arguments	expected
+# Each block as TEXT X Y WIDTH HEIGHT, `;`-separated, `none` for no block: TEXT its code points as U+XXXX joined by +;
+#   x, y its left and top edge in displayed points, origin top-left, y down; each number rounded to 4 fraction digits;
+#   ` heading=N` after a block whose heading is not 0. Without rendering a Character case fails CapabilityMissing.
+# Unless noted, a 200 by 200 page shows text at 20, 100 in 10 points, codes 500 wide in a font of Ascent 800 and Descent
+#   -200: each character 5 wide, 10 high, its top 100 + 8 up, at y 200 - 108 = 92.
+# ISO 32000-2:2020, 9.2.4, 9.8: on a 612 by 792 page AB at 72, 720 in 12 points, widths 600, Ascent 800, Descent -200;
+#   A spans 0.6 x 12 = 7.2 by (0.8 + 0.2) x 12 = 12, its top at 792 - (720 + 9.6) = 62.4; B starts at 72 + 7.2.
+blocks_bytes	tests/corpus/blocks/ab.pdf	index=0	unit=Character	U+0041 72 62.4 7.2 12;U+0042 79.2 62.4 7.2 12
+blocks_file	tests/corpus/blocks/ab.pdf	index=0	unit=Character	U+0041 72 62.4 7.2 12;U+0042 79.2 62.4 7.2 12
+# ISO 32000-2:2020, 7.7.3.3: Rotate 90 turns the page clockwise, so x is 720 - 2.4 = 717.6 and y the user x, 72.
+blocks_bytes	tests/corpus/blocks/ab-rotate-90.pdf	index=0	unit=Character	U+0041 717.6 72 12 7.2;U+0042 717.6 79.2 12 7.2
+blocks_file	tests/corpus/blocks/ab-rotate-90.pdf	index=0	unit=Character	U+0041 717.6 72 12 7.2;U+0042 717.6 79.2 12 7.2
+# ISO 32000-2:2020, 14.11.2: CropBox [10 20 600 780] shows from 10, 780: x 72 - 10 = 62, y 780 - 729.6 = 50.4.
+blocks_bytes	tests/corpus/blocks/ab-crop.pdf	index=0	unit=Character	U+0041 62 50.4 7.2 12;U+0042 69.2 50.4 7.2 12
+blocks_file	tests/corpus/blocks/ab-crop.pdf	index=0	unit=Character	U+0041 62 50.4 7.2 12;U+0042 69.2 50.4 7.2 12
+# ISO 32000-2:2020, 9.4.3, 8.10.1: in content order, a repeated A by Tj; a form's D where it is drawn, its 20, 100
+#   through Matrix 0.5 then cm 30 across to 40, 50, half size, top 54; then B at 20, 20, top 28, by TJ, whose -1000 and
+#   Tc 1 move C to 20 + 5 + 1 + 10 = 36 but widen no box.
+blocks_bytes	tests/corpus/blocks/order.pdf	index=0	unit=Character	U+0041 20 92 5 10;U+0041 25 92 5 10;U+0044 40 146 2.5 5;U+0042 20 172 5 10;U+0043 36 172 5 10
+blocks_file	tests/corpus/blocks/order.pdf	index=0	unit=Character	U+0041 20 92 5 10;U+0041 25 92 5 10;U+0044 40 146 2.5 5;U+0042 20 172 5 10;U+0043 36 172 5 10
+# ISO 32000-2:2020, 9.4.2: Tm [0.6 0.8 -0.8 0.6 100 100] turns A's box [0 5] by [-2 8]; its corners land at
+#   (101.6 98.8) (104.6 102.8) (93.6 104.8) (96.6 108.8), so it is bounded by x 93.6 to 104.6 and y 98.8 to 108.8.
+blocks_bytes	tests/corpus/blocks/angle.pdf	index=0	unit=Character	U+0041 93.6 91.2 11 10
+blocks_file	tests/corpus/blocks/angle.pdf	index=0	unit=Character	U+0041 93.6 91.2 11 10
+# ISO 32000-2:2020, 9.8: without Ascent and Descent, then with both 0, a box takes FontBBox [0 -300 1000 700]: from
+#   3 below the baseline to 7 above, top 107.
+blocks_bytes	tests/corpus/blocks/extent-descriptor.pdf	index=0	unit=Character	U+0041 20 93 5 10;U+0041 25 93 5 10
+blocks_file	tests/corpus/blocks/extent-descriptor.pdf	index=0	unit=Character	U+0041 20 93 5 10;U+0041 25 93 5 10
+# ISO 32000-2:2020, 9.6.2.2, 9.8: Helvetica without a descriptor takes its bundled face's FontBBox, [-166 -225 1000 945]
+#   read from the face: from 2.25 below to 9.45 above, 11.7 high, top 109.45.
+blocks_bytes	tests/corpus/blocks/extent-standard.pdf	index=0	unit=Character	U+0041 20 90.55 5 11.7
+blocks_file	tests/corpus/blocks/extent-standard.pdf	index=0	unit=Character	U+0041 20 90.55 5 11.7
+# ISO 32000-2:2020, 9.6.4: a Type 3 font's FontBBox [0 -10 100 90] through FontMatrix 0.01 spans -0.1 to 0.9 em, so
+#   1 below to 9 above, top 109; its width 50 is 0.5 em.
+blocks_bytes	tests/corpus/blocks/extent-type3.pdf	index=0	unit=Character	U+0041 20 91 5 10
+blocks_file	tests/corpus/blocks/extent-type3.pdf	index=0	unit=Character	U+0041 20 91 5 10
+# ISO 32000-2:2020, 9.10.3: ToUnicode maps A by bfchar to X; B, C by a bfrange from a to b; D, E by a bfrange array
+#   to f i, one block, and to U+1F600 by a surrogate pair; it leaves F out, whose WinAnsiEncoding name F gives U+0046.
+blocks_bytes	tests/corpus/blocks/to-unicode.pdf	index=0	unit=Character	U+0058 20 92 5 10;U+0061 25 92 5 10;U+0062 30 92 5 10;U+0066+U+0069 35 92 5 10;U+1F600 40 92 5 10;U+0046 45 92 5 10
+blocks_file	tests/corpus/blocks/to-unicode.pdf	index=0	unit=Character	U+0058 20 92 5 10;U+0061 25 92 5 10;U+0062 30 92 5 10;U+0066+U+0069 35 92 5 10;U+1F600 40 92 5 10;U+0046 45 92 5 10
+# ISO 32000-2:2020, 9.10.3: ToUnicode maps an Identity-H font's two-byte codes 0041 to X and 0102 to U+00E9; each
+#   CID 1000 wide, Ascent 800 and Descent 0: 10 wide, 8 high.
+blocks_bytes	tests/corpus/blocks/to-unicode-type0.pdf	index=0	unit=Character	U+0058 20 92 10 8;U+00E9 30 92 10 8
+blocks_file	tests/corpus/blocks/to-unicode-type0.pdf	index=0	unit=Character	U+0058 20 92 10 8;U+00E9 30 92 10 8
+# ISO 32000-2:2020, 9.10.2: a composite font without ToUnicode gives U+FFFD.
+blocks_bytes	tests/corpus/blocks/type0.pdf	index=0	unit=Character	U+FFFD 20 92 10 8;U+FFFD 30 92 10 8
+blocks_file	tests/corpus/blocks/type0.pdf	index=0	unit=Character	U+FFFD 20 92 10 8;U+FFFD 30 92 10 8
+# ISO 32000-2:2020, 9.10.2: without ToUnicode, glyph names: Differences' ntilde U+00F1, uni0416, u1F600, an unknown
+#   name U+FFFD, then WinAnsiEncoding's eacute at E9 U+00E9.
+blocks_bytes	tests/corpus/blocks/names.pdf	index=0	unit=Character	U+00F1 20 92 5 10;U+0416 25 92 5 10;U+1F600 30 92 5 10;U+FFFD 35 92 5 10;U+00E9 40 92 5 10
+blocks_file	tests/corpus/blocks/names.pdf	index=0	unit=Character	U+00F1 20 92 5 10;U+0416 25 92 5 10;U+1F600 30 92 5 10;U+FFFD 35 92 5 10;U+00E9 40 92 5 10
+# ISO 32000-2:2020, 9.10.2, D.5, D.6: built-in encodings: Symbol's alpha at 61 U+03B1 and parenlefttp at E6 U+239B,
+#   ZapfDingbats' a1 at 21 U+2701 and a71 at 6C U+25CF (The Unicode Standard, Dingbats and Geometric Shapes).
+blocks_bytes	tests/corpus/blocks/names-builtin.pdf	index=0	unit=Character	U+03B1 20 92 5 10;U+239B 25 92 5 10;U+2701 30 92 5 10;U+25CF 35 92 5 10
+blocks_file	tests/corpus/blocks/names-builtin.pdf	index=0	unit=Character	U+03B1 20 92 5 10;U+239B 25 92 5 10;U+2701 30 92 5 10;U+25CF 35 92 5 10
+# ISO 32000-2:2020, 9.3.6: invisible text, mode 3, and clipping text, mode 7, are characters too.
+blocks_bytes	tests/corpus/blocks/modes.pdf	index=0	unit=Character	U+0041 20 92 5 10;U+0042 25 92 5 10
+blocks_file	tests/corpus/blocks/modes.pdf	index=0	unit=Character	U+0041 20 92 5 10;U+0042 25 92 5 10
+# ISO 32000-2:2020, 7.8.2: a page without text has no blocks.
+blocks_bytes	tests/corpus/render/output-blank.pdf	index=0	unit=Character	none
+blocks_file	tests/corpus/render/output-blank.pdf	index=0	unit=Character	none
+# ISO 32000-2:2020, 9.3.6, 9.6.2.1, 9.7.5.2: text that makes render fail makes blocks fail: a glyph the bundled face lacks,
+#   not embedded and without Widths; a predefined CMap other than Identity; a code without a known advance.
+blocks_bytes	tests/corpus/render/fallback-missing-glyph.pdf	index=0	unit=Character	Unsupported
+blocks_file	tests/corpus/render/fallback-missing-glyph.pdf	index=0	unit=Character	Unsupported
+blocks_bytes	tests/corpus/render/predefined-cmap.pdf	index=0	unit=Character	Unsupported
+blocks_file	tests/corpus/render/predefined-cmap.pdf	index=0	unit=Character	Unsupported
+blocks_bytes	tests/corpus/redact/text-widths-absent.pdf	index=0	unit=Character	Unsupported
+blocks_file	tests/corpus/redact/text-widths-absent.pdf	index=0	unit=Character	Unsupported
+blocks_bytes	tests/corpus/render/fallback-unknown-advance.pdf	index=0	unit=Character	Unsupported
+blocks_file	tests/corpus/render/fallback-unknown-advance.pdf	index=0	unit=Character	Unsupported
+# ISO 32000-2:2020, 9.3.6: invisible text fails as visible text would: under strict, a glyph named zzzz that no bundled
+#   face holds, though its font has Widths.
+blocks_bytes	tests/corpus/blocks/unheld-invisible.pdf	strict	index=0	unit=Character	Unsupported
+blocks_file	tests/corpus/blocks/unheld-invisible.pdf	strict	index=0	unit=Character	Unsupported
+# ISO 32000-2:2020, 9.7.4.3: vertical writing is out of scope, so Identity-V text fails, though it renders.
+blocks_bytes	tests/corpus/render/text-type0-identity-vertical.pdf	index=0	unit=Character	Unsupported
+blocks_file	tests/corpus/render/text-type0-identity-vertical.pdf	index=0	unit=Character	Unsupported
+# Units other than Character are not implemented, with or without rendering.
+blocks_bytes	tests/corpus/blocks/ab.pdf	index=0	unit=Column	NotImplemented
+blocks_file	tests/corpus/blocks/ab.pdf	index=0	unit=Column	NotImplemented
+blocks_bytes	tests/corpus/blocks/ab.pdf	index=0	unit=Line	NotImplemented
+blocks_file	tests/corpus/blocks/ab.pdf	index=0	unit=Line	NotImplemented
+blocks_bytes	tests/corpus/blocks/ab.pdf	index=0	unit=Paragraph	NotImplemented
+blocks_file	tests/corpus/blocks/ab.pdf	index=0	unit=Paragraph	NotImplemented
+blocks_bytes	tests/corpus/blocks/ab.pdf	index=0	unit=Word	NotImplemented
+blocks_file	tests/corpus/blocks/ab.pdf	index=0	unit=Word	NotImplemented

@@ -3,6 +3,8 @@ import type {
   AddAnnotationOptions,
   AddBookmarkOptions,
   AnnotationInfo,
+  Block,
+  BlockUnit,
   BookmarkInfo,
   Boundary,
   Capability,
@@ -25,6 +27,7 @@ import type {
 import init, {
   Annotation,
   Annotations,
+  Blocks,
   Bookmark,
   Bookmarks,
   Deviations,
@@ -52,6 +55,7 @@ export interface Signatures {
     { document: number; options: { readonly pages?: readonly number[] }; progress: Callback<[number, number]> | null },
     undefined,
   ];
+  blocks: [{ page: number; unit: BlockUnit }, number];
   bookmarkInfo: [number, BookmarkInfo];
   bookmarks: [number, number];
   boundary: [{ kind: Boundary; page: number }, Rect];
@@ -72,6 +76,7 @@ export interface Signatures {
   insertPages: [{ document: number; options: InsertPagesOptions; source: number }, undefined];
   libraryVersion: [undefined, string];
   nextAnnotation: [number, number | null];
+  nextBlock: [number, Block | null];
   nextBookmark: [number, number | null];
   nextPart: [number, number | null];
   nextWarning: [number, Deviation | null];
@@ -123,6 +128,7 @@ const annotations = new Map<number, Annotation>();
 const listings = new Map<number, Annotations>();
 const bookmarks = new Map<number, Bookmark>();
 const levels = new Map<number, Bookmarks>();
+const blocks = new Map<number, Blocks>();
 const held: Map<number, { free(): void }>[] = [
   sources,
   documents,
@@ -135,6 +141,7 @@ const held: Map<number, { free(): void }>[] = [
   listings,
   bookmarks,
   levels,
+  blocks,
 ];
 let last = 0;
 
@@ -176,6 +183,9 @@ const operations: { [K in Name]: (arg: Signatures[K][0]) => Signatures[K][1] } =
     const redacted = get(documents, document);
     // Added last, as the core forgets it whatever then fails.
     redacted.applyRedactions(progress === null ? undefined : add(updates, progress), options);
+  },
+  blocks({ page, unit }) {
+    return hold(blocks, get(pages, page).blocks(unit));
   },
   bookmarkInfo(bookmark) {
     return get(bookmarks, bookmark).info();
@@ -244,6 +254,9 @@ const operations: { [K in Name]: (arg: Signatures[K][0]) => Signatures[K][1] } =
   nextAnnotation(cursor) {
     const annotation = get(listings, cursor).next();
     return annotation === undefined ? null : hold(annotations, annotation);
+  },
+  nextBlock(cursor) {
+    return get(blocks, cursor).next() ?? null;
   },
   nextBookmark(cursor) {
     const bookmark = get(levels, cursor).next();
