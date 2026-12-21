@@ -25,9 +25,11 @@ def single(entries: str, data: bytes, *rest: str | bytes) -> bytes:
     )
 
 
-def sans(first: int, last: int, rest: str = "", descriptor: int = 6) -> str:
-    """Return a Type 1 font not embedded, codes `first` to `last` 500 wide."""
-    widths = " ".join(["500"] * (last - first + 1))
+def sans(
+    first: int, last: int, rest: str = "", descriptor: int = 6, width: int = 500
+) -> str:
+    """Return a Type 1 font not embedded, codes `first` to `last` `width` wide."""
+    widths = " ".join([str(width)] * (last - first + 1))
     return (
         f"<< /Type /Font /Subtype /Type1 /BaseFont /SLSans /FirstChar {first} "
         f"/LastChar {last} /Widths [{widths}] {rest}/FontDescriptor {descriptor} 0 R >>"
@@ -51,12 +53,17 @@ def descriptor(name: str, flags: int, rest: str) -> str:
     )
 
 
-def shown(data: bytes, entries: str = "/MediaBox [0 0 200 200]") -> bytes:
-    """Return a page of `entries` showing `data` in font F, object 5, of SANS."""
+def shown(
+    data: bytes, entries: str = "/MediaBox [0 0 200 200]", width: int = 500
+) -> bytes:
+    """Return a page of `entries` showing `data` in font F, object 5, of SANS.
+
+    Its codes are `width` wide.
+    """
     return single(
         f"{entries} /Resources << /Font << /F 5 0 R >> >>",
         data,
-        sans(65, 70),
+        sans(65, 70, width=width),
         SANS,
     )
 
@@ -196,9 +203,9 @@ def files() -> dict[str, bytes]:
     ab = b"BT /F 12 Tf 72 720 Td (AB) Tj ET"
     letter = "/MediaBox [0 0 612 792]"
     return {
-        "blocks/ab.pdf": shown(ab, letter),
-        "blocks/ab-rotate-90.pdf": shown(ab, f"{letter} /Rotate 90"),
-        "blocks/ab-crop.pdf": shown(ab, f"{letter} /CropBox [10 20 600 780]"),
+        "blocks/ab.pdf": shown(ab, letter, 600),
+        "blocks/ab-rotate-90.pdf": shown(ab, f"{letter} /Rotate 90", 600),
+        "blocks/ab-crop.pdf": shown(ab, f"{letter} /CropBox [10 20 600 780]", 600),
         "blocks/order.pdf": form(),
         "blocks/angle.pdf": shown(b"BT /F 10 Tf 0.6 0.8 -0.8 0.6 100 100 Tm (A) Tj ET"),
         "blocks/extent-descriptor.pdf": extents(),
