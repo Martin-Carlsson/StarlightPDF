@@ -1,4 +1,4 @@
-//! Work and memory of redacting images.
+//! Work and memory of redacting.
 
 extern crate alloc;
 
@@ -14,7 +14,7 @@ use starlightpdf::objects::{ObjectId, ObjectOptions, StreamDataOptions};
 use starlightpdf::output::{MemorySinkOptions, Sink};
 use starlightpdf::{ErrorCode, PdfError};
 use starlightpdf_memory::{
-    Made, big_endian, padded_codestream, pdf, peak, policy, profiled_jp2, zlib_runs,
+    Made, big_endian, padded_codestream, pdf, peak, policy, profiled_jp2, zlib_repeated, zlib_runs,
 };
 
 /// Black run codes of 0 to 16 (ITU-T T.4, Table 2/T.4).
@@ -731,6 +731,38 @@ fn redacting_a_large_flate_image_is_bounded() -> Made<()> {
     );
     let (result, top) = peak(|| redacted(file, None, false, [100, 100, 10, 10]).map(drop));
     result?;
+    if top >= 0x40_0000 {
+        return Err(format!("peak {top}").into());
+    }
+    Ok(())
+}
+
+/// Redacting 1 MiB of `Zz q Q` over and over under a decoded limit of 1 MiB peaks below 4 MiB.
+///
+/// Each unknown operator is an edit of the copy; the edits count against the decoded limit (ISO 32000-2:2020, 7.8.2,
+/// 12.5.6.23).
+///
+/// # Errors
+///
+/// If a file cannot be made, or the redaction fails other than past a limit or peaks at 4 MiB or more.
+#[test]
+fn redacting_many_operators_it_passes_over_is_bounded() -> Made<()> {
+    let objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R >>".to_vec(),
+        pdf::stream(
+            "/Filter /FlateDecode",
+            &zlib_repeated(b"0 0 1 rg 10 10 20 20 re f ", *b"Zz q Q ", 140_000)?,
+        ),
+    ];
+    let file = pdf::file("1.7", " \n", &objects);
+    let limits = policy(0x10_0000)?;
+    let (result, top) = peak(|| redacted(file, Some(&limits), false, [5, 5, 30, 30]).map(drop));
+    match result {
+        Err(error) if error.code() != ErrorCode::LimitExceeded => return Err(error.into()),
+        Ok(()) | Err(_) => {}
+    }
     if top >= 0x40_0000 {
         return Err(format!("peak {top}").into());
     }

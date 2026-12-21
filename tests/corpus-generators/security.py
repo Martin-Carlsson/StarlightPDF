@@ -626,10 +626,11 @@ def rebuilt(*, named: bool) -> bytes:
     """Return an AESV2 file whose named file specification, object 5, is defined twice.
 
     The table gives the first, naming untyped stream 6, "Attached file"; object 8's
-    entry gives object 1's offset, so reading it rebuilds the table, which takes the
-    later, naming untyped stream 7, "Later file". An RC4 EFF encrypts both (7.5.4,
-    7.6.6, 7.11.4). `named`, the name tree also names object 8, a file specification
-    string, by a key before object 5's, so finding the embedded files reads it (7.11.2).
+    entry gives object 1's offset, so reading it rebuilds the table, which keeps the
+    table's object 5, not the later, naming untyped stream 7, "Later file". An RC4 EFF
+    encrypts both (7.5.4, 7.6.6, 7.11.4). `named`, the name tree also names object 8, a
+    file specification string, by a key before object 5's, so finding the embedded files
+    reads it (7.11.2).
     """
     name = b"attached.txt"
     spec = f"<< /Type /Filespec /F {sealed(5, name)} /EF << /F {{}} 0 R >> >>"
@@ -650,9 +651,9 @@ def rebuilt_tree(wrong: int) -> bytes:
     """Return an AESV2 file whose name tree root, object 4, is defined twice.
 
     The table gives the first, six nodes deep (4, then 8 to 12); object `wrong`'s entry
-    gives object 1's offset, so reading it rebuilds the table, which takes the later,
-    a leaf naming file specification 5. Its untyped stream 6, "Attached file", an RC4
-    EFF encrypts (7.5.4, 7.6.6, 7.9.6, 7.11.4).
+    gives object 1's offset, so reading it rebuilds the table, which keeps the table's
+    root, not the later, a leaf; both name file specification 5. Its untyped stream 6,
+    "Attached file", an RC4 EFF encrypts (7.5.4, 7.6.6, 7.9.6, 7.11.4).
     """
     name = b"attached.txt"
     leaf = f"<< /Names [{sealed(4, name)} 5 0 R] >>"

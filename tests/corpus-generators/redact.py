@@ -522,6 +522,12 @@ GRID = " ".join(
     for x in range(1, 320, 16)
 )
 
+# Painted squares around strings an unknown operator, one in BX/EX, and q take (7.8.2).
+UNKNOWN = (
+    b"0 0 1 rg 100 100 50 50 re f (SECRETU) Zz BX (SECRETX) Zy EX (SECRETS) q Q "
+    b"0 1 0 rg 10 10 20 20 re f"
+)
+
 # These have no binary comment after the header.
 PLAIN = {
     "redact/annotations-direct-marked.pdf",
@@ -792,6 +798,16 @@ FILES: dict[str, list[str | bytes]] = {
         content(b"0 0 0 rg BT /F 10 Tf 20 100 Td (SECRETKEEP) Tj ET"),
         "<< /Type /Font /Subtype /TrueType /BaseFont /SLSans /FontDescriptor 6 0 R >>",
         SANS,
+    ],
+    "redact/form-operator-unknown.pdf": [
+        CATALOG,
+        TREE,
+        page(
+            "/Resources << /XObject << /Fm 5 0 R >> >> /Contents 4 0 R /Annots [6 0 R]"
+        ),
+        content(b"/Fm Do"),
+        stream("<< /Type /XObject /Subtype /Form /BBox [0 0 200 200] ", UNKNOWN),
+        "<< /Type /Annot /Subtype /Redact /Rect [95 45 155 105] >>",
     ],
     "redact/form-shared.pdf": [
         CATALOG,
@@ -1543,6 +1559,38 @@ FILES: dict[str, list[str | bytes]] = {
             b"1 0 0 rg 150 150 30 30 re f",
         ),
         "<< /Type /Annot /Subtype /Redact /Rect [40 40 100 100] >>",
+    ],
+    # Strings past 1 MiB, which the renderer passes over, before and among rg's operands
+    # (7.8.2).
+    "redact/operand-long.pdf": [
+        CATALOG,
+        TREE,
+        page("/Resources << >> /Contents 4 0 R /Annots [5 0 R]"),
+        flate(
+            "<< /Filter /FlateDecode ",
+            b"0 0 1 rg 100 100 50 50 re f (SECRETL"
+            + b"L" * 0x110000
+            + b") q Q 1 0 0 (SECRETM"
+            + b"M" * 0x110000
+            + b") rg 10 10 20 20 re f 0 1 (SECRETN"
+            + b"N" * 0x110000
+            + b") 0 rg 160 10 20 20 re f",
+        ),
+        "<< /Type /Annot /Subtype /Redact /Rect [95 45 155 105] >>",
+    ],
+    "redact/operator-unknown.pdf": [
+        CATALOG,
+        TREE,
+        page("/Resources << >> /Contents 4 0 R /Annots [5 0 R]"),
+        content(UNKNOWN),
+        "<< /Type /Annot /Subtype /Redact /Rect [95 45 155 105] >>",
+    ],
+    "redact/operator-unknown-unmet.pdf": [
+        CATALOG,
+        TREE,
+        page("/Resources << >> /Contents 4 0 R /Annots [5 0 R]"),
+        content(UNKNOWN),
+        "<< /Type /Annot /Subtype /Redact /Rect [160 0 220 60] >>",
     ],
     "redact/pages-count-low.pdf": [
         CATALOG,

@@ -116,6 +116,12 @@ redact_bytes	tests/corpus/redact/operand-malformed.pdf	read=text	bytes=4f5045524
 redact_bytes	tests/corpus/redact/operand-malformed.pdf	read=pixels	index=0	except=40,40,60,60	same
 redact_bytes	tests/corpus/redact/xobject-untyped.pdf	read=text	bytes=554e5459504544534543524554	absent
 redact_file	tests/corpus/redact/xobject-untyped.pdf	read=text	bytes=554e5459504544534543524554	absent
+# An unknown operator, also within BX/EX, and an operand its operator does not take, which the renderer passes over, go from a redacted page, whether a mark meets its
+#   content or not, and from a form a mark meets; the rest renders as before (7.8.2, 8.10, 12.5.6.23).
+redact_bytes	tests/corpus/redact/operator-unknown.pdf	read=pixels	index=0	same
+redact_bytes	tests/corpus/redact/operator-unknown-unmet.pdf	read=pixels	index=0	same
+redact_bytes	tests/corpus/redact/form-operator-unknown.pdf	read=pixels	index=0	same
+redact_bytes	tests/corpus/redact/operand-long.pdf	read=pixels	index=0	same
 # A stroked glyph reaches half the line width past its box (9.3.6).
 redact_bytes	tests/corpus/redact/text-stroked.pdf	marks=0@10,80,50,30	read=text	bytes=5354524f4b45504152544c59	absent
 redact_file	tests/corpus/redact/text-stroked.pdf	marks=0@10,80,50,30	read=text	bytes=5354524f4b45504152544c59	absent
@@ -618,3 +624,7 @@ redact_bytes	tests/corpus/redact/mark-rect.pdf	mode=Incremental	read=ok	Incremen
 #   objects, holds within decoded_limit=65536
 redact_bytes	tests/corpus/optimize/subset-progress.pdf	decoded_limit=65536	read=ok	ok
 redact_file	tests/corpus/optimize/subset-progress.pdf	decoded_limit=65536	read=ok	ok
+# 7.5.4, 7.7.3.2: a rebuild after open, from reading an object whose table entry is wrong, keeps the table's two-page
+#   tree, not the one-page tree the file holds after it, through applying redactions and a save
+redact_bytes	tests/corpus/repair/rebuild-late-keeps-tree.pdf	marks=0@50,50,100,100	read=annotations	index=1	none
+redact_file	tests/corpus/repair/rebuild-late-keeps-tree.pdf	marks=0@50,50,100,100	read=annotations	index=1	none

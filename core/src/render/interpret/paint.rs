@@ -613,6 +613,33 @@ fn shade(run: &Run<'_, '_>, tint: &Tint) -> Result<Option<[u16; 3]>, PdfError> {
         .map(Some)
 }
 
+/// How many of `operands`, the last, the colour operator `name` took, once run (8.6.8).
+pub(crate) fn taken(run: &Run<'_, '_>, name: &[u8], operands: &[Object]) -> usize {
+    let space = match name {
+        b"sc" | b"scn" => &run.state.fill_space,
+        b"SC" | b"SCN" => &run.state.stroke_space,
+        _ => return operands.len(),
+    };
+    let count = match *space {
+        // It paints nothing.
+        Selected::Lost => 0,
+        Selected::Initial => 1,
+        Selected::Space(ref tint) => tint.space.components(),
+        Selected::Pattern(ref below) => {
+            let values = below.as_ref().map_or(0, |tint| tint.space.components());
+            let last = operands.len().saturating_sub(1);
+            // Values that are no numbers were not read: the pattern is missing.
+            let read = operands
+                .get(last.saturating_sub(values)..last)
+                .unwrap_or_default()
+                .iter()
+                .all(|operand| Fixed::from_object(operand).is_some());
+            if read { values.saturating_add(1) } else { 1 }
+        }
+    };
+    count.min(operands.len())
+}
+
 /// What `tint` paints, and it selected.
 ///
 /// # Errors

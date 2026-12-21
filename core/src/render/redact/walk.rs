@@ -11,6 +11,7 @@ use crate::deflate::Deflate;
 use crate::objects::ObjectId;
 use crate::overlay::{Data, Object};
 use crate::pull::Pull;
+use crate::render::allocate;
 use crate::render::data::{self, Category, Resolved, Scope};
 use crate::render::fixed::Fixed;
 use crate::render::geometry::{Matrix, Point};
@@ -28,6 +29,9 @@ use crate::render::redact::{glyph, image, mesh};
 use crate::render::text::{self, Block};
 use crate::syntax::write_name;
 use crate::{ErrorCode, PdfError};
+
+/// Bytes of a stream's edits held before they count against the decoded limit.
+const EDITS_LENT: u64 = 0x4000;
 
 /// The resource categories copies replace entries of.
 const REPLACED: [&[u8]; 3] = [b"ExtGState", b"Properties", b"XObject"];
@@ -104,6 +108,8 @@ pub(super) struct Found {
     pub elements: Vec<i64>,
     /// Where it paints, when measured.
     pub ink: Ink,
+    /// The bytes of its edits counted while alive, and what counts them.
+    pub lent: (u64, Option<Rc<()>>),
     /// The property lists in resources a mark touched in it and the forms it draws.
     pub lists: Vec<shared::Key>,
     /// The marked-content levels open at its end.
@@ -124,6 +130,8 @@ pub(super) struct Found {
     pub struck: Vec<(i64, i64)>,
     /// A text object is open at its end.
     pub texting: bool,
+    /// The bytes its edits' texts take.
+    pub texts: u64,
     /// Content a mark meets is in it, which was drawn within marked content structure keeps.
     pub touched: bool,
     /// The resources it uses unchanged, by category and name.
@@ -134,6 +142,40 @@ impl Found {
     /// Whether its stream must be copied.
     pub(super) const fn changed(&self) -> bool {
         self.damaged || !self.edits.is_empty() || !self.added.is_empty()
+    }
+
+    /// Adds `edit`; past [`EDITS_LENT`] bytes the edits count against the decoded limit beside
+    /// all else held.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] if they do not fit or the work runs out, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
+    fn edit(&mut self, job: &job::Job<'_>, edit: Edit) -> Result<(), PdfError> {
+        let (count, room) = (self.edits.len(), self.edits.capacity());
+        let grown = if count < room {
+            room
+        } else {
+            room.saturating_mul(2).max(4)
+        };
+        let text = u64::try_from(edit.text.capacity()).unwrap_or(u64::MAX);
+        self.texts = self.texts.saturating_add(text);
+        let bytes = u64::try_from(grown.saturating_mul(size_of::<Edit>()))
+            .unwrap_or(u64::MAX)
+            .saturating_add(self.texts);
+        if bytes > self.lent.0.saturating_add(EDITS_LENT) {
+            let token = Rc::new(());
+            job.lend(&token, bytes)?;
+            self.lent = (bytes, Some(token));
+        }
+        if grown > room {
+            allocate::reserve(
+                &mut self.edits,
+                grown.saturating_sub(count),
+                job.objects.operation(),
+            )?;
+        }
+        self.edits.push(edit);
+        Ok(())
     }
 }
 
@@ -297,11 +339,12 @@ impl content::Walker for Walking<'_, '_> {
             // The renderer passes over it; its copy leaves it out.
             let to = operations.input().position();
             if self.frame.mode == Mode::Rewrite {
-                self.frame.found.edits.push(Edit {
+                let edit = Edit {
                     from: operations.begun(),
                     text: String::new(),
                     to,
-                });
+                };
+                self.frame.found.edit(run.job, edit)?;
             }
             return Ok(ControlFlow::Continue(()));
         };
@@ -326,11 +369,14 @@ impl content::Walker for Walking<'_, '_> {
         if frame.mode == Mode::Rewrite
             && let Some(text) = changed.unwrap_or_else(|| Some(String::new()))
         {
-            frame.found.edits.push(Edit {
-                from: begun,
-                text,
-                to,
-            });
+            frame.found.edit(
+                run.job,
+                Edit {
+                    from: begun,
+                    text,
+                    to,
+                },
+            )?;
         }
         Ok(ControlFlow::Continue(()))
     }
@@ -352,11 +398,15 @@ fn coloured(
     run: &mut Run<'_, '_>,
     cx: &mut Context<'_>,
     frame: &mut Frame,
-    name: &[u8],
-    operands: &[Object],
+    operations: &content::Operations<'_>,
+    (name, given): (&[u8], &[Object]),
 ) -> Result<Option<String>, PdfError> {
     let job = run.job;
-    paint::color(run, name, operands)?;
+    paint::color(run, name, given)?;
+    // The others took the operands given, so only the setters leave some out.
+    let left = given.len().saturating_sub(paint::taken(run, name, given));
+    trimmed(job, frame, operations, left)?;
+    let operands = given.get(left..).unwrap_or_default();
     let paint = match name {
         b"scn" => &run.state.fill,
         b"SCN" => &run.state.stroke,
@@ -552,7 +602,7 @@ fn ended(
     }
     text.push_str(" BDC");
     let (from, to) = level.span;
-    frame.found.edits.push(Edit { from, text, to });
+    frame.found.edit(run.job, Edit { from, text, to })?;
     Ok(())
 }
 
@@ -891,11 +941,12 @@ fn painted(
     }
     let text = cut::path(run, (cx.marks, &shape), outline, name)?;
     for (from, to) in pieces {
-        frame.found.edits.push(Edit {
+        let edit = Edit {
             from,
             text: String::new(),
             to,
-        });
+        };
+        frame.found.edit(run.job, edit)?;
     }
     Ok(Some(text))
 }
@@ -1250,8 +1301,26 @@ fn step(
             job.warn("7.8.2", "an operator has too few operands")?;
             return Ok(Some(String::new()));
         }
-        Taken::Unknown => return Ok(None),
+        // What it shows is not known.
+        Taken::Unknown => return Ok(Some(String::new())),
     };
+    trimmed(
+        job,
+        frame,
+        operations,
+        operands.len().saturating_sub(given.len()),
+    )?;
+    if frame.mode == Mode::Rewrite {
+        // Passed over too.
+        for &(from, to) in operations.long() {
+            let edit = Edit {
+                from,
+                text: String::new(),
+                to,
+            };
+            frame.found.edit(job, edit)?;
+        }
+    }
     match name {
         b"q" => {
             // Fewer deeper, so nesting does not multiply them.
@@ -1319,7 +1388,7 @@ fn step(
         b"sh" => return sh(run, cx, frame, given),
         b"gs" => return graphics(run, cx, frame, name_operand(job, given, 0)?),
         b"cs" | b"CS" | b"g" | b"G" | b"k" | b"K" | b"rg" | b"RG" | b"sc" | b"SC" | b"scn"
-        | b"SCN" => return coloured(run, cx, frame, name, given),
+        | b"SCN" => return coloured(run, cx, frame, operations, (name, given)),
         b"BX" | b"EX" | b"d0" | b"d1" => {}
         _ => state::operator(run, &mut Vec::new(), name, given)?,
     }
@@ -1379,7 +1448,7 @@ pub(super) fn stream(
         if let Some(&Some(made)) = cx.meshes.get(&found.key) {
             let text = renamed(run, &mut frame, &found, made)?;
             let (from, to) = found.span;
-            frame.found.edits.push(Edit { from, text, to });
+            frame.found.edit(job, Edit { from, text, to })?;
         } else {
             cx.drawn.extend(shared::referenced(job, &found.pattern.0)?);
         }
@@ -1408,6 +1477,28 @@ fn touched(run: &Run<'_, '_>, frame: &mut Frame) -> Result<(), PdfError> {
         level.touched = true;
     }
     frame.found.touched |= frame.inside;
+    Ok(())
+}
+
+/// The copy leaves out the first `left` operands, which the renderer passes over (7.8.2).
+///
+/// # Errors
+///
+/// As [`Found::edit`]: [`ErrorCode::LimitExceeded`] past the decoded limit or the work limit, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
+fn trimmed(
+    job: &job::Job<'_>,
+    frame: &mut Frame,
+    operations: &content::Operations<'_>,
+    left: usize,
+) -> Result<(), PdfError> {
+    if frame.mode == Mode::Rewrite && left > 0 {
+        let edit = Edit {
+            from: operations.begun(),
+            text: String::new(),
+            to: operations.from(left),
+        };
+        frame.found.edit(job, edit)?;
+    }
     Ok(())
 }
 

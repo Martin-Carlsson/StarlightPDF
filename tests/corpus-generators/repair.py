@@ -1,5 +1,6 @@
 """Corpus files under repair/ of a damaged header, table, trailer or stream (7.5)."""
 
+import zlib
 from collections.abc import Sequence
 
 from document import NOTE, write
@@ -122,6 +123,85 @@ def length_wrong_object_stream() -> bytes:
     return bytes(out)
 
 
+def rebuild_late() -> bytes:
+    """Return a file whose table names a two-page tree, and a later one-page tree.
+
+    Object 7's dictionary runs into catalog 1 and page tree 2 of one page, found by a
+    scan after the table's. Page 3 draws by ExtGState 6, whose table entry gives object
+    5's offset, so the first read of it rebuilds the table (7.5.4, 7.7.3.2).
+    """
+    page = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200]"
+    bodies: list[str | bytes] = [
+        CATALOG,
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+        f"{page} /Resources << /ExtGState << /G 6 0 R >> >> /Contents 5 0 R >>",
+        f"{page} >>",
+        stream("<< ", b"/G gs 0 0 1 rg 20 20 160 160 re f"),
+        "<< /Type /ExtGState /CA 1 >>",
+        f"<< /Junk %PDF-1.7\n1 0 obj {CATALOG} endobj\n2 0 obj {PAGES}",
+    ]
+    out = write(bodies)
+    return entry(out, 6, offset_of(out, 5))
+
+
+def garbled_root() -> bytes:
+    """Return a file whose table entry of page tree 2 is garbled (7.5.4).
+
+    Object 4, (table), is defined again after it as (later), which the table does not
+    give.
+    """
+    out = bytearray(V17)
+    offsets = objects(out, [CATALOG, PAGES, page(), "(table)"])
+    numbered(out, [(4, "(later)")])
+    return entry(table(out, offsets, eol=b" \n", trailer=TRAILER), 2, b"garbled!!!")
+
+
+def old_section_unreadable() -> bytes:
+    """Return a file whose newest table leaves out page tree 2; only the older gives it.
+
+    The older is cross-reference stream 5, its data no Flate data; the newest gives
+    catalog 1, page 3 and object 4, (table), defined again after it as (later), which
+    no section gives (7.5.4, 7.5.6, 7.5.8).
+    """
+    out = bytearray(V17)
+    catalog, _, leaf, kept = objects(out, [CATALOG, PAGES, page(), "(table)"])
+    numbered(out, [(4, "(later)")])
+    keys = "<< /Type /XRef /Size 6 /W [1 4 1] /Index [2 1] /Filter /FlateDecode "
+    (older,) = numbered(out, [(5, stream(keys, b"garbage!!"))])
+    start = len(out)
+    rows = "".join(f"{offset:010d} 00000 n \n" for offset in (catalog, leaf, kept))
+    out += f"xref\n0 2\n0000000000 65535 f \n{rows[:20]}3 2\n{rows[20:]}".encode()
+    out += f"trailer\n<< /Size 6 /Root 1 0 R /Prev {older} >>\n".encode()
+    return bytes(out + f"startxref\n{start}\n%%EOF\n".encode())
+
+
+def old_section_cut(refs: int = 200, rows: int = 800_000) -> bytes:
+    """Return a page of `refs` graphics states that no object defines, then a red fill.
+
+    Only the older section, cross-reference stream 5 of `rows` free entries, names
+    them; its Flate data is cut 6 bytes short (7.4.4, 7.5.4, 7.5.8).
+    """
+    names = range(refs)
+    states = " ".join(f"/G{i} {10 + i} 0 R" for i in names)
+    content = " ".join(f"/G{i} gs" for i in names) + " 1 0 0 rg 0 0 20 20 re f"
+    keys = f"/MediaBox [0 0 20 20] /Resources << /ExtGState << {states} >> >>"
+    out = bytearray(V17)
+    offsets = objects(
+        out,
+        [
+            CATALOG,
+            PAGES,
+            f"<< /Type /Page /Parent 2 0 R {keys} /Contents 4 0 R >>",
+            stream("<< ", content.encode()),
+        ],
+    )
+    keys = f"<< /Type /XRef /Size {rows} /W [1 2 0] /Index [0 {rows}] "
+    data = zlib.compress(bytes(3 * rows), 9)[:-6]
+    (older,) = numbered(out, [(5, stream(keys + "/Filter /FlateDecode ", data))])
+    trailer = "<< /Size {size} /Root 1 0 R /Prev " + f"{older} >>"
+    return table(out, offsets, eol=b" \n", trailer=trailer)
+
+
 def catalog_stream(marker: str, number: int, other: str) -> bytes:
     """Return an object stream of catalog 1, marked `marker`, and object `number`."""
     catalog = f"<< /Type /Catalog /Pages 2 0 R /Marker ({marker}) >>"
@@ -131,8 +211,9 @@ def catalog_stream(marker: str, number: int, other: str) -> bytes:
 def replaced() -> bytes:
     """Return a file of object stream 5 defined twice, the later under (new) (7.5.7).
 
-    The cross-reference stream gives the first, object 3's offset for page tree 2 and
-    object 4 as free.
+    The cross-reference stream gives the first, object 3's offset for page tree 2,
+    object 4 as free and object 7 as the first's member 1, which is object 4; a rebuild
+    keeps every entry but page tree 2's (7.5.4).
     """
     out = bytearray(V17)
     first, _, misplaced, _ = numbered(
@@ -299,6 +380,9 @@ def files() -> dict[str, bytes]:
         "repair/xref-missing.pdf": tableless(lined),
         # Each the table's entry of object 4, mid-subsection (7.5.4).
         "repair/xref-entry-garbled.pdf": entry(answer, 4, b"garbled!!!"),
+        "repair/xref-entry-garbled-root.pdf": garbled_root(),
+        "repair/xref-section-old-unreadable.pdf": old_section_unreadable(),
+        "repair/xref-section-old-cut-render.pdf": old_section_cut(),
         "repair/xref-entry-wrong.pdf": entry(answer, 4, offset_of(answer, 3)),
         # So, of annotation 4 on page 3.
         "repair/xref-entry-wrong-annotation.pdf": entry(
@@ -308,6 +392,7 @@ def files() -> dict[str, bytes]:
         "repair/object-stream-length-wrong.pdf": length_wrong_object_stream(),
         "repair/object-stream-length-wrong-after-open.pdf": length_wrong_after_open(),
         "repair/object-stream-replaced.pdf": replaced(),
+        "repair/rebuild-late-keeps-tree.pdf": rebuild_late(),
         "repair/scan-false-matches.pdf": false_matches(),
         "repair/xref-stream-deep.pdf": deep(),
         "repair/xref-stream-startxref-wrong.pdf": stream_startxref_wrong(),
