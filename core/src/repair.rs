@@ -563,7 +563,12 @@ fn members(
         let at = sorted.partition_point(|entry| entry.offset < offset);
         let furthest = Cell::new(marks.get(&offset).copied().unwrap_or(0));
         let read = match numbers(objects, (&sorted, at), room, (left, &furthest)) {
-            Err(error) if matches!(error.code(), ErrorCode::Io | ErrorCode::LimitExceeded) => {
+            Err(error)
+                if matches!(
+                    error.code(),
+                    ErrorCode::Io | ErrorCode::LimitExceeded | ErrorCode::BudgetExceeded
+                ) =>
+            {
                 return Err(error);
             }
             Err(_) => {
@@ -964,7 +969,8 @@ fn token_at(bytes: &[u8], at: usize, word: &[u8], file_start: bool) -> bool {
 ///
 /// # Errors
 ///
-/// [`ErrorCode::Io`] if the source fails; other failures skip the candidate.
+/// [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget;
+/// other failures skip the candidate.
 pub(crate) fn trailer(
     objects: Objects<'_>,
     trailers: &VecDeque<Trailer>,
@@ -982,19 +988,23 @@ pub(crate) fn trailer(
         };
         let at = match read {
             Ok(Value::Dictionary(at)) => at,
-            Err(error) if error.code() == ErrorCode::Io => return Err(error),
+            Err(error) if matches!(error.code(), ErrorCode::Io | ErrorCode::BudgetExceeded) => {
+                return Err(error);
+            }
             Ok(_) | Err(_) => continue,
         };
-        if let Trailer::Stream(..) = candidate
-            && !objects
-                .get(at, b"Type")
-                .is_ok_and(|kind| kind.is_some_and(|name| name.is_name(b"XRef")))
-        {
-            continue;
+        if let Trailer::Stream(..) = candidate {
+            match objects.get(at, b"Type") {
+                Ok(Some(name)) if name.is_name(b"XRef") => {}
+                Err(error) if error.code() == ErrorCode::BudgetExceeded => return Err(error),
+                Ok(_) | Err(_) => continue,
+            }
         }
         match objects.get(at, b"Root") {
             Ok(Some(_)) => return Ok(Some(at)),
-            Err(error) if error.code() == ErrorCode::Io => return Err(error),
+            Err(error) if matches!(error.code(), ErrorCode::Io | ErrorCode::BudgetExceeded) => {
+                return Err(error);
+            }
             Ok(None) | Err(_) => {
                 fallback = fallback.or(Some(at));
             }

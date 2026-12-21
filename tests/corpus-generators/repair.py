@@ -232,6 +232,22 @@ def emptied(body: bytes, end: bytes = ROOTED) -> bytes:
     return scanned(body, end, [CATALOG, EMPTY])
 
 
+MEMBERS = b"4 0 5 52 << /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] >> (five)"
+
+
+def held(keys: bytes) -> bytes:
+    """Return a file of no xref or trailer: `MEMBERS` in stream 3 of `keys` (7.5.7)."""
+    return scanned(
+        b"3 0 obj << /Type /ObjStm /N 2 /First 9 "
+        + keys
+        + f" /Length {len(MEMBERS)} >> stream\n".encode()
+        + MEMBERS
+        + b"\nendstream endobj\n",
+        b"",
+        [CATALOG, "<< /Type /Pages /Kids [4 0 R] /Count 1 >>"],
+    )
+
+
 def object_streams(count: int, padding: int) -> bytes:
     """Return a page, `padding` spaces, then `count` object streams; no xref, trailer.
 
@@ -363,4 +379,28 @@ def files() -> dict[str, bytes]:
         "repair/trailer-without-info.pdf": scanned(
             b"4 0 obj << /Title (Body) /Producer (Maker) >> endobj\n"
         ),
+        # A string of 4 KiB (7.3.4.2).
+        "repair/object-stream-over-budget.pdf": held(
+            b"/DecodeParms (" + b"A" * 4096 + b")"
+        ),
+        # Its data no Flate data (7.4.4).
+        "repair/object-stream-not-flate.pdf": held(b"/Filter /FlateDecode"),
+        # Cross-reference stream 9 of no entries and a 100-byte name: its trailer
+        # (7.5.8).
+        "repair/trailer-over-budget.pdf": emptied(
+            b"8 0 obj << /Title (New) /Producer (P) >> endobj\n"
+            b"9 0 obj << /Type /XRef /Size 10 /W [1 1 1] /Index [0 0] /Root 1 0 R"
+            b" /Info 8 0 R /" + b"A" * 100 + b" 1 /Length 0 >> stream\n"
+            b"\nendstream endobj\n",
+            b"",
+        ),
+        # Two trailers, the later's direct Root holding a 4,000-byte string (7.5.5).
+        "repair/trailer-root-over-budget.pdf": V17
+        + f"1 0 obj {CATALOG} endobj\n2 0 obj {EMPTY} endobj\n".encode()
+        + b"7 0 obj << /Title (Old) >> endobj\n"
+        b"trailer << /Root 1 0 R /Info 7 0 R >>\n"
+        b"8 0 obj << /Title (New) >> endobj\n"
+        b"trailer << /Info 8 0 R /Root << /Type /Catalog /Pages 2 0 R /X ("
+        + b"A" * 4000
+        + b") >> >>\n%%EOF\n",
     }
