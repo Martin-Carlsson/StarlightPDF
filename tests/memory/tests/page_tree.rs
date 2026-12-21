@@ -8,23 +8,37 @@ use core::error::Error;
 use core::fmt::Write as _;
 use core::ops::Range;
 use core::sync::atomic::{AtomicU64, Ordering};
+use std::fs;
 use std::io::{self, Write as _};
 
-use starlightpdf::arrange::{InsertBlankPageOptions, SplitBy, SplitOptions};
-use starlightpdf::document::{Document, OpenOptions, PageOptions, SaveOptions};
+use starlightpdf::annotations::{AddAnnotationOptions, AnnotationKind};
+use starlightpdf::arrange::{InsertBlankPageOptions, InsertPagesOptions, SplitBy, SplitOptions};
+use starlightpdf::document::{
+    CreateOptions, Document, OpenOptions, Optimization, PageOptions, SaveOptions,
+};
+use starlightpdf::edit::ApplyRedactionsOptions;
 use starlightpdf::input::{ReadAt, ReadAtSourceOptions, Source};
 use starlightpdf::limits::{ResourcePolicy, ResourcePolicyOptions};
 use starlightpdf::output::{MemorySinkOptions, Sink};
-use starlightpdf::page::RotateByOptions;
+use starlightpdf::page::{BoundaryOptions, RotateByOptions};
+use starlightpdf::rendering::ColorSpace;
+use starlightpdf::security::Cipher;
 use starlightpdf::{ErrorCode, PdfError};
 use starlightpdf_memory::generated::{Records, Virtual, overflow};
 use starlightpdf_memory::peak;
+
+/// Bytes an operation may read of a file beyond [`PER_BYTE`] per byte of it: 1 MiB.
+const BEYOND: u64 = 1 << 20;
 
 /// Memory budget of looking up [`MILLION`] pages: 16 MiB.
 const BUDGET: u64 = 1 << 24;
 
 /// Most bytes looking up [`MILLION`] pages under [`BUDGET`] may hold allocated at once: 17 MiB.
 const BUDGET_BOUND: usize = 17 << 20;
+
+/// Times a one-page document has its first page inserted into itself in
+/// [`self_inserts_keep_the_size_asked_per_walk`].
+const DUPLICATES: u32 = 20;
 
 /// Kids of each node of the balanced tree.
 const FANOUT: usize = 10;
@@ -50,11 +64,29 @@ const NEGATIVE: usize = 200;
 /// Pages of the one-node documents whose lookups in order and in random order are compared.
 const ONE_NODE: [u32; 2] = [6_000, 12_000];
 
+/// The operations of [`operations_on_repeated_kids_read_within_the_bound`], by name.
+const OPERATIONS: [(&str, Operation); 4] = [
+    ("save", saved_with_every_option),
+    ("split", split_and_saved),
+    ("insert_pages", inserted),
+    ("redaction", redacted),
+];
+
 /// Bytes of each page object of the [`MILLION`]-page file, padded with spaces.
 const PAGE: u64 = 64;
 
+/// Bytes an operation may read of a file per byte of it, beyond [`BEYOND`].
+const PER_BYTE: u64 = 512;
+
 /// Bytes of each reference in that file's `Kids`, padded with spaces.
 const REFERENCE: u64 = 12;
+
+/// Files of `tests/corpus/page-count/` whose page trees name a kid many times.
+const REPEATED_KIDS: [&str; 3] = [
+    "shared-nodes-free-high.pdf",
+    "kid-repeated-4000-packed.pdf",
+    "kid-repeated-1000000-packed.pdf",
+];
 
 /// The xorshift seed of [`shuffled`].
 const SEED: u32 = 0x2545_F491;
@@ -77,6 +109,8 @@ struct Counting {
     calls: AtomicU64,
     /// Bytes read.
     read: AtomicU64,
+    /// Sizes asked.
+    sizes: AtomicU64,
 }
 
 impl Counting {
@@ -86,6 +120,7 @@ impl Counting {
             bytes,
             calls: AtomicU64::new(0),
             read: AtomicU64::new(0),
+            sizes: AtomicU64::new(0),
         }
     }
 }
@@ -111,12 +146,16 @@ impl ReadAt for Counting {
     }
 
     fn size(&self) -> io::Result<u64> {
+        let _sizes = self.sizes.fetch_add(1, Ordering::Relaxed);
         u64::try_from(self.bytes.len()).map_err(io::Error::other)
     }
 }
 
 /// A lookup's error code, if any, whether its reads were bounded, the bytes it and a count read.
 type Found = (Option<ErrorCode>, bool, [u64; 2]);
+
+/// An operation on a document, its result aside from the bytes it reads.
+type Operation = fn(&Document) -> Result<(), PdfError>;
 
 /// The bytes of `bytes` that looking up every page from the last reads once its pages are
 /// counted and a page inserted before page 1, then those that counting its pages reads.
@@ -268,6 +307,17 @@ fn file(bodies: &[String]) -> Result<Vec<u8>, Box<dyn Error>> {
     )?;
     out.extend_from_slice(table.as_bytes());
     Ok(out)
+}
+
+/// Inserts every page of `document` into a new document, allowing loss.
+///
+/// # Errors
+///
+/// If creating or inserting fails.
+fn inserted(document: &Document) -> Result<(), PdfError> {
+    let mut options = InsertPagesOptions::default();
+    options.allow_loss = true;
+    Document::create(None, &CreateOptions::default())?.insert_pages(document, &options)
 }
 
 /// [`INSERTS`] pages inserted in the middle of a balanced tree whose `Count`s are right: about one
@@ -498,6 +548,49 @@ fn one_node(pages: u32) -> Result<Vec<String>, Box<dyn Error>> {
     Ok(bodies)
 }
 
+/// Each of [`OPERATIONS`] on each of [`REPEATED_KIDS`], opened anew, reads at most [`PER_BYTE`] per
+/// byte of it and [`BEYOND`] from the open on, whether or not it fails (ISO 32000-2:2020, 7.7.3.2).
+///
+/// # Errors
+///
+/// If a file cannot be read, or an operation reads past its bound: each one's bytes read.
+#[test]
+fn operations_on_repeated_kids_read_within_the_bound() -> Result<(), Box<dyn Error>> {
+    let mut served = Vec::new();
+    let mut past = false;
+    for name in REPEATED_KIDS {
+        let bytes = fs::read(format!(
+            "{}/../corpus/page-count/{name}",
+            env!("CARGO_MANIFEST_DIR")
+        ))?;
+        let bound = u64::try_from(bytes.len())?
+            .saturating_mul(PER_BYTE)
+            .saturating_add(BEYOND);
+        for (operation, run) in OPERATIONS {
+            let counting = Arc::new(Counting::new(bytes.clone()));
+            let read_at: Arc<dyn ReadAt> = Arc::<Counting>::clone(&counting);
+            let code = Document::open(
+                &Source::from_read_at(&read_at, &ReadAtSourceOptions::default())?,
+                None,
+                &OpenOptions::default(),
+            )
+            .and_then(|document| run(&document))
+            .err()
+            .map(|error| error.code());
+            let read = counting.read.load(Ordering::Relaxed);
+            past |= read > bound;
+            served.push(format!(
+                "{name} {operation}: {read} bytes, bound {bound}, error {code:?}"
+            ));
+        }
+    }
+    if past {
+        Err(served.join("\n").into())
+    } else {
+        Ok(())
+    }
+}
+
 /// As [`random_order_lookups_cost_at_most_twice_in_order`], once a page is rotated
 /// (ISO 32000-2:2020, 7.7.3.2).
 ///
@@ -618,6 +711,27 @@ where
     ))
 }
 
+/// Marks the middle half of the first page of `document` for redaction, applies it and saves.
+///
+/// # Errors
+///
+/// If any step fails.
+fn redacted(document: &Document) -> Result<(), PdfError> {
+    let mut first = PageOptions::default();
+    first.index = 0;
+    let page = document.page(&first)?;
+    let shown = page.boundary(&BoundaryOptions::default())?;
+    let mut mark = AddAnnotationOptions::default();
+    mark.kind = AnnotationKind::Redact;
+    mark.x = shown.width.mul_add(0.25_f64, 0.0_f64);
+    mark.y = shown.height.mul_add(0.25_f64, 0.0_f64);
+    mark.width = shown.width.mul_add(0.5_f64, 0.0_f64);
+    mark.height = shown.height.mul_add(0.5_f64, 0.0_f64);
+    drop(page.add_annotation(None, &mark)?);
+    document.apply_redactions(None, &ApplyRedactionsOptions::default())?;
+    save(document, &SaveOptions::default())
+}
+
 /// References to objects `numbers`.
 ///
 /// # Errors
@@ -629,6 +743,79 @@ fn references(numbers: Range<usize>) -> Result<String, Box<dyn Error>> {
         write!(list, "{number} 0 R ")?;
     }
     Ok(list)
+}
+
+/// Saves `document` decrypted to memory with `options`, breaking signatures.
+///
+/// # Errors
+///
+/// If saving fails.
+fn save(document: &Document, options: &SaveOptions) -> Result<(), PdfError> {
+    let mut given = options.clone();
+    given.break_signatures = true;
+    given.cipher = Some(Cipher::Unencrypted);
+    let sink = Sink::in_memory(&MemorySinkOptions::default())?;
+    drop(document.save(&sink, None, &given)?);
+    Ok(())
+}
+
+/// Saves `document` with every option on: each optimization, gray, the lowest image quality and
+/// resolution.
+///
+/// # Errors
+///
+/// If saving fails.
+fn saved_with_every_option(document: &Document) -> Result<(), PdfError> {
+    let mut options = SaveOptions::default();
+    options.optimizations = vec![
+        Optimization::CompressStreams,
+        Optimization::Deduplicate,
+        Optimization::ObjectStreams,
+        Optimization::SubsetFonts,
+    ];
+    options.color_space = Some(ColorSpace::Gray);
+    options.image_quality = Some(1);
+    options.image_resolution = Some(1);
+    save(document, &options)
+}
+
+/// A count and a lookup ask the file's size as often after [`DUPLICATES`] inserts of a page of a
+/// document into itself as after one.
+///
+/// Each walk asks once, not once per document it reaches through earlier inserts.
+///
+/// # Errors
+///
+/// If opening, inserting or a lookup fails, or a count and lookup ask the size more often.
+#[test]
+fn self_inserts_keep_the_size_asked_per_walk() -> Result<(), Box<dyn Error>> {
+    let counting = Arc::new(Counting::new(file(&one_node(1)?)?));
+    let read_at: Arc<dyn ReadAt> = Arc::<Counting>::clone(&counting);
+    let document = Document::open(
+        &Source::from_read_at(&read_at, &ReadAtSourceOptions::default())?,
+        None,
+        &OpenOptions::default(),
+    )?;
+    let mut insert = InsertPagesOptions::default();
+    insert.pages = Some(vec![0]);
+    let mut asked = Vec::new();
+    for _ in 0..DUPLICATES {
+        document.insert_pages(&document, &insert)?;
+        let before = counting.sizes.load(Ordering::Relaxed);
+        let _pages = document.page_count()?;
+        let _page = document.page(&PageOptions::default())?;
+        asked.push(
+            counting
+                .sizes
+                .load(Ordering::Relaxed)
+                .saturating_sub(before),
+        );
+    }
+    if asked.windows(2).all(|pair| pair.first() == pair.last()) {
+        Ok(())
+    } else {
+        Err(format!("sizes asked after each insert: {asked:?}").into())
+    }
 }
 
 /// A page past kids of negative `Count` that each hold one node of many pages: more kids reached
@@ -734,6 +921,25 @@ fn split_and_save_walk_once() -> Result<(), Box<dyn Error>> {
         )
         .into())
     }
+}
+
+/// Splits `document` a page apiece, allowing loss, and saves the first two parts.
+///
+/// # Errors
+///
+/// If splitting or saving fails.
+fn split_and_saved(document: &Document) -> Result<(), PdfError> {
+    let mut options = SplitOptions::default();
+    options.by = SplitBy::Pages;
+    options.count = 1;
+    options.allow_loss = true;
+    let parts = document.split(&options)?;
+    for _ in 0_u8..2 {
+        if let Some(part) = parts.next()? {
+            save(&part, &SaveOptions::default())?;
+        }
+    }
+    Ok(())
 }
 
 /// A catalog, then a root whose every kid is a node of one page with a `Count` of a million.

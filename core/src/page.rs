@@ -1157,6 +1157,7 @@ fn descend_once(
     index: u64,
 ) -> Result<Reached<(ObjectId, Vec<Stop>)>, PdfError> {
     let kept = overlay.descent(objects.rebuilt());
+    let limit = overlay.walk_limit(objects)?;
     let mut link = overlay
         .catalog(objects)?
         .1
@@ -1213,6 +1214,7 @@ fn descend_once(
             let Some(kid) = kids.next(objects, overlay).map_err(numbered)? else {
                 return Ok(Reached::Doubt);
             };
+            objects.within_walk(limit)?;
             let Some((branch, pages)) = tree::taken(objects, overlay, kid)? else {
                 return Ok(Reached::Doubt);
             };
@@ -1337,7 +1339,7 @@ fn find_stored_once(
     ladders: &mut Option<Ladders>,
     index: u32,
 ) -> Result<Reached<(Page, Kept)>, PdfError> {
-    let (rebuilt, kept_root, last) = objects.descent();
+    let ((rebuilt, kept_root, last), limit) = (objects.descent(), overlay.walk_limit(objects)?);
     // The root as the last lookup kept it: each would read the trailer and catalog again.
     let (root, mut dictionary) = if let Some(&(node, ..)) = last.first() {
         (kept_root, node)
@@ -1405,6 +1407,7 @@ fn find_stored_once(
                     ));
                 }
             };
+            objects.within_walk(limit)?;
             let numbered = |error: PdfError| error.in_object(kid.number);
             let child = objects
                 .dictionary(Some(Value::Reference(kid)))
