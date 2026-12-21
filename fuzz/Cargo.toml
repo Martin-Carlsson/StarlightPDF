@@ -64,6 +64,16 @@ path = "fuzz_targets/save.rs"
 test = false
 
 [[bin]]
+name = "save-part"
+path = "fuzz_targets/save_part.rs"
+test = false
+
+[[bin]]
+name = "save-joined"
+path = "fuzz_targets/save_joined.rs"
+test = false
+
+[[bin]]
 name = "font-type1"
 path = "fuzz_targets/font_type1.rs"
 test = false

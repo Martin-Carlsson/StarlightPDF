@@ -25,7 +25,6 @@ ENV = {
     "GIT_COMMITTER_NAME": "t",
     "GIT_COMMITTER_EMAIL": "t@example.invalid",
 }
-ENV.pop("BASE", None)
 ENV.pop("SEED", None)
 # libFuzzer's lines when given files, per seed; a fuzzing run loads the seeds in
 # its directories, reporting one of 5 s or more, then prints its arguments.
@@ -35,7 +34,7 @@ case " $* " in
   *) exit 0 ;;
 esac
 while [ "$1" != run ]; do shift; done
-shift 2
+shift 3
 for arg in "$@"; do
   case ${arg} in
     -runs=*)
@@ -90,24 +89,18 @@ for arg in "$@"; do
   echo "Executed ${arg} in ${ms} ms" >&2
 done
 """
-# Run in the repository: main, pushed to $REMOTE if origin, then branch work.
+# Run in the repository: main, then branch work.
 MAIN_SH = """set -eu
 git init -q -b main
 git add .
 git commit -q -m main
-if [ "${REMOTE}" = origin ]; then
-  git init -q --bare -b main ../origin.git
-  git remote add origin ../origin.git
-  git push -q origin main
-  git fetch -q origin
-fi
 git switch -q -c work
 """
 WORK_SH = "set -eu\ngit add .\ngit commit -q --allow-empty -m work\n"
 # Content is the replay time in ms; each differs, so no two seeds share a blob.
 MAIN = {
+    "tests/corpus/alpha/fast": "8",
     "tests/corpus/alpha/kept": "37",
-    "tests/corpus/alpha/slow": "1600",
     "tests/corpus/beta/edited": "412",
 }
 TABLE = "# os: linux\narea * target 10\n"
@@ -121,18 +114,16 @@ def write(root: pathlib.Path, files: dict[str, str]) -> None:
         (root / name).write_text(text)
 
 
-def fuzz(
+def run_area(
     branch: dict[str, str],
     *,
-    remote: str = "origin",
+    main: dict[str, str] = MAIN,
     env: dict[str, str] | None = None,
     area: str = "area",
-) -> tuple[int, str, dict[str, str]]:
-    """Run ci/fuzz.sh `area` on a branch adding `branch` to MAIN's corpus.
+) -> subprocess.CompletedProcess[str]:
+    """Run ci/fuzz.sh `area` on a branch adding `branch` to `main`'s corpus.
 
-    `branch` may also replace ci/fuzz-areas.txt and fuzz/Cargo.toml. Without
-    `remote` "origin", main is local only, as in CI's checkout. Return the
-    exit code, output and the corpus replayed.
+    `branch` may also replace ci/fuzz-areas.txt and fuzz/Cargo.toml.
     """
     ci = (
         subprocess.run(
@@ -155,19 +146,15 @@ def fuzz(
         for name in filter(None, ci):
             (root / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / name, root / name, follow_symlinks=False)
-        write(root, {**MAIN, "ci/fuzz-areas.txt": TABLE, "fuzz/Cargo.toml": BINS})
+        write(root, {**main, "ci/fuzz-areas.txt": TABLE, "fuzz/Cargo.toml": BINS})
         subprocess.run(
-            ["sh", "../main.sh"],
-            cwd=root,
-            env={**ENV, "REMOTE": remote},
-            check=True,
-            capture_output=True,
+            ["sh", "../main.sh"], cwd=root, env=ENV, check=True, capture_output=True
         )
         write(root, branch)
         subprocess.run(
             ["sh", "../work.sh"], cwd=root, env=ENV, check=True, capture_output=True
         )
-        run = subprocess.run(
+        return subprocess.run(
             ["sh", "-c", 'exec sh ci/fuzz.sh "${AREA}"'],
             cwd=root,
             env={
@@ -180,8 +167,18 @@ def fuzz(
             text=True,
             check=False,
         )
-        corpus = {k: v for k, v in {**MAIN, **branch}.items() if "corpus" in k}
-        return run.returncode, run.stdout + run.stderr, corpus
+
+
+def fuzz(
+    branch: dict[str, str],
+    *,
+    env: dict[str, str] | None = None,
+    area: str = "area",
+) -> tuple[int, str, dict[str, str]]:
+    """Return run_area's exit code, output and the corpus replayed."""
+    run = run_area(branch, env=env, area=area)
+    corpus = {k: v for k, v in {**MAIN, **branch}.items() if "corpus" in k}
+    return run.returncode, run.stdout + run.stderr, corpus
 
 
 def fuzzing_runs(out: str) -> list[list[str]]:
@@ -194,23 +191,42 @@ def fuzzing_runs(out: str) -> list[list[str]]:
 
 
 class Fuzz(unittest.TestCase):
-    """Seeds run once; new or changed ones take up to 1 s, all up to 5 s."""
+    """Each seed takes up to 1 s alone in each target, and 5 s in the run."""
 
     def assert_named(self, out: str, name: str, ms: str) -> None:
         """Assert some line of `out` names corpus file `name` and `ms`."""
         lines = out.splitlines()
         self.assertTrue(any(name in line and ms in line for line in lines), out)
 
-    def test_new_seeds_replay_alone(self) -> None:
-        """Only new or changed seeds run alone, each named with its time.
+    def test_every_seed_past_1_s_fails(self) -> None:
+        """A seed of 1 s or more alone fails, changed since main or not.
 
-        Every seed, an unchanged one past 1 s too, runs once in the fuzzing run.
+        The error names it, its target and time, and no seed under 1 s.
+        libFuzzer truncates to whole ms, so 1000 ms is 1 s or more.
         """
-        code, out, _ = fuzz({"tests/corpus/gamma/added": "905"})
-        self.assertEqual(code, 0, out)
-        self.assert_named(out, "tests/corpus/gamma/added", "905")
-        alone = [line for line in out.splitlines() if line.endswith(" ms")]
-        self.assertEqual(1, len(alone), out)
+        table = {
+            "ci/fuzz-areas.txt": "# os: linux\narea * pages 10\n",
+            "fuzz/Cargo.toml": BINS.replace('"target"', '"pages"'),
+        }
+        cases = {
+            "unchanged": ("tests/corpus/alpha/slow", "1600", True),
+            "changed": ("tests/corpus/beta/edited", "1700", False),
+            "new, spaced": ("tests/corpus/gamma/an added", "1500", False),
+            "at 1 s": ("tests/corpus/alpha/slow", "1000", True),
+        }
+        under = {"tests/corpus/alpha/under": "999"}
+        for case, (name, ms, on_main) in cases.items():
+            with self.subTest(case):
+                seed = {name: ms}
+                main = {**MAIN, **under, **(seed if on_main else {})}
+                run = run_area({**table, **({} if on_main else seed)}, main=main)
+                self.assertNotEqual(run.returncode, 0, run.stderr)
+                lines = run.stderr.splitlines()
+                named = (name in x and "pages" in x and ms in x for x in lines)
+                self.assertTrue(any(named), run.stderr)
+                fast = "tests/corpus/alpha/kept"
+                self.assertFalse(any(fast in x for x in lines), run.stderr)
+                self.assertNotIn("tests/corpus/alpha/under", run.stderr)
 
     def test_failing_seed_named(self) -> None:
         """A seed that fails, or takes 5 s, in the fuzzing run fails it, named.
@@ -241,34 +257,6 @@ class Fuzz(unittest.TestCase):
         code, out, _ = fuzz({}, env={"SLOW": slow})
         self.assertNotEqual(code, 0, out)
         self.assertIn(base64.b64encode(slow.encode()).decode(), out)
-
-    def test_slow_new_or_changed_file_fails(self) -> None:
-        """A new or changed file replaying over 1 s fails, naming it and its time."""
-        cases = {
-            "new": ("tests/corpus/gamma/added", "1500"),
-            "changed": ("tests/corpus/beta/edited", "1700"),
-            "spaced": ("tests/corpus/gamma/an added", "1500"),
-        }
-        for case, (name, ms) in cases.items():
-            with self.subTest(case):
-                code, out, _ = fuzz({name: ms})
-                self.assertNotEqual(code, 0, out)
-                self.assert_named(out, name, ms)
-
-    def test_ci_checks_against_base(self) -> None:
-        """Without origin, as in CI, BASE names the commit new seeds are told by."""
-        new = {"tests/corpus/gamma/added": "1500"}
-        code, out, _ = fuzz(new, remote="", env={"BASE": "HEAD^"})
-        self.assertNotEqual(code, 0, out)
-        self.assert_named(out, "tests/corpus/gamma/added", "1500")
-        fast = {"tests/corpus/gamma/added": "905"}
-        code, out, _ = fuzz(fast, remote="", env={"BASE": "HEAD^"})
-        self.assertEqual(code, 0, out)
-
-    def test_no_base_fails(self) -> None:
-        """Without origin/main or BASE, new seeds cannot be told, which fails."""
-        code, out, _ = fuzz({"tests/corpus/gamma/added": "1500"}, remote="")
-        self.assertNotEqual(code, 0, out)
 
     def test_mutations_past_the_seeds(self) -> None:
         """The -runs count is seeds plus mutations, as libFuzzer counts seeds.
@@ -312,8 +300,8 @@ class Fuzz(unittest.TestCase):
         """A row's globs and shard choose its seeds, by size."""
         rows = {
             "beta/*,*/kept": ["alpha/kept", "beta/edited"],
-            # By size: kept 2, edited 3, slow 4 bytes; shard 2 of 2 has the second.
-            "*:2/2": ["beta/edited"],
+            # By size: fast 1, kept 2, edited 3 bytes; shard 2 of 2 has the second.
+            "*:2/2": ["alpha/kept"],
         }
         for seeds, names in rows.items():
             with self.subTest(seeds):
