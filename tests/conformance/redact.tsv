@@ -116,6 +116,12 @@ redact_bytes	tests/corpus/redact/operand-malformed.pdf	read=text	bytes=4f5045524
 redact_bytes	tests/corpus/redact/operand-malformed.pdf	read=pixels	index=0	except=40,40,60,60	same
 redact_bytes	tests/corpus/redact/xobject-untyped.pdf	read=text	bytes=554e5459504544534543524554	absent
 redact_file	tests/corpus/redact/xobject-untyped.pdf	read=text	bytes=554e5459504544534543524554	absent
+# An unknown operator, also within BX/EX, and an operand its operator does not take, which the renderer passes over, go from a redacted page, whether a mark meets its
+#   content or not, and from a form a mark meets; the rest renders as before (7.8.2, 8.10, 12.5.6.23).
+redact_bytes	tests/corpus/redact/operator-unknown.pdf	read=pixels	index=0	same
+redact_bytes	tests/corpus/redact/operator-unknown-unmet.pdf	read=pixels	index=0	same
+redact_bytes	tests/corpus/redact/form-operator-unknown.pdf	read=pixels	index=0	same
+redact_bytes	tests/corpus/redact/operand-long.pdf	read=pixels	index=0	same
 # A stroked glyph reaches half the line width past its box (9.3.6).
 redact_bytes	tests/corpus/redact/text-stroked.pdf	marks=0@10,80,50,30	read=text	bytes=5354524f4b45504152544c59	absent
 redact_file	tests/corpus/redact/text-stroked.pdf	marks=0@10,80,50,30	read=text	bytes=5354524f4b45504152544c59	absent

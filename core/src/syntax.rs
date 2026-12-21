@@ -236,6 +236,12 @@ where
             .is_some_and(|byte| !is_white_space(byte) && byte != b'%'))
     }
 
+    /// The offset where the token read last starts.
+    #[cfg(feature = "rendering")]
+    pub(crate) const fn begun(&self) -> u64 {
+        self.begun
+    }
+
     /// Moves past the current byte.
     const fn bump(&mut self) {
         self.position = self.position.saturating_add(1);

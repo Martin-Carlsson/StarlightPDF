@@ -224,12 +224,16 @@ pub(crate) struct Operations<'data> {
     begun: u64,
     /// The bytes of the operands held.
     held: usize,
+    /// Where the operands of the last operation too long to keep start and end.
+    long: Vec<(u64, u64)>,
     /// The arrays and dictionaries open.
     open: u32,
+    /// Where the last operator starts.
+    operator: u64,
     /// The tokens.
     reader: Reader<Feeder<'data>>,
-    /// The bytes each operand counts.
-    weights: Vec<usize>,
+    /// The bytes each operand counts, and where it starts.
+    weights: Vec<(usize, u64)>,
 }
 
 impl<'data> Operations<'data> {
@@ -272,6 +276,12 @@ impl<'data> Operations<'data> {
             let _space: usize = self.reader.take(&mut [0])?;
         }
         Ok(true)
+    }
+
+    /// Where the last operation's operands from the `index`th on start: past the last, its
+    /// operator.
+    pub(crate) fn from(&self, index: usize) -> u64 {
+        self.weights.get(index).map_or(self.operator, |kept| kept.1)
     }
 
     /// The bytes the operator's operands hold.
@@ -327,6 +337,12 @@ impl<'data> Operations<'data> {
         &mut self.reader
     }
 
+    /// Where the operands of the last operation too long to keep, which it passed over, start and
+    /// end.
+    pub(crate) fn long(&self) -> &[(u64, u64)] {
+        &self.long
+    }
+
     /// The operations in `data`.
     pub(crate) fn new(data: Box<dyn Pull + 'data>) -> Self {
         let mut reader = Reader::new(Feeder::new(data), 0, OPERATION);
@@ -337,7 +353,9 @@ impl<'data> Operations<'data> {
         Self {
             begun: 0,
             held: 0,
+            long: Vec::new(),
             open: 0,
+            operator: 0,
             reader,
             weights: Vec::new(),
         }
@@ -355,6 +373,7 @@ impl<'data> Operations<'data> {
     ) -> Result<Option<Name>, PdfError> {
         operands.clear();
         self.weights.clear();
+        self.long.clear();
         self.held = 0;
         let depth = job.objects.depth_limit().min(DEPTH);
         // Past the most operands, each replaces the oldest, here.
@@ -380,6 +399,8 @@ impl<'data> Operations<'data> {
                     | Keyword::Trailer,
                 ) => {
                     operands.rotate_left(oldest);
+                    self.weights.rotate_left(oldest);
+                    self.operator = self.reader.begun();
                     return Ok(Some(Name::new(self.reader.word())));
                 }
                 Token::ArrayEnd | Token::DictionaryEnd => {
@@ -395,7 +416,7 @@ impl<'data> Operations<'data> {
                 | Token::Real(_)
                 | Token::Reference(_)
                 | Token::String(_) => {
-                    let before = self.held;
+                    let (before, start) = (self.held, self.reader.begun());
                     let value = match self.value(job, token, depth) {
                         Ok(value) => value,
                         Err(error) => return Err(self.skipped(job, operands, error)?),
@@ -404,6 +425,7 @@ impl<'data> Operations<'data> {
                         self.held = before;
                         let _dropped: Option<()> =
                             job.tolerate(Err(job.capped()), "7.8.2", job::LONG)?;
+                        self.long.push((start, self.reader.position()));
                         continue;
                     }
                     let weight = self.held.saturating_sub(before);
@@ -413,7 +435,7 @@ impl<'data> Operations<'data> {
                         warned = true;
                     }
                     if full {
-                        let old = self.weights.get(oldest).copied().unwrap_or(0);
+                        let old = self.weights.get(oldest).map_or(0, |kept| kept.0);
                         self.held = self.held.saturating_sub(old);
                     }
                     if full
@@ -421,11 +443,11 @@ impl<'data> Operations<'data> {
                             (operands.get_mut(oldest), self.weights.get_mut(oldest))
                     {
                         *slot = value;
-                        *kept = weight;
+                        *kept = (weight, start);
                         let next = oldest.saturating_add(1);
                         oldest = if next < job::OPERANDS { next } else { 0 };
                     } else {
-                        self.weights.push(weight);
+                        self.weights.push((weight, start));
                         operands.push(value);
                     }
                 }
