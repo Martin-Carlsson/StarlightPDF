@@ -23,6 +23,7 @@ from conformance import (
     object_at,
     open_document,
     parse,
+    policy_of,
     reopen,
     resolve,
     source,
@@ -35,7 +36,7 @@ from conformance import (
 
 # Most ancestors looked through for an inherited entry, and levels of a name tree.
 DEPTH = 32
-KEYS = {"allow_loss", "from", "index", "pages", "password"}
+KEYS = {"allow_loss", "from", "index", "memory_budget", "pages", "password"}
 # White-space runs (ISO 32000-2:2020, 7.2.3).
 WHITE_RUN = re.compile(rb"[\0\t\n\f\r ]+")
 # The bytes a tag shows as themselves: `!` to `~`.
@@ -53,12 +54,20 @@ class InsertOptions(TypedDict, total=False):
 def insert_pages(kind: str, args: list[str]) -> str:
     """Insert the pages of `from=` into the file first in `args`; describe the result.
 
+    `-` is a document created under the case's policy.
+
     Saves twice and reopens without a password first. A failed insert must leave
     the target unchanged.
     """
     path, *options = args
     given = parse(options, KEYS, {"from"})
-    target = open_document(source(kind, path), {})
+    policy = policy_of(given)
+    target = (
+        starlightpdf.Document.create(policy)
+        if path == "-"
+        else starlightpdf.Document.open(source(kind, path), policy)
+    )
+    changed = target.has_changes
     count = target.page_count
     chosen = InsertOptions()
     if "allow_loss" in given:
@@ -78,7 +87,7 @@ def insert_pages(kind: str, args: list[str]) -> str:
     try:
         target.insert_pages(added, **chosen)
     except starlightpdf.PdfError as error:
-        if target.has_changes or target.page_count != count:
+        if target.has_changes != changed or target.page_count != count:
             msg = f"failing with {error.code}, the insert changed the target"
             raise ValueError(msg) from error
         raise

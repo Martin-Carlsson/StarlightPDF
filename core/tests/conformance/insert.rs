@@ -4,7 +4,8 @@
 use std::collections::HashMap;
 
 use starlightpdf::arrange::InsertPagesOptions;
-use starlightpdf::document::{Document, OpenOptions, PageOptions, SaveOptions};
+use starlightpdf::document::{CreateOptions, Document, OpenOptions, PageOptions, SaveOptions};
+use starlightpdf::limits::{ResourcePolicy, ResourcePolicyOptions};
 use starlightpdf::objects::ObjectId;
 use starlightpdf::page::{Boundary, BoundaryOptions};
 
@@ -20,7 +21,14 @@ const DEPTH: u8 = 32;
 const FLAGS: [&str; 1] = ["allow_loss"];
 
 /// The keys of an insert case.
-const KEYS: [&str; 5] = ["allow_loss", "from", "index", "pages", "password"];
+const KEYS: [&str; 6] = [
+    "allow_loss",
+    "from",
+    "index",
+    "memory_budget",
+    "pages",
+    "password",
+];
 
 /// White-space bytes (ISO 32000-2:2020, 7.2.3).
 const WHITE: &[u8] = b"\0\t\n\x0C\r ";
@@ -34,9 +42,12 @@ struct Request {
     options: InsertPagesOptions,
     /// `password=`, the source's.
     password: String,
+    /// `memory_budget=`, the target's, when given.
+    policy: Option<ResourcePolicyOptions>,
 }
 
-/// Inserts the pages of `from=` into the file at `relative` as the case says and describes them.
+/// Inserts the pages of `from=` into the file at `relative`, or `-` for a new document, as the case
+/// says and describes them.
 ///
 /// Saves twice and reopens without a password first; a library error is its code, once the target
 /// is checked unchanged.
@@ -219,15 +230,26 @@ fn inherited(document: &Document, page: &Object, key: &str) -> Result<Option<Obj
     Err(Failure::Case(format!("{key} past {DEPTH} ancestors")))
 }
 
-/// Opens the file at `relative`, inserts the pages `request` names, saves twice, reopens and
-/// gives [`described`]; on failure, checks the target is unchanged.
+/// Opens the file at `relative`, or creates one for `-`, under `request`'s policy, inserts the pages
+/// `request` names, saves twice, reopens and gives [`described`]; on failure, checks the target is
+/// unchanged.
 ///
 /// # Errors
 ///
 /// The failure of the first call that fails, or a case failure if the source cannot be read, two
 /// saves differ, a failed insert changed the target or the result cannot be described.
 fn inserted(file: bool, relative: &str, request: &Request) -> Result<String, Failure> {
-    let target = opened(relative, file, "")?;
+    let policy = request
+        .policy
+        .as_ref()
+        .map(ResourcePolicy::new)
+        .transpose()?;
+    let target = if relative == "-" {
+        Document::create(policy.as_ref(), &CreateOptions::default())?
+    } else {
+        opened(relative, file, "", policy.as_ref())?
+    };
+    let changed = target.has_changes()?;
     let count = target.page_count()?;
     let outcome = if request.from == "itself" {
         if !request.password.is_empty() {
@@ -235,11 +257,11 @@ fn inserted(file: bool, relative: &str, request: &Request) -> Result<String, Fai
         }
         target.insert_pages(&target, &request.options)
     } else {
-        let from = opened(&request.from, file, &request.password)?;
+        let from = opened(&request.from, file, &request.password, None)?;
         target.insert_pages(&from, &request.options)
     };
     if let Err(error) = outcome {
-        if target.has_changes()? || target.page_count()? != count {
+        if target.has_changes()? != changed || target.page_count()? != count {
             return Err(Failure::Case(format!(
                 "failing with {}, the insert changed the target",
                 error.code().name()
@@ -345,16 +367,22 @@ fn led(
     Ok(found)
 }
 
-/// Opens the file at `relative` from its path when `file`, else its bytes, with `password`.
+/// Opens the file at `relative` from its path when `file`, else its bytes, with `password` under
+/// `policy`.
 ///
 /// # Errors
 ///
 /// The failure of opening it, or a case failure when its bytes cannot be read.
-fn opened(relative: &str, file: bool, password: &str) -> Result<Document, Failure> {
+fn opened(
+    relative: &str,
+    file: bool,
+    password: &str,
+    policy: Option<&ResourcePolicy>,
+) -> Result<Document, Failure> {
     let made = source(relative, file).map_err(Failure::Case)??;
     let mut options = OpenOptions::default();
     password.clone_into(&mut options.password);
-    Ok(Document::open(&made, None, &options)?)
+    Ok(Document::open(&made, policy, &options)?)
 }
 
 /// The request `args` give, each key once; `None` for a bad one.
@@ -372,6 +400,9 @@ fn parsed(args: &[&str]) -> Option<Request> {
             "allow_loss" => request.options.allow_loss = true,
             "from" => value.clone_into(&mut request.from),
             "index" => request.options.index = Some(integer(value)?),
+            "memory_budget" => {
+                request.policy.get_or_insert_default().memory_budget = Some(integer(value)?);
+            }
             "pages" if value.is_empty() => request.options.pages = Some(Vec::new()),
             "pages" => {
                 request.options.pages = Some(value.split(',').map(integer).collect::<Option<_>>()?);
