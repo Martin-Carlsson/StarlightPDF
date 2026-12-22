@@ -85,6 +85,10 @@ const until = async (what, check) => {
   }
   throw new Error("timed out waiting for " + what);
 };
+// SvelteKit sets history.state before it hydrates, but history.scrollRestoration only once hydrated, as it starts
+// its router. Until then the page's elements have no handlers.
+const started = (frame, what = "SvelteKit to start") =>
+  until(what, () => frame.contentWindow.history.scrollRestoration === "manual");
 const open = (path) =>
   new Promise((done) => {
     const frame = document.createElement("iframe");

@@ -46,14 +46,11 @@ return { ...(await inspect(frame)), text };`,
   );
 });
 
-// SvelteKit's client has started once it has stored its index in `history.state` (key `sveltekit:history`).
 it("the links between the tool and the documentation load a full page", { timeout: LIMIT }, async () => {
   const { report } = await browse(`for (const [from, to] of [["/", "/docs"], ["/docs", "/"]]) {
   const frame = await open(from);
   const win = frame.contentWindow;
-  await until("SvelteKit to start on " + from, () =>
-    Object.keys(win.history.state ?? {}).some((key) => key.startsWith("sveltekit:")),
-  );
+  await started(frame, "SvelteKit to start on " + from);
   win.fullPageMarker = true;
   const links = [...win.document.links].filter((a) => a.origin === win.location.origin && a.pathname === to);
   if (links.length !== 1) {
