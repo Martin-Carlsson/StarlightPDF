@@ -390,7 +390,7 @@ impl Walk {
         }
         counted(job.objects, self.painting.len())?;
         let named = match picked {
-            Picked::Named(ref name, ..) => name.len(),
+            Picked::Named(ref named) => named.0.len(),
             Picked::Listed(_) | Picked::Object(_) => 0,
         };
         self.hold(job, SHARE.saturating_add(size(named)))?;
@@ -1347,7 +1347,8 @@ impl Walk {
                     Ok(if alike {
                         (rank(intent) != 0).then_some((Some(chooser), intent))
                     } else {
-                        let named = Picked::Named(name.clone(), chooser.clone(), intent);
+                        let named =
+                            Picked::Named(Box::new((name.clone(), chooser.clone(), intent)));
                         walk.elsewhere(job, painter.as_ref(), (named, Some(chooser)))?;
                         Some((painter, intent))
                     })

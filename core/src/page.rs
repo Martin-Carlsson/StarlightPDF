@@ -154,8 +154,8 @@ impl<'store> Kids<'store> {
     /// The node.
     const fn node(&self) -> Node {
         match *self {
-            Self::Direct(..) => Node::Direct,
-            Self::Held(id, _) => Node::Held(id.number),
+            Self::Direct(..) => Node::Held(None),
+            Self::Held(id, _) => Node::Held(Some(id.number)),
             Self::Stored(node, kids, ..) => Node::Stored(node, kids),
         }
     }
@@ -327,14 +327,12 @@ pub struct Matrix {
     pub m22: f64,
 }
 
-/// A page tree node a lookup read: the catalog's root written there, one the overlay holds, by
-/// number, or one read in place, by its `Kids` array.
+/// A page tree node a lookup read: one the overlay holds, by number, none for the catalog's root
+/// written there, or one read in place, by its `Kids` array.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) enum Node {
-    /// The root written in the catalog.
-    Direct,
-    /// A node the overlay holds.
-    Held(u32),
+    /// A node the overlay holds, by number; none for the root written in the catalog.
+    Held(Option<u32>),
     /// A node read in place, and its `Kids` array.
     Stored(At, At),
 }
@@ -343,7 +341,7 @@ impl Node {
     /// Where its kids' places count from: its `Kids` array's start where read in place, else 0.
     const fn start(self) -> u64 {
         match self {
-            Self::Direct | Self::Held(_) => 0,
+            Self::Held(_) => 0,
             Self::Stored(_, kids) => kids.offset(),
         }
     }

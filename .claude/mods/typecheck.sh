@@ -1,6 +1,6 @@
 #!/bin/sh
 # Type-checks every mod against Claude Code's API declarations.
-# typescript 7.0.2 (Apache-2.0): the standard type-checker; too large to write here.
+# typescript 7.1.2 (Apache-2.0): the standard type-checker; too large to write here.
 set -eu -o pipefail
 
 mods=$(cd "$(dirname "$0")" && pwd)
@@ -14,7 +14,7 @@ done
   exit 1
 }
 find "${mods}" \( -name '*.ts' -o -name '*.tsx' \) -not -path '*/node_modules/*' -exec \
-  npx -y -p typescript@7.0.2 tsc --noEmit \
+  npx -y -p typescript@7.1.2 tsc --noEmit \
   --target es2023 --lib es2023 --types '' --module esnext --moduleResolution bundler \
   --jsx react --jsxFactory h --jsxFragmentFactory Fragment \
   --strict --noUncheckedIndexedAccess --exactOptionalPropertyTypes --noImplicitReturns \

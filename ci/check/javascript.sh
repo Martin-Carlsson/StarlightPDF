@@ -12,7 +12,7 @@ cargo clippy --all-targets --locked --no-default-features --target wasm32-unknow
 RUSTDOCFLAGS='-D warnings' cargo doc --no-deps --locked --target wasm32-unknown-unknown -p starlightpdf-javascript
 RUSTDOCFLAGS='-D warnings' cargo doc --no-deps --locked --document-private-items --target wasm32-unknown-unknown -p starlightpdf-javascript
 sh ci/javascript-package.sh
-npx --offline -y -p typescript@7.0.2 tsc -p bindings/javascript/tests
+npx --offline -y -p typescript@7.1.2 tsc -p bindings/javascript/tests
 # Every test file but the conformance suites and the join, which areas of their own run.
 set --
 for file in bindings/javascript/tests/*.test.mts; do

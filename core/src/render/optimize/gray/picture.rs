@@ -164,8 +164,9 @@ impl Source for Picture<'_> {
 enum Plan {
     /// Its entries alone change.
     Entries(Dictionary),
-    /// Its samples are coded again, unless these entries alone, given, take fewer bytes.
-    Samples(Recoding, Option<Dictionary>),
+    /// Its samples are coded again, unless these entries alone, given, take fewer bytes; boxed, as
+    /// the other variant is small.
+    Samples(Box<Recoding>, Option<Dictionary>),
 }
 
 /// How far an image's data is known to reach (8.9.5).
@@ -1619,7 +1620,7 @@ fn planned(
         sides,
         size,
     };
-    Ok(Some(Plan::Samples(recoding, values)))
+    Ok(Some(Plan::Samples(Box::new(recoding), values)))
 }
 
 /// The entries of the image `entries` and `data` of `run` and `overlay`, its samples coded again,
@@ -2162,7 +2163,7 @@ fn turned<'run>(
         None => None,
     };
     let asked = (overlay, quality, toward);
-    let Some((made, length, body)) = recoded(run, asked, drawing, data, recoding)? else {
+    let Some((made, length, body)) = recoded(run, asked, drawing, data, *recoding)? else {
         return Ok(alone.map(|pair| kept(pair.0)));
     };
     // The shorter written (8.9.5.2).

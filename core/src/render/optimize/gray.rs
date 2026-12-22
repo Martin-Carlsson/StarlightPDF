@@ -1140,7 +1140,8 @@ impl Gray {
             for each in picked {
                 let [named, kind, at, intent] = match *each {
                     Picked::Listed(id) => [0, 4, u64::from(id.number), 0],
-                    Picked::Named(ref name, ref source, intent) => {
+                    Picked::Named(ref named) => {
+                        let (ref name, ref source, intent) = **named;
                         let [kind, at] = lie(Some(source), whole)?;
                         [head(&sha256(name)), kind, at, rank(intent)]
                     }
@@ -1646,7 +1647,8 @@ impl Gray {
                     };
                     self.direct(run, job, (id.number, true), read.value(), greying)?
                 }
-                Picked::Named(ref name, ref source, painted) => {
+                Picked::Named(ref named) => {
+                    let (ref name, ref source, painted) = **named;
                     // Read where chosen, as the render holds those resources while it paints.
                     let read = self.resources(run.objects, source)?;
                     let chosen = if let Object::Reference(id) = *read {
@@ -2367,8 +2369,8 @@ enum Picked {
     /// Given directly in the `Pattern` dictionary referred to.
     Listed(ObjectId),
     /// Given directly by this name in the `Pattern` dictionary given directly in the resources of
-    /// the source, painted with the rendering intent.
-    Named(Vec<u8>, Source, Intent),
+    /// the source, painted with the rendering intent; boxed, as the other variants are small.
+    Named(Box<(Vec<u8>, Source, Intent)>),
     /// Given by reference.
     Object(ObjectId),
 }

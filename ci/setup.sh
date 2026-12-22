@@ -203,12 +203,12 @@ for arg; do
         'wasm-bindgen/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-x86_64-unknown-linux-musl.tar.gz 9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f' \
         'wasm-bindgen/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-aarch64-apple-darwin.tar.gz b90ddb9357f584b1af897d58ad77e4cce2b48fc17e2a967bc249a87f72809444' \
         'wasm-bindgen/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-x86_64-pc-windows-msvc.tar.gz 844d23f1b56097549b936dd2e0d561fadebc1e8c9e985d5068b6b919654104ad'
-      npx_cache typescript@7.0.2
+      npx_cache typescript@7.1.2
       case ${area} in
         javascript) npx_cache prettier@3.10.3 ;;
         website)
-          npx_cache pnpm@12.29.0
-          (cd website && npx --offline -y pnpm@12.29.0 install --frozen-lockfile)
+          npx_cache pnpm@12.30.1
+          (cd website && npx --offline -y pnpm@12.30.1 install --frozen-lockfile)
           ;;
         *) ;;
       esac
@@ -220,8 +220,8 @@ for arg; do
     ruff)
       wheels
       tool ruff \
-        'astral-sh/ruff/releases/download/0.17.7/ruff-x86_64-unknown-linux-gnu.tar.gz 1dedddb9cf7cf14b1e15192a5b8fc916a0fcab9517ada3a1a861f9cbcdd3a3cf' \
-        'astral-sh/ruff/releases/download/0.17.7/ruff-aarch64-apple-darwin.tar.gz 85eeaf4bebec0a151e030f923096612a2a4eb6b55c676a8842f407ad2fac5ccf'
+        'astral-sh/ruff/releases/download/0.17.8/ruff-x86_64-unknown-linux-gnu.tar.gz eb8f0373b712c82e328f85665d1db98ca3442c7e3a7bf6ba64bc9cbaaf94d5d5' \
+        'astral-sh/ruff/releases/download/0.17.8/ruff-aarch64-apple-darwin.tar.gz 4a03725c823daa642e533db3a50b8d76b11149626ec39b0bcc1ad4b356704f5b'
       ;;
     shell | workflows)
       tool shellcheck \
@@ -235,10 +235,10 @@ for arg; do
       ;;
     website-advisories)
       # pnpm audit has no offline mode: its report and status, refreshed, for the check.
-      npx_cache pnpm@12.29.0
+      npx_cache pnpm@12.30.1
       mkdir -p target
       status=0
-      (cd website && npx --offline -y pnpm@12.29.0 audit --audit-level low) >target/website-advisories.txt 2>&1 || status=$?
+      (cd website && npx --offline -y pnpm@12.30.1 audit --audit-level low) >target/website-advisories.txt 2>&1 || status=$?
       echo "${status}" >target/website-advisories.status
       ;;
     website-dependencies) py -I ci/website-dependencies.py fetch ;;

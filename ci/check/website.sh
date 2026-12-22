@@ -9,7 +9,7 @@ need_node_24
 sh ci/wasm-package.sh target/website without-rendering
 cd website
 # pnpm (MIT): installs the website's packages; blocks install scripts.
-npx --offline -y pnpm@12.29.0 install --frozen-lockfile --offline
+npx --offline -y pnpm@12.30.1 install --frozen-lockfile --offline
 failed=
 node_modules/.bin/biome ci --error-on-warnings || failed=1
 node_modules/.bin/svelte-kit sync
