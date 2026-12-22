@@ -30,6 +30,22 @@ case $1 in
   *) exit 1 ;;
 esac
 """
+STARS = "Read the repository's star count"
+# Fails its first ${FAILS} calls, then prints ${REPLY}; counts calls in file ${CALLS}.
+GH = """#!/bin/sh
+n=$(($(cat "${CALLS}") + 1))
+echo "${n}" >"${CALLS}"
+[ "$*" = "api repos/o/r --jq .stargazers_count" ] || exit 2
+[ "${n}" -gt "${FAILS}" ] || exit 1
+printf '%s\\n' "${REPLY}"
+"""
+# Sleeps a second as the step polls; records any longer pause in file ${PAUSES}.
+SLEEP = """#!/bin/sh
+case $1 in
+  1) exec /bin/sleep 1 ;;
+  *) echo "$1" >>"${PAUSES}" ;;
+esac
+"""
 WORD = re.compile(r"\s*(\|\||&&|==|!=|!|\(|\)|'[^']*'|[\w.-]+\(\)|[\w.-]+)")
 STATUS = re.compile(r"\b(?:always|cancelled|success|failure)\(\)")
 
@@ -61,20 +77,26 @@ def keys(job: str, indent: int = 4, after: str = "") -> dict[str, str]:
     return found
 
 
-def area_step() -> str:
-    """Return the `run:` script of job changes' step listing the areas."""
-    owned = [line for job, line in lines() if job == "changes"]
-    at = next(i for i, line in enumerate(owned) if "- name: List the areas" in line)
-    body: list[str] = []
-    in_run = False
-    for line in owned[at + 1 :]:
-        if line.strip() and len(line) - len(line.lstrip()) <= STEP:
-            break
-        if in_run:
-            body.append(f"{line}\n")
-        else:
-            in_run = line == "        run: |"
-    return textwrap.dedent("".join(body))
+def step(job: str, name: str) -> list[str]:
+    """Return the lines of `job`'s step named `name`, without its `- name:` line."""
+    owned = [line for owner, line in lines() if owner == job]
+    at = owned.index(f"      - name: {name}")
+    end = next(
+        (
+            i
+            for i, line in enumerate(owned[at + 1 :], at + 1)
+            if line.strip() and len(line) - len(line.lstrip()) <= STEP
+        ),
+        len(owned),
+    )
+    return owned[at + 1 : end]
+
+
+def script(job: str, name: str) -> str:
+    """Return the `run: |` script of `job`'s step named `name`."""
+    body = step(job, name)
+    at = body.index("        run: |")
+    return textwrap.dedent("".join(f"{line}\n" for line in body[at + 1 :]))
 
 
 def areas(event: str, changed: str, before: str = PARENT) -> dict[str, str]:
@@ -83,7 +105,9 @@ def areas(event: str, changed: str, before: str = PARENT) -> dict[str, str]:
         base = pathlib.Path(tmp)
         (base / "git").write_text(GIT)
         (base / "git").chmod(0o755)
-        (base / "step.sh").write_text(area_step())
+        (base / "step.sh").write_text(
+            script("changes", "List the areas of the changed files and their systems")
+        )
         output = base / "output"
         output.touch()
         env = {
@@ -109,6 +133,50 @@ def areas(event: str, changed: str, before: str = PARENT) -> dict[str, str]:
             raise AssertionError(done.stderr)
         pairs = (line.split("=", 1) for line in output.read_text().splitlines())
         return {key: value for key, value in pairs if value}
+
+
+def star_step(reply: str, fails: int = 0) -> tuple[int, str, int, str]:
+    """Run the deploy job's star count step against a `gh` stub.
+
+    Return its exit code, outputs, calls of `gh` and pauses, a space between.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        base = pathlib.Path(tmp)
+        (base / "gh").write_text(GH)
+        (base / "gh").chmod(0o755)
+        (base / "sleep").write_text(SLEEP)
+        (base / "sleep").chmod(0o755)
+        (base / "calls").write_text("0")
+        (base / "pauses").touch()
+        (base / "step.sh").write_text(script("deploy", STARS))
+        output = base / "output"
+        output.touch()
+        env = {
+            "PATH": f"{base}{os.pathsep}{os.environ['PATH']}",
+            "CALLS": str(base / "calls"),
+            "PAUSES": str(base / "pauses"),
+            "FAILS": str(fails),
+            "REPLY": reply,
+            "FETCH_LIMIT": "30",
+            "GITHUB_REPOSITORY": "o/r",
+            "RUNNER_TEMP": tmp,
+            "GITHUB_OUTPUT": str(output),
+            "STEP": str(base / "step.sh"),
+        }
+        done = subprocess.run(
+            ["sh", "-c", 'exec bash --noprofile --norc -e -o pipefail "${STEP}"'],
+            cwd=ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return (
+            done.returncode,
+            output.read_text(),
+            int((base / "calls").read_text()),
+            " ".join((base / "pauses").read_text().split()),
+        )
 
 
 class Expression:
@@ -326,6 +394,31 @@ class Deploy(unittest.TestCase):
         self.assertEqual(ran(results), "changes check ci tag")
         results = simulate("schedule", MAIN, tagged, "check")
         self.assertEqual(ran(results), "changes check ci issue")
+
+
+class Stars(unittest.TestCase):
+    """The deploy job passes the repository's star count to the website's build."""
+
+    def test_count_reaches_the_build(self) -> None:
+        """A count, read on the third try after growing pauses, is PUBLIC_STARS."""
+        self.assertEqual(star_step("1234", fails=2), (0, "stars=1234\n", 3, "10 20"))
+        self.assertIn("        id: stars", step("deploy", STARS))
+        self.assertIn(
+            "          PUBLIC_STARS: ${{ steps.stars.outputs.stars }}",
+            step("deploy", "Build the website"),
+        )
+
+    def test_no_count_fails(self) -> None:
+        """Four failed calls, or a reply not a non-negative integer, fail the step."""
+        self.assertEqual(star_step("1", fails=4), (1, "", 4, "10 20 30"))
+        for reply in ("null", "-1", "1.5"):
+            with self.subTest(reply=reply):
+                self.assertEqual(star_step(reply), (1, "", 1, ""))
+
+    def test_only_the_deploy_reads_it(self) -> None:
+        """Only the deploy job, which a pull request never runs, calls the API."""
+        readers = {job for job, line in lines() if "stargazers_count" in line}
+        self.assertEqual(" ".join(sorted(readers)), "deploy")
 
 
 if __name__ == "__main__":
