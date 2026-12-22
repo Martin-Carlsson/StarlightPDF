@@ -79,6 +79,8 @@ export function listNpmPackages(
     client: {
       name: "list-npm-packages",
       enforce: "pre",
+      // The dev server builds nothing and would leave the list empty.
+      apply: "build",
       applyToEnvironment: (environment) => environment.name === "client",
       // An empty list, which the notices check rejects, until the build completes.
       async buildStart() {
