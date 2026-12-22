@@ -68,4 +68,6 @@ export default defineConfig({
     plugins: npm.worker,
     rolldownOptions: { external: ["node:fs/promises"] },
   },
+  // The dev server serves the library's WebAssembly module from outside the site.
+  server: { fs: { allow: [path("../target/website/package/without-rendering/")] } },
 });
