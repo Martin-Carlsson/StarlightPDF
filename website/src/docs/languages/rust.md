@@ -216,9 +216,8 @@ let mut file = FileSourceOptions::default();
 file.file = "missing.pdf".into();
 match Source::from_file(&file) {
     Err(error) if error.code() == ErrorCode::Io => {
-        if let Some(cause) = error.io_cause() {
-            writeln!(io::stdout(), "{error} ({cause})")?;
-        }
+        let cause = error.io_cause().ok_or("no io_cause")?;
+        writeln!(io::stdout(), "{error} ({cause})")?;
     }
     Err(error) => return Err(error.into()),
     Ok(_) => return Err("missing.pdf found".into()),

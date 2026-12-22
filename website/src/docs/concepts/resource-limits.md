@@ -88,12 +88,18 @@ let document = Document::open(
     Some(&policy),
     &OpenOptions::default(),
 )?;
-match document.bookmarks().and_then(|bookmarks| bookmarks.next()) {
+let walked = document.bookmarks().and_then(|bookmarks| {
+    while let Some(bookmark) = bookmarks.next()? {
+        drop(writeln!(io::stdout(), "{}", bookmark.info()?.title));
+    }
+    Ok(())
+});
+match walked {
     Err(error) if error.code() == ErrorCode::LimitExceeded => {
         writeln!(io::stdout(), "{}", error.code().name())?;
     }
     Err(error) => return Err(error.into()),
-    Ok(_) => return Err("bookmarks did not fail".into()),
+    Ok(()) => return Err("bookmarks did not fail".into()),
 }
 ```
 ```ts
@@ -106,7 +112,7 @@ const bytes = await readFile("deep-bookmarks.pdf");
 await using document = await Document.open(await Source.fromBytes(bytes), policy);
 try {
   for await (const bookmark of document.bookmarks()) {
-    console.log(await bookmark.info());
+    console.log((await bookmark.info()).title);
   }
   throw new Error("bookmarks did not fail");
 } catch (error) {
@@ -124,7 +130,7 @@ policy = ResourcePolicy(depth_limit=7)
 with Document.open(Source.from_file("deep-bookmarks.pdf"), policy) as document:
     try:
         for bookmark in document.bookmarks:
-            sys.stdout.write(f"{bookmark.info}\n")
+            sys.stdout.write(f"{bookmark.info.title}\n")
     except PdfError as error:
         if error.code != "LimitExceeded":
             raise

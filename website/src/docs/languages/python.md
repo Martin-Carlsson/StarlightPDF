@@ -142,10 +142,10 @@ from starlightpdf import PdfError, Source
 try:
     Source.from_file("missing.pdf")
 except PdfError as error:
-    if error.code != "Io":
+    cause = error.io_cause
+    if error.code != "Io" or not isinstance(cause, FileNotFoundError):
         raise
-    cause = type(error.io_cause).__name__
-    sys.stdout.write(f"{error.code} {cause}\n")  # Io FileNotFoundError
+    sys.stdout.write(f"{error.code} {type(cause).__name__}\n")  # Io FileNotFoundError
 else:
     msg = "missing.pdf found"
     raise RuntimeError(msg)

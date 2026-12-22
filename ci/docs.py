@@ -15,8 +15,9 @@ OUT/work/NAME with the corpus files it names. run runs each example not marked
 nonzero exit.
 
 After the language, a fence's info string may hold `no_run` (compiled or type
-checked only) and `alone`. A checked fence inside a blockquote, which this
-script would not read, or one that turns a check off fails.
+checked only) and `alone`. A checked fence not at column 0, as in a list or a
+blockquote, which this script would not read, or one that turns a check off
+fails.
 """
 
 import ast
@@ -220,10 +221,13 @@ def fences(page: pathlib.Path, pages: pathlib.Path, errors: list[str]) -> list[F
     opened: Fence | None = None
     code: list[str] = []
     for number, line in enumerate(page.read_text(encoding="utf-8").splitlines(), 1):
-        quoted = re.match(r"\s*(?:>\s*)+(?:```|~~~)\s*(\w*)", line)
-        if opened is None and quoted and quoted.group(1) in CHECKED:
-            errors.append(f"{root}/{name}:{number}: a checked fence in a blockquote")
-        if opened is None and re.match(r"\s*(```|~~~)", line):
+        # Behind indentation, a list marker or a blockquote, which this does not read.
+        nested = re.match(r"(?:[ \t>*+-]|\d+[.)])+(?:```|~~~)\s*(\w*)", line)
+        if opened is None and nested and nested.group(1) in CHECKED:
+            errors.append(
+                f"{root}/{name}:{number}: a {nested.group(1)} fence not at column 0"
+            )
+        if opened is None and re.match(r"```|~~~", line):
             lang, *words = line[3:].split() or [""]
             opened = Fence(
                 root, name, number, lang, frozenset(words), "", section, heading
@@ -522,6 +526,15 @@ def check_declarations(
             for file, text in texts.items()
         )
     )
+    if lang == "rust":
+        # Methods of public types only.
+        types = {
+            cast("str", match.group(1))
+            for within, text in known
+            if within is None
+            and (match := re.match(r"pub (?:struct|enum|trait|type) (\w+)", text))
+        }
+        known = {(within, text) for within, text in known if within in {None, *types}}
     listed = {"rust": rust_listed, "ts": ts_listed, "python": python_listed}[lang]
     for fence in found:
         try:

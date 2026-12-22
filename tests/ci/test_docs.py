@@ -9,14 +9,15 @@ import unittest
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 # Each language's declaration file name, page fence and a listing with its source.
 FILES = {"rust": "lib.rs", "ts": "index.d.ts", "python": "stub.pyi"}
+METHOD = (
+    "impl Document {\n    pub fn count(&self) -> Result<u32, E> {\n"
+    '        let _ = "{";\n        Ok(0)\n    }\n}\n'
+)
 EXACT = {
     "rust": (
         "Document.count",
         "pub fn count(&self) -> Result<u32, E>",
-        (
-            "impl Document {\n    pub fn count(&self) -> Result<u32, E> {\n"
-            '        let _ = "{";\n        Ok(0)\n    }\n}\n'
-        ),
+        f"pub struct Document;\n{METHOD}",
     ),
     "ts": (
         "Document.count",
@@ -88,16 +89,22 @@ class DocsTest(unittest.TestCase):
         for lang, case in EXACT.items():
             with self.subTest(lang=lang):
                 self.assertEqual((0, ""), check(lang, *case))
-        array = "impl Document {\n    pub fn quad(&self) -> [f64; 2] { [0.0; 2] }\n}\n"
+        array = METHOD.replace(
+            "count(&self) -> Result<u32, E>", "quad(&self) -> [f64; 2]"
+        )
+        array = f"pub struct Document;\n{array}"
         listing = "pub fn quad(&self) -> [f64; 2]"
         self.assertEqual((0, ""), check("rust", "Document.quad", listing, array))
 
     def test_prefix(self) -> None:
         """A listing that is only the start of the declaration fails."""
-        bound = "impl Document {\n    pub fn count<T>(&self) -> u32 where T: Copy {}\n}"
+        bound = METHOD.replace("count(&self)", "count<T>(&self)").replace(
+            "E> {", "E> where T: Copy {"
+        )
+        bound = f"pub struct Document;\n{bound}"
         cases = {
             "rust": ("pub fn count(&self)", EXACT["rust"][2]),
-            "rust where": ("pub fn count<T>(&self) -> u32", bound),
+            "rust where": ("pub fn count<T>(&self) -> Result<u32, E>", bound),
             "ts": (
                 "count(): Promise<number>",
                 (
@@ -119,7 +126,7 @@ class DocsTest(unittest.TestCase):
     def test_owner(self) -> None:
         """A listing another type, or only test or private code, declares fails."""
         cases = {
-            "rust": EXACT["rust"][2].replace("impl Document", "impl Page"),
+            "rust": EXACT["rust"][2].replace("Document", "Page"),
             "ts": EXACT["ts"][2].replace("class Document", "class Page"),
             "python": EXACT["python"][2].replace("class Document", "class Page"),
         }
@@ -143,9 +150,10 @@ class DocsTest(unittest.TestCase):
         self.fails("rust", "count", "pub fn count() -> u32", inner)
         inline = f"mod inner {{\n{function}}}\n"
         self.fails("rust", "count", "pub fn count() -> u32", inline)
-        # A method is public in a private module too.
-        inner = {"lib.rs": "mod inner;\n", "inner.rs": method}
+        # A public type's method is public in a private module too, a private's not.
+        inner = {"lib.rs": "pub struct Document;\nmod inner;\n", "inner.rs": METHOD}
         self.assertEqual((0, ""), check("rust", "Document.count", listing, inner))
+        self.fails("rust", "Document.count", listing, f"struct Document;\n{METHOD}")
         function = "declare function count(): number;\n"
         self.fails("ts", "count", "function count(): number", function)
 
@@ -177,11 +185,12 @@ class DocsTest(unittest.TestCase):
                 with self.subTest(comment=comment):
                     self.fails(lang, heading, f"{comment}\n{listing}", source)
 
-    def test_blockquote(self) -> None:
-        """A fence in a blockquote, which the check would not read, fails."""
-        for lang, case in EXACT.items():
-            with self.subTest(lang=lang):
-                self.fails(lang, *case, quote="> ")
+    def test_nested(self) -> None:
+        """A fence in a list or blockquote, which the check would not read, fails."""
+        for quote in ("> ", "- ", "  ", "- > ", "> - ", "1. "):
+            for lang, case in EXACT.items():
+                with self.subTest(quote=quote, lang=lang):
+                    self.fails(lang, *case, quote=quote)
 
     def test_not_python(self) -> None:
         """A Python listing that does not parse fails, naming its fence."""
