@@ -1,6 +1,8 @@
 name: Continuous integration
 on:
   pull_request:
+  push:
+    branches: [main]
   schedule:
     - cron: '0 22 * * *'
   workflow_dispatch:
@@ -23,6 +25,7 @@ jobs:
     timeout-minutes: 10
     outputs:
       matrix: ${{ steps.areas.outputs.matrix }}
+      website: ${{ steps.areas.outputs.website }}
       date: ${{ steps.date.outputs.date }}
     steps:
       - name: Find the nightly date
@@ -45,13 +48,22 @@ jobs:
           git checkout -q --detach FETCH_HEAD
       - name: List the areas of the changed files and their systems
         id: areas
+        env:
+          BEFORE: ${{ github.event.before }}
         run: |
-          if [[ "${GITHUB_EVENT_NAME}" == pull_request ]]; then
+          parent=$(git rev-parse HEAD^)
+          # A pull request's changes or a push's of one commit; else every file.
+          if [[ "${GITHUB_EVENT_NAME}" == pull_request ]] || [[ "${GITHUB_EVENT_NAME}" == push && "${BEFORE}" == "${parent}" ]]; then
             git -c core.quotePath=false diff --no-renames --name-only HEAD^ HEAD >"${RUNNER_TEMP}/changed"
           else
             git -c core.quotePath=false ls-files >"${RUNNER_TEMP}/changed"
           fi
           sh ci/areas.sh <"${RUNNER_TEMP}/changed" >"${RUNNER_TEMP}/areas"
+          # A push to main checks nothing; it deploys the website if its area is selected.
+          if [[ "${GITHUB_EVENT_NAME}" == push ]]; then
+            if grep -qx website "${RUNNER_TEMP}/areas"; then echo website=true >>"${GITHUB_OUTPUT}"; fi
+            exit 0
+          fi
           sh ci/check.sh --list >"${RUNNER_TEMP}/systems"
           # {"include":[{"area":AREA,"os":RUNNER},...]}, empty for no areas; runner images pinned, bumped deliberately.
           matrix=$(awk '
@@ -125,7 +137,8 @@ jobs:
   ci:
     name: All checks pass
     needs: [changes, check]
-    if: always()
+    # A push checks nothing to pass.
+    if: always() && github.event_name != 'push'
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     env:
@@ -170,7 +183,7 @@ jobs:
   tag:
     name: Tag the nightly
     needs: [changes, check]
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && github.event_name != 'push'
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     outputs:
@@ -197,10 +210,15 @@ jobs:
           echo tagged=true >>"${GITHUB_OUTPUT}"
   deploy:
     name: Deploy the website
-    needs: [check, tag]
-    if: needs.tag.outputs.tagged == 'true'
+    needs: [changes, check, tag]
+    # The nightly once tagged; a push that changes the website.
+    if: github.ref == 'refs/heads/main' && !cancelled() && (needs.tag.outputs.tagged == 'true' || needs.changes.outputs.website == 'true')
     # Holds the Cloudflare secrets; the owner restricts it to main.
     environment: website
+    # One at a time, each of main's newest commit, so the site never goes back; a newer waiting deploy replaces one.
+    concurrency:
+      group: website
+      cancel-in-progress: false
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
@@ -210,7 +228,7 @@ jobs:
           git config core.autocrlf false
           for n in 1 2 3 4; do
             rm -f .git/*.lock
-            git fetch -q --depth=2 "${URL}" "${GITHUB_SHA}" &
+            git fetch -q --depth=2 "${URL}" refs/heads/main &
             for ((s = 0; s < FETCH_LIMIT; s++)); do kill -0 "$!" 2>/dev/null || break; sleep 1; done
             kill "$!" 2>/dev/null || true
             wait "$!" && break
@@ -228,7 +246,7 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: node_modules/.bin/wrangler deploy
   issue:
-    name: Report a failed nightly
+    name: Report a failed nightly or deploy
     needs: [changes, check, deploy]
     if: failure() && github.ref == 'refs/heads/main'
     runs-on: ubuntu-26.04
@@ -240,9 +258,11 @@ jobs:
       GH_REPO: ${{ github.repository }}
       DATE: ${{ needs.changes.outputs.date }}
     steps:
-      - name: Open an issue unless a nightly one is open
+      - name: Open an issue unless one of its kind is open
         run: |
-          open=$(gh issue list --label bug --limit 1000 --json title --jq '.[] | select(.title | startswith("Nightly ")) | .title')
+          # A push runs only the deploy.
+          if [[ "${GITHUB_EVENT_NAME}" == push ]]; then kind=Deploy what=${GITHUB_SHA::12}; else kind=Nightly what=${DATE}; fi
+          open=$(gh issue list --label bug --limit 1000 --json title --jq ".[] | select(.title | startswith(\"${kind} \")) | .title")
           if [[ -z "${open}" ]]; then
-            gh issue create --label bug --title "Nightly ${DATE} failed" --body "${URL}/actions/runs/${GITHUB_RUN_ID}"
+            gh issue create --label bug --title "${kind} ${what} failed" --body "${URL}/actions/runs/${GITHUB_RUN_ID}"
           fi
