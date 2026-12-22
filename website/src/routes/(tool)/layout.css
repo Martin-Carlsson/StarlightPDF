@@ -1,2 +1,11 @@
 @import "@ui-sdk/core/layer.css";
 @import "tailwindcss";
+
+/* A chosen scheme, on the attribute UI SDK's color scheme uses; static/color-scheme.js sets it before the first paint. */
+:root[data-color-scheme="light"] {
+  color-scheme: light;
+}
+
+:root[data-color-scheme="dark"] {
+  color-scheme: dark;
+}

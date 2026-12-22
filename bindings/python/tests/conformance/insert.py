@@ -57,15 +57,19 @@ def insert_pages(kind: str, args: list[str]) -> str:
     `-` is a document created under the case's policy.
 
     Saves twice and reopens without a password first. A failed insert must leave
-    the target unchanged.
+    the target unchanged. `password=` opens the source, so the target too when
+    that is itself, and the result.
     """
     path, *options = args
     given = parse(options, KEYS, {"from"})
     policy = policy_of(given)
+    itself = given["from"] == "itself"
+    password = given.get("password", "") if itself else ""
+    opening = {"password": password} if password else {}
     target = (
         starlightpdf.Document.create(policy)
         if path == "-"
-        else starlightpdf.Document.open(source(kind, path), policy)
+        else starlightpdf.Document.open(source(kind, path), policy, password=password)
     )
     changed = target.has_changes
     count = target.page_count
@@ -76,14 +80,11 @@ def insert_pages(kind: str, args: list[str]) -> str:
         chosen["index"] = integer(given["index"], U32)
     if "pages" in given:
         chosen["pages"] = integers(given["pages"], most=U32)
-    if given["from"] == "itself":
-        if "password" in given:
-            msg = "itself takes no password"
-            raise ValueError(msg)
+    if itself:
         added = target
     else:
-        password = {"password": given["password"]} if "password" in given else {}
-        added = open_document(source(kind, given["from"]), password)
+        other = {"password": given["password"]} if "password" in given else {}
+        added = open_document(source(kind, given["from"]), other)
     try:
         target.insert_pages(added, **chosen)
     except starlightpdf.PdfError as error:
@@ -91,7 +92,26 @@ def insert_pages(kind: str, args: list[str]) -> str:
             msg = f"failing with {error.code}, the insert changed the target"
             raise ValueError(msg) from error
         raise
-    return described(reopen(twice(target, {}), {}))
+    data = twice(target, {}, opening)
+    if opening:
+        locked(data)
+    return described(reopen(data, opening))
+
+
+def locked(data: bytes) -> None:
+    """Fail unless `data` needs a password to open.
+
+    An unencrypted file opens with any password, so without one it must fail
+    (ISO 32000-2:2020, 7.6.4.4).
+    """
+    try:
+        reopen(data, {})
+    except starlightpdf.PdfError as error:
+        if error.code != "InvalidPassword":
+            raise
+    else:
+        msg = "the result opens without its password"
+        raise ValueError(msg)
 
 
 def described(document: starlightpdf.Document) -> str:

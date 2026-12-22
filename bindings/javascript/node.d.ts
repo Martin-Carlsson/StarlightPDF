@@ -1,4 +1,4 @@
-// The Node.js APIs the package and its tests use, declared here rather than adding @types/node.
+// The Node.js APIs the package, its tests and the documentation's examples use, declared here rather than adding @types/node.
 
 interface ImportMeta {
   readonly dirname: string;
@@ -55,7 +55,7 @@ declare module "node:fs/promises" {
   export function readFile(path: string, encoding: "utf8"): Promise<string>;
   export function realpath(path: string): Promise<string>;
   export function rm(path: string, options: { force: boolean; maxRetries: number; recursive: boolean }): Promise<void>;
-  export function writeFile(path: string, data: string): Promise<void>;
+  export function writeFile(path: string, data: string | Uint8Array): Promise<void>;
 }
 
 declare module "node:http" {

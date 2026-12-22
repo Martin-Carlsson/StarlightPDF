@@ -1,7 +1,7 @@
 import adapter from "@sveltejs/adapter-static";
 import { sveltekit } from "@sveltejs/kit/vite";
 import tailwindcss from "@tailwindcss/vite";
-import { createLogger, defineConfig } from "vite";
+import { createLogger, defineConfig, type Plugin } from "vite";
 import { listNpmPackages, path } from "./npm-packages.ts";
 
 const logger = createLogger();
@@ -11,6 +11,19 @@ const npm = listNpmPackages(path("../target/website/npm-packages.txt"), [
   path("src/"),
   path("../target/website/package/without-rendering/"),
 ]);
+
+// The pages' load reads src/docs on the server alone, whose changes Vite does not take to the browser.
+const reloadDocs: Plugin = {
+  name: "reload-docs",
+  apply: "serve",
+  hotUpdate({ file, modules, server }) {
+    // Vite gives both as normalized paths, with forward slashes on Windows too.
+    const docs = `${this.environment.config.root}/src/docs/`;
+    if (this.environment.name === "ssr" && modules.length > 0 && file.startsWith(docs)) {
+      server.environments.client.hot.send({ type: "full-reload" });
+    }
+  },
+};
 
 export default defineConfig({
   // A warning fails the build.
@@ -24,6 +37,7 @@ export default defineConfig({
     },
   },
   plugins: [
+    reloadDocs,
     npm.client,
     tailwindcss(),
     sveltekit({
@@ -38,7 +52,8 @@ export default defineConfig({
           "connect-src": ["self"],
           "form-action": ["none"],
           "img-src": ["self"],
-          "script-src": ["self", "wasm-unsafe-eval"],
+          // The inline script of app.html, which puts the saved colour scheme on <html> before the first paint.
+          "script-src": ["self", "wasm-unsafe-eval", "sha256-Hw3wXuvvib2FxGi09t4yw/tFqDkd/nxR97Le5LzK+eg="],
           "style-src": ["self"],
           // The style attribute of SvelteKit's route announcer (root.svelte).
           "style-src-attr": ["unsafe-hashes", "sha256-S8qMpvofolR8Mpjy4kQvEm7m1q8clzU4dfDH0AmvZjo="],

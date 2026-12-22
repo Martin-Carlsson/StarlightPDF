@@ -34,7 +34,7 @@ const KEYS = new Set(["allow_loss", "from", "index", "memory_budget", "pages", "
 /**
  * Inserts the pages of `from=` into the file first in `args`, or `-` for a created one, opened or created under the
  * case's policy, and describes the result, saved twice and reopened without a password; a failed insert must leave
- * the target unchanged.
+ * the target unchanged. `password=` opens the source, so the target too when that is itself, and the result.
  * @param {Api} api
  * @param {Environment} environment
  * @param {boolean} file
@@ -52,16 +52,16 @@ export async function insertPages(api, environment, file, args) {
     return made;
   }
   const policy = await policyOf(api, given);
-  const target = made === null ? await api.Document.create(policy) : await api.Document.open(made, policy);
-  const [changed, count] = [await target.hasChanges(), await target.pageCount()];
   const from = given.get("from") ?? "";
   const password = given.get("password");
+  const opening = new Map(from === "itself" && password !== undefined ? [["password", password]] : []);
+  const target =
+    made === null
+      ? await api.Document.create(policy)
+      : await api.Document.open(made, policy, Object.fromEntries(opening));
+  const [changed, count] = [await target.hasChanges(), await target.pageCount()];
   let added = target;
-  if (from === "itself") {
-    if (password !== undefined) {
-      throw new Error("itself takes no password");
-    }
-  } else {
+  if (from !== "itself") {
     const other = await sourceOf(api, environment, file, from);
     if (typeof other === "string") {
       return other;
@@ -85,7 +85,18 @@ export async function insertPages(api, environment, file, args) {
     }
     throw error;
   }
-  return described(api, await reopen(api, await twice(api, target, new Map()), new Map()));
+  const bytes = await twice(api, target, new Map(), opening);
+  // An unencrypted result opens with any password, so without one it must fail (7.6.4.4).
+  if (opening.size > 0) {
+    const code = await reopen(api, bytes, new Map()).then(
+      () => "none",
+      (/** @type {unknown} */ error) => (error instanceof api.PdfError ? error.code : "none"),
+    );
+    if (code !== "InvalidPassword") {
+      throw new Error("the result opens without its password");
+    }
+  }
+  return described(api, await reopen(api, bytes, opening));
 }
 
 /**

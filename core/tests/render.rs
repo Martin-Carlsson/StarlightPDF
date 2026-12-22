@@ -16,7 +16,7 @@ use starlightpdf::ErrorCode;
 #[cfg(feature = "rendering")]
 use starlightpdf::PdfError;
 #[cfg(feature = "rendering")]
-use starlightpdf::arrange::InsertBlankPageOptions;
+use starlightpdf::arrange::{InsertBlankPageOptions, InsertPagesOptions};
 #[cfg(feature = "rendering")]
 use starlightpdf::document::CreateOptions;
 use starlightpdf::document::{Document, OpenOptions, PageOptions};
@@ -226,6 +226,38 @@ fn render_counts_a_drawn_interlaced_png() -> Outcome {
     }
     if outcomes != [Ok(()), Err(ErrorCode::LimitExceeded)] {
         return Err(format!("outcomes {outcomes:?}").into());
+    }
+    Ok(())
+}
+
+/// A page a document inserts into itself draws as before: its copy's layers are the document's,
+/// the hidden one hidden (ISO 32000-2:2020, 8.11.4.2, 8.11.4.3).
+///
+/// # Errors
+///
+/// If a call fails or the copy draws otherwise.
+#[cfg(feature = "rendering")]
+#[test]
+fn render_of_a_page_copied_into_its_document_keeps_its_layers() -> Outcome {
+    let mut options = BytesSourceOptions::default();
+    options.bytes = Arc::new(fs::read(format!(
+        "{}/../tests/corpus/split/info-intents-layers.pdf",
+        env!("CARGO_MANIFEST_DIR")
+    ))?);
+    let document = Document::open(
+        &Source::from_bytes(&options)?,
+        None,
+        &OpenOptions::default(),
+    )?;
+    document.insert_pages(&document, &InsertPagesOptions::default())?;
+    let mut drawn = Vec::new();
+    for index in [0, 2] {
+        let mut at = PageOptions::default();
+        at.index = index;
+        drawn.push(rendered(&document.page(&at)?, &RenderOptions::default())?);
+    }
+    if drawn.first() != drawn.last() {
+        return Err("the copy draws otherwise".into());
     }
     Ok(())
 }

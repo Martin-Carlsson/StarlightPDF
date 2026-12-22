@@ -42,6 +42,7 @@ PDF_FUZZ = {
     "fuzz-structure",
     "fuzz-structure-2",
 }
+DOCS = {"docs-javascript", "docs-python", "docs-rust"}
 JAVASCRIPT = {
     "javascript",
     "javascript-join",
@@ -157,6 +158,7 @@ class AreasTest(unittest.TestCase):
                 "licenses",
             },
             "tests/corpus/render/dct-baseline.jpg": {"fuzz", "fuzz-files", "licenses"},
+            "tests/corpus/blocks/ab.pdf": {*DOCS, "core", "python"},
             "tests/conformance/open.tsv": {"core", *JAVASCRIPT, "python", "licenses"},
             "tests/corpus/optimize/gray-fn-domain-defect.pdf": {"core", "corpus"},
             "tests/corpus/optimize/gray-mesh-bits.pdf": {"core", "corpus"},
@@ -191,6 +193,17 @@ class AreasTest(unittest.TestCase):
         """Each path selects exactly its areas."""
         cases = {
             "ci/bundled_data.py": {"licenses", "ruff"},
+            "ruff.toml": {"docs-python", "licenses", "ruff"},
+            "bindings/javascript/.prettierrc.json": {
+                "core",
+                "docs-javascript",
+                "javascript",
+                "javascript-join",
+                "javascript-main-thread",
+                "javascript-node",
+                "javascript-worker",
+                "licenses",
+            },
             "ci/release.py": {"ci-release", "licenses", "ruff"},
             "ci/pypi.py": {"ci-pypi", "licenses", "ruff"},
             "tests/ci/test_pypi.py": {"ci-areas", "ci-pypi", "licenses", "ruff"},
@@ -206,7 +219,14 @@ class AreasTest(unittest.TestCase):
             "tests/ci/test_removed.py": {"ci-areas", "licenses", "ruff"},
             "REUSE.toml": {"ci-licenses", "licenses"},
             "ci/fuzz-areas.txt": {*FUZZ, "ci-areas", "licenses"},
-            "ci/mypy.sh": {"corpus", "licenses", "python", "ruff", "shell"},
+            "ci/mypy.sh": {
+                "corpus",
+                "docs-python",
+                "licenses",
+                "python",
+                "ruff",
+                "shell",
+            },
             "ci/memory-tests.sh": {
                 "ci-memory-tests",
                 "licenses",
@@ -218,6 +238,7 @@ class AreasTest(unittest.TestCase):
             "bindings/python/requirements-dev.txt": {
                 "corpus",
                 "dependencies",
+                "docs-python",
                 "licenses",
                 "python",
                 "ruff",
@@ -264,6 +285,7 @@ class AreasTest(unittest.TestCase):
             ".claude/settings.json": {"hook", "licenses"},
             "core/src/lib.rs": {
                 "core",
+                *DOCS,
                 "memory",
                 "memory-pages",
                 *FUZZ,
@@ -274,11 +296,19 @@ class AreasTest(unittest.TestCase):
             },
             "ci/shellcheck.sh": {"licenses", "shell", "workflows"},
             "ci/fuzz.sh": {*FUZZ, "ci-fuzz", "licenses", "shell"},
-            "ci/javascript-package.sh": {*JAVASCRIPT, "core", "licenses", "shell"},
+            "ci/javascript-package.sh": {
+                *JAVASCRIPT,
+                "core",
+                "docs-javascript",
+                "licenses",
+                "shell",
+            },
             "ci/notices.py": {
                 *JAVASCRIPT,
                 "core",
                 "ci-notices",
+                "docs-javascript",
+                "docs-python",
                 "licenses",
                 "python",
                 "ruff",
@@ -296,6 +326,7 @@ class AreasTest(unittest.TestCase):
             },
             "clippy.toml": {
                 "core",
+                "docs-rust",
                 "fuzz",
                 "javascript",
                 "javascript-node",
@@ -313,6 +344,9 @@ class AreasTest(unittest.TestCase):
                 "shell",
             },
             "ci/check/removed.sh": {"ci-areas", "licenses", "shell"},
+            "ci/docs.py": {*DOCS, "ci-docs", "licenses", "ruff"},
+            "website/src/docs/features/pages.md": {*DOCS, "licenses", "website"},
+            "bindings/python/tests/test_pages.py": {"licenses", "python", "ruff"},
         }
         for script in (ROOT / "ci" / "check").glob("*.sh"):
             cases[f"ci/check/{script.name}"] = {

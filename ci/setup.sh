@@ -152,12 +152,12 @@ for arg; do
   # A fuzz area of ci/fuzz-areas.txt sets up as fuzz.
   if awk -v a="${area}" '$1 == a { found = 1 } END { exit !found }' ci/fuzz-areas.txt; then area=fuzz; fi
   case ${area} in
-    javascript | javascript-* | mods | website | website-advisories) node_npm ;;
+    docs-javascript | javascript | javascript-* | mods | website | website-advisories) node_npm ;;
     *) ;;
   esac
   case ${area} in
-    advisories | audits | ci-notices | core | dependencies | dependency-licenses | fuzz | javascript | javascript-* | \
-      memory | memory-pages | python | tool-dependencies | website)
+    advisories | audits | ci-notices | core | dependencies | dependency-licenses | docs-* | fuzz | javascript | \
+      javascript-* | memory | memory-pages | python | tool-dependencies | website)
       # rust-toolchain.toml's.
       rustup toolchain install --no-self-update
       cargo fetch --locked
@@ -197,7 +197,7 @@ for arg; do
       nightly=$(sed -n "s/^nightly='\(.*\)'$/\1/p" ci/fuzz.sh)
       rustup toolchain install --no-self-update --profile minimal "${nightly:?}"
       ;;
-    javascript | javascript-* | website)
+    docs-javascript | javascript | javascript-* | website)
       rustup target add wasm32-unknown-unknown
       fetch wasm-bindgen-cli@0.2.130 \
         'wasm-bindgen/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-x86_64-unknown-linux-musl.tar.gz 9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f' \
@@ -205,7 +205,7 @@ for arg; do
         'wasm-bindgen/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-x86_64-pc-windows-msvc.tar.gz 844d23f1b56097549b936dd2e0d561fadebc1e8c9e985d5068b6b919654104ad'
       npx_cache typescript@7.1.2
       case ${area} in
-        javascript) npx_cache prettier@3.10.3 ;;
+        docs-javascript | javascript) npx_cache prettier@3.10.3 ;;
         website)
           npx_cache pnpm@12.30.1
           (cd website && npx --offline -y pnpm@12.30.1 install --frozen-lockfile)
@@ -217,7 +217,7 @@ for arg; do
     hook) sh ci/setup.sh mods ruff shell ;;
     mods) npx_cache prettier@3.10.3 ;;
     corpus | python) wheels ;;
-    ruff)
+    docs-python | ruff)
       wheels
       tool ruff \
         'astral-sh/ruff/releases/download/0.17.8/ruff-x86_64-unknown-linux-gnu.tar.gz eb8f0373b712c82e328f85665d1db98ca3442c7e3a7bf6ba64bc9cbaaf94d5d5' \

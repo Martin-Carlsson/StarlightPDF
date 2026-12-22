@@ -309,6 +309,13 @@ def files() -> dict[str, bytes]:
                 *behind(6, "<< /far [4 0 R /Fit] >>"),
             ]
         ),
+        "split/document-parts.pdf": write(
+            [
+                *drawn(" /DPartRoot 6 0 R", " /DPart 7 0 R", " /DPart 7 0 R"),
+                "<< /Type /DPartRoot /DPartRootNode 7 0 R >>",
+                "<< /Type /DPart /Start 3 0 R /End 4 0 R >>",
+            ]
+        ),
         "split/form-fields.pdf": write(
             [
                 *drawn(" /AcroForm << /Fields [6 0 R] >>", " /Annots [6 0 R]", ""),

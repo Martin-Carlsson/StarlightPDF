@@ -4,6 +4,20 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <link rel="icon" href="%sveltekit.assets%/favicon.ico">
+    <!-- Puts the colour scheme ThemeToggle.svelte saved on <html> before the first paint; vite.config.ts allows its hash. -->
+    <script>
+    "use strict";
+    try {
+      const saved = localStorage.getItem("starlightpdf:color-scheme");
+      if (saved === "light" || saved === "dark") {
+        document.documentElement.setAttribute("data-color-scheme", saved);
+      }
+    } catch {
+      // Site data is blocked: the page follows the system.
+    }
+    </script>
+    <!-- UI SDK then adds its runtime CSS as constructed style sheets, which the CSP does not cover. -->
+    <meta property="csp-nonce">
     %sveltekit.head%
   </head>
   <body>
