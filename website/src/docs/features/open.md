@@ -44,7 +44,7 @@ with Document.open(Source.from_file("input.pdf")) as document:
 
 ### Open an encrypted file
 
-Pass the user or the owner password. Without one, a file whose user password is empty opens as is.
+Pass the user or the owner password. Without one, a file whose user password is empty opens as is. The examples read it from the environment variable `PDF_PASSWORD`.
 
 ```rust
 use std::env;
@@ -64,8 +64,10 @@ writeln!(io::stdout(), "{}", document.info_dictionary()?.title)?;
 import { readFile } from "node:fs/promises";
 import { Document, Source } from "starlightpdf";
 
+const password = process.env["PDF_PASSWORD"];
+if (password === undefined) throw new Error("PDF_PASSWORD is not set");
 const source = await Source.fromBytes(await readFile("encrypted.pdf"));
-await using document = await Document.open(source, null, { password: process.env["PDF_PASSWORD"] ?? "" });
+await using document = await Document.open(source, null, { password });
 console.log((await document.infoDictionary()).title);
 ```
 ```python
@@ -88,6 +90,7 @@ By default a damaged file is repaired where possible and each repair is recorded
 ```rust
 use std::io::{self, Write as _};
 
+use starlightpdf::ErrorCode;
 use starlightpdf::document::{Document, OpenOptions};
 use starlightpdf::input::{FileSourceOptions, Source};
 
@@ -100,8 +103,12 @@ writeln!(io::stdout(), "{} pages", tolerant.page_count()?)?;
 
 let mut options = OpenOptions::default();
 options.strict = true;
-if let Err(error) = Document::open(&source, None, &options) {
-    writeln!(io::stdout(), "{}", error.code().name())?; // Malformed
+match Document::open(&source, None, &options) {
+    Err(error) if error.code() == ErrorCode::Malformed => {
+        writeln!(io::stdout(), "{}", error.code().name())?;
+    }
+    Err(error) => return Err(error.into()),
+    Ok(_) => return Err("strict open did not fail".into()),
 }
 ```
 ```ts
@@ -115,9 +122,10 @@ console.log(`${await tolerant.pageCount()} pages`);
 
 try {
   await Document.open(source, null, { strict: true });
+  throw new Error("strict open did not fail");
 } catch (error) {
-  if (!(error instanceof PdfError)) throw error;
-  console.log(error.code); // Malformed
+  if (!(error instanceof PdfError) || error.code !== "Malformed") throw error;
+  console.log(error.code);
 }
 ```
 ```python
@@ -133,7 +141,12 @@ with Document.open(source) as tolerant:
 try:
     Document.open(source, strict=True)
 except PdfError as error:
-    sys.stdout.write(f"{error.code}\n")  # Malformed
+    if error.code != "Malformed":
+        raise
+    sys.stdout.write(f"{error.code}\n")
+else:
+    msg = "strict open did not fail"
+    raise RuntimeError(msg)
 ```
 
 See [Errors and warnings](/docs/concepts/errors) for reading the warnings.
@@ -245,11 +258,11 @@ use starlightpdf::input::{FileSourceOptions, Source};
 let mut file = FileSourceOptions::default();
 file.file = "broken.pdf".into();
 match Document::open(&Source::from_file(&file)?, None, &OpenOptions::default()) {
-    Ok(document) => writeln!(io::stdout(), "{} pages", document.page_count()?)?,
     Err(error) if error.code() == ErrorCode::InvalidHeader => {
         writeln!(io::stdout(), "not a PDF")?;
     }
     Err(error) => return Err(error.into()),
+    Ok(_) => return Err("broken.pdf opened".into()),
 }
 ```
 ```ts
@@ -257,8 +270,8 @@ import { readFile } from "node:fs/promises";
 import { Document, PdfError, Source } from "starlightpdf";
 
 try {
-  await using document = await Document.open(await Source.fromBytes(await readFile("broken.pdf")));
-  console.log(`${await document.pageCount()} pages`);
+  await Document.open(await Source.fromBytes(await readFile("broken.pdf")));
+  throw new Error("broken.pdf opened");
 } catch (error) {
   if (!(error instanceof PdfError) || error.code !== "InvalidHeader") throw error;
   console.log("not a PDF");
@@ -270,12 +283,14 @@ import sys
 from starlightpdf import Document, PdfError, Source
 
 try:
-    with Document.open(Source.from_file("broken.pdf")) as document:
-        sys.stdout.write(f"{document.page_count} pages\n")
+    Document.open(Source.from_file("broken.pdf"))
 except PdfError as error:
     if error.code != "InvalidHeader":
         raise
     sys.stdout.write("not a PDF\n")
+else:
+    msg = "broken.pdf opened"
+    raise RuntimeError(msg)
 ```
 
 ## API reference

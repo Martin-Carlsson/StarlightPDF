@@ -215,7 +215,8 @@ struct Report;
 
 impl Progress for Report {
     fn update(&self, done: u64, total: u64) -> bool {
-        writeln!(io::stdout(), "{done} of {total}").is_ok()
+        drop(writeln!(io::stdout(), "{done} of {total}"));
+        true // false cancels
     }
 }
 

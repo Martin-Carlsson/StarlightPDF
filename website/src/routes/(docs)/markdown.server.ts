@@ -23,7 +23,7 @@ const LANGUAGES: ReadonlyMap<string, readonly [label: string, grammar: ShjLangua
 ]);
 
 /** Words after a checked language that ci/docs.py reads and the reader never sees. */
-const MARKERS = new Set(["alone", "ignore", "no_run"]);
+const MARKERS = new Set(["alone", "no_run"]);
 const CHECKED = new Set(["python", "rust", "ts"]);
 const SPACES = /\s+/u;
 
@@ -236,15 +236,11 @@ function markers(lang: string, meta: string, problems: string[]): void {
 async function renderRoots(markdown: string, found: Collected): Promise<{ roots: Root[]; source: string }> {
   const { nodes, source } = parse_markdown_svelte(markdown, { plugins: [collect(found)] });
   const fences: { code: string; lang: string }[] = [];
-  const checked: number[] = [];
   const renderer = new CursorHTMLRenderer();
   renderer.code_braces = false;
   renderer.highlight = {
-    block(code, lang, meta, start) {
+    block(code, lang, meta) {
       markers(lang, meta, found.problems);
-      if (CHECKED.has(lang)) {
-        checked.push(start);
-      }
       fences.push({ code, lang });
       return null;
     },
@@ -272,10 +268,6 @@ async function renderRoots(markdown: string, found: Collected): Promise<{ roots:
     const shown = scrollable(anchored(html, found.headings));
     return { end: cursor.end, html: shown, idx, kind: cursor.kind, lang, start: cursor.start };
   });
-  const top = new Set(roots.filter(({ kind }) => kind === K_CODE_FENCE).map(({ start }) => start));
-  if (checked.some((start) => !top.has(start))) {
-    found.problems.push("a checked fence inside another block, where ci/docs.py does not read it");
-  }
   return { roots, source };
 }
 

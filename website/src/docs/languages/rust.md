@@ -113,9 +113,12 @@ use starlightpdf::annotations::AnnotationKind;
 let kind: AnnotationKind = "Redact".parse()?;
 writeln!(io::stdout(), "{}", kind.name())?;
 
-if let Err(error) = "redact".parse::<AnnotationKind>() {
-    let invalid = error.code() == ErrorCode::InvalidArgument;
-    writeln!(io::stdout(), "{invalid}")?;
+match "redact".parse::<AnnotationKind>() {
+    Err(error) if error.code() == ErrorCode::InvalidArgument => {
+        writeln!(io::stdout(), "{}", error.code().name())?;
+    }
+    Err(error) => return Err(error.into()),
+    Ok(_) => return Err("redact parsed".into()),
 }
 ```
 
@@ -177,7 +180,8 @@ struct Print;
 
 impl Progress for Print {
     fn update(&self, done: u64, total: u64) -> bool {
-        writeln!(io::stdout(), "{done} of {total}").is_ok()
+        drop(writeln!(io::stdout(), "{done} of {total}"));
+        true
     }
 }
 
@@ -217,7 +221,7 @@ match Source::from_file(&file) {
         }
     }
     Err(error) => return Err(error.into()),
-    Ok(_) => writeln!(io::stdout(), "found")?,
+    Ok(_) => return Err("missing.pdf found".into()),
 }
 ```
 

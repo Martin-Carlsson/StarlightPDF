@@ -5,21 +5,29 @@ Every `PdfError` carries one of these codes. Numbers are fixed forever and never
 ```rust
 use std::io::{self, Write as _};
 
+use starlightpdf::ErrorCode;
 use starlightpdf::document::{CreateOptions, Document, PageOptions};
 
 let document = Document::create(None, &CreateOptions::default())?;
-if let Err(error) = document.page(&PageOptions::default()) {
-    let code = error.code();
-    writeln!(io::stdout(), "{} {}", code.name(), code.number())?; // InvalidArgument 7
+match document.page(&PageOptions::default()) {
+    Err(error) if error.code() == ErrorCode::InvalidArgument => {
+        let code = error.code();
+        writeln!(io::stdout(), "{} {}", code.name(), code.number())?; // InvalidArgument 7
+    }
+    Err(error) => return Err(error.into()),
+    Ok(_) => return Err("page did not fail".into()),
 }
 ```
 ```ts
 import { Document, PdfError } from "starlightpdf";
 
 await using document = await Document.create();
-const failed = await document.page({ index: 0 }).catch((error: unknown) => error);
-if (failed instanceof PdfError) {
-  console.log(failed.code, failed.number); // InvalidArgument 7
+try {
+  await document.page({ index: 0 });
+  throw new Error("page did not fail");
+} catch (error) {
+  if (!(error instanceof PdfError) || error.code !== "InvalidArgument") throw error;
+  console.log(error.code, error.number); // InvalidArgument 7
 }
 ```
 ```python
@@ -31,7 +39,12 @@ with Document.create() as document:
     try:
         document.page(index=0)
     except PdfError as error:
+        if error.code != "InvalidArgument":
+            raise
         sys.stdout.write(f"{error.code} {error.number}\n")  # InvalidArgument 7
+    else:
+        msg = "page did not fail"
+        raise RuntimeError(msg)
 ```
 
 Later versions may add codes. Rust's `ErrorCode` is `#[non_exhaustive]`, and in JavaScript and Python `code` can be a name not listed here; handle unknown codes. See [Errors and warnings](/docs/concepts/errors) for `PdfError` itself.

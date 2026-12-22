@@ -32,17 +32,24 @@ EXACT = {
 
 
 def check(
-    lang: str, heading: str, listing: str, source: str | dict[str, str]
+    lang: str,
+    heading: str,
+    listing: str,
+    source: str | dict[str, str],
+    quote: str = "",
 ) -> tuple[int, str]:
     """Return the status and errors of checking `listing` under `heading`.
 
-    `source` is the declaration file, or the files of a source directory.
+    `source` is the declaration file, or the files of a source directory; `quote`
+    starts each line of the fence.
     """
     with tempfile.TemporaryDirectory() as tmp:
         pages = pathlib.Path(tmp) / "pages"
         pages.mkdir()
         page = f"# Page\n\nText.\n\n## API reference\n\n### `{heading}`\n\n"
-        (pages / "page.md").write_text(f"{page}```{lang}\n{listing}\n```\n")
+        fence = f"```{lang}\n{listing}\n```\n"
+        quoted = "".join(f"{quote}{line}\n" for line in fence.splitlines())
+        (pages / "page.md").write_text(page + quoted)
         files = source if isinstance(source, dict) else {FILES[lang]: source}
         declared = pathlib.Path(tmp) / "src"
         for name, text in files.items():
@@ -64,10 +71,15 @@ class DocsTest(unittest.TestCase):
     """Declarations the pages list."""
 
     def fails(
-        self, lang: str, heading: str, listing: str, source: str | dict[str, str]
+        self,
+        lang: str,
+        heading: str,
+        listing: str,
+        source: str | dict[str, str],
+        quote: str = "",
     ) -> None:
         """Assert that the check fails, naming the fence rather than crashing."""
-        status, errors = check(lang, heading, listing, source)
+        status, errors = check(lang, heading, listing, source, quote)
         self.assertEqual(1, status)
         self.assertRegex(errors, r"\A\S*pages/page\.md:9: ")
 
@@ -119,7 +131,6 @@ class DocsTest(unittest.TestCase):
         hidden = {
             "test module": "#[cfg(test)]\n#[expect(x)]\nmod tests {\n",
             "test impl": "#[cfg(test)]\n",
-            "private module": "mod inner {\n",
         }
         for case, before in hidden.items():
             with self.subTest(case=case):
@@ -127,6 +138,14 @@ class DocsTest(unittest.TestCase):
                 self.fails("rust", "Document.count", listing, before + method + after)
         test = {"lib.rs": "#[cfg(test)]\nmod tests;\n", "tests.rs": method}
         self.fails("rust", "Document.count", listing, test)
+        function = "pub fn count() -> u32 { 0 }\n"
+        inner = {"lib.rs": "mod inner;\n", "inner.rs": function}
+        self.fails("rust", "count", "pub fn count() -> u32", inner)
+        inline = f"mod inner {{\n{function}}}\n"
+        self.fails("rust", "count", "pub fn count() -> u32", inline)
+        # A method is public in a private module too.
+        inner = {"lib.rs": "mod inner;\n", "inner.rs": method}
+        self.assertEqual((0, ""), check("rust", "Document.count", listing, inner))
         function = "declare function count(): number;\n"
         self.fails("ts", "count", "function count(): number", function)
 
@@ -137,13 +156,32 @@ class DocsTest(unittest.TestCase):
                 heading, listing, source = EXACT[lang]
                 self.fails(lang, heading, listing, source.replace("count(", "_count("))
         self.fails("python", "Document", "class Document", "class _Document: ...\n")
+        heading, listing, source = EXACT["ts"]
+        hidden = source.replace("    count(", "    private count(")
+        self.fails("ts", heading, f"private {listing}", hidden)
 
     def test_suppression(self) -> None:
         """A fence that turns a check off fails, as rule 2 forbids it."""
-        heading, listing, source = EXACT["rust"]
-        self.fails("rust", heading, f"#[expect(dead_code)]\n{listing}", source)
-        heading, listing, source = EXACT["python"]
-        self.fails("python", heading, f"{listing}  # noqa: ANN001", source)
+        cases = {
+            "rust": ["#[expect(dead_code)]", "#[cfg_attr(test, allow(dead_code))]"],
+            "python": [
+                "# noqa: ANN001 even with a reason",
+                "# mypy: disable-error-code=misc",
+                "# isort: skip",
+            ],
+            "ts": ["// @ts-expect-error", "// prettier-ignore"],
+        }
+        for lang, comments in cases.items():
+            heading, listing, source = EXACT[lang]
+            for comment in comments:
+                with self.subTest(comment=comment):
+                    self.fails(lang, heading, f"{comment}\n{listing}", source)
+
+    def test_blockquote(self) -> None:
+        """A fence in a blockquote, which the check would not read, fails."""
+        for lang, case in EXACT.items():
+            with self.subTest(lang=lang):
+                self.fails(lang, *case, quote="> ")
 
     def test_not_python(self) -> None:
         """A Python listing that does not parse fails, naming its fence."""

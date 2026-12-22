@@ -99,11 +99,13 @@ let mut file = FileSourceOptions::default();
 file.file = "input.pdf".into();
 let document = Document::open(&Source::from_file(&file)?, None, &OpenOptions::default())?;
 let sink = Sink::in_memory(&MemorySinkOptions::default())?;
-let error = document
-    .save(&sink, Some(&Stop), &SaveOptions::default())
-    .err();
-let code = error.map(|found| found.code());
-writeln!(io::stdout(), "{}", code == Some(ErrorCode::Cancelled))?; // true
+match document.save(&sink, Some(&Stop), &SaveOptions::default()) {
+    Err(error) if error.code() == ErrorCode::Cancelled => {
+        writeln!(io::stdout(), "{}", error.code().name())?;
+    }
+    Err(error) => return Err(error.into()),
+    Ok(_) => return Err("save did not fail".into()),
+}
 ```
 ```ts
 import { readFile } from "node:fs/promises";
@@ -111,8 +113,13 @@ import { Document, PdfError, Sink, Source } from "starlightpdf";
 
 const bytes = await readFile("input.pdf");
 await using document = await Document.open(await Source.fromBytes(bytes));
-const failed = await document.save(await Sink.inMemory(), () => false).catch((error: unknown) => error);
-console.log(failed instanceof PdfError && failed.code === "Cancelled"); // true
+try {
+  await document.save(await Sink.inMemory(), () => false);
+  throw new Error("save did not fail");
+} catch (error) {
+  if (!(error instanceof PdfError) || error.code !== "Cancelled") throw error;
+  console.log(error.code);
+}
 ```
 ```python
 import sys
@@ -123,7 +130,12 @@ with Document.open(Source.from_file("input.pdf")) as document:
     try:
         document.save(Sink.in_memory(), lambda _done, _total: False)
     except PdfError as error:
-        sys.stdout.write(f"{error.code == 'Cancelled'}\n")  # True
+        if error.code != "Cancelled":
+            raise
+        sys.stdout.write(f"{error.code}\n")
+    else:
+        msg = "save did not fail"
+        raise RuntimeError(msg)
 ```
 
 If the callback throws in JavaScript or raises in Python, the operation stops and rethrows that exception unchanged. See [Errors and warnings](/docs/concepts/errors#callback-exceptions).

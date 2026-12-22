@@ -370,27 +370,3 @@ it("each prerendered page's CSP lists the hash of each of its inline scripts, ap
     files.map((file) => ({ file, others: true, own: true, unlisted: [] })),
   );
 });
-
-it("a checked fence renders only at the top level, where ci/docs.py reads it, with only its markers", {
-  timeout: LIMIT,
-}, async () => {
-  // Imported at run time: this project checks library declarations, and @mdsvex/render's fail that.
-  const renderer: string = "../src/routes/(docs)/markdown.server.ts";
-  const { render } = (await import(renderer)) as { render: (markdown: string, file: string) => Promise<unknown> };
-  const page = "# Page\n\nA description.\n\n";
-  await render(`${page}\`\`\`ts no_run alone\nconst a = 1;\n\`\`\`\n`, "top.md");
-  const wrong = [
-    "> ```ts\n> const a = 1;\n> ```\n",
-    "- An item.\n\n  ```python\n  a = 1\n  ```\n",
-    "```ts no-run\nconst a = 1;\n```\n",
-  ];
-  const refused = await Promise.all(
-    wrong.map((fence) =>
-      render(page + fence, "wrong.md").then(
-        () => false,
-        () => true,
-      ),
-    ),
-  );
-  assert.deepEqual(refused, [true, true, true]);
-});

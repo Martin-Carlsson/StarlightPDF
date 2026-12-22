@@ -28,9 +28,13 @@ import { Document, PdfError, Sink, Source, capabilities } from "starlightpdf/wit
 console.log(await capabilities()); // []
 await using document = await Document.open(await Source.fromBytes(await readFile("input.pdf")));
 const page = await document.page({ index: 0 });
-await page.render(await Sink.inMemory()).catch((error: unknown) => {
-  if (error instanceof PdfError) console.log(error.code); // CapabilityMissing
-});
+try {
+  await page.render(await Sink.inMemory());
+  throw new Error("render did not fail");
+} catch (error) {
+  if (!(error instanceof PdfError) || error.code !== "CapabilityMissing") throw error;
+  console.log(error.code);
+}
 ```
 
 See [Installation](/docs/installation#rendering) for the list.
@@ -125,7 +129,13 @@ import { Document, PdfError, Source } from "starlightpdf";
 const document = await Document.open(await Source.fromBytes(await readFile("input.pdf")));
 const page = await document.page({ index: 0 });
 await document.close();
-await page.rotation().catch((error: unknown) => console.log(error instanceof PdfError && error.code)); // DocumentClosed
+try {
+  await page.rotation();
+  throw new Error("rotation did not fail");
+} catch (error) {
+  if (!(error instanceof PdfError) || error.code !== "DocumentClosed") throw error;
+  console.log(error.code);
+}
 ```
 
 Each object holds memory inside the WebAssembly module. It is freed when the garbage collector collects the object, not at `close()`. A cursor frees its own when its loop ends.
@@ -184,8 +194,9 @@ import { Document, PdfError, Source } from "starlightpdf";
 await using document = await Document.open(await Source.fromBytes(await readFile("input.pdf")));
 try {
   await document.page({ index: 99 });
+  throw new Error("page did not fail");
 } catch (error) {
-  if (!(error instanceof PdfError)) throw error;
+  if (!(error instanceof PdfError) || error.code !== "InvalidArgument") throw error;
   console.log(error.code, error.number, error.operation); // InvalidArgument 7 Document.page
 }
 ```

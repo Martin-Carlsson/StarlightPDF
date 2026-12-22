@@ -26,8 +26,13 @@ page.rotate_by(&rotate)?; // still the first page of the file, now at index 1
 writeln!(io::stdout(), "changed: {}", document.has_changes()?)?; // true
 
 document.close(&CloseOptions::default())?;
-let error = document.page_count().err().map(|found| found.code());
-writeln!(io::stdout(), "{}", error == Some(ErrorCode::DocumentClosed))?; // true
+match document.page_count() {
+    Err(error) if error.code() == ErrorCode::DocumentClosed => {
+        writeln!(io::stdout(), "{}", error.code().name())?;
+    }
+    Err(error) => return Err(error.into()),
+    Ok(_) => return Err("page_count did not fail".into()),
+}
 ```
 ```ts
 import { readFile } from "node:fs/promises";
@@ -43,8 +48,13 @@ await page.rotateBy({ degrees: 90 }); // still the first page of the file, now a
 console.log(`changed: ${await document.hasChanges()}`); // true
 
 await document.close();
-const failed = await document.pageCount().catch((error: unknown) => error);
-console.log(failed instanceof PdfError && failed.code === "DocumentClosed"); // true
+try {
+  await document.pageCount();
+  throw new Error("pageCount did not fail");
+} catch (error) {
+  if (!(error instanceof PdfError) || error.code !== "DocumentClosed") throw error;
+  console.log(error.code);
+}
 ```
 ```python
 import sys
@@ -63,7 +73,12 @@ document.close()
 try:
     sys.stdout.write(f"{document.page_count}\n")
 except PdfError as error:
-    sys.stdout.write(f"{error.code == 'DocumentClosed'}\n")  # True
+    if error.code != "DocumentClosed":
+        raise
+    sys.stdout.write(f"{error.code}\n")
+else:
+    msg = "page_count did not fail"
+    raise RuntimeError(msg)
 ```
 
 ## Source and overlay

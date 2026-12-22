@@ -14,8 +14,9 @@ OUT/work/NAME with the corpus files it names. run runs each example not marked
 `no_run`: COMMAND and its argument, in its work directory; it fails on a
 nonzero exit.
 
-After the language, a fence's info string may hold `ignore` (not checked),
-`no_run` (compiled or type checked only) and `alone`.
+After the language, a fence's info string may hold `no_run` (compiled or type
+checked only) and `alone`. A checked fence inside a blockquote, which this
+script would not read, or one that turns a check off fails.
 """
 
 import ast
@@ -33,20 +34,23 @@ from typing import cast
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 DOCS = ROOT / "website" / "src" / "docs"
 CORPUS = ROOT / "tests" / "corpus"
-MARKERS = frozenset({"alone", "ignore", "no_run"})
+MARKERS = frozenset({"alone", "no_run"})
 CHECKED = ("rust", "ts", "python")
 API = "## API reference"
 # The first code line of a declaration.
 DECLARES = {
     "rust": re.compile(r"pub |#\["),
-    "ts": re.compile(r"static |function |interface |type |[a-z]\w*\("),
+    "ts": re.compile(
+        r"(?:private |protected )?(?:static |function |interface |type |[a-z]\w*\()"
+    ),
     "python": re.compile(r"def |class |@"),
 }
 # What turns a lint, type or format check off for code.
 SUPPRESSES = re.compile(
-    r"#!?\[(?:allow|expect|rustfmt::skip)\b|\bnoqa\b|\b(?:type|pyright):\s*ignore"
-    r"|\bfmt:\s*(?:off|skip)|@ts-(?:expect-error|ignore|nocheck)"
-    r"|\b(?:eslint-disable|prettier-ignore|biome-ignore)"
+    r"#!?\[(?:cfg_attr\([^\]]*)?\b(?:allow|expect|warn|rustfmt::skip)\b"
+    r"|\bnoqa\b|\btype:\s*ignore|#\s*(?:mypy|pyright):|#\s*isort:\s*(?:skip|off)"
+    r"|\bfmt:\s*(?:off|skip)|\bno_type_check\b|@ts-(?:expect-error|ignore|nocheck)"
+    r"|\b(?:eslint-disable|tslint:disable|prettier-ignore|biome-ignore|deno-lint-ignore)"
 )
 COMMENT = {"rust": "//", "ts": "//", "python": "#"}
 # The corpus file of each file name the examples read; input.pdf by page below.
@@ -216,6 +220,9 @@ def fences(page: pathlib.Path, pages: pathlib.Path, errors: list[str]) -> list[F
     opened: Fence | None = None
     code: list[str] = []
     for number, line in enumerate(page.read_text(encoding="utf-8").splitlines(), 1):
+        quoted = re.match(r"\s*(?:>\s*)+(?:```|~~~)\s*(\w*)", line)
+        if opened is None and quoted and quoted.group(1) in CHECKED:
+            errors.append(f"{root}/{name}:{number}: a checked fence in a blockquote")
         if opened is None and re.match(r"\s*(```|~~~)", line):
             lang, *words = line[3:].split() or [""]
             opened = Fence(
@@ -301,8 +308,11 @@ def rust_item_end(text: str, start: int) -> int:
     return len(text)
 
 
-def rust_declared(text: str) -> set[Declared]:
-    """Return the public items of Rust `text` and the methods of its inherent impls."""
+def rust_declared(text: str, *, public: bool) -> set[Declared]:
+    """Return the public items of Rust `text` and the methods of its inherent impls.
+
+    Module-level items count only in a `public` module, methods in any.
+    """
     text = RUST_SKIPPED.sub(rust_blank, text)
     # Test code, whatever its kind and further attributes.
     while test := re.search(r"#\[cfg\(test\)\]", text):
@@ -311,7 +321,8 @@ def rust_declared(text: str) -> set[Declared]:
         text = text[: test.start()] + text[end:]
     text = RUST_ATTRIBUTE.sub("", text)
     found: set[Declared] = set()
-    owners: list[str | None] = []
+    # Each open block's owner, if an impl's, and whether its items are public.
+    blocks: list[tuple[str | None, bool]] = []
     start = index = depth = 0
     while index < len(text):
         depth += (text[index] in "([") - (text[index] in ")]")
@@ -319,26 +330,34 @@ def rust_declared(text: str) -> set[Declared]:
             index += 1
             continue
         if text[index] == "}":
-            owners = owners[:-1]
+            blocks = blocks[:-1]
             start = index = index + 1
             continue
         header, end = text[start:index].strip(), index
-        within = owners[-1] if owners else None
+        within, open_ = blocks[-1] if blocks else (None, public)
         if text[index] == "{":
             impl = re.fullmatch(r"impl(?:<.*?>)?\s+(\w+)(?:<.*>)?", header, re.DOTALL)
-            if impl or re.fullmatch(r"pub mod \w+", header):
-                owners.append(cast("str", impl.group(1)) if impl else within)
+            module = re.fullmatch(r"(?:pub(?:\([^)]*\))? )?mod \w+", header)
+            if impl or module:
+                owner = cast("str", impl.group(1)) if impl else within
+                # A module's items are public only under `pub` alone.
+                shown = impl is not None or header.startswith("pub mod ")
+                blocks.append((owner, open_ and shown))
                 start = index = index + 1
                 continue
             end = closing(text, index)
-        if RUST_FN.match(header):
+        if RUST_FN.match(header) and (within is not None or open_):
             signature = header
             if within is not None:
                 signature = re.sub(r"\bSelf\b", within, signature)
             found.add((within, normalize(signature)))
-        elif within is None and re.match(r"pub (?:struct|enum|trait|type) ", header):
+        elif (
+            within is None
+            and open_
+            and re.match(r"pub (?:struct|enum|trait|type) ", header)
+        ):
             found.add((None, normalize(text[start : end + 1]).removesuffix(";")))
-        # A private module's items, and any other item's body, declare nothing.
+        # Any other item's body declares nothing.
         start = index = end + 1
     return found
 
@@ -376,7 +395,11 @@ def ts_declared(text: str) -> set[Declared]:
             continue
         name = cast("str", known.group(1))
         members = ts_statements(bare[known.end() : -1])
-        found |= {(name, normalize(member).removesuffix(";")) for member in members}
+        found |= {
+            (name, normalize(member).removesuffix(";"))
+            for member in members
+            if not member.startswith(("private ", "protected "))
+        }
     return found
 
 
@@ -457,10 +480,10 @@ def python_listed(fence: Fence) -> list[Declared]:
     return python_module(ast.parse("\n".join(lines)), owner(fence))
 
 
-def declared(lang: str, text: str) -> set[Declared]:
-    """Return the declarations of a source file in `lang`."""
+def declared(lang: str, text: str, *, public: bool) -> set[Declared]:
+    """Return the declarations of a source file in `lang`, in a `public` module."""
     if lang == "rust":
-        return rust_declared(text)
+        return rust_declared(text, public=public)
     if lang == "ts":
         return ts_declared(text)
     return set(python_module(ast.parse(text), None))
@@ -473,16 +496,32 @@ def check_declarations(
     paths = [pathlib.Path(s) for s in sources]
     files = [f for p in paths for f in (sorted(p.rglob("*.*")) if p.is_dir() else [p])]
     texts = {f: f.read_text(encoding="utf-8") for f in files}
-    # Rust test modules in files of their own.
-    tests = rf"#\[cfg\(test\)\]{RUST_ATTRIBUTES.pattern}mod (\w+);"
+    # Rust test modules in files of their own, and private ones.
+    tests = re.compile(rf"#\[cfg\(test\)\]{RUST_ATTRIBUTES.pattern}mod (\w+);")
+    private = re.compile(r"^[ \t]*(?:pub\([^)]*\)[ \t]+)?mod (\w+);", re.MULTILINE)
+    hidden: list[pathlib.Path] = []
     for file, text in list(texts.items()):
         folder = file.parent / (
             "" if file.stem in {"lib", "main", "mod"} else file.stem
         )
-        for name in findall(re.compile(tests), text) if lang == "rust" else []:
+        for name in findall(tests, text) if lang == "rust" else []:
             for test in (folder / f"{name}.rs", folder / name / "mod.rs"):
                 texts.pop(test, None)
-    known = set[Declared]().union(*(declared(lang, text) for text in texts.values()))
+        if lang == "rust":
+            hidden += [folder / name for name in findall(private, text)]
+    known = set[Declared]().union(
+        *(
+            declared(
+                lang,
+                text,
+                public=not any(
+                    file == h.with_suffix(".rs") or file.is_relative_to(h)
+                    for h in hidden
+                ),
+            )
+            for file, text in texts.items()
+        )
+    )
     listed = {"rust": rust_listed, "ts": ts_listed, "python": python_listed}[lang]
     for fence in found:
         try:
@@ -741,9 +780,8 @@ def generate(
         for fence in fences(page, pages, errors)
         if fence.lang == lang
     ]
-    checked = [fence for fence in found if "ignore" not in fence.markers]
-    listed = [fence for fence in checked if fence.declares()]
-    examples = [fence for fence in checked if not fence.declares()]
+    listed = [fence for fence in found if fence.declares()]
+    examples = [fence for fence in found if not fence.declares()]
     check_declarations(lang, listed, sources, errors)
     if errors:
         sys.exit("\n".join(errors))
@@ -763,7 +801,7 @@ def generate(
         (out / "package.json").write_text('{"private":true}\n')
     sys.stdout.write(
         f"{lang}: {len(listed)} declarations, {len(examples)} examples "
-        f"({len(runs)} run), {len(found) - len(checked)} ignored\n"
+        f"({len(runs)} run)\n"
     )
 
 

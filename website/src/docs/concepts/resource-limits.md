@@ -88,12 +88,13 @@ let document = Document::open(
     Some(&policy),
     &OpenOptions::default(),
 )?;
-let error = document
-    .bookmarks()
-    .and_then(|bookmarks| bookmarks.next())
-    .err();
-let code = error.map(|found| found.code());
-writeln!(io::stdout(), "{}", code == Some(ErrorCode::LimitExceeded))?; // true
+match document.bookmarks().and_then(|bookmarks| bookmarks.next()) {
+    Err(error) if error.code() == ErrorCode::LimitExceeded => {
+        writeln!(io::stdout(), "{}", error.code().name())?;
+    }
+    Err(error) => return Err(error.into()),
+    Ok(_) => return Err("bookmarks did not fail".into()),
+}
 ```
 ```ts
 import { readFile } from "node:fs/promises";
@@ -107,8 +108,10 @@ try {
   for await (const bookmark of document.bookmarks()) {
     console.log(await bookmark.info());
   }
+  throw new Error("bookmarks did not fail");
 } catch (error) {
-  console.log(error instanceof PdfError && error.code === "LimitExceeded"); // true
+  if (!(error instanceof PdfError) || error.code !== "LimitExceeded") throw error;
+  console.log(error.code);
 }
 ```
 ```python
@@ -123,7 +126,12 @@ with Document.open(Source.from_file("deep-bookmarks.pdf"), policy) as document:
         for bookmark in document.bookmarks:
             sys.stdout.write(f"{bookmark.info}\n")
     except PdfError as error:
-        sys.stdout.write(f"{error.code == 'LimitExceeded'}\n")  # True
+        if error.code != "LimitExceeded":
+            raise
+        sys.stdout.write(f"{error.code}\n")
+    else:
+        msg = "bookmarks did not fail"
+        raise RuntimeError(msg)
 ```
 
 ## API reference

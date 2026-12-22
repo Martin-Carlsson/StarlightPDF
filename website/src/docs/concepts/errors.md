@@ -12,7 +12,6 @@ use starlightpdf::input::{BytesSourceOptions, Source};
 let mut bytes = BytesSourceOptions::default();
 bytes.bytes = b"not a PDF".to_vec().into();
 match Document::open(&Source::from_bytes(&bytes)?, None, &OpenOptions::default()) {
-    Ok(_) => writeln!(io::stdout(), "opened")?,
     Err(error) if error.code() == ErrorCode::InvalidHeader => {
         writeln!(
             io::stdout(),
@@ -23,6 +22,7 @@ match Document::open(&Source::from_bytes(&bytes)?, None, &OpenOptions::default()
         )?;
     }
     Err(error) => return Err(error.into()),
+    Ok(_) => return Err("open did not fail".into()),
 }
 ```
 ```ts
@@ -30,10 +30,9 @@ import { Document, PdfError, Source } from "starlightpdf";
 
 try {
   await Document.open(await Source.fromBytes(new TextEncoder().encode("not a PDF")));
+  throw new Error("open did not fail");
 } catch (error) {
-  if (!(error instanceof PdfError) || error.code !== "InvalidHeader") {
-    throw error;
-  }
+  if (!(error instanceof PdfError) || error.code !== "InvalidHeader") throw error;
   console.log(error.code, error.number, error.operation);
 }
 ```
@@ -48,6 +47,9 @@ except PdfError as error:
     if error.code != "InvalidHeader":
         raise
     sys.stdout.write(f"{error.code} {error.number} {error.operation}\n")
+else:
+    msg = "open did not fail"
+    raise RuntimeError(msg)
 ```
 
 This prints `InvalidHeader 8` and the operation: `Document::open` in Rust, `Document.open` in JavaScript and Python.
@@ -128,6 +130,7 @@ Set `strict` to fail on the first deviation instead, with `Malformed`.
 ```rust
 use std::io::{self, Write as _};
 
+use starlightpdf::ErrorCode;
 use starlightpdf::document::{Document, OpenOptions};
 use starlightpdf::input::{FileSourceOptions, Source};
 
@@ -135,8 +138,12 @@ let mut file = FileSourceOptions::default();
 file.file = "damaged.pdf".into();
 let mut options = OpenOptions::default();
 options.strict = true;
-if let Err(error) = Document::open(&Source::from_file(&file)?, None, &options) {
-    writeln!(io::stdout(), "{}", error.code().name())?; // Malformed
+match Document::open(&Source::from_file(&file)?, None, &options) {
+    Err(error) if error.code() == ErrorCode::Malformed => {
+        writeln!(io::stdout(), "{}", error.code().name())?;
+    }
+    Err(error) => return Err(error.into()),
+    Ok(_) => return Err("strict open did not fail".into()),
 }
 ```
 ```ts
@@ -144,12 +151,15 @@ import { readFile } from "node:fs/promises";
 import { Document, PdfError, Source } from "starlightpdf";
 
 const bytes = await readFile("damaged.pdf");
-const failed = await Document.open(await Source.fromBytes(bytes), null, { strict: true }).catch(
-  (error: unknown) => error,
-);
-console.log(failed instanceof PdfError && failed.code); // Malformed
+try {
+  await Document.open(await Source.fromBytes(bytes), null, { strict: true });
+  throw new Error("strict open did not fail");
+} catch (error) {
+  if (!(error instanceof PdfError) || error.code !== "Malformed") throw error;
+  console.log(error.code);
+}
 ```
-```python
+```python alone
 import sys
 
 from starlightpdf import Document, PdfError, Source
@@ -157,7 +167,12 @@ from starlightpdf import Document, PdfError, Source
 try:
     Document.open(Source.from_file("damaged.pdf"), strict=True)
 except PdfError as error:
-    sys.stdout.write(f"{error.code}\n")  # Malformed
+    if error.code != "Malformed":
+        raise
+    sys.stdout.write(f"{error.code}\n")
+else:
+    msg = "strict open did not fail"
+    raise RuntimeError(msg)
 ```
 
 Strict applies to the whole life of the document: a later call that meets a deviation fails `Malformed` too.
@@ -183,7 +198,8 @@ match document.insert_pages(&from, &options) {
         options.allow_loss = true;
         document.insert_pages(&from, &options)?;
     }
-    other => other?,
+    Err(error) => return Err(error.into()),
+    Ok(()) => return Err("insert_pages did not fail".into()),
 }
 ```
 ```ts
@@ -195,14 +211,13 @@ await using from = await Document.open(await Source.fromBytes(bytes));
 await using document = await Document.create();
 try {
   await document.insertPages(from);
+  throw new Error("insertPages did not fail");
 } catch (error) {
-  if (!(error instanceof PdfError) || error.code !== "LossRefused") {
-    throw error;
-  }
+  if (!(error instanceof PdfError) || error.code !== "LossRefused") throw error;
   await document.insertPages(from, { allowLoss: true });
 }
 ```
-```python
+```python alone
 from starlightpdf import Document, PdfError, Source
 
 with (
@@ -215,6 +230,9 @@ with (
         if error.code != "LossRefused":
             raise
         document.insert_pages(source, allow_loss=True)
+    else:
+        msg = "insert_pages did not fail"
+        raise RuntimeError(msg)
 ```
 
 Here the source's bookmarks cannot come along, so the first call fails and changes nothing; the second leaves them out.
@@ -237,8 +255,10 @@ try {
   await document.save(await Sink.inMemory(), () => {
     throw new StopError();
   });
+  throw new Error("save did not fail");
 } catch (error) {
-  console.log(error instanceof StopError); // true
+  if (!(error instanceof StopError)) throw error;
+  console.log("thrown as is");
 }
 ```
 ```python
@@ -261,6 +281,9 @@ with Document.open(Source.from_file("input.pdf")) as document:
         document.save(Sink.in_memory(), stop)
     except StopError:
         sys.stdout.write("raised as is\n")
+    else:
+        msg = "save did not fail"
+        raise RuntimeError(msg)
 ```
 
 Scripts and actions in a PDF are never run. They can be read, as data.

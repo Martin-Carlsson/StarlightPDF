@@ -142,8 +142,13 @@ from starlightpdf import PdfError, Source
 try:
     Source.from_file("missing.pdf")
 except PdfError as error:
+    if error.code != "Io":
+        raise
     cause = type(error.io_cause).__name__
     sys.stdout.write(f"{error.code} {cause}\n")  # Io FileNotFoundError
+else:
+    msg = "missing.pdf found"
+    raise RuntimeError(msg)
 ```
 
 `PdfError` subclasses `Exception` and has `code`, `number`, `message`, `operation`, `offset`, `object_number` and `io_cause`, `None` when unknown. `io_cause` is an `OSError` such as `FileNotFoundError`. `str(error)` is `operation: message`, with the Python name, such as `Document.page`. See [Errors and warnings](/docs/concepts/errors).

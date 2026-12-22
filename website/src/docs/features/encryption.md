@@ -1,6 +1,6 @@
 # Encryption
 
-Open password-protected PDFs, see how they are protected, and save them decrypted.
+Open password-protected PDFs, see how they are protected, and save them decrypted. The examples read the password from the environment variable `PDF_PASSWORD`.
 
 ```rust
 use std::env;
@@ -26,8 +26,10 @@ writeln!(io::stdout(), "{cipher} denies {}", denied.join(", "))?;
 import { readFile } from "node:fs/promises";
 import { Document, Source } from "starlightpdf";
 
+const password = process.env["PDF_PASSWORD"];
+if (password === undefined) throw new Error("PDF_PASSWORD is not set");
 const source = await Source.fromBytes(await readFile("encrypted.pdf"));
-await using document = await Document.open(source, null, { password: process.env["PDF_PASSWORD"] ?? "" });
+await using document = await Document.open(source, null, { password });
 
 const encryption = await document.encryption();
 console.log(`${encryption.cipher} denies ${encryption.restrictions.join(", ")}`);
@@ -115,8 +117,10 @@ drop(document.save(&Sink::from_file(&output)?, None, &options)?);
 import { readFile, writeFile } from "node:fs/promises";
 import { Document, Sink, Source } from "starlightpdf";
 
+const password = process.env["PDF_PASSWORD"];
+if (password === undefined) throw new Error("PDF_PASSWORD is not set");
 const source = await Source.fromBytes(await readFile("encrypted.pdf"));
-await using document = await Document.open(source, null, { password: process.env["PDF_PASSWORD"] ?? "" });
+await using document = await Document.open(source, null, { password });
 
 const sink = await Sink.inMemory();
 await document.save(sink, null, { cipher: "Unencrypted" });

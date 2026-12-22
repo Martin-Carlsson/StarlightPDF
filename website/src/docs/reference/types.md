@@ -1,6 +1,6 @@
 # Types
 
-The records and enums the working APIs take and return, with what each value does today.
+The records and enums the working APIs take and return, with what each value does today. The example reads encrypted.pdf's password from the environment variable `PDF_PASSWORD`.
 
 ```rust
 use std::env;
@@ -28,7 +28,8 @@ import { readFile } from "node:fs/promises";
 import { Document, Source } from "starlightpdf";
 
 const bytes = await readFile("encrypted.pdf");
-const password = process.env["PDF_PASSWORD"] ?? "";
+const password = process.env["PDF_PASSWORD"];
+if (password === undefined) throw new Error("PDF_PASSWORD is not set");
 await using document = await Document.open(await Source.fromBytes(bytes), null, { password });
 const encryption = await document.encryption();
 console.log(`${encryption.cipher} ${encryption.restrictions.join(" ")}`); // Aes128 PrintHighQuality
