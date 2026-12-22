@@ -1,0 +1,141 @@
+.code {
+  position: relative;
+  border: 1px solid var(--ui-border);
+  border-radius: var(--ui-radius);
+  background: var(--code-background);
+
+  & pre {
+    padding: 0.875rem 3rem 0.875rem 1rem;
+    overflow-x: auto;
+    font-family: var(--ui-font-mono);
+    font-size: 0.8125rem;
+    line-height: 1.6;
+
+    /* Undoes UI SDK's inline code style. */
+    & > code {
+      padding: 0;
+      border-radius: 0;
+      background: none;
+      font-size: inherit;
+    }
+  }
+}
+
+/* Shown where the clipboard can be written. */
+.copy {
+  position: absolute;
+  top: 0.5rem;
+  right: 0.5rem;
+  display: none;
+  place-items: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  border-radius: var(--ui-radius);
+  background: var(--code-background);
+  color: var(--ui-muted-foreground);
+  cursor: pointer;
+
+  [data-clipboard] & {
+    display: grid;
+  }
+
+  &:hover {
+    background: var(--ui-muted);
+    color: var(--ui-foreground);
+  }
+
+  & svg {
+    width: 0.875rem;
+    height: 0.875rem;
+    fill: none;
+    stroke: currentColor;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    stroke-width: 1.5;
+  }
+
+  & svg:last-child {
+    display: none;
+  }
+
+  &[data-copied] svg:first-child {
+    display: none;
+  }
+
+  &[data-copied] svg:last-child {
+    display: block;
+  }
+}
+
+.tabs {
+  & [data-slot="tabs-list"] {
+    display: flex;
+    gap: 0.25rem;
+    margin-bottom: -1px;
+    padding-inline: 0.25rem;
+    border: 0;
+  }
+
+  & [data-slot="tabs-tab"] {
+    height: 2rem;
+    padding-inline: 0.625rem;
+    border: 0;
+    border-bottom: 2px solid transparent;
+    background: none;
+    color: var(--ui-muted-foreground);
+    font-size: 0.8125rem;
+    font-weight: 500;
+
+    &:hover {
+      color: var(--ui-foreground);
+    }
+
+    &[data-selected] {
+      border-bottom-color: var(--ui-foreground);
+      color: var(--ui-foreground);
+    }
+  }
+
+  & [data-slot="tabs-panel"] {
+    padding: 0;
+    border: 0;
+
+    & .code {
+      margin-top: 0;
+    }
+  }
+}
+
+.tk-kwd,
+.tk-section {
+  color: var(--tk-keyword);
+}
+
+.tk-str,
+.tk-esc {
+  color: var(--tk-string);
+}
+
+.tk-num,
+.tk-bool {
+  color: var(--tk-number);
+}
+
+.tk-func {
+  color: var(--tk-function);
+}
+
+.tk-class,
+.tk-type {
+  color: var(--tk-type);
+}
+
+.tk-cmnt {
+  color: var(--tk-comment);
+  font-style: italic;
+}
+
+.tk-err,
+.tk-deleted {
+  color: var(--ui-destructive);
+}

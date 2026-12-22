@@ -1,0 +1,120 @@
+# Text
+
+Read the characters on a page with their positions.
+
+```rust
+use starlightpdf::document::{Document, OpenOptions, PageOptions};
+use starlightpdf::extract::{BlockUnit, BlocksOptions};
+use starlightpdf::input::{FileSourceOptions, Source};
+
+let mut file = FileSourceOptions::default();
+file.file = "input.pdf".into();
+let document = Document::open(&Source::from_file(&file)?, None, &OpenOptions::default())?;
+let page = document.page(&PageOptions::default())?;
+
+let mut characters = BlocksOptions::default();
+characters.unit = BlockUnit::Character;
+let blocks = page.blocks(&characters)?;
+while let Some(block) = blocks.next()? {
+    println!("{} at {}, {}: {} × {}", block.text, block.x, block.y, block.width, block.height);
+}
+```
+```ts
+import { readFile } from "node:fs/promises";
+import { Document, Source } from "starlightpdf";
+
+await using document = await Document.open(await Source.fromBytes(await readFile("input.pdf")));
+const page = await document.page({ index: 0 });
+
+for await (const block of page.blocks({ unit: "Character" })) {
+  console.log(`${block.text} at ${block.x}, ${block.y}: ${block.width} × ${block.height}`);
+}
+```
+```python
+from starlightpdf import Document, Source
+
+document = Document.open(Source.from_file("input.pdf"))
+page = document.page(index=0)
+
+for block in page.blocks(unit="Character"):
+    print(f"{block.text} at {block.x}, {block.y}: {block.width} × {block.height}")
+```
+
+Each box is in points from the top-left of the page as displayed; see
+[Coordinates and units](/docs/concepts/coordinates). Values come from fixed-point arithmetic, so round them for
+display.
+
+## Usage
+
+The example below continues the first one on this page, where `input.pdf` shows the text "AB".
+
+### Join the text
+
+```rust
+let blocks = page.blocks(&characters)?;
+let mut text = String::new();
+while let Some(block) = blocks.next()? {
+    text.push_str(&block.text);
+}
+println!("{text}"); // AB
+```
+```ts
+let text = "";
+for await (const block of page.blocks({ unit: "Character" })) text += block.text;
+console.log(text); // AB
+```
+```python
+text = "".join(block.text for block in page.blocks(unit="Character"))
+print(text)  # AB
+```
+
+## API reference
+
+### `Page.blocks`
+
+The page's text in blocks of `unit`, as the page shows it now.
+
+```rust
+pub fn blocks(&self, options: &BlocksOptions) -> Result<Blocks, PdfError>
+```
+```ts
+blocks(options?: { unit?: BlockUnit }): AsyncIterable<Block>
+```
+```python
+def blocks(self, *, unit: BlockUnit = "Paragraph") -> Blocks
+```
+
+| Option | Type                                           | Default     | Description                                        |
+| ------ | ---------------------------------------------- | ----------- | -------------------------------------------------- |
+| `unit` | [`BlockUnit`](/docs/reference/types#blockunit) | `Paragraph` | Only `Character` works. Set it: the default fails. |
+
+With `Character`, each block is one character code shown, in the order the content draws them, on every layer and
+inside form XObjects. Its text is the code's Unicode text; its box spans the glyph's advance across and the font's
+descent to ascent down.
+
+Returns a [cursor](/docs/concepts/api-model) of [`Block`](/docs/reference/types#block) records: `Blocks::next` in
+Rust, an async iterable in JavaScript, an iterator in Python.
+
+| Field             | Type    | Description                                         |
+| ----------------- | ------- | --------------------------------------------------- |
+| `text`            | string  | The block's text.                                   |
+| `x`, `y`          | number  | Top-left corner, in points.                         |
+| `width`, `height` | number  | Size in points.                                     |
+| `heading`         | integer | Heading level, 0 for none; always 0 for characters. |
+
+Reading text uses the renderer's font handling, so it needs the rendering capability, as
+[`Page.render`](/docs/features/render) does.
+
+Fails with:
+
+- `NotImplemented` for any unit other than `Character`.
+- `CapabilityMissing` without the rendering capability.
+- `LimitExceeded` past the [work limit](/docs/concepts/resource-limits).
+- `Unsupported` for a character code of unknown width, vertical writing, and text `Page.render` cannot draw.
+
+## Limits
+
+- `Word`, `Line`, `Paragraph` and `Column` fail `NotImplemented`, so there are no headings yet.
+- Vertical writing fails `Unsupported`.
+- `Page.text`, `Page.tables`, `Document.search`, `Document.convert_to` and `Document.recognize` (OCR) exist in Rust
+  only and fail `NotImplemented`. See [Not yet implemented](/docs/reference/unimplemented).
