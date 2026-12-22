@@ -251,6 +251,8 @@ jobs:
             kill "$!" 2>/dev/null || true
             wait "$!" && break
             ((n < 4)) || exit 1
+            # A longer pause each time, for a rate limit to lift.
+            sleep $((n * 10))
           done
           stars=$(<"${RUNNER_TEMP}/stars")
           if [[ ! "${stars}" =~ ^(0|[1-9][0-9]*)$ ]]; then

@@ -39,6 +39,13 @@ echo "${n}" >"${CALLS}"
 [ "${n}" -gt "${FAILS}" ] || exit 1
 printf '%s\\n' "${REPLY}"
 """
+# Sleeps a second as the step polls; records any longer pause in file ${PAUSES}.
+SLEEP = """#!/bin/sh
+case $1 in
+  1) exec /bin/sleep 1 ;;
+  *) echo "$1" >>"${PAUSES}" ;;
+esac
+"""
 WORD = re.compile(r"\s*(\|\||&&|==|!=|!|\(|\)|'[^']*'|[\w.-]+\(\)|[\w.-]+)")
 STATUS = re.compile(r"\b(?:always|cancelled|success|failure)\(\)")
 
@@ -128,22 +135,26 @@ def areas(event: str, changed: str, before: str = PARENT) -> dict[str, str]:
         return {key: value for key, value in pairs if value}
 
 
-def star_step(reply: str, fails: int = 0) -> tuple[int, str, int]:
+def star_step(reply: str, fails: int = 0) -> tuple[int, str, int, str]:
     """Run the deploy job's star count step against a `gh` stub.
 
-    Return its exit code, its outputs and the calls of `gh`.
+    Return its exit code, outputs, calls of `gh` and pauses, a space between.
     """
     with tempfile.TemporaryDirectory() as tmp:
         base = pathlib.Path(tmp)
         (base / "gh").write_text(GH)
         (base / "gh").chmod(0o755)
+        (base / "sleep").write_text(SLEEP)
+        (base / "sleep").chmod(0o755)
         (base / "calls").write_text("0")
+        (base / "pauses").touch()
         (base / "step.sh").write_text(script("deploy", STARS))
         output = base / "output"
         output.touch()
         env = {
             "PATH": f"{base}{os.pathsep}{os.environ['PATH']}",
             "CALLS": str(base / "calls"),
+            "PAUSES": str(base / "pauses"),
             "FAILS": str(fails),
             "REPLY": reply,
             "FETCH_LIMIT": "30",
@@ -160,7 +171,12 @@ def star_step(reply: str, fails: int = 0) -> tuple[int, str, int]:
             text=True,
             check=False,
         )
-        return done.returncode, output.read_text(), int((base / "calls").read_text())
+        return (
+            done.returncode,
+            output.read_text(),
+            int((base / "calls").read_text()),
+            " ".join((base / "pauses").read_text().split()),
+        )
 
 
 class Expression:
@@ -384,8 +400,8 @@ class Stars(unittest.TestCase):
     """The deploy job passes the repository's star count to the website's build."""
 
     def test_count_reaches_the_build(self) -> None:
-        """A count, read on the third try, is the build's PUBLIC_STARS."""
-        self.assertEqual(star_step("1234", fails=2), (0, "stars=1234\n", 3))
+        """A count, read on the third try after growing pauses, is PUBLIC_STARS."""
+        self.assertEqual(star_step("1234", fails=2), (0, "stars=1234\n", 3, "10 20"))
         self.assertIn("        id: stars", step("deploy", STARS))
         self.assertIn(
             "          PUBLIC_STARS: ${{ steps.stars.outputs.stars }}",
@@ -394,10 +410,10 @@ class Stars(unittest.TestCase):
 
     def test_no_count_fails(self) -> None:
         """Four failed calls, or a reply not a non-negative integer, fail the step."""
-        self.assertEqual(star_step("1", fails=4), (1, "", 4))
+        self.assertEqual(star_step("1", fails=4), (1, "", 4, "10 20 30"))
         for reply in ("null", "-1", "1.5"):
             with self.subTest(reply=reply):
-                self.assertEqual(star_step(reply), (1, "", 1))
+                self.assertEqual(star_step(reply), (1, "", 1, ""))
 
     def test_only_the_deploy_reads_it(self) -> None:
         """Only the deploy job, which a pull request never runs, calls the API."""
