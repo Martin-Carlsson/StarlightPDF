@@ -10,41 +10,38 @@ use starlightpdf::output::{FileSinkOptions, Sink};
 
 let mut file = FileSourceOptions::default();
 file.file = "a.pdf".into();
-let a = Document::open(&Source::from_file(&file)?, None, &OpenOptions::default())?;
+let first = Document::open(&Source::from_file(&file)?, None, &OpenOptions::default())?;
 file.file = "b.pdf".into();
-let b = Document::open(&Source::from_file(&file)?, None, &OpenOptions::default())?;
+let second = Document::open(&Source::from_file(&file)?, None, &OpenOptions::default())?;
 
-a.insert_pages(&b, &InsertPagesOptions::default())?;
+first.insert_pages(&second, &InsertPagesOptions::default())?;
 
 let mut merged = FileSinkOptions::default();
 merged.file = "merged.pdf".into();
-a.save(&Sink::from_file(&merged)?, None, &SaveOptions::default())?;
-println!("{} pages", a.page_count()?);
+drop(first.save(&Sink::from_file(&merged)?, None, &SaveOptions::default())?);
 ```
 ```ts
 import { readFile, writeFile } from "node:fs/promises";
 import { Document, Sink, Source } from "starlightpdf";
 
-await using a = await Document.open(await Source.fromBytes(await readFile("a.pdf")));
-await using b = await Document.open(await Source.fromBytes(await readFile("b.pdf")));
+await using first = await Document.open(await Source.fromBytes(await readFile("a.pdf")));
+await using second = await Document.open(await Source.fromBytes(await readFile("b.pdf")));
 
-await a.insertPages(b);
+await first.insertPages(second);
 
 const sink = await Sink.inMemory();
-await a.save(sink);
+await first.save(sink);
 await writeFile("merged.pdf", await sink.takeBytes());
-console.log(`${await a.pageCount()} pages`);
 ```
 ```python
 from starlightpdf import Document, Sink, Source
 
-a = Document.open(Source.from_file("a.pdf"))
-b = Document.open(Source.from_file("b.pdf"))
+first = Document.open(Source.from_file("a.pdf"))
+second = Document.open(Source.from_file("b.pdf"))
 
-a.insert_pages(b)
+first.insert_pages(second)
 
-a.save(Sink.from_file("merged.pdf"))
-print(f"{a.page_count} pages")
+first.save(Sink.from_file("merged.pdf"))
 ```
 
 ## Usage
@@ -61,18 +58,15 @@ use starlightpdf::document::CreateOptions;
 let extract = Document::create(None, &CreateOptions::default())?;
 let mut range = InsertPagesOptions::default();
 range.pages = Some(vec![1, 2, 3]);
-extract.insert_pages(&b, &range)?;
-println!("{} pages", extract.page_count()?); // 3
+extract.insert_pages(&second, &range)?;
 ```
 ```ts
 await using extract = await Document.create();
-await extract.insertPages(b, { pages: [1, 2, 3] });
-console.log(`${await extract.pageCount()} pages`); // 3
+await extract.insertPages(second, { pages: [1, 2, 3] });
 ```
 ```python
 extract = Document.create()
-extract.insert_pages(b, pages=[1, 2, 3])
-print(f"{extract.page_count} pages")  # 3
+extract.insert_pages(second, pages=[1, 2, 3])
 ```
 
 ### Reorder pages
@@ -83,15 +77,15 @@ use starlightpdf::document::CreateOptions;
 let backwards = Document::create(None, &CreateOptions::default())?;
 let mut order = InsertPagesOptions::default();
 order.pages = Some(vec![4, 3, 2, 1, 0]);
-backwards.insert_pages(&b, &order)?;
+backwards.insert_pages(&second, &order)?;
 ```
 ```ts
 await using backwards = await Document.create();
-await backwards.insertPages(b, { pages: [4, 3, 2, 1, 0] });
+await backwards.insertPages(second, { pages: [4, 3, 2, 1, 0] });
 ```
 ```python
 backwards = Document.create()
-backwards.insert_pages(b, pages=[4, 3, 2, 1, 0])
+backwards.insert_pages(second, pages=[4, 3, 2, 1, 0])
 ```
 
 ### Duplicate a page
@@ -105,16 +99,13 @@ pages not copied.
 let mut copy = InsertPagesOptions::default();
 copy.pages = Some(vec![0]);
 copy.index = Some(1);
-a.insert_pages(&a, &copy)?;
-println!("{} pages", a.page_count()?); // 9
+first.insert_pages(&first, &copy)?;
 ```
 ```ts
-await a.insertPages(a, { pages: [0], index: 1 });
-console.log(`${await a.pageCount()} pages`); // 9
+await first.insertPages(first, { pages: [0], index: 1 });
 ```
 ```python
-a.insert_pages(a, pages=[0], index=1)
-print(f"{a.page_count} pages")  # 9
+first.insert_pages(first, pages=[0], index=1)
 ```
 
 ### Split every N pages
@@ -122,23 +113,24 @@ print(f"{a.page_count} pages")  # 9
 The last part holds the rest.
 
 ```rust
+use std::io::{self, Write as _};
+
 use starlightpdf::arrange::SplitOptions;
 
 let mut every = SplitOptions::default();
 every.count = 2;
-let parts = b.split(&every)?;
-let mut number = 0;
-while let Some(part) = parts.next()? {
-    number += 1;
+let parts = second.split(&every)?;
+for number in 1_u32.. {
+    let Some(part) = parts.next()? else { break };
     let mut out = FileSinkOptions::default();
     out.file = format!("part-{number}.pdf").into();
-    part.save(&Sink::from_file(&out)?, None, &SaveOptions::default())?;
-    println!("part {number}: {} pages", part.page_count()?);
+    drop(part.save(&Sink::from_file(&out)?, None, &SaveOptions::default())?);
+    writeln!(io::stdout(), "part {number}: {} pages", part.page_count()?)?;
 }
 ```
 ```ts
 let number = 0;
-for await (const part of b.split({ count: 2 })) {
+for await (const part of second.split({ count: 2 })) {
   number += 1;
   const out = await Sink.inMemory();
   await part.save(out);
@@ -147,9 +139,11 @@ for await (const part of b.split({ count: 2 })) {
 }
 ```
 ```python
-for number, part in enumerate(b.split(count=2), start=1):
+import sys
+
+for number, part in enumerate(second.split(count=2), start=1):
     part.save(Sink.from_file(f"part-{number}.pdf"))
-    print(f"part {number}: {part.page_count} pages")
+    sys.stdout.write(f"part {number}: {part.page_count} pages\n")
 ```
 
 ### Split at given pages
@@ -157,24 +151,28 @@ for number, part in enumerate(b.split(count=2), start=1):
 Each index in `starts` begins a part. Pages before the first start are in no part.
 
 ```rust
+use std::io::{self, Write as _};
+
 use starlightpdf::arrange::{SplitBy, SplitOptions};
 
 let mut at = SplitOptions::default();
 at.by = SplitBy::Ranges;
 at.starts = vec![0, 3];
-let parts = b.split(&at)?;
+let parts = second.split(&at)?;
 while let Some(part) = parts.next()? {
-    println!("{} pages", part.page_count()?); // 3, then 2
+    writeln!(io::stdout(), "{} pages", part.page_count()?)?; // 3, then 2
 }
 ```
 ```ts
-for await (const part of b.split({ by: "Ranges", starts: [0, 3] })) {
+for await (const part of second.split({ by: "Ranges", starts: [0, 3] })) {
   console.log(`${await part.pageCount()} pages`); // 3, then 2
 }
 ```
 ```python
-for part in b.split(by="Ranges", starts=[0, 3]):
-    print(f"{part.page_count} pages")  # 3, then 2
+import sys
+
+for part in second.split(by="Ranges", starts=[0, 3]):
+    sys.stdout.write(f"{part.page_count} pages\n")  # 3, then 2
 ```
 
 ### Accept losses
@@ -187,15 +185,15 @@ file.file = "bookmarked.pdf".into();
 let bookmarked = Document::open(&Source::from_file(&file)?, None, &OpenOptions::default())?;
 let mut lossy = InsertPagesOptions::default();
 lossy.allow_loss = true;
-a.insert_pages(&bookmarked, &lossy)?;
+first.insert_pages(&bookmarked, &lossy)?;
 ```
 ```ts
 await using bookmarked = await Document.open(await Source.fromBytes(await readFile("bookmarked.pdf")));
-await a.insertPages(bookmarked, { allowLoss: true });
+await first.insertPages(bookmarked, { allowLoss: true });
 ```
 ```python
 bookmarked = Document.open(Source.from_file("bookmarked.pdf"))
-a.insert_pages(bookmarked, allow_loss=True)
+first.insert_pages(bookmarked, allow_loss=True)
 ```
 
 ## API reference
@@ -284,6 +282,7 @@ an `AsyncIterable<Document>`.
 pub fn next(&self) -> Result<Option<Document>, PdfError>
 ```
 ```python
+@final
 class Documents:
     def __iter__(self) -> Self: ...
     def __next__(self) -> Document: ...

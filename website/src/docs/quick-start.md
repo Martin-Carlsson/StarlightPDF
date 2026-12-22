@@ -3,28 +3,30 @@
 Open a PDF, count its pages, rotate the first page and save the result.
 
 ```rust
-use starlightpdf::PdfError;
+use core::error::Error;
+use std::io::{self, Write as _};
+
 use starlightpdf::document::{Document, OpenOptions, PageOptions, SaveOptions};
 use starlightpdf::input::{FileSourceOptions, Source};
 use starlightpdf::output::{FileSinkOptions, Sink};
 use starlightpdf::page::RotateByOptions;
 
-fn main() -> Result<(), PdfError> {
+fn main() -> Result<(), Box<dyn Error>> {
     let mut input = FileSourceOptions::default();
     input.file = "input.pdf".into();
     let document = Document::open(&Source::from_file(&input)?, None, &OpenOptions::default())?;
-    println!("pages: {}", document.page_count()?);
+    writeln!(io::stdout(), "pages: {}", document.page_count()?)?;
 
     let mut page = PageOptions::default();
     page.index = 0;
     let mut rotate = RotateByOptions::default();
-    rotate.degrees = 90;
+    rotate.degrees = 90_i32;
     document.page(&page)?.rotate_by(&rotate)?;
 
     let mut output = FileSinkOptions::default();
     output.file = "output.pdf".into();
     let report = document.save(&Sink::from_file(&output)?, None, &SaveOptions::default())?;
-    println!("saved: {} bytes", report.length);
+    writeln!(io::stdout(), "saved: {} bytes", report.length)?;
     Ok(())
 }
 ```
@@ -44,16 +46,18 @@ await writeFile("output.pdf", await sink.takeBytes());
 console.log(`saved: ${report.length} bytes`);
 ```
 ```python
+import sys
+
 from starlightpdf import Document, Sink, Source
 
 with Document.open(Source.from_file("input.pdf")) as document:
-    print(f"pages: {document.page_count}")
+    sys.stdout.write(f"pages: {document.page_count}\n")
 
     page = document.page(index=0)
     page.rotate_by(degrees=90)
 
     report = document.save(Sink.from_file("output.pdf"))
-    print(f"saved: {report.length} bytes")
+    sys.stdout.write(f"saved: {report.length} bytes\n")
 ```
 
 Install the library first: see [Installation](/docs/installation).

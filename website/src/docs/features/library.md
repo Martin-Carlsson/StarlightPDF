@@ -3,12 +3,15 @@
 Read the library's version, which capabilities this build has, and a file's PDF version without opening it.
 
 ```rust
+use std::io::{self, Write as _};
+
 use starlightpdf::{Capability, capabilities, header_version, library_version};
 
-println!("{}", library_version());
-println!("{}", capabilities().contains(&Capability::Rendering));
+writeln!(io::stdout(), "{}", library_version())?;
+let rendering = capabilities().contains(&Capability::Rendering);
+writeln!(io::stdout(), "{rendering}")?;
 let version = header_version(b"%PDF-1.7\n")?;
-println!("{}.{}", version.major, version.minor);
+writeln!(io::stdout(), "{}.{}", version.major, version.minor)?;
 ```
 ```ts
 import { capabilities, headerVersion, libraryVersion } from "starlightpdf";
@@ -19,12 +22,14 @@ const [major, minor] = await headerVersion(new TextEncoder().encode("%PDF-1.7\n"
 console.log(`${major}.${minor}`);
 ```
 ```python
+import sys
+
 from starlightpdf import capabilities, header_version, library_version
 
-print(library_version())
-print("Rendering" in capabilities())
+sys.stdout.write(f"{library_version()}\n")
+sys.stdout.write(f"{'Rendering' in capabilities()}\n")
 major, minor = header_version(b"%PDF-1.7\n")
-print(f"{major}.{minor}")
+sys.stdout.write(f"{major}.{minor}\n")
 ```
 
 ## Usage

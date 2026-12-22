@@ -3,10 +3,12 @@
 What is specific to the Python package `starlightpdf`.
 
 ```python
+import sys
+
 from starlightpdf import Document, Source
 
 with Document.open(Source.from_file("input.pdf")) as document:
-    print(f"pages: {document.page_count}")
+    sys.stdout.write(f"pages: {document.page_count}\n")
 ```
 
 CPython 3.11 or newer; one `abi3` wheel serves every version. Rendering is always built in. Install it from source: see [Installation](/docs/installation#python).
@@ -16,12 +18,15 @@ CPython 3.11 or newer; one `abi3` wheel serves every version. Rendering is alway
 A plain read of what the document holds is a property. Everything that takes options, writes or changes something is a method.
 
 ```python
+import sys
+
 from starlightpdf import Document, Source
 
 with Document.open(Source.from_file("input.pdf")) as document:
-    print(document.page_count)  # a property: a plain read
+    pages = document.page_count  # a property: a plain read
     page = document.page(index=0)  # a method: options are keyword-only
-    print(page.rotation, page.boundary(kind="Media").width)
+    width = page.boundary(kind="Media").width
+    sys.stdout.write(f"{pages} pages, {page.rotation} degrees, {width} wide\n")
 ```
 
 | Object       | Properties                                                                                                                      |
@@ -54,11 +59,13 @@ Enums are strings, such as `"Redact"`. A version is a tuple `(major, minor)`.
 A list such as `document.bookmarks` is an iterator. It passes once; read the property again to start over.
 
 ```python
+import sys
+
 from starlightpdf import Document, Source
 
 with Document.open(Source.from_file("input.pdf")) as document:
     for bookmark in document.bookmarks:
-        print(bookmark.info.title)
+        sys.stdout.write(f"{bookmark.info.title}\n")
 ```
 
 `document.pages` iterates the pages as a list would: each step reads the next page, so a page inserted ahead is
@@ -69,21 +76,26 @@ reached.
 Every call that reads, changes or writes a document releases the GIL while the core works, so threads run in parallel. Handles are thread-safe: share a document between threads.
 
 ```python
+import sys
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 
 from starlightpdf import Document, Sink, Source
 
 
 def render(document: Document, index: int) -> int:
+    """Render a page; return the PNG's size."""
     sink = Sink.in_memory()
     document.page(index=index).render(sink, resolution=36)
     return len(sink.take_bytes())
 
 
-with Document.open(Source.from_file("input.pdf")) as document:
-    with ThreadPoolExecutor() as pool:
-        sizes = list(pool.map(lambda index: render(document, index), range(document.page_count)))
-    print(sizes)
+with (
+    Document.open(Source.from_file("input.pdf")) as document,
+    ThreadPoolExecutor() as pool,
+):
+    sizes = list(pool.map(partial(render, document), range(document.page_count)))
+sys.stdout.write(f"{sizes}\n")
 ```
 
 A document allows many readers or one writer at a time. A callback must not change the document its operation works on. See [Documents](/docs/concepts/documents).
@@ -94,16 +106,17 @@ A document allows many readers or one writer at a time. A callback must not chan
 
 ```python
 import io
+import sys
+from pathlib import Path
 
 from starlightpdf import Document, Sink, Source
 
-with open("input.pdf", "rb") as file:
-    reader = io.BytesIO(file.read())
+reader = io.BytesIO(Path("input.pdf").read_bytes())
 
 chunks: list[bytes] = []
 with Document.open(Source.from_reader(reader)) as document:
-    document.save(Sink.from_append(chunks.append), lambda done, total: True)
-print(sum(map(len, chunks)))
+    document.save(Sink.from_append(chunks.append), lambda _done, _total: True)
+sys.stdout.write(f"{sum(map(len, chunks))}\n")
 ```
 
 A progress callback returns `True` to go on; anything else cancels with `Cancelled`. What a progress or append callback raises, the call re-raises unchanged. What a reader raises during an operation fails it with `PdfError` code `Io`, the exception as its `__cause__`; a `BaseException` such as `KeyboardInterrupt` passes through. See [Sources](/docs/features/sources), [Sinks](/docs/features/sinks) and [Progress and cancellation](/docs/concepts/long-operations).
@@ -122,12 +135,15 @@ The package ships `py.typed` and a stub, `__init__.pyi`. Enum arguments are `Lit
 | Anything the library refuses                                                | `PdfError`                         |
 
 ```python
+import sys
+
 from starlightpdf import PdfError, Source
 
 try:
     Source.from_file("missing.pdf")
 except PdfError as error:
-    print(error.code, type(error.io_cause).__name__)  # Io FileNotFoundError
+    cause = type(error.io_cause).__name__
+    sys.stdout.write(f"{error.code} {cause}\n")  # Io FileNotFoundError
 ```
 
 `PdfError` subclasses `Exception` and has `code`, `number`, `message`, `operation`, `offset`, `object_number` and `io_cause`, `None` when unknown. `io_cause` is an `OSError` such as `FileNotFoundError`. `str(error)` is `operation: message`, with the Python name, such as `Document.page`. See [Errors and warnings](/docs/concepts/errors).

@@ -3,6 +3,8 @@
 A sink is the output an operation writes to: memory, a file, or your own callback.
 
 ```rust
+use std::io::{self, Write as _};
+
 use starlightpdf::document::{Document, OpenOptions, SaveOptions};
 use starlightpdf::input::{FileSourceOptions, Source};
 use starlightpdf::output::{MemorySinkOptions, Sink};
@@ -12,9 +14,9 @@ file.file = "input.pdf".into();
 let document = Document::open(&Source::from_file(&file)?, None, &OpenOptions::default())?;
 
 let sink = Sink::in_memory(&MemorySinkOptions::default())?;
-document.save(&sink, None, &SaveOptions::default())?;
+drop(document.save(&sink, None, &SaveOptions::default())?);
 let bytes = sink.take_bytes()?;
-println!("{} bytes", bytes.len());
+writeln!(io::stdout(), "{} bytes", bytes.len())?;
 ```
 ```ts
 import { readFile } from "node:fs/promises";
@@ -28,13 +30,15 @@ const bytes = await sink.takeBytes();
 console.log(`${bytes.length} bytes`);
 ```
 ```python
+import sys
+
 from starlightpdf import Document, Sink, Source
 
 with Document.open(Source.from_file("input.pdf")) as document:
     sink = Sink.in_memory()
     document.save(sink)
     data = sink.take_bytes()
-    print(f"{len(data)} bytes")
+    sys.stdout.write(f"{len(data)} bytes\n")
 ```
 
 A sink only appends. `Document.save`, `Page.render` and `Document.stream_data` write to one.
@@ -50,6 +54,8 @@ A sink only appends. `Document.save`, `Page.render` and `Document.stream_data` w
 The operation writes a new file beside the target and, on success, renames it over the target, keeping the target's permissions. On failure the target is left as it was. A symbolic link is resolved when you make the sink.
 
 ```rust
+use std::io::{self, Write as _};
+
 use starlightpdf::document::{Document, OpenOptions, SaveOptions};
 use starlightpdf::input::{FileSourceOptions, Source};
 use starlightpdf::output::{FileSinkOptions, Sink};
@@ -61,14 +67,16 @@ let document = Document::open(&Source::from_file(&file)?, None, &OpenOptions::de
 let mut options = FileSinkOptions::default();
 options.file = "output.pdf".into();
 let report = document.save(&Sink::from_file(&options)?, None, &SaveOptions::default())?;
-println!("{} bytes", report.length);
+writeln!(io::stdout(), "{} bytes", report.length)?;
 ```
 ```python
+import sys
+
 from starlightpdf import Document, Sink, Source
 
 with Document.open(Source.from_file("input.pdf")) as document:
     report = document.save(Sink.from_file("output.pdf"))
-    print(f"{report.length} bytes")
+    sys.stdout.write(f"{report.length} bytes\n")
 ```
 
 JavaScript has no file sink: take the bytes from a memory sink and write them yourself.
@@ -78,17 +86,25 @@ JavaScript has no file sink: take the bytes from a memory sink and write them yo
 The sink calls you with each chunk as it is written. What your callback throws, the operation rethrows. A failed operation may leave partial output.
 
 ```rust
-use std::io;
-use std::sync::{Arc, Mutex};
+extern crate alloc;
+
+use alloc::sync::Arc;
+use std::io::{self, Write as _};
+use std::sync::{Mutex, PoisonError};
+
 use starlightpdf::document::{Document, OpenOptions, SaveOptions};
 use starlightpdf::input::{FileSourceOptions, Source};
 use starlightpdf::output::{Append, AppendSinkOptions, Sink};
 
+/// Keeps each chunk.
 struct Chunks(Mutex<Vec<Vec<u8>>>);
 
 impl Append for Chunks {
     fn append(&self, bytes: &[u8]) -> io::Result<()> {
-        self.0.lock().expect("not poisoned").push(bytes.to_vec());
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(bytes.to_vec());
         Ok(())
     }
 }
@@ -98,9 +114,11 @@ file.file = "input.pdf".into();
 let document = Document::open(&Source::from_file(&file)?, None, &OpenOptions::default())?;
 
 let chunks = Arc::new(Chunks(Mutex::new(Vec::new())));
-let append: Arc<dyn Append> = chunks.clone();
-document.save(&Sink::from_append(&append, &AppendSinkOptions::default())?, None, &SaveOptions::default())?;
-println!("{} chunks", chunks.0.lock().expect("not poisoned").len());
+let append: Arc<dyn Append> = Arc::<Chunks>::clone(&chunks);
+let sink = Sink::from_append(&append, &AppendSinkOptions::default())?;
+drop(document.save(&sink, None, &SaveOptions::default())?);
+let count = chunks.0.lock().map_or(0, |held| held.len());
+writeln!(io::stdout(), "{count} chunks")?;
 ```
 ```ts
 import { readFile } from "node:fs/promises";
@@ -113,12 +131,14 @@ await document.save(await Sink.fromAppend((chunk) => chunks.push(chunk)));
 console.log(`${chunks.length} chunks`);
 ```
 ```python
+import sys
+
 from starlightpdf import Document, Sink, Source
 
 with Document.open(Source.from_file("input.pdf")) as document:
     chunks: list[bytes] = []
     document.save(Sink.from_append(chunks.append))
-    print(f"{len(chunks)} chunks")
+    sys.stdout.write(f"{len(chunks)} chunks\n")
 ```
 
 JavaScript calls the callback on the calling thread with a copy of each chunk. On a page's main thread it needs cross-origin isolation; see [Progress and cancellation](/docs/concepts/long-operations).

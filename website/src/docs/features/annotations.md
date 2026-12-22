@@ -3,6 +3,8 @@
 List a page's annotations, read where they are, and delete them.
 
 ```rust
+use std::io::{self, Write as _};
+
 use starlightpdf::document::{Document, OpenOptions, PageOptions};
 use starlightpdf::input::{FileSourceOptions, Source};
 
@@ -14,7 +16,14 @@ let page = document.page(&PageOptions::default())?;
 let annotations = page.annotations()?;
 while let Some(annotation) = annotations.next()? {
     let info = annotation.info()?;
-    println!("{} at {}, {}: {} × {}", info.kind.name(), info.x, info.y, info.width, info.height);
+    let size = format!("{} x {}", info.width, info.height);
+    writeln!(
+        io::stdout(),
+        "{} at {}, {}: {size}",
+        info.kind.name(),
+        info.x,
+        info.y
+    )?;
 }
 ```
 ```ts
@@ -26,10 +35,12 @@ const page = await document.page({ index: 0 });
 
 for await (const annotation of page.annotations()) {
   const info = await annotation.info();
-  console.log(`${info.kind} at ${info.x}, ${info.y}: ${info.width} × ${info.height}`);
+  console.log(`${info.kind} at ${info.x}, ${info.y}: ${info.width} x ${info.height}`);
 }
 ```
 ```python
+import sys
+
 from starlightpdf import Document, Source
 
 document = Document.open(Source.from_file("input.pdf"))
@@ -37,7 +48,9 @@ page = document.page(index=0)
 
 for annotation in page.annotations:
     info = annotation.info
-    print(f"{info.kind} at {info.x}, {info.y}: {info.width} × {info.height}")
+    sys.stdout.write(
+        f"{info.kind} at {info.x}, {info.y}: {info.width} x {info.height}\n"
+    )
 ```
 
 ## Usage
@@ -53,8 +66,8 @@ Collect them first: deleting an annotation also deletes its popup, and a handle 
 use starlightpdf::annotations::{AnnotationKind, DeleteAnnotationOptions};
 
 let mut notes = Vec::new();
-let annotations = page.annotations()?;
-while let Some(annotation) = annotations.next()? {
+let all = page.annotations()?;
+while let Some(annotation) = all.next()? {
     if annotation.info()?.kind == AnnotationKind::Note {
         notes.push(annotation);
     }
@@ -85,20 +98,17 @@ use starlightpdf::annotations::{AddAnnotationOptions, AnnotationKind};
 
 let mut mark = AddAnnotationOptions::default();
 mark.kind = AnnotationKind::Redact;
-mark.x = 10.0;
-mark.y = 10.0;
-mark.width = 100.0;
-mark.height = 20.0;
-let added = page.add_annotation(None, &mark)?;
-println!("{}", added.info()?.kind.name()); // Redact
+mark.x = 10.0_f64;
+mark.y = 10.0_f64;
+mark.width = 100.0_f64;
+mark.height = 20.0_f64;
+drop(page.add_annotation(None, &mark)?);
 ```
 ```ts
-const added = await page.addAnnotation(null, { kind: "Redact", x: 10, y: 10, width: 100, height: 20 });
-console.log((await added.info()).kind); // Redact
+await page.addAnnotation(null, { kind: "Redact", x: 10, y: 10, width: 100, height: 20 });
 ```
 ```python
-added = page.add_annotation(None, kind="Redact", x=10, y=10, width=100, height=20)
-print(added.info.kind)  # Redact
+page.add_annotation(None, kind="Redact", x=10, y=10, width=100, height=20)
 ```
 
 ## API reference

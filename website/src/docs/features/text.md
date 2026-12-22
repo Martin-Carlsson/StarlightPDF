@@ -3,6 +3,8 @@
 Read the characters on a page with their positions.
 
 ```rust
+use std::io::{self, Write as _};
+
 use starlightpdf::document::{Document, OpenOptions, PageOptions};
 use starlightpdf::extract::{BlockUnit, BlocksOptions};
 use starlightpdf::input::{FileSourceOptions, Source};
@@ -16,7 +18,14 @@ let mut characters = BlocksOptions::default();
 characters.unit = BlockUnit::Character;
 let blocks = page.blocks(&characters)?;
 while let Some(block) = blocks.next()? {
-    println!("{} at {}, {}: {} × {}", block.text, block.x, block.y, block.width, block.height);
+    let size = format!("{} x {}", block.width, block.height);
+    writeln!(
+        io::stdout(),
+        "{} at {}, {}: {size}",
+        block.text,
+        block.x,
+        block.y
+    )?;
 }
 ```
 ```ts
@@ -27,17 +36,21 @@ await using document = await Document.open(await Source.fromBytes(await readFile
 const page = await document.page({ index: 0 });
 
 for await (const block of page.blocks({ unit: "Character" })) {
-  console.log(`${block.text} at ${block.x}, ${block.y}: ${block.width} × ${block.height}`);
+  console.log(`${block.text} at ${block.x}, ${block.y}: ${block.width} x ${block.height}`);
 }
 ```
 ```python
+import sys
+
 from starlightpdf import Document, Source
 
 document = Document.open(Source.from_file("input.pdf"))
 page = document.page(index=0)
 
 for block in page.blocks(unit="Character"):
-    print(f"{block.text} at {block.x}, {block.y}: {block.width} × {block.height}")
+    sys.stdout.write(
+        f"{block.text} at {block.x}, {block.y}: {block.width} x {block.height}\n"
+    )
 ```
 
 Each box is in points from the top-left of the page as displayed; see
@@ -51,12 +64,12 @@ The example below continues the first one on this page, where `input.pdf` shows 
 ### Join the text
 
 ```rust
-let blocks = page.blocks(&characters)?;
+let letters = page.blocks(&characters)?;
 let mut text = String::new();
-while let Some(block) = blocks.next()? {
+while let Some(block) = letters.next()? {
     text.push_str(&block.text);
 }
-println!("{text}"); // AB
+writeln!(io::stdout(), "{text}")?; // AB
 ```
 ```ts
 let text = "";
@@ -65,7 +78,7 @@ console.log(text); // AB
 ```
 ```python
 text = "".join(block.text for block in page.blocks(unit="Character"))
-print(text)  # AB
+sys.stdout.write(f"{text}\n")  # AB
 ```
 
 ## API reference

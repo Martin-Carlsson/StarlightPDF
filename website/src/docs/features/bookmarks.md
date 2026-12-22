@@ -3,16 +3,24 @@
 Read the bookmark tree (the outline) and add bookmarks that go to a page, a named destination or a web address.
 
 ```rust
+use core::error::Error;
+use std::io::{self, Write as _};
+
 use starlightpdf::document::{Document, OpenOptions};
 use starlightpdf::input::{FileSourceOptions, Source};
 use starlightpdf::navigation::Bookmarks;
-use starlightpdf::PdfError;
 
-fn print(bookmarks: &Bookmarks, depth: usize) -> Result<(), PdfError> {
+/// Writes the bookmarks and their children, indented by depth.
+///
+/// # Errors
+///
+/// When reading a bookmark or writing fails.
+fn print(bookmarks: &Bookmarks, depth: usize) -> Result<(), Box<dyn Error>> {
     while let Some(bookmark) = bookmarks.next()? {
         let info = bookmark.info()?;
-        println!("{}{} -> {}", "  ".repeat(depth), info.title, info.target);
-        print(&bookmark.children()?, depth + 1)?;
+        let indent = "  ".repeat(depth);
+        writeln!(io::stdout(), "{indent}{} -> {}", info.title, info.target)?;
+        print(&bookmark.children()?, depth.saturating_add(1))?;
     }
     Ok(())
 }
@@ -38,13 +46,16 @@ await using document = await Document.open(await Source.fromBytes(await readFile
 await print(document.bookmarks(), 0);
 ```
 ```python
+import sys
+
 from starlightpdf import Bookmarks, Document, Source
 
 
 def show(bookmarks: Bookmarks, depth: int = 0) -> None:
+    """Write each bookmark, indented by its depth."""
     for bookmark in bookmarks:
         info = bookmark.info
-        print(f"{'  ' * depth}{info.title} -> {info.target}")
+        sys.stdout.write(f"{'  ' * depth}{info.title} -> {info.target}\n")
         show(bookmark.children, depth + 1)
 
 
@@ -73,23 +84,20 @@ let mut options = AddBookmarkOptions::default();
 options.title = "Summary".into();
 options.target = "#page=3&view=Fit".into();
 options.index = Some(0);
-let bookmark = document.add_bookmark(None, &options)?;
-println!("{}", bookmark.info()?.target);
+drop(document.add_bookmark(None, &options)?);
 ```
 ```ts
 import { readFile } from "node:fs/promises";
 import { Document, Source } from "starlightpdf";
 
 await using document = await Document.open(await Source.fromBytes(await readFile("input.pdf")));
-const bookmark = await document.addBookmark(null, { title: "Summary", target: "#page=3&view=Fit", index: 0 });
-console.log((await bookmark.info()).target);
+await document.addBookmark(null, { title: "Summary", target: "#page=3&view=Fit", index: 0 });
 ```
 ```python
 from starlightpdf import Document, Source
 
 with Document.open(Source.from_file("input.pdf")) as document:
-    bookmark = document.add_bookmark(title="Summary", target="#page=3&view=Fit", index=0)
-    print(bookmark.info.target)
+    document.add_bookmark(title="Summary", target="#page=3&view=Fit", index=0)
 ```
 
 ### Nest and style bookmarks
@@ -116,9 +124,7 @@ section.title = "Section 1.1".into();
 section.target = "#page=2&zoom=150".into();
 section.bold = true;
 section.color = "#c00".into();
-let child = document.add_bookmark(Some(&parent), &section)?;
-let info = child.info()?;
-println!("{} -> {}, {}", info.title, info.target, info.color);
+drop(document.add_bookmark(Some(&parent), &section)?);
 ```
 ```ts
 import { readFile } from "node:fs/promises";
@@ -126,25 +132,16 @@ import { Document, Source } from "starlightpdf";
 
 await using document = await Document.open(await Source.fromBytes(await readFile("input.pdf")));
 const parent = await document.addBookmark(null, { title: "Chapter 1", target: "#page=1", open: true });
-const child = await document.addBookmark(parent, {
-  title: "Section 1.1",
-  target: "#page=2&zoom=150",
-  bold: true,
-  color: "#c00",
-});
-const info = await child.info();
-console.log(`${info.title} -> ${info.target}, ${info.color}`);
+await document.addBookmark(parent, { title: "Section 1.1", target: "#page=2&zoom=150", bold: true, color: "#c00" });
 ```
 ```python
 from starlightpdf import Document, Source
 
 with Document.open(Source.from_file("input.pdf")) as document:
     parent = document.add_bookmark(title="Chapter 1", target="#page=1", open=True)
-    child = document.add_bookmark(
+    document.add_bookmark(
         parent, title="Section 1.1", target="#page=2&zoom=150", bold=True, color="#c00"
     )
-    info = child.info
-    print(f"{info.title} -> {info.target}, {info.color}")
 ```
 
 ### Targets

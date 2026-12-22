@@ -3,34 +3,46 @@
 Open password-protected PDFs, see how they are protected, and save them decrypted.
 
 ```rust
+use std::env;
+use std::io::{self, Write as _};
+
 use starlightpdf::document::{Document, OpenOptions};
 use starlightpdf::input::{FileSourceOptions, Source};
+use starlightpdf::security::Permission;
 
 let mut file = FileSourceOptions::default();
 file.file = "encrypted.pdf".into();
 let mut options = OpenOptions::default();
-options.password = "user".into();
+options.password = env::var("PDF_PASSWORD")?;
 let document = Document::open(&Source::from_file(&file)?, None, &options)?;
 
 let encryption = document.encryption()?;
-println!("{} denies {:?}", encryption.cipher.name(), encryption.restrictions);
+let restrictions = encryption.restrictions.iter();
+let denied: Vec<_> = restrictions.copied().map(Permission::name).collect();
+let cipher = encryption.cipher.name();
+writeln!(io::stdout(), "{cipher} denies {}", denied.join(", "))?;
 ```
 ```ts
 import { readFile } from "node:fs/promises";
 import { Document, Source } from "starlightpdf";
 
 const source = await Source.fromBytes(await readFile("encrypted.pdf"));
-await using document = await Document.open(source, null, { password: "user" });
+await using document = await Document.open(source, null, { password: process.env["PDF_PASSWORD"] ?? "" });
 
 const encryption = await document.encryption();
 console.log(`${encryption.cipher} denies ${encryption.restrictions.join(", ")}`);
 ```
 ```python
+import os
+import sys
+
 from starlightpdf import Document, Source
 
-with Document.open(Source.from_file("encrypted.pdf"), password="user") as document:
+password = os.environ["PDF_PASSWORD"]
+with Document.open(Source.from_file("encrypted.pdf"), password=password) as document:
     encryption = document.encryption
-    print(f"{encryption.cipher} denies {', '.join(encryption.restrictions)}")
+    denied = ", ".join(encryption.restrictions)
+    sys.stdout.write(f"{encryption.cipher} denies {denied}\n")
 ```
 
 The standard security handler is supported, with RC4 (40 to 128 bits), AES-128 and AES-256.
@@ -46,6 +58,8 @@ Pass the user or the owner password as `password`. A file whose user password is
 `cipher` is `Unencrypted` for a plain file.
 
 ```rust
+use std::io::{self, Write as _};
+
 use starlightpdf::document::{Document, OpenOptions};
 use starlightpdf::input::{FileSourceOptions, Source};
 use starlightpdf::security::Cipher;
@@ -53,7 +67,8 @@ use starlightpdf::security::Cipher;
 let mut file = FileSourceOptions::default();
 file.file = "input.pdf".into();
 let document = Document::open(&Source::from_file(&file)?, None, &OpenOptions::default())?;
-println!("encrypted: {}", document.encryption()?.cipher != Cipher::Unencrypted);
+let encrypted = document.encryption()?.cipher != Cipher::Unencrypted;
+writeln!(io::stdout(), "encrypted: {encrypted}")?;
 ```
 ```ts
 import { readFile } from "node:fs/promises";
@@ -63,10 +78,13 @@ await using document = await Document.open(await Source.fromBytes(await readFile
 console.log(`encrypted: ${(await document.encryption()).cipher !== "Unencrypted"}`);
 ```
 ```python
+import sys
+
 from starlightpdf import Document, Source
 
 with Document.open(Source.from_file("input.pdf")) as document:
-    print(f"encrypted: {document.encryption.cipher != 'Unencrypted'}")
+    encrypted = document.encryption.cipher != "Unencrypted"
+    sys.stdout.write(f"encrypted: {encrypted}\n")
 ```
 
 ### Remove encryption
@@ -74,6 +92,8 @@ with Document.open(Source.from_file("input.pdf")) as document:
 Save with `cipher` set to `Unencrypted`. The result opens without a password.
 
 ```rust
+use std::env;
+
 use starlightpdf::document::{Document, OpenOptions, SaveOptions};
 use starlightpdf::input::{FileSourceOptions, Source};
 use starlightpdf::output::{FileSinkOptions, Sink};
@@ -82,30 +102,33 @@ use starlightpdf::security::Cipher;
 let mut file = FileSourceOptions::default();
 file.file = "encrypted.pdf".into();
 let mut open = OpenOptions::default();
-open.password = "user".into();
+open.password = env::var("PDF_PASSWORD")?;
 let document = Document::open(&Source::from_file(&file)?, None, &open)?;
 
 let mut output = FileSinkOptions::default();
 output.file = "output.pdf".into();
 let mut options = SaveOptions::default();
 options.cipher = Some(Cipher::Unencrypted);
-document.save(&Sink::from_file(&output)?, None, &options)?;
+drop(document.save(&Sink::from_file(&output)?, None, &options)?);
 ```
 ```ts
 import { readFile, writeFile } from "node:fs/promises";
 import { Document, Sink, Source } from "starlightpdf";
 
 const source = await Source.fromBytes(await readFile("encrypted.pdf"));
-await using document = await Document.open(source, null, { password: "user" });
+await using document = await Document.open(source, null, { password: process.env["PDF_PASSWORD"] ?? "" });
 
 const sink = await Sink.inMemory();
 await document.save(sink, null, { cipher: "Unencrypted" });
 await writeFile("output.pdf", await sink.takeBytes());
 ```
 ```python
+import os
+
 from starlightpdf import Document, Sink, Source
 
-with Document.open(Source.from_file("encrypted.pdf"), password="user") as document:
+password = os.environ["PDF_PASSWORD"]
+with Document.open(Source.from_file("encrypted.pdf"), password=password) as document:
     document.save(Sink.from_file("output.pdf"), cipher="Unencrypted")
 ```
 

@@ -3,11 +3,14 @@
 Every `PdfError` carries one of these codes. Numbers are fixed forever and never reused; 0 is never an error.
 
 ```rust
+use std::io::{self, Write as _};
+
 use starlightpdf::document::{CreateOptions, Document, PageOptions};
 
 let document = Document::create(None, &CreateOptions::default())?;
 if let Err(error) = document.page(&PageOptions::default()) {
-    println!("{} {}", error.code().name(), error.code().number()); // InvalidArgument 7
+    let code = error.code();
+    writeln!(io::stdout(), "{} {}", code.name(), code.number())?; // InvalidArgument 7
 }
 ```
 ```ts
@@ -20,13 +23,15 @@ if (failed instanceof PdfError) {
 }
 ```
 ```python
+import sys
+
 from starlightpdf import Document, PdfError
 
 with Document.create() as document:
     try:
         document.page(index=0)
     except PdfError as error:
-        print(error.code, error.number)  # InvalidArgument 7
+        sys.stdout.write(f"{error.code} {error.number}\n")  # InvalidArgument 7
 ```
 
 Later versions may add codes. Rust's `ErrorCode` is `#[non_exhaustive]`, and in JavaScript and Python `code` can be a name not listed here; handle unknown codes. See [Errors and warnings](/docs/concepts/errors) for `PdfError` itself.

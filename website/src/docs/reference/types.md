@@ -3,33 +3,47 @@
 The records and enums the working APIs take and return, with what each value does today.
 
 ```rust
+use std::env;
+use std::io::{self, Write as _};
+
 use starlightpdf::document::{Document, OpenOptions};
 use starlightpdf::input::{FileSourceOptions, Source};
 
 let mut file = FileSourceOptions::default();
 file.file = "encrypted.pdf".into();
 let mut options = OpenOptions::default();
-options.password = "user".into();
+options.password = env::var("PDF_PASSWORD")?;
 let document = Document::open(&Source::from_file(&file)?, None, &options)?;
 let encryption = document.encryption()?;
-println!("{} {:?}", encryption.cipher.name(), encryption.restrictions); // Aes128 [PrintHighQuality]
+let cipher = encryption.cipher.name();
+let denied: Vec<_> = encryption
+    .restrictions
+    .iter()
+    .map(|permission| permission.name())
+    .collect();
+writeln!(io::stdout(), "{cipher} {}", denied.join(" "))?; // Aes128 PrintHighQuality
 ```
 ```ts
 import { readFile } from "node:fs/promises";
 import { Document, Source } from "starlightpdf";
 
 const bytes = await readFile("encrypted.pdf");
-await using document = await Document.open(await Source.fromBytes(bytes), null, { password: "user" });
+const password = process.env["PDF_PASSWORD"] ?? "";
+await using document = await Document.open(await Source.fromBytes(bytes), null, { password });
 const encryption = await document.encryption();
-console.log(encryption.cipher, encryption.restrictions); // Aes128 [ 'PrintHighQuality' ]
+console.log(`${encryption.cipher} ${encryption.restrictions.join(" ")}`); // Aes128 PrintHighQuality
 ```
 ```python
+import os
+import sys
+
 from starlightpdf import Document, Source
 
 source = Source.from_file("encrypted.pdf")
-with Document.open(source, password="user") as document:
+with Document.open(source, password=os.environ["PDF_PASSWORD"]) as document:
     encryption = document.encryption
-    print(encryption.cipher, encryption.restrictions)  # Aes128 ['PrintHighQuality']
+    cipher, denied = encryption.cipher, encryption.restrictions
+    sys.stdout.write(f"{cipher} {' '.join(denied)}\n")  # Aes128 PrintHighQuality
 ```
 
 How each language represents them:

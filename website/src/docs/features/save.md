@@ -3,6 +3,8 @@
 `Document.save` writes the document, with your changes, to a sink.
 
 ```rust
+use std::io::{self, Write as _};
+
 use starlightpdf::document::{Document, OpenOptions, SaveOptions};
 use starlightpdf::input::{FileSourceOptions, Source};
 use starlightpdf::output::{FileSinkOptions, Sink};
@@ -14,7 +16,7 @@ let document = Document::open(&Source::from_file(&input)?, None, &OpenOptions::d
 let mut output = FileSinkOptions::default();
 output.file = "output.pdf".into();
 let report = document.save(&Sink::from_file(&output)?, None, &SaveOptions::default())?;
-println!("saved {} bytes", report.length);
+writeln!(io::stdout(), "saved {} bytes", report.length)?;
 ```
 ```ts
 import { readFile, writeFile } from "node:fs/promises";
@@ -28,11 +30,13 @@ await writeFile("output.pdf", await sink.takeBytes());
 console.log(`saved ${report.length} bytes`);
 ```
 ```python
+import sys
+
 from starlightpdf import Document, Sink, Source
 
 with Document.open(Source.from_file("input.pdf")) as document:
     report = document.save(Sink.from_file("output.pdf"))
-    print(f"saved {report.length} bytes")
+    sys.stdout.write(f"saved {report.length} bytes\n")
 ```
 
 A save is a full rewrite: it writes only the objects still reachable, renumbered, unchanged streams byte for byte. The document stays open and unchanged, so you can keep editing and save again. Saving to a file replaces it only on success; see [Sinks](/docs/features/sinks).
@@ -46,6 +50,8 @@ The same document saved with the same options and library version gives the same
 `optimizations` apply whole-file work while writing.
 
 ```rust
+use std::io::{self, Write as _};
+
 use starlightpdf::document::{Document, OpenOptions, Optimization, SaveOptions};
 use starlightpdf::input::{FileSourceOptions, Source};
 use starlightpdf::output::{MemorySinkOptions, Sink};
@@ -63,7 +69,7 @@ options.optimizations = vec![
 ];
 let sink = Sink::in_memory(&MemorySinkOptions::default())?;
 let report = document.save(&sink, None, &options)?;
-println!("saved {} bytes", report.length);
+writeln!(io::stdout(), "saved {} bytes", report.length)?;
 ```
 ```ts
 import { readFile } from "node:fs/promises";
@@ -77,14 +83,21 @@ const report = await document.save(await Sink.inMemory(), null, {
 console.log(`saved ${report.length} bytes`);
 ```
 ```python
+import sys
+
 from starlightpdf import Document, Sink, Source
 
 with Document.open(Source.from_file("input.pdf")) as document:
     report = document.save(
         Sink.in_memory(),
-        optimizations=["CompressStreams", "Deduplicate", "ObjectStreams", "SubsetFonts"],
+        optimizations=[
+            "CompressStreams",
+            "Deduplicate",
+            "ObjectStreams",
+            "SubsetFonts",
+        ],
     )
-    print(f"saved {report.length} bytes")
+    sys.stdout.write(f"saved {report.length} bytes\n")
 ```
 
 | Optimization      | Effect                                                                                                                                                                |
@@ -99,6 +112,8 @@ with Document.open(Source.from_file("input.pdf")) as document:
 `image_quality` re-encodes 8-bit images as JPEG; `image_resolution` downsamples images drawn above that many pixels per inch. An image that would not shrink keeps its bytes.
 
 ```rust
+use std::io::{self, Write as _};
+
 use starlightpdf::document::{Document, OpenOptions, SaveOptions};
 use starlightpdf::input::{FileSourceOptions, Source};
 use starlightpdf::output::{MemorySinkOptions, Sink};
@@ -110,8 +125,12 @@ let document = Document::open(&Source::from_file(&input)?, None, &OpenOptions::d
 let mut options = SaveOptions::default();
 options.image_quality = Some(70);
 options.image_resolution = Some(150);
-let report = document.save(&Sink::in_memory(&MemorySinkOptions::default())?, None, &options)?;
-println!("saved {} bytes", report.length);
+let report = document.save(
+    &Sink::in_memory(&MemorySinkOptions::default())?,
+    None,
+    &options,
+)?;
+writeln!(io::stdout(), "saved {} bytes", report.length)?;
 ```
 ```ts
 import { readFile } from "node:fs/promises";
@@ -123,11 +142,13 @@ const report = await document.save(await Sink.inMemory(), null, { imageQuality: 
 console.log(`saved ${report.length} bytes`);
 ```
 ```python
+import sys
+
 from starlightpdf import Document, Sink, Source
 
 with Document.open(Source.from_file("photos.pdf")) as document:
     report = document.save(Sink.in_memory(), image_quality=70, image_resolution=150)
-    print(f"saved {report.length} bytes")
+    sys.stdout.write(f"saved {report.length} bytes\n")
 ```
 
 ### Convert to grayscale
@@ -135,6 +156,8 @@ with Document.open(Source.from_file("photos.pdf")) as document:
 `color_space` set to `Gray` turns every colour the pages draw grey, and those of annotations, bookmarks and forms. Resources no page draws are written as they are.
 
 ```rust
+use std::io::{self, Write as _};
+
 use starlightpdf::document::{Document, OpenOptions, SaveOptions};
 use starlightpdf::input::{FileSourceOptions, Source};
 use starlightpdf::output::{MemorySinkOptions, Sink};
@@ -146,8 +169,12 @@ let document = Document::open(&Source::from_file(&input)?, None, &OpenOptions::d
 
 let mut options = SaveOptions::default();
 options.color_space = Some(ColorSpace::Gray);
-let report = document.save(&Sink::in_memory(&MemorySinkOptions::default())?, None, &options)?;
-println!("saved {} bytes", report.length);
+let report = document.save(
+    &Sink::in_memory(&MemorySinkOptions::default())?,
+    None,
+    &options,
+)?;
+writeln!(io::stdout(), "saved {} bytes", report.length)?;
 ```
 ```ts
 import { readFile } from "node:fs/promises";
@@ -159,11 +186,13 @@ const report = await document.save(await Sink.inMemory(), null, { colorSpace: "G
 console.log(`saved ${report.length} bytes`);
 ```
 ```python
+import sys
+
 from starlightpdf import Document, Sink, Source
 
 with Document.open(Source.from_file("photos.pdf")) as document:
     report = document.save(Sink.in_memory(), color_space="Gray")
-    print(f"saved {report.length} bytes")
+    sys.stdout.write(f"saved {report.length} bytes\n")
 ```
 
 ### Remove encryption
@@ -175,6 +204,8 @@ A save keeps the source's encryption, key and passwords. Set `cipher` to `Unencr
 Pass a progress callback. It gets the work done and the total (0 while unknown); returning anything but true (in Python `True`, so `None` cancels too) cancels the save, which then fails `Cancelled`. See [Progress and cancellation](/docs/concepts/long-operations).
 
 ```rust
+use std::io::{self, Write as _};
+
 use starlightpdf::document::{Document, OpenOptions, SaveOptions};
 use starlightpdf::input::{FileSourceOptions, Source};
 use starlightpdf::output::{MemorySinkOptions, Sink};
@@ -184,15 +215,18 @@ struct Report;
 
 impl Progress for Report {
     fn update(&self, done: u64, total: u64) -> bool {
-        println!("{done} of {total}");
-        true
+        writeln!(io::stdout(), "{done} of {total}").is_ok()
     }
 }
 
 let mut input = FileSourceOptions::default();
 input.file = "input.pdf".into();
 let document = Document::open(&Source::from_file(&input)?, None, &OpenOptions::default())?;
-document.save(&Sink::in_memory(&MemorySinkOptions::default())?, Some(&Report), &SaveOptions::default())?;
+drop(document.save(
+    &Sink::in_memory(&MemorySinkOptions::default())?,
+    Some(&Report),
+    &SaveOptions::default(),
+)?);
 ```
 ```ts
 import { readFile } from "node:fs/promises";
@@ -206,11 +240,14 @@ await document.save(await Sink.inMemory(), (done, total) => {
 });
 ```
 ```python alone
+import sys
+
 from starlightpdf import Document, Sink, Source
 
 
 def report(done: int, total: int) -> bool:
-    print(f"{done} of {total}")
+    """Write the progress."""
+    sys.stdout.write(f"{done} of {total}\n")
     return True
 
 
@@ -223,6 +260,8 @@ with Document.open(Source.from_file("input.pdf")) as document:
 A rewrite invalidates digital signatures, so saving a signed document fails `SignaturesWouldBreak`. Set `break_signatures` to save anyway; the report names the signature fields it broke.
 
 ```rust
+use std::io::{self, Write as _};
+
 use starlightpdf::document::{Document, OpenOptions, SaveOptions};
 use starlightpdf::input::{FileSourceOptions, Source};
 use starlightpdf::output::{MemorySinkOptions, Sink};
@@ -233,8 +272,13 @@ let document = Document::open(&Source::from_file(&input)?, None, &OpenOptions::d
 
 let mut options = SaveOptions::default();
 options.break_signatures = true;
-let report = document.save(&Sink::in_memory(&MemorySinkOptions::default())?, None, &options)?;
-println!("broke {:?}", report.broken_signatures);
+let report = document.save(
+    &Sink::in_memory(&MemorySinkOptions::default())?,
+    None,
+    &options,
+)?;
+let broken = report.broken_signatures.join(", ");
+writeln!(io::stdout(), "broke {broken}")?;
 ```
 ```ts
 import { readFile } from "node:fs/promises";
@@ -246,11 +290,13 @@ const report = await document.save(await Sink.inMemory(), null, { breakSignature
 console.log(`broke ${report.brokenSignatures.join(", ")}`);
 ```
 ```python
+import sys
+
 from starlightpdf import Document, Sink, Source
 
 with Document.open(Source.from_file("signed.pdf")) as document:
     report = document.save(Sink.in_memory(), break_signatures=True)
-    print(f"broke {', '.join(report.broken_signatures)}")
+    sys.stdout.write(f"broke {', '.join(report.broken_signatures)}\n")
 ```
 
 ## API reference

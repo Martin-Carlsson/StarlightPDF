@@ -16,14 +16,14 @@ let page = document.page(&PageOptions::default())?;
 let mut photo = FileSourceOptions::default();
 photo.file = "photo.jpg".into();
 let mut place = DrawImageOptions::default();
-place.x = 72.0;
-place.y = 72.0;
-place.width = Some(200.0);
+place.x = 72.0_f64;
+place.y = 72.0_f64;
+place.width = Some(200.0_f64);
 page.draw_image(&Source::from_file(&photo)?, None, None, &place)?;
 
 let mut out = FileSinkOptions::default();
 out.file = "output.pdf".into();
-document.save(&Sink::from_file(&out)?, None, &SaveOptions::default())?;
+drop(document.save(&Sink::from_file(&out)?, None, &SaveOptions::default())?);
 ```
 ```ts
 import { readFile, writeFile } from "node:fs/promises";
@@ -68,10 +68,10 @@ Both sides given: the image is stretched to fill them.
 let mut logo = FileSourceOptions::default();
 logo.file = "logo.png".into();
 let mut banner = DrawImageOptions::default();
-banner.x = 400.0;
-banner.y = 20.0;
-banner.width = Some(140.0);
-banner.height = Some(40.0);
+banner.x = 400.0_f64;
+banner.y = 20.0_f64;
+banner.width = Some(140.0_f64);
+banner.height = Some(40.0_f64);
 page.draw_image(&Source::from_file(&logo)?, None, None, &banner)?;
 ```
 ```ts
@@ -86,8 +86,8 @@ page.draw_image(Source.from_file("logo.png"), x=400, y=20, width=140, height=40)
 
 ```rust
 let mut corner = DrawImageOptions::default();
-corner.x = 300.0;
-corner.y = 300.0;
+corner.x = 300.0_f64;
+corner.y = 300.0_f64;
 page.draw_image(&Source::from_file(&photo)?, None, None, &corner)?;
 ```
 ```ts
@@ -113,7 +113,7 @@ pub fn draw_image(
 ) -> Result<(), PdfError>
 ```
 ```ts
-drawImage(image: Source, mask?: Source | null, layer?: null, options?: DrawImageOptions): Promise<void>
+drawImage(image: Source, mask?: Source | null, _layer?: null, options?: DrawImageOptions): Promise<void>
 ```
 ```python
 def draw_image(

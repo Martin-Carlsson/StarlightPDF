@@ -1,21 +1,25 @@
 """Checks the code of the documentation pages, website/src/docs.
 
-Usage: docs.py generate LANG OUT [DECLARATIONS...]
+Usage: docs.py generate LANG OUT [--pages DIR] [DECLARATIONS...]
        docs.py run OUT COMMAND...
 
-generate reads every fence in LANG (rust, ts or python). One under "## API
-reference" that starts with a declaration must appear, ignoring comments,
-attributes and spacing, in a DECLARATIONS file or a file under a DECLARATIONS
-directory. Every other one is an example, written to OUT as a program: after
-the page's first example in LANG unless it is that one, a Rust `fn main`
-program or marked `alone`. Each runs in OUT/work/NAME with the corpus files it
-names. run runs each example not marked `no_run`: COMMAND and its argument, in
-its work directory; it fails on a nonzero exit.
+generate reads every fence in LANG (rust, ts or python) of the pages, or of the
+Markdown files under DIR. One under "## API reference" that starts with a
+declaration must equal, up to comments, attributes and spacing, one in a
+DECLARATIONS file or under a DECLARATIONS directory: a method one of the type
+its heading names, other items one at module level. Every other one is an
+example, written to OUT as a program: after the page's first example in LANG
+unless it is that one, a Rust `fn main` program or marked `alone`. Each runs in
+OUT/work/NAME with the corpus files it names. run runs each example not marked
+`no_run`: COMMAND and its argument, in its work directory; it fails on a
+nonzero exit.
 
 After the language, a fence's info string may hold `ignore` (not checked),
 `no_run` (compiled or type checked only) and `alone`.
 """
 
+import ast
+import copy
 import dataclasses
 import os
 import pathlib
@@ -38,6 +42,12 @@ DECLARES = {
     "ts": re.compile(r"static |function |interface |type |[a-z]\w*\("),
     "python": re.compile(r"def |class |@"),
 }
+# What turns a lint, type or format check off for code.
+SUPPRESSES = re.compile(
+    r"#!?\[(?:allow|expect|rustfmt::skip)\b|\bnoqa\b|\b(?:type|pyright):\s*ignore"
+    r"|\bfmt:\s*(?:off|skip)|@ts-(?:expect-error|ignore|nocheck)"
+    r"|\b(?:eslint-disable|prettier-ignore|biome-ignore)"
+)
 COMMENT = {"rust": "//", "ts": "//", "python": "#"}
 # The corpus file of each file name the examples read; input.pdf by page below.
 FILES = {
@@ -72,30 +82,57 @@ INPUT = {
     "languages/rust.md": "bookmarks/read.pdf",
 }
 RUST = """//! The documentation's Rust examples; `docs-examples NAME` runs one.
+{mods}
+use core::error::Error;
+use std::env;
 
 /// An example's outcome.
-trait Outcome {
+trait Outcome {{
     /// The outcome as one error type.
-    fn result(self) -> Result<(), Box<dyn std::error::Error>>;
-}
+    ///
+    /// # Errors
+    ///
+    /// The example's.
+    fn result(self) -> Result<(), Box<dyn Error>>;
+}}
 
-impl Outcome for () {
-    fn result(self) -> Result<(), Box<dyn std::error::Error>> {
+impl Outcome for () {{
+    fn result(self) -> Result<(), Box<dyn Error>> {{
         Ok(())
-    }
-}
+    }}
+}}
 
-impl<E: Into<Box<dyn std::error::Error>>> Outcome for Result<(), E> {
-    fn result(self) -> Result<(), Box<dyn std::error::Error>> {
+impl<E: Into<Box<dyn Error>>> Outcome for Result<(), E> {{
+    fn result(self) -> Result<(), Box<dyn Error>> {{
         self.map_err(Into::into)
-    }
-}
+    }}
+}}
+
+/// Runs the example the first argument names.
+///
+/// # Errors
+///
+/// The example's, or one when no example has that name.
+fn main() -> Result<(), Box<dyn Error>> {{
+    let name = env::args().nth(1).unwrap_or_default();
+    match name.as_str() {{
+{arms}        _ => Err(format!("no example {{name}}").into()),
+    }}
+}}
 """
-# A workspace of its own, so its lints and lockfile stay out of the repository's.
+# A workspace of its own with the repository's package fields and lints, so its
+# lockfile stays out of the repository's.
 CARGO = """[package]
 name = "docs-examples"
-version = "0.0.0"
-edition = "2024"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
 publish = false
 
 [[bin]]
@@ -105,19 +142,28 @@ path = "main.rs"
 [dependencies]
 starlightpdf = {{ path = "{core}" }}
 
-[lints.rust]
-warnings = "deny"
-rust_2018_idioms = {{ level = "deny", priority = -1 }}
+[lints]
+workspace = true
 
 [workspace]
 """
+# Said of each generated function that returns a result.
+ERRORS = "///\n/// # Errors\n///\n/// Any of the example's calls.\n"
+RUST_USE = re.compile(r"^use [^;]*;[ \t]*\n?", re.MULTILINE)
+RUST_EXTERN = re.compile(r"^extern crate \w+;[ \t]*\n?", re.MULTILINE)
+PYTHON_IMPORT = re.compile(
+    r"^(?:import [^\n]*|from \S+ import (?:\([^)]*\)|[^\n]*))\n?", re.MULTILINE
+)
 TIMEOUT = 120
+# ruff's line length.
+WIDTH = 88
 
 
 @dataclass(frozen=True)
 class Fence:
     """A fenced block of a page."""
 
+    root: str
     page: str
     line: int
     lang: str
@@ -129,7 +175,7 @@ class Fence:
     @property
     def location(self) -> str:
         """Return the page and line of the opening fence."""
-        return f"website/src/docs/{self.page}:{self.line}"
+        return f"{self.root}/{self.page}:{self.line}"
 
     @property
     def name(self) -> str:
@@ -153,15 +199,18 @@ class Fence:
 def close(fence: Fence, code: list[str], errors: list[str]) -> list[Fence]:
     """Return `fence` with `code` if checked, adding to `errors` misplaced markers."""
     if fence.lang in CHECKED and fence.markers <= MARKERS:
+        if any(SUPPRESSES.search(line) for line in code):
+            errors.append(f"{fence.location}: suppresses a check")
         return [dataclasses.replace(fence, code="".join(f"{c}\n" for c in code))]
     if fence.markers:
         errors.append(f"{fence.location}: only {sorted(MARKERS)}, after {CHECKED}")
     return []
 
 
-def fences(page: pathlib.Path, errors: list[str]) -> list[Fence]:
+def fences(page: pathlib.Path, pages: pathlib.Path, errors: list[str]) -> list[Fence]:
     """Return the fences of `page`, adding to `errors` any it cannot check."""
-    name = page.relative_to(DOCS).as_posix()
+    name = page.relative_to(pages).as_posix()
+    root = os.path.relpath(pages, ROOT) if pages.is_relative_to(ROOT) else str(pages)
     found: list[Fence] = []
     section = heading = ""
     opened: Fence | None = None
@@ -169,7 +218,9 @@ def fences(page: pathlib.Path, errors: list[str]) -> list[Fence]:
     for number, line in enumerate(page.read_text(encoding="utf-8").splitlines(), 1):
         if opened is None and re.match(r"\s*(```|~~~)", line):
             lang, *words = line[3:].split() or [""]
-            opened = Fence(name, number, lang, frozenset(words), "", section, heading)
+            opened = Fence(
+                root, name, number, lang, frozenset(words), "", section, heading
+            )
             code = []
             if not re.fullmatch(r"```\w.*", line):
                 errors.append(
@@ -190,61 +241,258 @@ def fences(page: pathlib.Path, errors: list[str]) -> list[Fence]:
     return found
 
 
-def normalize(text: str, lang: str) -> str:
-    """Return `text` without comments, attributes and spacing that do not matter."""
-    # A private name, such as a stub's alias, reads as the public one.
-    text = re.sub(r"(?<![\w$])_(?=[A-Za-z])", "", text)
-    if lang == "python":
-        text = re.sub(r"#.*", "", text)
-        # A stub writes `...` for a mutable default.
-        text = re.sub(r"=\s*(\[\]|\(\)|\{\})", "=...", text)
-    else:
-        text = re.sub(r"/\*.*?\*/|//[^\n]*", "", text, flags=re.DOTALL)
-    if lang == "rust":
-        text = re.sub(r"#!?\[[^\[\]]*(\[[^\[\]]*\][^\[\]]*)*\]", "", text)
-    if lang == "ts":
-        text = re.sub(r"\b(export|declare|async) ", "", text)
+# A declaration: the type that owns it, None at module level, and its text.
+Declared = tuple[str | None, str]
+# Rust comments, strings and characters, which may hold brackets.
+RUST_SKIPPED = re.compile(
+    r"""r(#*)".*?"\1|b?"(?:\\.|[^"\\])*"|b?'(?:\\.|[^'\\])'|//[^\n]*|/\*.*?\*/""",
+    re.DOTALL,
+)
+RUST_ATTRIBUTE = re.compile(r"#!?\[[^\[\]]*(?:\[[^\[\]]*\][^\[\]]*)*\]")
+# Attributes and the space around them.
+RUST_ATTRIBUTES = re.compile(rf"(?:\s*{RUST_ATTRIBUTE.pattern})*\s*")
+RUST_FN = re.compile(r"pub (?:const )?(?:unsafe )?fn\b")
+TS_COMMENT = re.compile(r"/\*.*?\*/|//[^\n]*", re.DOTALL)
+TS_BLOCK = re.compile(
+    r"(?:export )?(?:declare )?(?:abstract )?(?:class|interface|enum)\b"
+)
+
+
+def normalize(text: str) -> str:
+    """Return `text` with spacing only between two word characters."""
     text = re.sub(r"\s+", " ", text)
     text = re.sub(r" ?([^\w\s]) ?", r"\1", text)
     return re.sub(r"[,;]([)\]}>])", r"\1", text).strip()
 
 
-def declarations(fence: Fence) -> list[str]:
-    """Return the declarations of `fence`, each normalized."""
-    if fence.lang == "python":
-        # Each class line and decorated def: a stub may hold more between them.
-        parts, decorated = [""], False
-        for line in fence.code.splitlines():
-            if re.match(r"\s*(class |def |@)", line) and not decorated:
-                parts.append("")
-            decorated = line.lstrip().startswith("@")
-            parts[-1] += f"{line}\n"
-    else:
-        parts = re.split(r"\n\s*\n", fence.code)
-    normal = (normalize(part, fence.lang) for part in parts)
-    return [part.removesuffix(":...") for part in normal if part]
+def closing(text: str, start: int) -> int:
+    """Return the index of the bracket that closes the one at `start`."""
+    depth = 0
+    for index in range(start, len(text)):
+        if text[index] in "([{":
+            depth += 1
+        elif text[index] in ")]}":
+            depth -= 1
+            if depth == 0:
+                return index
+    return len(text)
+
+
+def owner(fence: Fence) -> str | None:
+    """Return the type the fence's heading names, if any."""
+    name = fence.heading.partition(".")[0]
+    return name if name[:1].isupper() else None
+
+
+def rust_blank(match: re.Match[str]) -> str:
+    """Return a comment as a space, a string or character as an empty string."""
+    return " " if match.group().startswith("/") else '""'
+
+
+def rust_item_end(text: str, start: int) -> int:
+    """Return the index after the item at `start`: its `;` or its closing brace."""
+    depth = 0
+    for index in range(start, len(text)):
+        depth += (text[index] in "([") - (text[index] in ")]")
+        if depth == 0 and text[index] == ";":
+            return index + 1
+        if depth == 0 and text[index] == "{":
+            return closing(text, index) + 1
+    return len(text)
+
+
+def rust_declared(text: str) -> set[Declared]:
+    """Return the public items of Rust `text` and the methods of its inherent impls."""
+    text = RUST_SKIPPED.sub(rust_blank, text)
+    # Test code, whatever its kind and further attributes.
+    while test := re.search(r"#\[cfg\(test\)\]", text):
+        after = RUST_ATTRIBUTES.match(text, test.end())
+        end = rust_item_end(text, after.end() if after else test.end())
+        text = text[: test.start()] + text[end:]
+    text = RUST_ATTRIBUTE.sub("", text)
+    found: set[Declared] = set()
+    owners: list[str | None] = []
+    start = index = depth = 0
+    while index < len(text):
+        depth += (text[index] in "([") - (text[index] in ")]")
+        if text[index] not in "{;}" or (depth and text[index] == ";"):
+            index += 1
+            continue
+        if text[index] == "}":
+            owners = owners[:-1]
+            start = index = index + 1
+            continue
+        header, end = text[start:index].strip(), index
+        within = owners[-1] if owners else None
+        if text[index] == "{":
+            impl = re.fullmatch(r"impl(?:<.*?>)?\s+(\w+)(?:<.*>)?", header, re.DOTALL)
+            if impl or re.fullmatch(r"pub mod \w+", header):
+                owners.append(cast("str", impl.group(1)) if impl else within)
+                start = index = index + 1
+                continue
+            end = closing(text, index)
+        if RUST_FN.match(header):
+            signature = header
+            if within is not None:
+                signature = re.sub(r"\bSelf\b", within, signature)
+            found.add((within, normalize(signature)))
+        elif within is None and re.match(r"pub (?:struct|enum|trait|type) ", header):
+            found.add((None, normalize(text[start : end + 1]).removesuffix(";")))
+        # A private module's items, and any other item's body, declare nothing.
+        start = index = end + 1
+    return found
+
+
+def rust_listed(fence: Fence) -> list[Declared]:
+    """Return the declarations a Rust fence lists."""
+    code = re.sub(r"^[ \t]*//[^\n]*\n", "", fence.code, flags=re.MULTILINE)
+    code = RUST_ATTRIBUTE.sub("", re.sub(r"//[^\n]*", "", code))
+    parts = (normalize(part).removesuffix(";") for part in re.split(r"\n\s*\n", code))
+    return [(owner(fence) if RUST_FN.match(p) else None, p) for p in parts if p]
+
+
+def ts_statements(text: str) -> list[str]:
+    """Return the statements of TypeScript `text`, at its top level."""
+    found, depth, start = [], 0, 0
+    for index, char in enumerate(text):
+        depth += (char in "([{") - (char in ")]}")
+        block = char == "}" and TS_BLOCK.match(text[start:index].strip())
+        if depth == 0 and (char == ";" or block):
+            found.append(text[start : index + 1].strip())
+            start = index + 1
+    return [statement for statement in found if statement]
+
+
+def ts_declared(text: str) -> set[Declared]:
+    """Return the declarations of TypeScript `text` and the members of its classes."""
+    found: set[Declared] = set()
+    for statement in ts_statements(TS_COMMENT.sub("", text)):
+        if not statement.startswith("export "):
+            continue
+        bare = re.sub(r"^export (?:declare )?", "", statement)
+        known = re.match(r"(?:abstract )?class (\w+)[^{]*\{", bare)
+        if known is None:
+            found.add((None, normalize(bare).removesuffix(";")))
+            continue
+        name = cast("str", known.group(1))
+        members = ts_statements(bare[known.end() : -1])
+        found |= {(name, normalize(member).removesuffix(";")) for member in members}
+    return found
+
+
+def ts_listed(fence: Fence) -> list[Declared]:
+    """Return the declarations a TypeScript fence lists."""
+    parts = re.split(r"\n\s*\n", TS_COMMENT.sub("", fence.code))
+    normal = (normalize(part).removesuffix(";") for part in parts)
+    top = re.compile(r"(?:class|enum|function|interface|type) ")
+    return [(None if top.match(p) else owner(fence), p) for p in normal if p]
+
+
+def python_signature(node: ast.stmt, aliases: set[str]) -> str:
+    """Return the text of a stub statement, a def without its body."""
+    node = copy.deepcopy(node)
+    for name in ast.walk(node):
+        if isinstance(name, ast.Name) and name.id in aliases:
+            name.id = name.id.removeprefix("_")
+    if not isinstance(node, ast.FunctionDef):
+        return ast.unparse(node)
+    node.body = [ast.Expr(ast.Constant(...))]
+    # A stub writes `...` for a mutable default.
+    empty = (ast.List, ast.Tuple, ast.Dict)
+    node.args.defaults = [
+        ast.Constant(...) if isinstance(d, empty) and not ast.unparse(d)[1:-1] else d
+        for d in node.args.defaults
+    ]
+    node.args.kw_defaults = [
+        ast.Constant(...) if isinstance(d, empty) and not ast.unparse(d)[1:-1] else d
+        for d in node.args.kw_defaults
+    ]
+    return ast.unparse(node)
+
+
+def python_module(module: ast.Module, within: str | None) -> list[Declared]:
+    """Return the declarations of `module`, its defs as `within`'s."""
+    aliases = {
+        s.target.id
+        for s in module.body
+        if isinstance(s, ast.AnnAssign)
+        and isinstance(s.target, ast.Name)
+        and s.target.id.startswith("_")
+        and ast.unparse(s.annotation) == "TypeAlias"
+    }
+    found: list[Declared] = []
+    for statement in module.body:
+        if not isinstance(statement, ast.ClassDef):
+            found.append((within, python_signature(statement, aliases)))
+            continue
+        bare = copy.deepcopy(statement)
+        bare.body = [ast.Expr(ast.Constant(...))]
+        found.append((None, ast.unparse(bare)))
+        found += [
+            (statement.name, python_signature(s, aliases))
+            for s in statement.body
+            if not (isinstance(s, ast.Expr) and ast.unparse(s) == "...")
+        ]
+    return found
+
+
+def python_listed(fence: Fence) -> list[Declared]:
+    """Return the declarations a Python fence lists, each def given a body."""
+    lines, depth, opened = [], 0, False
+    code = re.sub(r"[ \t]+#[^\n'\"]*$", "", fence.code, flags=re.MULTILINE)
+    for line in code.splitlines():
+        opened = opened or re.match(r"\s*def ", line) is not None
+        depth += sum(line.count(c) for c in "([") - sum(line.count(c) for c in ")]")
+        ends = opened and depth == 0
+        opened = opened and not ends
+        bodiless = ends and not re.search(r":(\s*\.\.\.)?\s*$", line)
+        lines.append(f"{line}: ..." if bodiless else line)
+    # A class line with no members listed after it.
+    for index, line in enumerate(lines):
+        after = next((n for n in lines[index + 1 :] if n.strip()), "")
+        indent = len(line) - len(line.lstrip())
+        alone = len(after) - len(after.lstrip()) <= indent
+        if re.match(r"\s*class ", line) and alone:
+            lines[index] = line.rstrip().rstrip(":") + ": ..."
+    return python_module(ast.parse("\n".join(lines)), owner(fence))
+
+
+def declared(lang: str, text: str) -> set[Declared]:
+    """Return the declarations of a source file in `lang`."""
+    if lang == "rust":
+        return rust_declared(text)
+    if lang == "ts":
+        return ts_declared(text)
+    return set(python_module(ast.parse(text), None))
 
 
 def check_declarations(
     lang: str, found: list[Fence], sources: list[str], errors: list[str]
 ) -> None:
-    """Add to `errors` each declaration of `found` that no source holds."""
+    """Add to `errors` each declaration of `found` that no source holds as listed."""
     paths = [pathlib.Path(s) for s in sources]
     files = [f for p in paths for f in (sorted(p.rglob("*.*")) if p.is_dir() else [p])]
-    texts = [normalize(f.read_text(encoding="utf-8"), lang) for f in files]
+    texts = {f: f.read_text(encoding="utf-8") for f in files}
+    # Rust test modules in files of their own.
+    tests = rf"#\[cfg\(test\)\]{RUST_ATTRIBUTES.pattern}mod (\w+);"
+    for file, text in list(texts.items()):
+        folder = file.parent / (
+            "" if file.stem in {"lib", "main", "mod"} else file.stem
+        )
+        for name in findall(re.compile(tests), text) if lang == "rust" else []:
+            for test in (folder / f"{name}.rs", folder / name / "mod.rs"):
+                texts.pop(test, None)
+    known = set[Declared]().union(*(declared(lang, text) for text in texts.values()))
+    listed = {"rust": rust_listed, "ts": ts_listed, "python": python_listed}[lang]
     for fence in found:
-        for part in declarations(fence):
-            # Whole tokens: spacing stays only between two word characters.
-            before = r"(?<![\w$])" if re.match(r"[\w$]", part) else ""
-            after = r"(?![\w$])" if re.search(r"[\w$]$", part) else ""
-            text = re.escape(part)
-            # Rust's `Self` in the type the heading names.
-            owner = fence.heading.partition(".")[0] if "." in fence.heading else ""
-            if fence.lang == "rust" and owner:
-                text = re.sub(rf"(?<![\w$]){owner}(?![\w$])", f"(?:{owner}|Self)", text)
-            pattern = re.compile(before + text + after)
-            if not any(pattern.search(text) for text in texts):
-                errors.append(f"{fence.location}: not declared: {part}")
+        try:
+            parts = listed(fence)
+        except SyntaxError as error:
+            errors.append(f"{fence.location}: not Python: {error.msg}")
+            continue
+        for within, text in parts:
+            if (within, text) not in known:
+                errors.append(f"{fence.location}: {within or 'module'} lacks: {text}")
 
 
 def program(fence: Fence) -> bool:
@@ -285,6 +533,79 @@ def merge(statements: list[str]) -> str:
     return "".join(lines + others)
 
 
+def rust_uses(statements: list[str]) -> str:
+    """Return Rust `use` statements with each path imported once."""
+    paths: dict[str, list[str]] = {}
+    for statement in statements:
+        path = re.sub(r"\s+", " ", statement).strip().removeprefix("use ")
+        prefix, _, items = path.removesuffix(";").partition("::{")
+        if not items:
+            prefix, _, last = path.removesuffix(";").rpartition("::")
+            items = last + "}"
+        known = paths.setdefault(prefix, [])
+        for item in items.removesuffix("}").split(","):
+            if item.strip() and item.strip() not in known:
+                known.append(item.strip())
+    lines: list[str] = []
+    for prefix, named in sorted(paths.items()):
+        # `self` first, as rustfmt orders.
+        ordered = ["self"] * ("self" in named) + sorted(set(named) - {"self"})
+        joined = ordered[0] if len(ordered) == 1 else "{" + ", ".join(ordered) + "}"
+        lines.append(f"use {prefix}::{joined};\n")
+    return "".join(lines)
+
+
+def findall(pattern: re.Pattern[str], text: str) -> list[str]:
+    """Return the whole matches of `pattern`, which has no groups, in `text`."""
+    return cast("list[str]", pattern.findall(text))
+
+
+def bound(code: str) -> set[str]:
+    """Return the names Rust `code` binds with `let` at the start of a line."""
+    pattern = re.compile(r"^\s*let (?:mut )?(\w+)", re.MULTILINE)
+    return set(findall(pattern, code))
+
+
+def python_imports(statements: list[str]) -> str:
+    """Return Python import `statements` merged and sorted as isort sorts them."""
+    plain: set[str] = set()
+    named: dict[str, set[str]] = {}
+    for statement in statements:
+        text = re.sub(r"[()\s]+", " ", statement).strip().rstrip(",")
+        if text.startswith("import "):
+            plain |= {name.strip() for name in text[len("import ") :].split(",")}
+            continue
+        module, _, names = text.removeprefix("from ").partition(" import ")
+        known = named.setdefault(module, set())
+        known |= {name.strip() for name in names.split(",") if name.strip()}
+
+    def kind(name: str) -> tuple[int, str]:
+        """Order constants, then classes, then the rest."""
+        bare = name.partition(" ")[0]
+        rank = 0 if bare.isupper() and len(bare) > 1 else 1 if bare[:1].isupper() else 2
+        return (rank, bare.lower())
+
+    sections: list[str] = []
+    for stdlib in (True, False):
+
+        def ours(module: str, *, stdlib: bool = stdlib) -> bool:
+            """Return whether `module` belongs in this section."""
+            top = module.partition(".")[0]
+            return (top in sys.stdlib_module_names) == stdlib
+
+        lines = [f"import {m}\n" for m in sorted(plain, key=str.lower) if ours(m)]
+        for module in sorted((m for m in named if ours(m)), key=str.lower):
+            names = ", ".join(sorted(named[module], key=kind))
+            line = f"from {module} import {names}\n"
+            if len(line) > WIDTH + 1:
+                items = "".join(f"    {n},\n" for n in sorted(named[module], key=kind))
+                line = f"from {module} import (\n{items})\n"
+            lines.append(line)
+        if lines:
+            sections.append("".join(lines))
+    return "\n".join(sections)
+
+
 def source(fence: Fence, lead: Fence | None) -> str:
     """Return the program of example `fence`, continuing `lead` if any."""
     if fence.lang == "ts":
@@ -293,24 +614,84 @@ def source(fence: Fence, lead: Fence | None) -> str:
             return merge(own) + body + "export {};\n"
         theirs, before = imports(lead.code)
         return f"{merge(theirs + own)}{before}{{\n{body}}}\nexport {{}};\n"
-    if lead is None:
+    codes = [lead.code, fence.code] if lead is not None else [fence.code]
+    if fence.lang == "python":
+        found = [s for code in codes for s in findall(PYTHON_IMPORT, code)]
+        rest = "\n".join(PYTHON_IMPORT.sub("", code).strip("\n") for code in codes)
+        # As many blank lines after the imports as isort leaves.
+        gap = "\n\n" if re.match(r"(?:async def|def|class|@)\b", rest) else "\n"
+        doc = f'"""The example at {fence.location}."""\n\n'
+        return (
+            f"{doc}{python_imports(found)}{gap}{rest}\n" if found else f"{doc}{rest}\n"
+        )
+    uses = [s for code in codes for s in findall(RUST_USE, code)]
+    crates = {s.strip() + "\n" for code in codes for s in findall(RUST_EXTERN, code)}
+    bare = [RUST_EXTERN.sub("", RUST_USE.sub("", code)) for code in codes]
+    parts = [code.strip("\n") + "\n" for code in bare]
+    item = r"^(?:pub |#\[)?(?:const|enum|fn|impl|static|struct|trait|type)\b"
+    if lead is not None and re.search(item, parts[-1], re.MULTILINE):
+        # A block of its own, so its items come before its statements.
+        parts[-1] = "{\n" + parts[-1] + "}\n"
+    rest = "".join(parts)
+    head = f"//! The example at {fence.location}.\n\n"
+    if crates:
+        head += "".join(sorted(crates)) + "\n"
+    if program(fence):
+        doc = "/// Runs the example.\n"
+        signature = re.search(r"^fn main\([^)]*\)([^{]*)\{", rest, re.MULTILINE)
+        if signature is not None and "->" in signature.group(1):
+            doc += ERRORS
+        rest = re.sub(
+            r"^fn main\(", f"{doc}pub(super) fn main(", rest, flags=re.MULTILINE
+        )
+        return f"{head}{rust_uses(uses)}\n{rest}"
+    body = "".join(f"    {line}\n" if line else "\n" for line in rest.splitlines())
+    if "?" not in rest:
+        run = f"/// Runs the example.\npub(super) fn main() {{\n{body}}}\n"
+    else:
+        uses.append("use core::error::Error;")
+        run = (
+            f"/// Runs the example.\n{ERRORS}"
+            f"pub(super) fn main() -> Result<(), Box<dyn Error>> {{\n{body}"
+            "    Ok(())\n}\n"
+        )
+    return f"{head}{rust_uses(uses)}\n{run}"
+
+
+def fenced(fence: Fence) -> str:
+    """Return the code of `fence` as a file its language's formatter reads."""
+    if fence.lang != "rust" or program(fence):
         return fence.code
-    if fence.lang == "rust":
-        return f"{lead.code}{{\n{fence.code}}}\n"
-    return f"{lead.code}\n{fence.code}"
+    body = "".join(
+        f"    {line}\n" if line else "\n" for line in fence.code.splitlines()
+    )
+    return f"fn example() {{\n{body}}}\n"
+
+
+def lead_of(fence: Fence, first: Fence) -> Fence | None:
+    """Return the example `fence` continues, if any."""
+    if first is fence or "alone" in fence.markers or program(first):
+        return None
+    # Rust lints shadowing a name.
+    if program(fence) or (
+        fence.lang == "rust" and bound(first.code) & bound(fence.code)
+    ):
+        return None
+    return first
 
 
 def write(lang: str, examples: list[Fence], out: pathlib.Path) -> list[str]:
-    """Write `examples` to `out`; return the run list's lines."""
+    """Write `examples` to `out` and each fence to `out`/fences; return the runs."""
     leads: dict[str, Fence] = {}
-    rust = [RUST]
+    mods: list[str] = []
     arms: list[str] = []
     runs: list[str] = []
+    suffix = {"rust": "rs", "ts": "mts", "python": "py"}[lang]
+    (out / "fences").mkdir()
     for fence in examples:
-        first = leads.setdefault(fence.page, fence)
-        alone = first is fence or "alone" in fence.markers or program(first)
-        lead = None if alone or program(fence) else first
+        lead = lead_of(fence, leads.setdefault(fence.page, fence))
         code = source(fence, lead)
+        (out / "fences" / f"{fence.name}.{suffix}").write_text(fenced(fence))
         work = out / "work" / fence.name
         work.mkdir(parents=True)
         inputs = dict(FILES, **{"input.pdf": INPUT.get(fence.page, FILES["input.pdf"])})
@@ -321,59 +702,43 @@ def write(lang: str, examples: list[Fence], out: pathlib.Path) -> list[str]:
         runs_it = "no_run" not in fence.markers and (
             lead is None or "no_run" not in lead.markers
         )
-        arg = fence.name
+        file = out / f"{fence.name}.{suffix}"
+        arg = fence.name if lang == "rust" else str(file.resolve())
         if lang == "rust":
-            if program(fence):
-                code = re.sub(
-                    r"^fn main\(",
-                    "pub(super) fn main(",
-                    code,
-                    count=1,
-                    flags=re.MULTILINE,
-                )
-                rust.append(f"\n// {fence.location}\nmod {fence.name} {{\n{code}}}\n")
-                arms.append(
-                    f'        "{fence.name}" => {fence.name}::main().result(),\n'
-                )
-            else:
-                rust.append(
-                    f"\n// {fence.location}\nfn {fence.name}()"
-                    f" -> Result<(), starlightpdf::PdfError> {{\n{code}Ok(())\n}}\n"
-                )
-                arms.append(f'        "{fence.name}" => {fence.name}().result(),\n')
-        else:
-            file = out / f"{fence.name}.{'mts' if lang == 'ts' else 'py'}"
-            file.write_text(
-                f"// {fence.location}\n{code}"
-                if lang == "ts"
-                else f"# {fence.location}\n{code}"
-            )
-            arg = str(file.resolve())
+            mods.append(fence.name)
+            arms.append(f'        "{fence.name}" => {fence.name}::main().result(),\n')
+        file.write_text(f"// {fence.location}\n{code}" if lang == "ts" else code)
         if runs_it:
             runs.append(f"{arg}\t{fence.location}\t{work.resolve()}\n")
     if lang == "rust":
-        rust.append(
-            "\nfn main() -> Result<(), Box<dyn std::error::Error>> {\n"
-            "    let name = std::env::args().nth(1).unwrap_or_default();\n"
-            "    match name.as_str() {\n"
-            + "".join(arms)
-            + '        _ => Err(format!("no example {name}").into()),\n    }\n}\n'
-        )
-        (out / "main.rs").write_text("".join(rust))
+        declared = "".join(f"mod {name};\n" for name in sorted(mods))
+        main = RUST.format(mods=f"\n{declared}" if mods else "", arms="".join(arms))
+        (out / "main.rs").write_text(main)
         core = pathlib.Path(os.path.relpath(ROOT / "core", out)).as_posix()
-        (out / "Cargo.toml").write_text(CARGO.format(core=core))
-        # The workspace's versions.
+        manifest = (ROOT / "Cargo.toml").read_text()
+        tables = cast("list[str]", re.split(r"^(?=\[)", manifest, flags=re.MULTILINE))
+        shared = [
+            table
+            for table in tables
+            if table.startswith(("[workspace.package]", "[workspace.lints."))
+        ]
+        manifest = CARGO.format(core=core) + "\n" + "".join(shared)
+        (out / "Cargo.toml").write_text(manifest)
+        # The workspace's versions and clippy settings.
         shutil.copyfile(ROOT / "Cargo.lock", out / "Cargo.lock")
+        shutil.copyfile(ROOT / "clippy.toml", out / "clippy.toml")
     return runs
 
 
-def generate(lang: str, out: pathlib.Path, sources: list[str]) -> None:
+def generate(
+    lang: str, out: pathlib.Path, sources: list[str], pages: pathlib.Path
+) -> None:
     """Check the declarations in `lang` and write its examples to `out`."""
     errors: list[str] = []
     found = [
         fence
-        for page in sorted(DOCS.rglob("*.md"))
-        for fence in fences(page, errors)
+        for page in sorted(pages.rglob("*.md"))
+        for fence in fences(page, pages, errors)
         if fence.lang == lang
     ]
     checked = [fence for fence in found if "ignore" not in fence.markers]
@@ -432,8 +797,10 @@ def run(out: pathlib.Path, command: list[str]) -> None:
 def main() -> None:
     """Generate or run, as the arguments say."""
     match sys.argv[1:]:
+        case ["generate", lang, out, "--pages", pages, *sources] if lang in CHECKED:
+            generate(lang, pathlib.Path(out), sources, pathlib.Path(pages).resolve())
         case ["generate", lang, out, *sources] if lang in CHECKED:
-            generate(lang, pathlib.Path(out), sources)
+            generate(lang, pathlib.Path(out), sources, DOCS)
         case ["run", out, *command] if command:
             run(pathlib.Path(out), command)
         case _:

@@ -3,6 +3,8 @@
 Long operations take an optional progress callback that reports work done and can cancel.
 
 ```rust
+use std::io::{self, Write as _};
+
 use starlightpdf::document::{Document, OpenOptions, SaveOptions};
 use starlightpdf::input::{FileSourceOptions, Source};
 use starlightpdf::output::{MemorySinkOptions, Sink};
@@ -12,7 +14,7 @@ struct Report;
 
 impl Progress for Report {
     fn update(&self, done: u64, total: u64) -> bool {
-        println!("{done} of {total}");
+        drop(writeln!(io::stdout(), "{done} of {total}"));
         true // false cancels
     }
 }
@@ -21,7 +23,7 @@ let mut file = FileSourceOptions::default();
 file.file = "input.pdf".into();
 let document = Document::open(&Source::from_file(&file)?, None, &OpenOptions::default())?;
 let sink = Sink::in_memory(&MemorySinkOptions::default())?;
-document.save(&sink, Some(&Report), &SaveOptions::default())?;
+drop(document.save(&sink, Some(&Report), &SaveOptions::default())?);
 ```
 ```ts
 import { readFile } from "node:fs/promises";
@@ -35,11 +37,14 @@ await document.save(await Sink.inMemory(), (done, total) => {
 });
 ```
 ```python
+import sys
+
 from starlightpdf import Document, Sink, Source
 
 
 def report(done: int, total: int) -> bool:
-    print(f"{done} of {total}")
+    """Write the progress."""
+    sys.stdout.write(f"{done} of {total}\n")
     return True  # anything else cancels
 
 
@@ -74,6 +79,8 @@ The callback must not change the document the operation works on.
 Return anything but true. The operation stops at its next check and fails `Cancelled`. A cancelled `apply_redactions` leaves the document unchanged. A cancelled save to a file leaves the previous file intact; a memory or append sink may already hold part of the output, so discard it.
 
 ```rust
+use std::io::{self, Write as _};
+
 use starlightpdf::ErrorCode;
 use starlightpdf::document::{Document, OpenOptions, SaveOptions};
 use starlightpdf::input::{FileSourceOptions, Source};
@@ -92,8 +99,11 @@ let mut file = FileSourceOptions::default();
 file.file = "input.pdf".into();
 let document = Document::open(&Source::from_file(&file)?, None, &OpenOptions::default())?;
 let sink = Sink::in_memory(&MemorySinkOptions::default())?;
-let error = document.save(&sink, Some(&Stop), &SaveOptions::default()).err();
-println!("{}", error.map(|found| found.code()) == Some(ErrorCode::Cancelled)); // true
+let error = document
+    .save(&sink, Some(&Stop), &SaveOptions::default())
+    .err();
+let code = error.map(|found| found.code());
+writeln!(io::stdout(), "{}", code == Some(ErrorCode::Cancelled))?; // true
 ```
 ```ts
 import { readFile } from "node:fs/promises";
@@ -105,13 +115,15 @@ const failed = await document.save(await Sink.inMemory(), () => false).catch((er
 console.log(failed instanceof PdfError && failed.code === "Cancelled"); // true
 ```
 ```python
+import sys
+
 from starlightpdf import Document, PdfError, Sink, Source
 
 with Document.open(Source.from_file("input.pdf")) as document:
     try:
-        document.save(Sink.in_memory(), lambda done, total: False)
+        document.save(Sink.in_memory(), lambda _done, _total: False)
     except PdfError as error:
-        print(error.code == "Cancelled")  # True
+        sys.stdout.write(f"{error.code == 'Cancelled'}\n")  # True
 ```
 
 If the callback throws in JavaScript or raises in Python, the operation stops and rethrows that exception unchanged. See [Errors and warnings](/docs/concepts/errors#callback-exceptions).

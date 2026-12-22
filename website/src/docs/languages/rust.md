@@ -3,13 +3,15 @@
 What is specific to the Rust crate `starlightpdf`.
 
 ```rust
+use std::io::{self, Write as _};
+
 use starlightpdf::document::{Document, OpenOptions};
 use starlightpdf::input::{FileSourceOptions, Source};
 
 let mut file = FileSourceOptions::default();
 file.file = "input.pdf".into();
 let document = Document::open(&Source::from_file(&file)?, None, &OpenOptions::default())?;
-println!("pages: {}", document.page_count()?);
+writeln!(io::stdout(), "pages: {}", document.page_count()?)?;
 ```
 
 Needs Rust 1.100.1 or newer; your crate may use any edition. The crate forbids `unsafe` code. Install it from git: see [Installation](/docs/installation#rust).
@@ -48,7 +50,7 @@ let document = Document::open(&Source::from_file(&file)?, None, &OpenOptions::de
 let mut page = PageOptions::default();
 page.index = 0;
 let mut rotate = RotateByOptions::default();
-rotate.degrees = 90;
+rotate.degrees = 90_i32;
 document.page(&page)?.rotate_by(&rotate)?;
 ```
 
@@ -59,6 +61,7 @@ A field the library adds later then breaks no caller. `None` is the neutral choi
 `Document`, `Page`, `Source`, `Sink`, `Annotation`, `Bookmark` and the other handles are reference-counted and `Clone`. A clone is the same object, not a copy. Handles are `Send` and `Sync`: share them across threads.
 
 ```rust
+use std::io::{self, Write as _};
 use std::thread;
 
 use starlightpdf::document::{Document, OpenOptions};
@@ -69,8 +72,10 @@ file.file = "input.pdf".into();
 let document = Document::open(&Source::from_file(&file)?, None, &OpenOptions::default())?;
 
 let handle = document.clone();
-let count = thread::spawn(move || handle.page_count()).join().expect("thread panicked")?;
-println!("pages: {count}");
+let worker = thread::spawn(move || handle.page_count());
+let here = document.page_count()?;
+let there = worker.join().map_err(|_panic| "the thread panicked")??;
+writeln!(io::stdout(), "pages: {here} here, {there} there")?;
 ```
 
 Dropping a handle never writes. `Document.close` ends the document for every handle; memory is freed when the last handle drops. See [Documents](/docs/concepts/documents).
@@ -80,6 +85,8 @@ Dropping a handle never writes. `Document.close` ends the document for every han
 A list that can be long comes as a cursor, not an `Iterator`: `next(&self) -> Result<Option<T>, PdfError>`, since each item can fail.
 
 ```rust
+use std::io::{self, Write as _};
+
 use starlightpdf::document::{Document, OpenOptions};
 use starlightpdf::input::{FileSourceOptions, Source};
 
@@ -89,7 +96,7 @@ let document = Document::open(&Source::from_file(&file)?, None, &OpenOptions::de
 
 let bookmarks = document.bookmarks()?;
 while let Some(bookmark) = bookmarks.next()? {
-    println!("{}", bookmark.info()?.title);
+    writeln!(io::stdout(), "{}", bookmark.info()?.title)?;
 }
 ```
 
@@ -98,14 +105,18 @@ while let Some(bookmark) = bookmarks.next()? {
 Every enum without fields has `name()` and implements `FromStr`. The names are the variant names, the same strings JavaScript and Python use. An unknown name fails `InvalidArgument`. Enums are `#[non_exhaustive]`: add a wildcard arm when you match.
 
 ```rust
+use std::io::{self, Write as _};
+
 use starlightpdf::ErrorCode;
 use starlightpdf::annotations::AnnotationKind;
 
 let kind: AnnotationKind = "Redact".parse()?;
-println!("{}", kind.name());
+writeln!(io::stdout(), "{}", kind.name())?;
 
-let error = "redact".parse::<AnnotationKind>().unwrap_err();
-println!("{}", error.code() == ErrorCode::InvalidArgument);
+if let Err(error) = "redact".parse::<AnnotationKind>() {
+    let invalid = error.code() == ErrorCode::InvalidArgument;
+    writeln!(io::stdout(), "{invalid}")?;
+}
 ```
 
 ## Traits
@@ -121,9 +132,13 @@ Implement these to bring your own input, output or progress.
 `read_at` returns the count read, 0 at the end. An `io::Error`'s kind becomes the `PdfError`'s `io_cause`. `update` returning `false` cancels; a `total` of 0 means not yet known.
 
 ```rust
-use std::error::Error;
-use std::io;
-use std::sync::{Arc, Mutex};
+extern crate alloc;
+
+use alloc::sync::Arc;
+use core::error::Error;
+use std::fs;
+use std::io::{self, Read as _, Write as _};
+use std::sync::{Mutex, PoisonError};
 
 use starlightpdf::document::{Document, OpenOptions, SaveOptions};
 use starlightpdf::input::{ReadAt, ReadAtSourceOptions, Source};
@@ -135,14 +150,12 @@ struct Bytes(Vec<u8>);
 
 impl ReadAt for Bytes {
     fn read_at(&self, offset: u64, buffer: &mut [u8]) -> io::Result<usize> {
-        let start = usize::try_from(offset).map_or(self.0.len(), |at| at.min(self.0.len()));
-        let count = buffer.len().min(self.0.len() - start);
-        buffer[..count].copy_from_slice(&self.0[start..start + count]);
-        Ok(count)
+        let start = usize::try_from(offset).map_err(io::Error::other)?;
+        self.0.get(start..).unwrap_or_default().read(buffer)
     }
 
     fn size(&self) -> io::Result<u64> {
-        Ok(self.0.len() as u64)
+        u64::try_from(self.0.len()).map_err(io::Error::other)
     }
 }
 
@@ -151,7 +164,10 @@ struct Collect(Mutex<Vec<u8>>);
 
 impl Append for Collect {
     fn append(&self, bytes: &[u8]) -> io::Result<()> {
-        self.0.lock().map_err(|_| io::Error::other("poisoned"))?.extend_from_slice(bytes);
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend_from_slice(bytes);
         Ok(())
     }
 }
@@ -161,21 +177,21 @@ struct Print;
 
 impl Progress for Print {
     fn update(&self, done: u64, total: u64) -> bool {
-        println!("{done} of {total}");
-        true
+        writeln!(io::stdout(), "{done} of {total}").is_ok()
     }
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let read_at: Arc<dyn ReadAt> = Arc::new(Bytes(std::fs::read("input.pdf")?));
+    let read_at: Arc<dyn ReadAt> = Arc::new(Bytes(fs::read("input.pdf")?));
     let source = Source::from_read_at(&read_at, &ReadAtSourceOptions::default())?;
     let document = Document::open(&source, None, &OpenOptions::default())?;
 
     let collect = Arc::new(Collect(Mutex::new(Vec::new())));
-    let append: Arc<dyn Append> = collect.clone();
+    let append: Arc<dyn Append> = Arc::<Collect>::clone(&collect);
     let sink = Sink::from_append(&append, &AppendSinkOptions::default())?;
-    document.save(&sink, Some(&Print), &SaveOptions::default())?;
-    println!("{} bytes", collect.0.lock().map_err(|_| "poisoned")?.len());
+    drop(document.save(&sink, Some(&Print), &SaveOptions::default())?);
+    let collected = collect.0.lock().map_or(0, |held| held.len());
+    writeln!(io::stdout(), "{collected} bytes")?;
     Ok(())
 }
 ```
@@ -187,15 +203,21 @@ See [Sources](/docs/features/sources), [Sinks](/docs/features/sinks) and [Progre
 Every fallible call returns `Result<T, PdfError>`. `PdfError` implements `std::error::Error` and `Display` as `operation: message`, so `?` works into `Box<dyn Error>`.
 
 ```rust
+use std::io::{self, Write as _};
+
 use starlightpdf::ErrorCode;
 use starlightpdf::input::{FileSourceOptions, Source};
 
 let mut file = FileSourceOptions::default();
 file.file = "missing.pdf".into();
 match Source::from_file(&file) {
-    Err(error) if error.code() == ErrorCode::Io => println!("{error} ({:?})", error.io_cause()),
-    Err(error) => return Err(error),
-    Ok(_) => println!("found"),
+    Err(error) if error.code() == ErrorCode::Io => {
+        if let Some(cause) = error.io_cause() {
+            writeln!(io::stdout(), "{error} ({cause})")?;
+        }
+    }
+    Err(error) => return Err(error.into()),
+    Ok(_) => writeln!(io::stdout(), "found")?,
 }
 ```
 

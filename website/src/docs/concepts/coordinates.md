@@ -3,6 +3,8 @@
 Positions and sizes are points on the page as displayed, origin top-left, y down. Page boundaries are the exception: they stay in PDF's default user space, y up.
 
 ```rust
+use std::io::{self, Write as _};
+
 use starlightpdf::document::{Document, OpenOptions, PageOptions};
 use starlightpdf::extract::{BlockUnit, BlocksOptions};
 use starlightpdf::input::{FileSourceOptions, Source};
@@ -16,13 +18,28 @@ let page = document.page(&PageOptions::default())?;
 let mut media = BoundaryOptions::default();
 media.kind = Boundary::Media;
 let rect = page.boundary(&media)?; // default user space, y up
-println!("media: {} {} {} {}", rect.x, rect.y, rect.width, rect.height);
+writeln!(
+    io::stdout(),
+    "media: {} {} {} {}",
+    rect.x,
+    rect.y,
+    rect.width,
+    rect.height
+)?;
 
 let mut characters = BlocksOptions::default();
 characters.unit = BlockUnit::Character;
 if let Some(block) = page.blocks(&characters)?.next()? {
     // displayed page, origin top-left, y down
-    println!("{}: {} {} {} {}", block.text, block.x, block.y, block.width, block.height);
+    writeln!(
+        io::stdout(),
+        "{}: {} {} {} {}",
+        block.text,
+        block.x,
+        block.y,
+        block.width,
+        block.height
+    )?;
 }
 ```
 ```ts
@@ -43,17 +60,21 @@ for await (const block of page.blocks({ unit: "Character" })) {
 }
 ```
 ```python
+import sys
+
 from starlightpdf import Document, Source
 
 with Document.open(Source.from_file("input.pdf")) as document:
     page = document.page(index=0)
 
     rect = page.boundary(kind="Media")  # default user space, y up
-    print(f"media: {rect.x} {rect.y} {rect.width} {rect.height}")
+    sys.stdout.write(f"media: {rect.x} {rect.y} {rect.width} {rect.height}\n")
 
     for block in page.blocks(unit="Character"):
         # displayed page, origin top-left, y down
-        print(f"{block.text}: {block.x} {block.y} {block.width} {block.height}")
+        sys.stdout.write(
+            f"{block.text}: {block.x} {block.y} {block.width} {block.height}\n"
+        )
         break
 ```
 

@@ -205,7 +205,7 @@ for arg; do
         'wasm-bindgen/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-x86_64-pc-windows-msvc.tar.gz 844d23f1b56097549b936dd2e0d561fadebc1e8c9e985d5068b6b919654104ad'
       npx_cache typescript@7.1.2
       case ${area} in
-        javascript) npx_cache prettier@3.10.3 ;;
+        docs-javascript | javascript) npx_cache prettier@3.10.3 ;;
         website)
           npx_cache pnpm@12.30.1
           (cd website && npx --offline -y pnpm@12.30.1 install --frozen-lockfile)
@@ -216,8 +216,8 @@ for arg; do
     # The tools of the lints hook.sh check runs.
     hook) sh ci/setup.sh mods ruff shell ;;
     mods) npx_cache prettier@3.10.3 ;;
-    corpus | docs-python | python) wheels ;;
-    ruff)
+    corpus | python) wheels ;;
+    docs-python | ruff)
       wheels
       tool ruff \
         'astral-sh/ruff/releases/download/0.17.8/ruff-x86_64-unknown-linux-gnu.tar.gz eb8f0373b712c82e328f85665d1db98ca3442c7e3a7bf6ba64bc9cbaaf94d5d5' \

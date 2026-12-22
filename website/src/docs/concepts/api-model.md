@@ -3,6 +3,8 @@
 One API in Rust, JavaScript and Python: the same types, operations, options, defaults, units and error codes, spelled the way each language expects.
 
 ```rust
+use std::io::{self, Write as _};
+
 use starlightpdf::document::{Document, OpenOptions, PageOptions};
 use starlightpdf::input::{FileSourceOptions, Source};
 use starlightpdf::page::{Boundary, BoundaryOptions};
@@ -12,19 +14,20 @@ file.file = "input.pdf".into();
 let document = Document::open(&Source::from_file(&file)?, None, &OpenOptions::default())?;
 
 // A plain read: a method with no options.
-println!("pages: {}", document.page_count()?);
+writeln!(io::stdout(), "pages: {}", document.page_count()?)?;
 
 // An operation: one option record; enums are variants.
 let mut at = PageOptions::default();
 at.index = 0;
 let mut options = BoundaryOptions::default();
 options.kind = Boundary::Media;
-println!("width: {}", document.page(&at)?.boundary(&options)?.width);
+let width = document.page(&at)?.boundary(&options)?.width;
+writeln!(io::stdout(), "width: {width}")?;
 
 // A cursor: next() until None.
 let bookmarks = document.bookmarks()?;
 while let Some(bookmark) = bookmarks.next()? {
-    println!("{}", bookmark.info()?.title);
+    writeln!(io::stdout(), "{}", bookmark.info()?.title)?;
 }
 ```
 ```ts
@@ -47,19 +50,21 @@ for await (const bookmark of document.bookmarks()) {
 }
 ```
 ```python
+import sys
+
 from starlightpdf import Document, Source
 
 with Document.open(Source.from_file("input.pdf")) as document:
     # A plain read: a property.
-    print(f"pages: {document.page_count}")
+    sys.stdout.write(f"pages: {document.page_count}\n")
 
     # An operation: keyword-only arguments; enums are strings.
     page = document.page(index=0)
-    print(f"width: {page.boundary(kind='Media').width}")
+    sys.stdout.write(f"width: {page.boundary(kind='Media').width}\n")
 
     # A cursor: an iterator.
     for bookmark in document.bookmarks:
-        print(bookmark.info.title)
+        sys.stdout.write(f"{bookmark.info.title}\n")
 ```
 
 These docs name everything in snake_case with a dot, such as `Page.rotate_by` and `image_quality`. The code under each heading shows the exact spelling per language.

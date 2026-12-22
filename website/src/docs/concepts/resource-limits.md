@@ -3,20 +3,31 @@
 A resource policy caps the memory, decoded data, nesting depth, objects and warnings a document may use, so untrusted input cannot exhaust memory.
 
 ```rust
+use std::io::{self, Write as _};
+
 use starlightpdf::document::{Document, OpenOptions};
 use starlightpdf::input::{FileSourceOptions, Source};
 use starlightpdf::limits::{ResourcePolicy, ResourcePolicyOptions};
 
 let mut limits = ResourcePolicyOptions::default();
-limits.memory_budget = Some(256 << 20);
+limits.memory_budget = Some(256 << 20_u32);
 limits.warning_limit = Some(100);
 let policy = ResourcePolicy::new(&limits)?;
 
 let mut file = FileSourceOptions::default();
 file.file = "input.pdf".into();
-let first = Document::open(&Source::from_file(&file)?, Some(&policy), &OpenOptions::default())?;
-let second = Document::open(&Source::from_file(&file)?, Some(&policy), &OpenOptions::default())?;
-println!("pages: {}", first.page_count()? + second.page_count()?);
+let first = Document::open(
+    &Source::from_file(&file)?,
+    Some(&policy),
+    &OpenOptions::default(),
+)?;
+let second = Document::open(
+    &Source::from_file(&file)?,
+    Some(&policy),
+    &OpenOptions::default(),
+)?;
+let (one, two) = (first.page_count()?, second.page_count()?);
+writeln!(io::stdout(), "pages: {one} {two}")?;
 ```
 ```ts
 import { readFile } from "node:fs/promises";
@@ -27,9 +38,11 @@ const policy = await ResourcePolicy.create({ memoryBudget: 256 * 2 ** 20, warnin
 const bytes = await readFile("input.pdf");
 await using first = await Document.open(await Source.fromBytes(bytes), policy);
 await using second = await Document.open(await Source.fromBytes(bytes), policy);
-console.log(`pages: ${(await first.pageCount()) + (await second.pageCount())}`);
+console.log(`pages: ${await first.pageCount()} ${await second.pageCount()}`);
 ```
 ```python
+import sys
+
 from starlightpdf import Document, ResourcePolicy, Source
 
 policy = ResourcePolicy(memory_budget=256 << 20, warning_limit=100)
@@ -39,7 +52,7 @@ with (
     Document.open(Source.from_file(path), policy) as first,
     Document.open(Source.from_file(path), policy) as second,
 ):
-    print(f"pages: {first.page_count + second.page_count}")
+    sys.stdout.write(f"pages: {first.page_count} {second.page_count}\n")
 ```
 
 Pass the policy to [`Document.open`](/docs/features/open) or [`Document.create`](/docs/features/create). Without one, a document gets the defaults and a memory budget of its own.
@@ -57,6 +70,8 @@ Library memory grows with what you touch and change, not with the file's size: t
 When held work outgrows the memory budget, the operation fails `BudgetExceeded`. Exceeding any other limit fails `LimitExceeded`.
 
 ```rust
+use std::io::{self, Write as _};
+
 use starlightpdf::ErrorCode;
 use starlightpdf::document::{Document, OpenOptions};
 use starlightpdf::input::{FileSourceOptions, Source};
@@ -68,9 +83,17 @@ let policy = ResourcePolicy::new(&limits)?;
 
 let mut file = FileSourceOptions::default();
 file.file = "deep-bookmarks.pdf".into();
-let document = Document::open(&Source::from_file(&file)?, Some(&policy), &OpenOptions::default())?;
-let error = document.bookmarks().and_then(|bookmarks| bookmarks.next()).err();
-println!("{}", error.map(|found| found.code()) == Some(ErrorCode::LimitExceeded)); // true
+let document = Document::open(
+    &Source::from_file(&file)?,
+    Some(&policy),
+    &OpenOptions::default(),
+)?;
+let error = document
+    .bookmarks()
+    .and_then(|bookmarks| bookmarks.next())
+    .err();
+let code = error.map(|found| found.code());
+writeln!(io::stdout(), "{}", code == Some(ErrorCode::LimitExceeded))?; // true
 ```
 ```ts
 import { readFile } from "node:fs/promises";
@@ -89,6 +112,8 @@ try {
 }
 ```
 ```python
+import sys
+
 from starlightpdf import Document, PdfError, ResourcePolicy, Source
 
 policy = ResourcePolicy(depth_limit=7)
@@ -96,9 +121,9 @@ policy = ResourcePolicy(depth_limit=7)
 with Document.open(Source.from_file("deep-bookmarks.pdf"), policy) as document:
     try:
         for bookmark in document.bookmarks:
-            print(bookmark.info)
+            sys.stdout.write(f"{bookmark.info}\n")
     except PdfError as error:
-        print(error.code == "LimitExceeded")  # True
+        sys.stdout.write(f"{error.code == 'LimitExceeded'}\n")  # True
 ```
 
 ## API reference

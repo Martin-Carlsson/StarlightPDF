@@ -3,6 +3,8 @@
 The object layer reads a PDF's raw objects and streams, for what the document layer does not cover yet.
 
 ```rust
+use std::io::{self, Write as _};
+
 use starlightpdf::document::{Document, OpenOptions};
 use starlightpdf::input::{FileSourceOptions, Source};
 use starlightpdf::objects::ObjectOptions;
@@ -13,7 +15,7 @@ let document = Document::open(&Source::from_file(&file)?, None, &OpenOptions::de
 
 let mut options = ObjectOptions::default();
 options.id = document.catalog()?;
-println!("{}", document.object(&options)?);
+writeln!(io::stdout(), "{}", document.object(&options)?)?;
 ```
 ```ts
 import { readFile } from "node:fs/promises";
@@ -23,10 +25,12 @@ await using document = await Document.open(await Source.fromBytes(await readFile
 console.log(await document.object({ id: await document.catalog() }));
 ```
 ```python
+import sys
+
 from starlightpdf import Document, Source
 
 with Document.open(Source.from_file("input.pdf")) as document:
-    print(document.object(document.catalog))
+    sys.stdout.write(f"{document.object(document.catalog)}\n")
 ```
 
 Objects come as PDF syntax text, such as `<< /Type /Catalog /Pages 2 0 R >>`, with your changes applied. An object is named by an `ObjectId`: its number and generation.
@@ -38,6 +42,8 @@ Objects come as PDF syntax text, such as `<< /Type /Catalog /Pages 2 0 R >>`, wi
 Read an object, find a reference such as `4 0 R` in its text, and read that object by its id. `Page.id` gives a page's object.
 
 ```rust
+use std::io::{self, Write as _};
+
 use starlightpdf::document::{Document, OpenOptions, PageOptions};
 use starlightpdf::input::{FileSourceOptions, Source};
 use starlightpdf::objects::{ObjectId, ObjectOptions};
@@ -48,12 +54,12 @@ let document = Document::open(&Source::from_file(&file)?, None, &OpenOptions::de
 
 let mut options = ObjectOptions::default();
 options.id = document.page(&PageOptions::default())?.id()?;
-println!("{}", document.object(&options)?);
+writeln!(io::stdout(), "{}", document.object(&options)?)?;
 
 let mut id = ObjectId::default();
 id.number = 4;
 options.id = id;
-println!("{}", document.object(&options)?);
+writeln!(io::stdout(), "{}", document.object(&options)?)?;
 ```
 ```ts
 import { readFile } from "node:fs/promises";
@@ -65,11 +71,13 @@ console.log(await document.object({ id: await page.id() }));
 console.log(await document.object({ id: { number: 4, generation: 0 } }));
 ```
 ```python
+import sys
+
 from starlightpdf import Document, ObjectId, Source
 
 with Document.open(Source.from_file("input.pdf")) as document:
-    print(document.object(document.page(index=0).id))
-    print(document.object(ObjectId(4, 0)))
+    sys.stdout.write(f"{document.object(document.page(index=0).id)}\n")
+    sys.stdout.write(f"{document.object(ObjectId(4, 0))}\n")
 ```
 
 For a stream, `object` gives its dictionary, with the `Length` a save would write. A free or missing object reads as `null`.
@@ -79,6 +87,8 @@ For a stream, `object` gives its dictionary, with the `Length` a save would writ
 `stream_data` writes a stream's bytes to a sink: as stored, or with `decode` its filters undone.
 
 ```rust
+use std::io::{self, Write as _};
+
 use starlightpdf::document::{Document, OpenOptions};
 use starlightpdf::input::{FileSourceOptions, Source};
 use starlightpdf::objects::{ObjectId, StreamDataOptions};
@@ -95,7 +105,7 @@ options.id = id;
 options.decode = true;
 let sink = Sink::in_memory(&MemorySinkOptions::default())?;
 document.stream_data(&sink, &options)?;
-println!("{}", String::from_utf8_lossy(&sink.take_bytes()?));
+io::stdout().write_all(&sink.take_bytes()?)?;
 ```
 ```ts
 import { readFile } from "node:fs/promises";
@@ -107,12 +117,14 @@ await document.streamData(sink, { id: { number: 4, generation: 0 }, decode: true
 console.log(new TextDecoder().decode(await sink.takeBytes()));
 ```
 ```python
+import sys
+
 from starlightpdf import Document, ObjectId, Sink, Source
 
 with Document.open(Source.from_file("input.pdf")) as document:
     sink = Sink.in_memory()
     document.stream_data(sink, ObjectId(4, 0), decode=True)
-    print(sink.take_bytes().decode())
+    sys.stdout.write(sink.take_bytes().decode())
 ```
 
 ## API reference
@@ -135,6 +147,7 @@ interface ObjectId {
 }
 ```
 ```python
+@final
 class ObjectId:
     def __new__(cls, number: int, generation: int) -> Self: ...
 ```

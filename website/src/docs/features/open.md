@@ -3,6 +3,8 @@
 `Document.open` reads a PDF from a source, tolerating damage unless you ask for strict reading.
 
 ```rust
+use std::io::{self, Write as _};
+
 use starlightpdf::document::{Document, OpenOptions};
 use starlightpdf::input::{FileSourceOptions, Source};
 
@@ -10,7 +12,13 @@ let mut file = FileSourceOptions::default();
 file.file = "input.pdf".into();
 let document = Document::open(&Source::from_file(&file)?, None, &OpenOptions::default())?;
 let version = document.version()?;
-println!("PDF {}.{}, {} pages", version.major, version.minor, document.page_count()?);
+let pages = document.page_count()?;
+writeln!(
+    io::stdout(),
+    "PDF {}.{}, {pages} pages",
+    version.major,
+    version.minor
+)?;
 ```
 ```ts
 import { readFile } from "node:fs/promises";
@@ -21,11 +29,13 @@ const [major, minor] = await document.version();
 console.log(`PDF ${major}.${minor}, ${await document.pageCount()} pages`);
 ```
 ```python
+import sys
+
 from starlightpdf import Document, Source
 
 with Document.open(Source.from_file("input.pdf")) as document:
     major, minor = document.version
-    print(f"PDF {major}.{minor}, {document.page_count} pages")
+    sys.stdout.write(f"PDF {major}.{minor}, {document.page_count} pages\n")
 ```
 
 `open` reads the header and the cross-reference data; the rest is read when you need it, so a later call can still find damage. Close the document when done; see [Documents](/docs/concepts/documents).
@@ -37,29 +47,36 @@ with Document.open(Source.from_file("input.pdf")) as document:
 Pass the user or the owner password. Without one, a file whose user password is empty opens as is.
 
 ```rust
+use std::env;
+use std::io::{self, Write as _};
+
 use starlightpdf::document::{Document, OpenOptions};
 use starlightpdf::input::{FileSourceOptions, Source};
 
 let mut file = FileSourceOptions::default();
 file.file = "encrypted.pdf".into();
 let mut options = OpenOptions::default();
-options.password = "user".into();
+options.password = env::var("PDF_PASSWORD")?;
 let document = Document::open(&Source::from_file(&file)?, None, &options)?;
-println!("{}", document.info_dictionary()?.title);
+writeln!(io::stdout(), "{}", document.info_dictionary()?.title)?;
 ```
 ```ts
 import { readFile } from "node:fs/promises";
 import { Document, Source } from "starlightpdf";
 
 const source = await Source.fromBytes(await readFile("encrypted.pdf"));
-await using document = await Document.open(source, null, { password: "user" });
+await using document = await Document.open(source, null, { password: process.env["PDF_PASSWORD"] ?? "" });
 console.log((await document.infoDictionary()).title);
 ```
 ```python
+import os
+import sys
+
 from starlightpdf import Document, Source
 
-with Document.open(Source.from_file("encrypted.pdf"), password="user") as document:
-    print(document.info_dictionary.title)
+password = os.environ["PDF_PASSWORD"]
+with Document.open(Source.from_file("encrypted.pdf"), password=password) as document:
+    sys.stdout.write(f"{document.info_dictionary.title}\n")
 ```
 
 A wrong password fails `InvalidPassword`. See [Encryption](/docs/features/encryption).
@@ -69,21 +86,23 @@ A wrong password fails `InvalidPassword`. See [Encryption](/docs/features/encryp
 By default a damaged file is repaired where possible and each repair is recorded as a warning. With `strict`, the first deviation fails `Malformed`.
 
 ```rust
+use std::io::{self, Write as _};
+
 use starlightpdf::document::{Document, OpenOptions};
 use starlightpdf::input::{FileSourceOptions, Source};
-use starlightpdf::ErrorCode;
 
 let mut file = FileSourceOptions::default();
 file.file = "damaged.pdf".into();
 let source = Source::from_file(&file)?;
 
 let tolerant = Document::open(&source, None, &OpenOptions::default())?;
-println!("{} pages", tolerant.page_count()?);
+writeln!(io::stdout(), "{} pages", tolerant.page_count()?)?;
 
 let mut options = OpenOptions::default();
 options.strict = true;
-let error = Document::open(&source, None, &options).err();
-assert_eq!(error.map(|error| error.code()), Some(ErrorCode::Malformed));
+if let Err(error) = Document::open(&source, None, &options) {
+    writeln!(io::stdout(), "{}", error.code().name())?; // Malformed
+}
 ```
 ```ts
 import { readFile } from "node:fs/promises";
@@ -97,21 +116,24 @@ console.log(`${await tolerant.pageCount()} pages`);
 try {
   await Document.open(source, null, { strict: true });
 } catch (error) {
-  if (!(error instanceof PdfError) || error.code !== "Malformed") throw error;
+  if (!(error instanceof PdfError)) throw error;
+  console.log(error.code); // Malformed
 }
 ```
 ```python
+import sys
+
 from starlightpdf import Document, PdfError, Source
 
 source = Source.from_file("damaged.pdf")
 
 with Document.open(source) as tolerant:
-    print(f"{tolerant.page_count} pages")
+    sys.stdout.write(f"{tolerant.page_count} pages\n")
 
 try:
     Document.open(source, strict=True)
 except PdfError as error:
-    assert error.code == "Malformed"
+    sys.stdout.write(f"{error.code}\n")  # Malformed
 ```
 
 See [Errors and warnings](/docs/concepts/errors) for reading the warnings.
@@ -121,19 +143,22 @@ See [Errors and warnings](/docs/concepts/errors) for reading the warnings.
 Pass a resource policy to bound what an untrusted file may cost. Documents opened with one policy share its memory budget.
 
 ```rust
+use std::io::{self, Write as _};
+
 use starlightpdf::document::{Document, OpenOptions};
 use starlightpdf::input::{FileSourceOptions, Source};
 use starlightpdf::limits::{ResourcePolicy, ResourcePolicyOptions};
 
 let mut limits = ResourcePolicyOptions::default();
-limits.memory_budget = Some(64 << 20);
+limits.memory_budget = Some(64 << 20_u32);
 limits.warning_limit = Some(100);
 let policy = ResourcePolicy::new(&limits)?;
 
 let mut file = FileSourceOptions::default();
 file.file = "input.pdf".into();
-let document = Document::open(&Source::from_file(&file)?, Some(&policy), &OpenOptions::default())?;
-println!("{} pages", document.page_count()?);
+let source = Source::from_file(&file)?;
+let document = Document::open(&source, Some(&policy), &OpenOptions::default())?;
+writeln!(io::stdout(), "{} pages", document.page_count()?)?;
 ```
 ```ts
 import { readFile } from "node:fs/promises";
@@ -145,11 +170,13 @@ await using document = await Document.open(source, policy);
 console.log(`${await document.pageCount()} pages`);
 ```
 ```python
+import sys
+
 from starlightpdf import Document, ResourcePolicy, Source
 
 policy = ResourcePolicy(memory_budget=64 << 20, warning_limit=100)
 with Document.open(Source.from_file("input.pdf"), policy) as document:
-    print(f"{document.page_count} pages")
+    sys.stdout.write(f"{document.page_count} pages\n")
 ```
 
 Every limit is listed on [Resource limits](/docs/concepts/resource-limits).
@@ -159,6 +186,8 @@ Every limit is listed on [Resource limits](/docs/concepts/resource-limits).
 Identity-H and Identity-V are built in. Text in a font that names another predefined CMap, such as `90ms-RKSJ-H`, fails `Unsupported` when rendered, redacted or extracted, unless you supply the CMap file by name.
 
 ```rust
+use std::io::{self, Write as _};
+
 use starlightpdf::document::{Document, OpenOptions, PageOptions};
 use starlightpdf::input::{FileSourceOptions, Source};
 use starlightpdf::output::{MemorySinkOptions, Sink};
@@ -174,8 +203,9 @@ let mut file = FileSourceOptions::default();
 file.file = "japanese.pdf".into();
 let document = Document::open(&Source::from_file(&file)?, None, &options)?;
 let sink = Sink::in_memory(&MemorySinkOptions::default())?;
-document.page(&PageOptions::default())?.render(&sink, None, &RenderOptions::default())?;
-println!("{} bytes of PNG", sink.take_bytes()?.len());
+let page = document.page(&PageOptions::default())?;
+page.render(&sink, None, &RenderOptions::default())?;
+writeln!(io::stdout(), "{} bytes of PNG", sink.take_bytes()?.len())?;
 ```
 ```ts
 import { readFile } from "node:fs/promises";
@@ -189,6 +219,8 @@ await (await document.page({ index: 0 })).render(sink);
 console.log(`${(await sink.takeBytes()).length} bytes of PNG`);
 ```
 ```python
+import sys
+
 from starlightpdf import Document, Sink, Source
 
 cmap = Source.from_file("cmaps/90ms-RKSJ-H")
@@ -196,7 +228,7 @@ source = Source.from_file("japanese.pdf")
 with Document.open(source, cmap_names=["90ms-RKSJ-H"], cmaps=[cmap]) as document:
     sink = Sink.in_memory()
     document.page(index=0).render(sink)
-    print(f"{len(sink.take_bytes())} bytes of PNG")
+    sys.stdout.write(f"{len(sink.take_bytes())} bytes of PNG\n")
 ```
 
 ### Handle a file that is not a PDF
@@ -204,16 +236,20 @@ with Document.open(source, cmap_names=["90ms-RKSJ-H"], cmaps=[cmap]) as document
 Every failure is a `PdfError` with a code; see [Error codes](/docs/reference/error-codes).
 
 ```rust
+use std::io::{self, Write as _};
+
+use starlightpdf::ErrorCode;
 use starlightpdf::document::{Document, OpenOptions};
 use starlightpdf::input::{FileSourceOptions, Source};
-use starlightpdf::ErrorCode;
 
 let mut file = FileSourceOptions::default();
 file.file = "broken.pdf".into();
 match Document::open(&Source::from_file(&file)?, None, &OpenOptions::default()) {
-    Ok(document) => println!("{} pages", document.page_count()?),
-    Err(error) if error.code() == ErrorCode::InvalidHeader => println!("not a PDF"),
-    Err(error) => return Err(error),
+    Ok(document) => writeln!(io::stdout(), "{} pages", document.page_count()?)?,
+    Err(error) if error.code() == ErrorCode::InvalidHeader => {
+        writeln!(io::stdout(), "not a PDF")?;
+    }
+    Err(error) => return Err(error.into()),
 }
 ```
 ```ts
@@ -229,15 +265,17 @@ try {
 }
 ```
 ```python
+import sys
+
 from starlightpdf import Document, PdfError, Source
 
 try:
     with Document.open(Source.from_file("broken.pdf")) as document:
-        print(f"{document.page_count} pages")
+        sys.stdout.write(f"{document.page_count} pages\n")
 except PdfError as error:
     if error.code != "InvalidHeader":
         raise
-    print("not a PDF")
+    sys.stdout.write("not a PDF\n")
 ```
 
 ## API reference

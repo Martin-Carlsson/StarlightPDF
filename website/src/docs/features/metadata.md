@@ -3,6 +3,8 @@
 Read and change the document information dictionary: title, author, subject, keywords, creator, producer and dates.
 
 ```rust
+use std::io::{self, Write as _};
+
 use starlightpdf::document::{Document, OpenOptions};
 use starlightpdf::input::{FileSourceOptions, Source};
 
@@ -10,7 +12,7 @@ let mut file = FileSourceOptions::default();
 file.file = "input.pdf".into();
 let document = Document::open(&Source::from_file(&file)?, None, &OpenOptions::default())?;
 let info = document.info_dictionary()?;
-println!("{} by {}, created {}", info.title, info.author, info.created);
+writeln!(io::stdout(), "{} by {}", info.title, info.author)?;
 ```
 ```ts
 import { readFile } from "node:fs/promises";
@@ -18,14 +20,16 @@ import { Document, Source } from "starlightpdf";
 
 await using document = await Document.open(await Source.fromBytes(await readFile("input.pdf")));
 const info = await document.infoDictionary();
-console.log(`${info.title} by ${info.author}, created ${info.created}`);
+console.log(`${info.title} by ${info.author}`);
 ```
 ```python
+import sys
+
 from starlightpdf import Document, Source
 
 with Document.open(Source.from_file("input.pdf")) as document:
     info = document.info_dictionary
-    print(f"{info.title} by {info.author}, created {info.created}")
+    sys.stdout.write(f"{info.title} by {info.author}\n")
 ```
 
 Every entry is a string; an absent entry is empty. Text comes decoded, whatever encoding the file used.
@@ -49,8 +53,6 @@ let mut options = SetInfoDictionaryOptions::default();
 options.title = Some("Annual report".into());
 options.modified = Some("2026-12-22T09:30:00+01:00".into());
 document.set_info_dictionary(&options)?;
-let info = document.info_dictionary()?;
-println!("{}, modified {}", info.title, info.modified);
 ```
 ```ts
 import { readFile } from "node:fs/promises";
@@ -58,16 +60,14 @@ import { Document, Source } from "starlightpdf";
 
 await using document = await Document.open(await Source.fromBytes(await readFile("input.pdf")));
 await document.setInfoDictionary({ title: "Annual report", modified: "2026-12-22T09:30:00+01:00" });
-const info = await document.infoDictionary();
-console.log(`${info.title}, modified ${info.modified}`);
 ```
 ```python
 from starlightpdf import Document, Source
 
 with Document.open(Source.from_file("input.pdf")) as document:
-    document.set_info_dictionary(title="Annual report", modified="2026-12-22T09:30:00+01:00")
-    info = document.info_dictionary
-    print(f"{info.title}, modified {info.modified}")
+    document.set_info_dictionary(
+        title="Annual report", modified="2026-12-22T09:30:00+01:00"
+    )
 ```
 
 ### Remove an entry
@@ -86,7 +86,6 @@ let document = Document::open(&Source::from_file(&file)?, None, &OpenOptions::de
 let mut options = SetInfoDictionaryOptions::default();
 options.keywords = Some(String::new());
 document.set_info_dictionary(&options)?;
-println!("keywords: {:?}", document.info_dictionary()?.keywords);
 ```
 ```ts
 import { readFile } from "node:fs/promises";
@@ -94,14 +93,12 @@ import { Document, Source } from "starlightpdf";
 
 await using document = await Document.open(await Source.fromBytes(await readFile("input.pdf")));
 await document.setInfoDictionary({ keywords: "" });
-console.log(`keywords: ${JSON.stringify((await document.infoDictionary()).keywords)}`);
 ```
 ```python
 from starlightpdf import Document, Source
 
 with Document.open(Source.from_file("input.pdf")) as document:
     document.set_info_dictionary(keywords="")
-    print(f"keywords: {document.info_dictionary.keywords!r}")
 ```
 
 When the last entry goes, the dictionary goes too.

@@ -3,6 +3,8 @@
 Read a page's size and rotation, turn it, and add blank pages.
 
 ```rust
+use std::io::{self, Write as _};
+
 use starlightpdf::document::{Document, OpenOptions, PageOptions};
 use starlightpdf::input::{FileSourceOptions, Source};
 use starlightpdf::page::BoundaryOptions;
@@ -10,13 +12,15 @@ use starlightpdf::page::BoundaryOptions;
 let mut file = FileSourceOptions::default();
 file.file = "input.pdf".into();
 let document = Document::open(&Source::from_file(&file)?, None, &OpenOptions::default())?;
-println!("{} pages", document.page_count()?);
+writeln!(io::stdout(), "{} pages", document.page_count()?)?;
 
 let mut options = PageOptions::default();
 options.index = 0;
 let page = document.page(&options)?;
 let crop = page.boundary(&BoundaryOptions::default())?;
-println!("{} × {} pt, rotated {}°", crop.width, crop.height, page.rotation()?);
+let size = format!("{} x {} pt", crop.width, crop.height);
+let rotation = page.rotation()?;
+writeln!(io::stdout(), "{size}, rotated {rotation} degrees")?;
 ```
 ```ts
 import { readFile } from "node:fs/promises";
@@ -28,17 +32,19 @@ console.log(`${await document.pageCount()} pages`);
 
 const page = await document.page({ index: 0 });
 const crop = await page.boundary();
-console.log(`${crop.width} × ${crop.height} pt, rotated ${await page.rotation()}°`);
+console.log(`${crop.width} x ${crop.height} pt, rotated ${await page.rotation()} degrees`);
 ```
 ```python
+import sys
+
 from starlightpdf import Document, Source
 
 document = Document.open(Source.from_file("input.pdf"))
-print(f"{document.page_count} pages")
+sys.stdout.write(f"{document.page_count} pages\n")
 
 page = document.page(index=0)
 crop = page.boundary()
-print(f"{crop.width} × {crop.height} pt, rotated {page.rotation}°")
+sys.stdout.write(f"{crop.width} x {crop.height} pt, rotated {page.rotation} degrees\n")
 ```
 
 Pages count from 0. A `Page` is a [handle](/docs/concepts/documents): it follows its page when pages are inserted
@@ -53,19 +59,20 @@ Each example below continues the first one on this page, where `input.pdf` has t
 
 ```rust
 for index in 0..document.page_count()? {
-    let mut options = PageOptions::default();
-    options.index = index;
-    println!("{index}: {}°", document.page(&options)?.rotation()?);
+    let mut each = PageOptions::default();
+    each.index = index;
+    let degrees = document.page(&each)?.rotation()?;
+    writeln!(io::stdout(), "{index}: {degrees} degrees")?;
 }
 ```
 ```ts
 for (let index = 0; index < (await document.pageCount()); index++) {
-  console.log(`${index}: ${await (await document.page({ index })).rotation()}°`);
+  console.log(`${index}: ${await (await document.page({ index })).rotation()} degrees`);
 }
 ```
 ```python
 for index, page in enumerate(document.pages):
-    print(f"{index}: {page.rotation}°")
+    sys.stdout.write(f"{index}: {page.rotation} degrees\n")
 ```
 
 ### Read a boundary
@@ -74,12 +81,18 @@ Boundaries are in default user space: points, origin bottom-left, y up. See
 [Coordinates and units](/docs/concepts/coordinates).
 
 ```rust
-use starlightpdf::page::Boundary;
+use starlightpdf::page::{Boundary, Rect};
 
 let mut media = BoundaryOptions::default();
 media.kind = Boundary::Media;
-let rect = page.boundary(&media)?;
-println!("{} {} {} {}", rect.x, rect.y, rect.width, rect.height);
+let Rect {
+    x,
+    y,
+    width,
+    height,
+    ..
+} = page.boundary(&media)?;
+writeln!(io::stdout(), "{x} {y} {width} {height}")?;
 ```
 ```ts
 const rect = await page.boundary({ kind: "Media" });
@@ -87,7 +100,7 @@ console.log(rect.x, rect.y, rect.width, rect.height);
 ```
 ```python
 rect = page.boundary(kind="Media")
-print(rect.x, rect.y, rect.width, rect.height)
+sys.stdout.write(f"{rect.x} {rect.y} {rect.width} {rect.height}\n")
 ```
 
 ### Rotate
@@ -98,14 +111,14 @@ print(rect.x, rect.y, rect.width, rect.height)
 use starlightpdf::page::{RotateByOptions, SetRotationOptions};
 
 let mut by = RotateByOptions::default();
-by.degrees = -90;
+by.degrees = -90_i32;
 page.rotate_by(&by)?;
-println!("{}", page.rotation()?); // 270
+writeln!(io::stdout(), "{}", page.rotation()?)?; // 270
 
 let mut to = SetRotationOptions::default();
 to.degrees = 180;
 page.set_rotation(&to)?;
-println!("{}", page.rotation()?); // 180
+writeln!(io::stdout(), "{}", page.rotation()?)?; // 180
 ```
 ```ts
 await page.rotateBy({ degrees: -90 });
@@ -116,10 +129,10 @@ console.log(await page.rotation()); // 180
 ```
 ```python
 page.rotate_by(degrees=-90)
-print(page.rotation)  # 270
+sys.stdout.write(f"{page.rotation}\n")  # 270
 
 page.set_rotation(degrees=180)
-print(page.rotation)  # 180
+sys.stdout.write(f"{page.rotation}\n")  # 180
 ```
 
 ### Insert a blank page
@@ -128,22 +141,16 @@ print(page.rotation)  # 180
 use starlightpdf::arrange::InsertBlankPageOptions;
 
 let mut letter = InsertBlankPageOptions::default();
-letter.width = Some(612.0);
-letter.height = Some(792.0);
+letter.width = Some(612.0_f64);
+letter.height = Some(792.0_f64);
 letter.index = Some(0);
-let first = document.insert_blank_page(&letter)?;
-let size = first.boundary(&BoundaryOptions::default())?;
-println!("{} pages, first {} × {}", document.page_count()?, size.width, size.height);
+drop(document.insert_blank_page(&letter)?);
 ```
 ```ts
-const first = await document.insertBlankPage({ width: 612, height: 792, index: 0 });
-const size = await first.boundary();
-console.log(`${await document.pageCount()} pages, first ${size.width} × ${size.height}`);
+await document.insertBlankPage({ width: 612, height: 792, index: 0 });
 ```
 ```python
-first = document.insert_blank_page(width=612, height=792, index=0)
-size = first.boundary()
-print(f"{document.page_count} pages, first {size.width} × {size.height}")
+document.insert_blank_page(width=612, height=792, index=0)
 ```
 
 ### Read the page object
@@ -155,13 +162,13 @@ use starlightpdf::objects::ObjectOptions;
 
 let mut object = ObjectOptions::default();
 object.id = page.id()?;
-println!("{}", document.object(&object)?);
+writeln!(io::stdout(), "{}", document.object(&object)?)?;
 ```
 ```ts
 console.log(await document.object({ id: await page.id() }));
 ```
 ```python
-print(document.object(page.id))
+sys.stdout.write(f"{document.object(page.id)}\n")
 ```
 
 ## API reference

@@ -3,6 +3,8 @@
 A source is the input a document reads: bytes in memory, a file, or your own random-access reader.
 
 ```rust
+use std::io::{self, Write as _};
+
 use starlightpdf::document::{Document, OpenOptions};
 use starlightpdf::input::{FileSourceOptions, Source};
 
@@ -10,7 +12,7 @@ let mut options = FileSourceOptions::default();
 options.file = "input.pdf".into();
 let source = Source::from_file(&options)?;
 let document = Document::open(&source, None, &OpenOptions::default())?;
-println!("{} pages", document.page_count()?);
+writeln!(io::stdout(), "{} pages", document.page_count()?)?;
 ```
 ```ts
 import { readFile } from "node:fs/promises";
@@ -21,11 +23,13 @@ await using document = await Document.open(source);
 console.log(`${await document.pageCount()} pages`);
 ```
 ```python
+import sys
+
 from starlightpdf import Document, Source
 
 source = Source.from_file("input.pdf")
 with Document.open(source) as document:
-    print(f"{document.page_count} pages")
+    sys.stdout.write(f"{document.page_count} pages\n")
 ```
 
 A source has two operations: its size, and "read these bytes at this offset". A document reads it lazily, a part at a time, for as long as the document is open.
@@ -37,15 +41,17 @@ A source has two operations: its size, and "read these bytes at this offset". A 
 Bytes are shared, not copied. Keep them unchanged while the source or a document opened from it lives.
 
 ```rust
-use std::sync::Arc;
+use std::fs;
+use std::io::{self, Write as _};
+
 use starlightpdf::document::{Document, OpenOptions};
 use starlightpdf::input::{BytesSourceOptions, Source};
 
 let mut options = BytesSourceOptions::default();
-options.bytes = Arc::new(std::fs::read("input.pdf").expect("input.pdf is readable"));
+options.bytes = fs::read("input.pdf")?.into();
 let source = Source::from_bytes(&options)?;
 let document = Document::open(&source, None, &OpenOptions::default())?;
-println!("{} pages", document.page_count()?);
+writeln!(io::stdout(), "{} pages", document.page_count()?)?;
 ```
 ```ts
 import { readFile } from "node:fs/promises";
@@ -56,12 +62,14 @@ await using document = await Document.open(await Source.fromBytes(bytes));
 console.log(`${await document.pageCount()} pages`);
 ```
 ```python
+import sys
 from pathlib import Path
+
 from starlightpdf import Document, Source
 
 data = Path("input.pdf").read_bytes()
 with Document.open(Source.from_bytes(data)) as document:
-    print(f"{document.page_count} pages")
+    sys.stdout.write(f"{document.page_count} pages\n")
 ```
 
 On a page's main thread, JavaScript copies the bytes once to the package's worker.
@@ -71,19 +79,23 @@ On a page's main thread, JavaScript copies the bytes once to the package's worke
 The file is opened when you make the source and read as needed. Keep it unchanged while a document uses it.
 
 ```rust
+use std::io::{self, Write as _};
+
 use starlightpdf::document::{Document, OpenOptions};
 use starlightpdf::input::{FileSourceOptions, Source};
 
 let mut options = FileSourceOptions::default();
 options.file = "input.pdf".into();
 let document = Document::open(&Source::from_file(&options)?, None, &OpenOptions::default())?;
-println!("{} pages", document.page_count()?);
+writeln!(io::stdout(), "{} pages", document.page_count()?)?;
 ```
 ```python
+import sys
+
 from starlightpdf import Document, Source
 
 with Document.open(Source.from_file("input.pdf")) as document:
-    print(f"{document.page_count} pages")
+    sys.stdout.write(f"{document.page_count} pages\n")
 ```
 
 JavaScript has no file source: read the file and use `Source.fromBytes`, or in a browser use `Source.fromBlob`.
@@ -93,37 +105,45 @@ JavaScript has no file source: read the file and use `Source.fromBytes`, or in a
 In Rust, implement `ReadAt` and wrap it with `Source::from_read_at`. In Python, pass a binary file object to `Source.from_reader`.
 
 ```rust
-use std::io;
-use std::sync::Arc;
+extern crate alloc;
+
+use alloc::sync::Arc;
+use std::fs;
+use std::io::{self, Read as _, Write as _};
+
 use starlightpdf::document::{Document, OpenOptions};
 use starlightpdf::input::{ReadAt, ReadAtSourceOptions, Source};
 
+/// A PDF in memory.
 struct Memory(Vec<u8>);
 
 impl ReadAt for Memory {
     fn read_at(&self, offset: u64, buffer: &mut [u8]) -> io::Result<usize> {
-        let start = usize::try_from(offset).unwrap_or(usize::MAX).min(self.0.len());
-        let count = buffer.len().min(self.0.len() - start);
-        buffer[..count].copy_from_slice(&self.0[start..start + count]);
-        Ok(count)
+        let start = usize::try_from(offset).map_err(io::Error::other)?;
+        self.0.get(start..).unwrap_or_default().read(buffer)
     }
 
     fn size(&self) -> io::Result<u64> {
-        Ok(self.0.len() as u64)
+        u64::try_from(self.0.len()).map_err(io::Error::other)
     }
 }
 
-let reader: Arc<dyn ReadAt> = Arc::new(Memory(std::fs::read("input.pdf").expect("input.pdf is readable")));
+let reader: Arc<dyn ReadAt> = Arc::new(Memory(fs::read("input.pdf")?));
 let source = Source::from_read_at(&reader, &ReadAtSourceOptions::default())?;
 let document = Document::open(&source, None, &OpenOptions::default())?;
-println!("{} pages", document.page_count()?);
+writeln!(io::stdout(), "{} pages", document.page_count()?)?;
 ```
 ```python
+import sys
+from pathlib import Path
+
 from starlightpdf import Document, Source
 
-with open("input.pdf", "rb") as file:
-    with Document.open(Source.from_reader(file)) as document:
-        print(f"{document.page_count} pages")
+with (
+    Path("input.pdf").open("rb") as file,
+    Document.open(Source.from_reader(file)) as document,
+):
+    sys.stdout.write(f"{document.page_count} pages\n")
 ```
 
 `read_at` may be called from several threads at once. A Python file object is called one call at a time, through `seek` and `read`; the source keeps what it read in 16 KiB windows, up to 512 KiB.

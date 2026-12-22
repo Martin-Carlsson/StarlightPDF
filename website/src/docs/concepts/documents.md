@@ -3,6 +3,8 @@
 A document is its source plus an overlay of your changes. Edits go to the overlay, `save` writes, `close` never does.
 
 ```rust
+use std::io::{self, Write as _};
+
 use starlightpdf::ErrorCode;
 use starlightpdf::arrange::InsertBlankPageOptions;
 use starlightpdf::document::{CloseOptions, Document, OpenOptions, PageOptions};
@@ -12,20 +14,20 @@ use starlightpdf::page::RotateByOptions;
 let mut file = FileSourceOptions::default();
 file.file = "input.pdf".into();
 let document = Document::open(&Source::from_file(&file)?, None, &OpenOptions::default())?;
-println!("changed: {}", document.has_changes()?); // false
+writeln!(io::stdout(), "changed: {}", document.has_changes()?)?; // false
 
 let page = document.page(&PageOptions::default())?;
 let mut blank = InsertBlankPageOptions::default();
 blank.index = Some(0);
-document.insert_blank_page(&blank)?;
+drop(document.insert_blank_page(&blank)?);
 let mut rotate = RotateByOptions::default();
-rotate.degrees = 90;
+rotate.degrees = 90_i32;
 page.rotate_by(&rotate)?; // still the first page of the file, now at index 1
-println!("changed: {}", document.has_changes()?); // true
+writeln!(io::stdout(), "changed: {}", document.has_changes()?)?; // true
 
 document.close(&CloseOptions::default())?;
 let error = document.page_count().err().map(|found| found.code());
-println!("{}", error == Some(ErrorCode::DocumentClosed)); // true
+writeln!(io::stdout(), "{}", error == Some(ErrorCode::DocumentClosed))?; // true
 ```
 ```ts
 import { readFile } from "node:fs/promises";
@@ -45,21 +47,23 @@ const failed = await document.pageCount().catch((error: unknown) => error);
 console.log(failed instanceof PdfError && failed.code === "DocumentClosed"); // true
 ```
 ```python
+import sys
+
 from starlightpdf import Document, PdfError, Source
 
 document = Document.open(Source.from_file("input.pdf"))
-print(f"changed: {document.has_changes}")  # False
+sys.stdout.write(f"changed: {document.has_changes}\n")  # False
 
 page = document.page(index=0)
 document.insert_blank_page(index=0)
 page.rotate_by(degrees=90)  # still the first page of the file, now at index 1
-print(f"changed: {document.has_changes}")  # True
+sys.stdout.write(f"changed: {document.has_changes}\n")  # True
 
 document.close()
 try:
-    print(document.page_count)
+    sys.stdout.write(f"{document.page_count}\n")
 except PdfError as error:
-    print(error.code == "DocumentClosed")  # True
+    sys.stdout.write(f"{error.code == 'DocumentClosed'}\n")  # True
 ```
 
 ## Source and overlay

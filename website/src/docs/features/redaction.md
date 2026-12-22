@@ -16,18 +16,18 @@ let page = document.page(&PageOptions::default())?;
 
 let mut mark = AddAnnotationOptions::default();
 mark.kind = AnnotationKind::Redact;
-mark.x = 70.0;
-mark.y = 60.0;
-mark.width = 8.0;
-mark.height = 16.0;
+mark.x = 70.0_f64;
+mark.y = 60.0_f64;
+mark.width = 8.0_f64;
+mark.height = 16.0_f64;
 mark.color = "#000".into();
-page.add_annotation(None, &mark)?;
+drop(page.add_annotation(None, &mark)?);
 
 document.apply_redactions(None, &ApplyRedactionsOptions::default())?;
 
 let mut out = FileSinkOptions::default();
 out.file = "redacted.pdf".into();
-document.save(&Sink::from_file(&out)?, None, &SaveOptions::default())?;
+drop(document.save(&Sink::from_file(&out)?, None, &SaveOptions::default())?);
 ```
 ```ts
 import { readFile, writeFile } from "node:fs/promises";
@@ -71,13 +71,15 @@ covers the A.
 The text under the mark is gone; the rest is still text.
 
 ```rust
+use std::io::{self, Write as _};
+
 use starlightpdf::extract::{BlockUnit, BlocksOptions};
 
 let mut characters = BlocksOptions::default();
 characters.unit = BlockUnit::Character;
 let blocks = page.blocks(&characters)?;
 while let Some(block) = blocks.next()? {
-    println!("{}", block.text); // B
+    writeln!(io::stdout(), "{}", block.text)?; // B
 }
 ```
 ```ts
@@ -86,8 +88,10 @@ for await (const block of page.blocks({ unit: "Character" })) {
 }
 ```
 ```python
+import sys
+
 for block in page.blocks(unit="Character"):
-    print(block.text)  # B
+    sys.stdout.write(f"{block.text}\n")  # B
 ```
 
 ### Mark several areas
@@ -95,12 +99,12 @@ for block in page.blocks(unit="Character"):
 `quads` takes eight numbers per quadrilateral: four corners, each as x then y. It replaces the rectangle.
 
 ```rust
-let first = [79.0, 60.0, 88.0, 60.0, 79.0, 76.0, 88.0, 76.0];
-let second = [100.0, 60.0, 120.0, 60.0, 100.0, 76.0, 120.0, 76.0];
+let first: [f64; 8] = [79.0, 60.0, 88.0, 60.0, 79.0, 76.0, 88.0, 76.0];
+let second: [f64; 8] = [100.0, 60.0, 120.0, 60.0, 100.0, 76.0, 120.0, 76.0];
 let mut over = AddAnnotationOptions::default();
 over.kind = AnnotationKind::Redact;
 over.quads = [first, second].concat();
-page.add_annotation(None, &over)?;
+drop(page.add_annotation(None, &over)?);
 ```
 ```ts
 const first = [79, 60, 88, 60, 79, 76, 88, 76];

@@ -8,12 +8,11 @@ use starlightpdf::document::{CreateOptions, Document, SaveOptions};
 use starlightpdf::output::{FileSinkOptions, Sink};
 
 let document = Document::create(None, &CreateOptions::default())?;
-document.insert_blank_page(&InsertBlankPageOptions::default())?;
+drop(document.insert_blank_page(&InsertBlankPageOptions::default())?);
 
 let mut file = FileSinkOptions::default();
 file.file = "output.pdf".into();
-document.save(&Sink::from_file(&file)?, None, &SaveOptions::default())?;
-println!("{} page", document.page_count()?);
+drop(document.save(&Sink::from_file(&file)?, None, &SaveOptions::default())?);
 ```
 ```ts
 import { writeFile } from "node:fs/promises";
@@ -25,7 +24,6 @@ await document.insertBlankPage();
 const sink = await Sink.inMemory();
 await document.save(sink);
 await writeFile("output.pdf", await sink.takeBytes());
-console.log(`${await document.pageCount()} page`);
 ```
 ```python
 from starlightpdf import Document, Sink
@@ -33,7 +31,6 @@ from starlightpdf import Document, Sink
 with Document.create() as document:
     document.insert_blank_page()
     document.save(Sink.from_file("output.pdf"))
-    print(f"{document.page_count} page")
 ```
 
 A new document has no pages, and a document without pages cannot be saved. Add pages with `insert_blank_page` ([Pages](/docs/features/pages)) or copy them from another document with `insert_pages` ([Combine and split](/docs/features/arrange)).
@@ -45,8 +42,10 @@ A new document has no pages, and a document without pages cannot be saved. Add p
 The default is PDF 2.0. Any version from 1.0 to 1.7 is accepted too.
 
 ```rust
-use starlightpdf::document::{CreateOptions, Document};
+use std::io::{self, Write as _};
+
 use starlightpdf::Version;
+use starlightpdf::document::{CreateOptions, Document};
 
 let mut version = Version::default();
 version.major = 1;
@@ -55,7 +54,7 @@ let mut options = CreateOptions::default();
 options.version = Some(version);
 let document = Document::create(None, &options)?;
 let made = document.version()?;
-println!("PDF {}.{}", made.major, made.minor);
+writeln!(io::stdout(), "PDF {}.{}", made.major, made.minor)?;
 ```
 ```ts
 import { Document } from "starlightpdf";
@@ -65,11 +64,13 @@ const [major, minor] = await document.version();
 console.log(`PDF ${major}.${minor}`);
 ```
 ```python
+import sys
+
 from starlightpdf import Document
 
 with Document.create(version=(1, 7)) as document:
     major, minor = document.version
-    print(f"PDF {major}.{minor}")
+    sys.stdout.write(f"PDF {major}.{minor}\n")
 ```
 
 ### Start from pages of another document
@@ -87,7 +88,6 @@ let document = Document::create(None, &CreateOptions::default())?;
 let mut options = InsertPagesOptions::default();
 options.pages = Some(vec![2, 0]);
 document.insert_pages(&source, &options)?;
-println!("{} pages", document.page_count()?);
 ```
 ```ts
 import { readFile } from "node:fs/promises";
@@ -96,14 +96,15 @@ import { Document, Source } from "starlightpdf";
 await using source = await Document.open(await Source.fromBytes(await readFile("input.pdf")));
 await using document = await Document.create();
 await document.insertPages(source, { pages: [2, 0] });
-console.log(`${await document.pageCount()} pages`);
 ```
 ```python
 from starlightpdf import Document, Source
 
-with Document.open(Source.from_file("input.pdf")) as source, Document.create() as document:
+with (
+    Document.open(Source.from_file("input.pdf")) as source,
+    Document.create() as document,
+):
     document.insert_pages(source, pages=[2, 0])
-    print(f"{document.page_count} pages")
 ```
 
 ## API reference

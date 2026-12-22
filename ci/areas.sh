@@ -79,7 +79,8 @@ while IFS= read -r path || [ -n "${path}" ]; do
       select_docs
       ;;
     website/*) select_areas website ;;
-    *.md | ci/bundled_data.py | ruff.toml) ;;
+    ruff.toml) select_areas docs-python ;;
+    *.md | ci/bundled_data.py) ;;
     ci/licenses.sh | LICENSES/* | REUSE.toml) select_areas ci-licenses ;;
     ci/dependencies.sh) select_areas ci-dependencies dependencies ;;
     ci/python-dependencies.py) select_areas ci-python-dependencies dependencies ;;
@@ -121,7 +122,8 @@ while IFS= read -r path || [ -n "${path}" ]; do
       select_fuzz
       select_areas ci-areas
       ;;
-    ci/lints.sh | clippy.toml) select_areas core fuzz javascript memory python ;;
+    ci/lints.sh) select_areas core fuzz javascript memory python ;;
+    clippy.toml) select_areas core docs-rust fuzz javascript memory python ;;
     # The area map, its areas and what every area runs.
     ci/areas.sh | ci/check.sh | ci/lib.sh | ci/setup.sh | .github/workflows/ci.yml) select_every ;;
     # ci-areas checks the area list they make.
@@ -155,6 +157,9 @@ while IFS= read -r path || [ -n "${path}" ]; do
       ;;
     bindings/javascript/tests/chrome.mts | bindings/javascript/tests/reporter.mts)
       select_areas javascript javascript-join javascript-main-thread javascript-node javascript-worker website
+      ;;
+    bindings/javascript/.prettierrc.json)
+      select_areas docs-javascript javascript javascript-join javascript-main-thread javascript-node javascript-worker
       ;;
     bindings/javascript/*)
       select_areas javascript javascript-join javascript-main-thread javascript-node javascript-worker

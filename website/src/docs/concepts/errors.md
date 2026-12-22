@@ -3,6 +3,8 @@
 Every failure is one `PdfError` with a stable code. Damage the library can work around is a warning instead.
 
 ```rust
+use std::io::{self, Write as _};
+
 use starlightpdf::ErrorCode;
 use starlightpdf::document::{Document, OpenOptions};
 use starlightpdf::input::{BytesSourceOptions, Source};
@@ -10,11 +12,17 @@ use starlightpdf::input::{BytesSourceOptions, Source};
 let mut bytes = BytesSourceOptions::default();
 bytes.bytes = b"not a PDF".to_vec().into();
 match Document::open(&Source::from_bytes(&bytes)?, None, &OpenOptions::default()) {
-    Ok(_) => println!("opened"),
+    Ok(_) => writeln!(io::stdout(), "opened")?,
     Err(error) if error.code() == ErrorCode::InvalidHeader => {
-        println!("{} {} {}", error.code().name(), error.code().number(), error.operation());
+        writeln!(
+            io::stdout(),
+            "{} {} {}",
+            error.code().name(),
+            error.code().number(),
+            error.operation()
+        )?;
     }
-    Err(error) => return Err(error),
+    Err(error) => return Err(error.into()),
 }
 ```
 ```ts
@@ -30,6 +38,8 @@ try {
 }
 ```
 ```python
+import sys
+
 from starlightpdf import Document, PdfError, Source
 
 try:
@@ -37,7 +47,7 @@ try:
 except PdfError as error:
     if error.code != "InvalidHeader":
         raise
-    print(error.code, error.number, error.operation)
+    sys.stdout.write(f"{error.code} {error.number} {error.operation}\n")
 ```
 
 This prints `InvalidHeader 8` and the operation: `Document::open` in Rust, `Document.open` in JavaScript and Python.
@@ -69,6 +79,8 @@ Reading is lazy, so `open` sees little of the file. Any later call can find dama
 Many real PDFs break the standard, and viewers open them anyway. So does StarlightPDF: `open` accepts what viewers accept and rebuilds a broken cross-reference table. Each deviation it tolerates is recorded as a warning: a [`Deviation`](/docs/reference/types#deviation) with the standard and clause it breaks.
 
 ```rust
+use std::io::{self, Write as _};
+
 use starlightpdf::document::{Document, OpenOptions};
 use starlightpdf::input::{FileSourceOptions, Source};
 
@@ -77,9 +89,9 @@ file.file = "damaged.pdf".into();
 let document = Document::open(&Source::from_file(&file)?, None, &OpenOptions::default())?;
 let warnings = document.warnings()?;
 while let Some(warning) = warnings.next()? {
-    println!("{}: {}", warning.clause, warning.message);
+    writeln!(io::stdout(), "{}: {}", warning.clause, warning.message)?;
 }
-println!("dropped: {}", document.dropped_warnings()?);
+writeln!(io::stdout(), "dropped: {}", document.dropped_warnings()?)?;
 ```
 ```ts
 import { readFile } from "node:fs/promises";
@@ -93,12 +105,14 @@ for await (const warning of document.warnings()) {
 console.log(`dropped: ${await document.droppedWarnings()}`);
 ```
 ```python
+import sys
+
 from starlightpdf import Document, Source
 
 with Document.open(Source.from_file("damaged.pdf")) as document:
     for warning in document.warnings:
-        print(f"{warning.clause}: {warning.message}")
-    print(f"dropped: {document.dropped_warnings}")
+        sys.stdout.write(f"{warning.clause}: {warning.message}\n")
+    sys.stdout.write(f"dropped: {document.dropped_warnings}\n")
 ```
 
 For a file with a damaged cross-reference table this prints `ISO 32000-2:2020, 7.5.4: cross-reference table damaged or missing` and `dropped: 0`.
@@ -112,6 +126,8 @@ A successful open is not a validation result. Warnings list only what reading me
 Set `strict` to fail on the first deviation instead, with `Malformed`.
 
 ```rust
+use std::io::{self, Write as _};
+
 use starlightpdf::document::{Document, OpenOptions};
 use starlightpdf::input::{FileSourceOptions, Source};
 
@@ -120,7 +136,7 @@ file.file = "damaged.pdf".into();
 let mut options = OpenOptions::default();
 options.strict = true;
 if let Err(error) = Document::open(&Source::from_file(&file)?, None, &options) {
-    println!("{}", error.code().name()); // Malformed
+    writeln!(io::stdout(), "{}", error.code().name())?; // Malformed
 }
 ```
 ```ts
@@ -134,12 +150,14 @@ const failed = await Document.open(await Source.fromBytes(bytes), null, { strict
 console.log(failed instanceof PdfError && failed.code); // Malformed
 ```
 ```python
+import sys
+
 from starlightpdf import Document, PdfError, Source
 
 try:
     Document.open(Source.from_file("damaged.pdf"), strict=True)
 except PdfError as error:
-    print(error.code)  # Malformed
+    sys.stdout.write(f"{error.code}\n")  # Malformed
 ```
 
 Strict applies to the whole life of the document: a later call that meets a deviation fails `Malformed` too.
@@ -167,7 +185,6 @@ match document.insert_pages(&from, &options) {
     }
     other => other?,
 }
-println!("pages: {}", document.page_count()?);
 ```
 ```ts
 import { readFile } from "node:fs/promises";
@@ -184,7 +201,6 @@ try {
   }
   await document.insertPages(from, { allowLoss: true });
 }
-console.log(`pages: ${await document.pageCount()}`);
 ```
 ```python
 from starlightpdf import Document, PdfError, Source
@@ -199,7 +215,6 @@ with (
         if error.code != "LossRefused":
             raise
         document.insert_pages(source, allow_loss=True)
-    print(f"pages: {document.page_count}")
 ```
 
 Here the source's bookmarks cannot come along, so the first call fails and changes nothing; the second leaves them out.
@@ -214,35 +229,38 @@ A Python `Source.from_reader` reader is different: what the reader raises become
 import { readFile } from "node:fs/promises";
 import { Document, Sink, Source } from "starlightpdf";
 
-class Stop extends Error {}
+class StopError extends Error {}
 
 const bytes = await readFile("input.pdf");
 await using document = await Document.open(await Source.fromBytes(bytes));
 try {
   await document.save(await Sink.inMemory(), () => {
-    throw new Stop();
+    throw new StopError();
   });
 } catch (error) {
-  console.log(error instanceof Stop); // true
+  console.log(error instanceof StopError); // true
 }
 ```
 ```python
+import sys
+
 from starlightpdf import Document, Sink, Source
 
 
-class Stop(Exception):
-    pass
+class StopError(Exception):
+    """Stops the save."""
 
 
-def stop(done: int, total: int) -> bool:
-    raise Stop
+def stop(_done: int, _total: int) -> bool:
+    """Stop at once."""
+    raise StopError
 
 
 with Document.open(Source.from_file("input.pdf")) as document:
     try:
         document.save(Sink.in_memory(), stop)
-    except Stop:
-        print("raised as is")
+    except StopError:
+        sys.stdout.write("raised as is\n")
 ```
 
 Scripts and actions in a PDF are never run. They can be read, as data.

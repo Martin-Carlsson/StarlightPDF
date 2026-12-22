@@ -193,6 +193,17 @@ class AreasTest(unittest.TestCase):
         """Each path selects exactly its areas."""
         cases = {
             "ci/bundled_data.py": {"licenses", "ruff"},
+            "ruff.toml": {"docs-python", "licenses", "ruff"},
+            "bindings/javascript/.prettierrc.json": {
+                "core",
+                "docs-javascript",
+                "javascript",
+                "javascript-join",
+                "javascript-main-thread",
+                "javascript-node",
+                "javascript-worker",
+                "licenses",
+            },
             "ci/release.py": {"ci-release", "licenses", "ruff"},
             "ci/pypi.py": {"ci-pypi", "licenses", "ruff"},
             "tests/ci/test_pypi.py": {"ci-areas", "ci-pypi", "licenses", "ruff"},
@@ -315,6 +326,7 @@ class AreasTest(unittest.TestCase):
             },
             "clippy.toml": {
                 "core",
+                "docs-rust",
                 "fuzz",
                 "javascript",
                 "javascript-node",

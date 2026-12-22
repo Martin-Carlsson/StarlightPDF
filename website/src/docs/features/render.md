@@ -53,6 +53,8 @@ Each example below continues the first one on this page.
 `fit` sets the longer side in pixels.
 
 ```rust
+use std::io::{self, Write as _};
+
 use starlightpdf::output::MemorySinkOptions;
 
 let thumbnail = Sink::in_memory(&MemorySinkOptions::default())?;
@@ -60,7 +62,7 @@ let mut small = RenderOptions::default();
 small.fit = Some(256);
 page.render(&thumbnail, None, &small)?;
 let bytes = thumbnail.take_bytes()?;
-println!("{} bytes", bytes.len());
+writeln!(io::stdout(), "{} bytes", bytes.len())?;
 ```
 ```ts
 const thumbnail = await Sink.inMemory();
@@ -69,10 +71,12 @@ const bytes = await thumbnail.takeBytes();
 console.log(`${bytes.length} bytes`);
 ```
 ```python
+import sys
+
 thumbnail = Sink.in_memory()
 page.render(thumbnail, fit=256)
 data = thumbnail.take_bytes()
-print(f"{len(data)} bytes")
+sys.stdout.write(f"{len(data)} bytes\n")
 ```
 
 ### Render a grayscale JPEG
@@ -83,11 +87,11 @@ use starlightpdf::rendering::ColorSpace;
 
 let mut jpg = FileSinkOptions::default();
 jpg.file = "page.jpg".into();
-let mut jpeg = RenderOptions::default();
-jpeg.format = RasterFormat::Jpeg;
-jpeg.quality = Some(90);
-jpeg.color_space = ColorSpace::Gray;
-page.render(&Sink::from_file(&jpg)?, None, &jpeg)?;
+let mut gray = RenderOptions::default();
+gray.format = RasterFormat::Jpeg;
+gray.quality = Some(90);
+gray.color_space = ColorSpace::Gray;
+page.render(&Sink::from_file(&jpg)?, None, &gray)?;
 ```
 ```ts
 const jpg = await Sink.inMemory();
@@ -125,15 +129,19 @@ page.render(Sink.from_file("page.png"), usage="Print", resolution=300)
 [Progress and cancellation](/docs/concepts/long-operations).
 
 ```rust
+use std::io::{self, Write as _};
+
 use starlightpdf::progress::Progress;
 
 struct Report;
+
 impl Progress for Report {
     fn update(&self, done: u64, total: u64) -> bool {
-        println!("{done} of {total} rows");
+        drop(writeln!(io::stdout(), "{done} of {total} rows"));
         true // false cancels
     }
 }
+
 page.render(&Sink::from_file(&png)?, Some(&Report), &options)?;
 ```
 ```ts
@@ -144,8 +152,12 @@ const report = (done: number, total: number) => {
 await page.render(png, report, { resolution: 144 });
 ```
 ```python
+import sys
+
+
 def report(done: int, total: int) -> bool:
-    print(f"{done} of {total} rows")
+    """Print the progress."""
+    sys.stdout.write(f"{done} of {total} rows\n")
     return True  # False cancels
 
 
