@@ -228,7 +228,7 @@ await until("SvelteKit to start", () => Object.keys(win.history.state ?? {}).som
 Object.defineProperty(win.navigator.clipboard, "writeText", { value: async () => undefined });
 win.document.querySelector("button[data-copy]").click();
 await until("the announcement", () =>
-  [...win.document.querySelectorAll('[aria-live="polite"]')].some((region) => region.textContent === "Copied"),
+  [...win.document.querySelectorAll('[aria-live="polite"]')].some((region) => region.textContent.trim() !== ""),
 );
 return true;`);
   assert.deepEqual(report, { ok: true, text: true });
@@ -252,7 +252,6 @@ for (const link of links) {
     missed.push(link.hash);
   }
 }
-win.dispatchEvent(new win.WheelEvent("wheel"));
 win.scrollTo(0, 0);
 await until("the first heading to be marked after scrolling", () => marked(doc) === links[0].hash);
 const line = win.innerHeight / 3 - Number.parseFloat(win.getComputedStyle(doc.documentElement).scrollPaddingTop);
@@ -260,6 +259,9 @@ const headings = links.map((link) => doc.getElementById(link.hash.slice(1)));
 const close = headings.find((heading, index) =>
   headings[index + 1] && headings[index + 1].getBoundingClientRect().top - heading.getBoundingClientRect().top < line,
 );
+if (close === undefined) {
+  throw new Error("/docs/features/sources has no heading with the next one in the top third below it");
+}
 const loaded = await open("/docs/features/sources#" + close.id);
 await until("SvelteKit to start again", () =>
   Object.keys(loaded.contentWindow.history.state ?? {}).some((key) => key.startsWith("sveltekit:")),

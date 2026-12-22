@@ -1,5 +1,6 @@
 <script lang="ts">
 import { on } from "svelte/events";
+import { page } from "$app/state";
 import type { Heading } from "./types.ts";
 
 interface Props {
@@ -9,7 +10,7 @@ interface Props {
 const { headings }: Props = $props();
 const THIRD = 3;
 const SUBSECTION = 3;
-let active: string | null = $state(null);
+let active: string | undefined = $state();
 
 function current(id: string): "location" | undefined {
   if (active === id) {
@@ -18,53 +19,37 @@ function current(id: string): "location" | undefined {
   return undefined;
 }
 
-// The section in view is the last heading above the top third of the viewport; after a jump, the heading jumped to,
-// until the reader scrolls.
+// The section in view: the URL's heading while the page sits where a jump to it puts it, else the last heading above
+// the top third of the viewport.
 $effect(() => {
   const targets = headings
     .map(({ id }) => document.querySelector<HTMLElement>(`#${CSS.escape(id)}`))
     .filter((target): target is HTMLElement => target !== null);
-  let jumped: string | null = null;
+  const root = document.documentElement;
+  function jumped(): HTMLElement | undefined {
+    const target = targets.find(({ id }) => new URL(`#${id}`, location.href).hash === page.url.hash);
+    if (target === undefined) {
+      return undefined;
+    }
+    const top = target.getBoundingClientRect().top - Number.parseFloat(getComputedStyle(root).scrollPaddingTop);
+    const { scrollY } = globalThis;
+    const goal = Math.min(Math.max(scrollY + top, 0), root.scrollHeight - root.clientHeight);
+    if (Math.abs(goal - scrollY) < 1) {
+      return target;
+    }
+    return undefined;
+  }
   function spy(): void {
     const line = globalThis.innerHeight / THIRD;
-    active =
-      jumped ?? targets.findLast((target) => target.getBoundingClientRect().top <= line)?.id ?? targets[0]?.id ?? null;
+    active = (jumped() ?? targets.findLast((target) => target.getBoundingClientRect().top <= line) ?? targets[0])?.id;
   }
-  function jump(hash: string): void {
-    const id = targets.find((target) => new URL(`#${target.id}`, location.href).hash === hash)?.id;
-    if (id !== undefined) {
-      jumped = id;
-      active = id;
-    }
-  }
-  function click(event: MouseEvent): void {
-    if (!(event.target instanceof Element)) {
-      return;
-    }
-    const link = event.target.closest("a");
-    if (link?.pathname === location.pathname) {
-      jump(link.hash);
-    }
-  }
-  function release(): void {
-    jumped = null;
-  }
-  jump(location.hash);
   spy();
   const passive = { passive: true };
-  const off = [
-    on(globalThis, "scroll", spy, passive),
-    on(globalThis, "resize", spy, passive),
-    on(document, "click", click),
-    on(globalThis, "hashchange", () => jump(location.hash)),
-    ...(["wheel", "touchstart", "keydown", "pointerdown"] as const).map((type) =>
-      on(globalThis, type, release, passive),
-    ),
-  ];
+  const scroll = on(globalThis, "scroll", spy, passive);
+  const resize = on(globalThis, "resize", spy, passive);
   return () => {
-    for (const remove of off) {
-      remove();
-    }
+    scroll();
+    resize();
   };
 });
 </script>
