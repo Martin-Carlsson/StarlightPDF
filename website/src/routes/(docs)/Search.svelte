@@ -23,7 +23,6 @@ interface Result extends CommandDataItem {
   page: string | null;
 }
 
-const FIELD = /^(?:input|select|textarea)$/iu;
 let open = $state(false);
 let status: "idle" | "loading" | "error" = $state("idle");
 let entries: SearchEntry[] | null = $state(null);
@@ -56,19 +55,6 @@ function load(): void {
     );
 }
 
-function typing(target: EventTarget | null): boolean {
-  return target instanceof HTMLElement && (target.isContentEditable || FIELD.test(target.tagName));
-}
-
-function slash(event: KeyboardEvent): void {
-  const modified = event.ctrlKey || event.metaKey || event.altKey;
-  if (event.key === "/" && !modified && !open && !event.defaultPrevented && !typing(event.target)) {
-    event.preventDefault();
-    open = true;
-    load();
-  }
-}
-
 async function run(value: string): Promise<void> {
   open = false;
   await goto(value);
@@ -79,8 +65,6 @@ function results(data: CommandData): CommandDataItem[] {
 }
 </script>
 
-<svelte:window onkeydown={slash} />
-
 <Dialog
   bind:open
   onOpenChange={(next) => {
@@ -89,7 +73,7 @@ function results(data: CommandData): CommandDataItem[] {
     }
   }}
 >
-  <DialogTrigger class="search-trigger" shortcut="mod+k">
+  <DialogTrigger class="search-trigger" shortcut="mod+k /">
     <span>Search documentation…</span>
     <DialogShortcut />
   </DialogTrigger>

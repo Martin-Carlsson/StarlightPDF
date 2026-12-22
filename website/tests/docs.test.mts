@@ -95,7 +95,63 @@ return { ...(await inspect(frame)), open: doc.querySelector('[data-slot="dialog-
   assert.deepEqual(report, { ok: true, text: { icon: OK, open: false, titled: true, violations: [] } });
 });
 
+// `pressed` dispatches a keydown and returns whether a handler claimed it (called preventDefault).
+it("/ and Cmd or Ctrl+K open the search, but not while typing in a field or with the menu open", {
+  timeout: LIMIT,
+}, async () => {
+  const { report } = await browse(`const frame = await open("/docs");
+frame.style.width = "600px";
+const win = frame.contentWindow;
+await until("SvelteKit to start", () => Object.keys(win.history.state ?? {}).some((key) => key.startsWith("sveltekit:")));
+const doc = frame.contentDocument;
+const trigger = await until("the search trigger's hint", () =>
+  doc.querySelector('[data-slot="dialog-shortcut"]')?.textContent ? doc.querySelector(".search-trigger") : null,
+);
+const apple = trigger.getAttribute("aria-keyshortcuts").startsWith("Meta");
+const pressed = (target, init) =>
+  !target.dispatchEvent(new win.KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init }));
+const slash = { code: "Slash", key: "/" };
+const shown = () => doc.querySelector('[data-slot="dialog-content"]') !== null;
+const opens = async (init) => {
+  const claimed = pressed(doc.body, init);
+  await until("the search to open", shown);
+  pressed(doc.activeElement, { key: "Escape" });
+  await until("the search to close", () => !shown());
+  return claimed;
+};
+const result = {
+  hint: trigger.querySelector('[data-slot="dialog-shortcut"]').textContent.replace(/[\\u2066\\u2069]/gu, ""),
+  mod: await opens({ code: "KeyK", ctrlKey: !apple, key: "k", metaKey: apple }),
+  slash: await opens(slash),
+};
+const field = doc.createElement("input");
+doc.body.append(field);
+field.focus();
+result.field = pressed(field, slash);
+field.remove();
+doc.querySelector('[data-slot="drawer-trigger"]').click();
+await until("the menu to open", () => doc.querySelector('[data-slot="drawer-content"]'));
+result.menu = pressed(doc.activeElement, slash);
+await new Promise((done) => setTimeout(done, 200));
+return { ...result, apple, open: shown() };`);
+  const { text } = report as { text?: { apple?: boolean } };
+  assert.equal(typeof text?.apple, "boolean", `no platform in ${JSON.stringify(report)}`);
+  assert.deepEqual(report, {
+    ok: true,
+    text: {
+      apple: text?.apple,
+      field: false,
+      hint: text?.apple ? "⌘K" : "Ctrl+K",
+      menu: false,
+      mod: true,
+      open: false,
+      slash: true,
+    },
+  });
+});
+
 const TAB_GROUP = /data-slot="tabs"/u;
+const TAB_GROUPS = /data-slot="tabs"/gu;
 
 it("a language chosen in one tab group is chosen in every group, and still after a reload", {
   timeout: LIMIT,
@@ -130,6 +186,39 @@ await until("the reloaded page to show " + label, () => {
 });
 return { first: label === tabs[0].textContent.trim() };`);
   assert.deepEqual(report, { ok: true, text: { first: false } });
+});
+
+// HTML, 6.6.2: find in page fires beforematch on a hidden="until-found" element before it reveals it.
+it("find in page reveals a panel in its group only, and stores no language until a tab is clicked", {
+  timeout: LIMIT,
+}, async () => {
+  const paths = await docPaths();
+  const htmls = await Promise.all(paths.map((each) => readFile(join(SITE, builtFile(each)), "utf8")));
+  const path = paths.find((_, index) => (htmls[index]?.match(TAB_GROUPS)?.length ?? 0) > 1);
+  assert.ok(path !== undefined, "no documentation page has two tab groups");
+  const { report } = await browse(`const frame = await open(${JSON.stringify(path)});
+const win = frame.contentWindow;
+await until("SvelteKit to start", () => Object.keys(win.history.state ?? {}).some((key) => key.startsWith("sveltekit:")));
+const doc = frame.contentDocument;
+const selected = (group) => group.querySelector('[role="tab"][aria-selected="true"]').textContent.trim();
+const labels = (group) => [...group.querySelectorAll('[role="tab"]')].map((tab) => tab.textContent.trim());
+const [group, ...rest] = doc.querySelectorAll('[data-slot="tabs"]');
+const panel = group.querySelector('[role="tabpanel"][hidden="until-found"]');
+const label = doc.getElementById(panel.getAttribute("aria-labelledby")).textContent.trim();
+const others = rest.filter((other) => labels(other).includes(label));
+const before = others.map(selected);
+panel.dispatchEvent(new win.Event("beforematch", { bubbles: true }));
+await until("the found panel to show", () => selected(group) === label);
+const after = others.map(selected);
+const stored = () => win.localStorage.getItem("starlightpdf:language");
+const found = stored();
+const tab = [...group.querySelectorAll('[role="tab"]')].find((each) => each.textContent.trim() !== label);
+tab.click();
+await until("the clicked tab to show", () => selected(group) === tab.textContent.trim());
+return { others: others.length, kept: after.every((one, index) => one === before[index]), found, clicked: stored() !== null };`);
+  const { text } = report as { text?: { others?: number } };
+  assert.ok((text?.others ?? 0) > 0, `no other group shares the found language: ${JSON.stringify(report)}`);
+  assert.deepEqual(report, { ok: true, text: { clicked: true, found: null, kept: true, others: text?.others } });
 });
 
 // A probe's `Canvas` system colour and the page's background are dark exactly when the used scheme is dark.

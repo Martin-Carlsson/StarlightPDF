@@ -10,7 +10,7 @@ interface Props {
 
 const { fences }: Props = $props();
 const language = getContext<Language>(LANGUAGE);
-const value = $derived(fences.find(({ lang }) => lang === language.current)?.lang ?? fences[0]?.lang ?? null);
+let value = $derived(fences.find(({ lang }) => lang === language.current)?.lang ?? fences[0]?.lang ?? null);
 </script>
 
 <!-- Every panel is in the page, hidden until found, for readers without JavaScript and find in page. -->
@@ -18,8 +18,10 @@ const value = $derived(fences.find(({ lang }) => lang === language.current)?.lan
   class="tabs"
   {value}
   hiddenUntilFound
-  onValueChange={(next) => {
-    if (next !== null) {
+  onValueChange={(next, details) => {
+    value = next;
+    // Find in page shows this group's match without choosing a language for every group.
+    if (next !== null && details.reason !== "find-in-page") {
       language.choose(next);
     }
   }}
