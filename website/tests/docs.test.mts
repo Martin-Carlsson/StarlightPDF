@@ -464,10 +464,10 @@ const FENCE_MARKERS = /^(?<open>```[a-z]+)(?: (?:alone|no_run))+$/gmu;
 
 // llmstxt.org, "Format": an H1, a blockquote, then lists of links; "Proposal": a page's Markdown is at its URL plus
 // .md, and a directory's at index.md.
-it("llms.txt links each page's Markdown once, and llms-full.txt holds them all in its order", {
+it("/docs/llms.txt links each page's Markdown once, and /docs/llms-full.txt holds them all in its order", {
   timeout: LIMIT,
 }, async () => {
-  const text = await readFile(join(SITE, "llms.txt"), "utf8");
+  const text = await readFile(join(SITE, "docs", "llms.txt"), "utf8");
   const [title = "", , summary = ""] = text.split("\n");
   assert.ok(LLMS_TITLE.test(title), `llms.txt starts with ${title}, not its H1`);
   assert.ok(LLMS_SUMMARY.test(summary), `llms.txt has ${summary}, not its blockquote, after its H1`);
@@ -481,5 +481,9 @@ it("llms.txt links each page's Markdown once, and llms-full.txt holds them all i
     markdown,
     sources.map((source) => source.replaceAll(FENCE_MARKERS, "$<open>")),
   );
-  assert.equal(await readFile(join(SITE, "llms-full.txt"), "utf8"), markdown.join("\n"));
+  assert.equal(await readFile(join(SITE, "docs", "llms-full.txt"), "utf8"), markdown.join("\n"));
+  assert.deepEqual(
+    (await readdir(SITE)).filter((name) => name.startsWith("llms")),
+    [],
+  );
 });

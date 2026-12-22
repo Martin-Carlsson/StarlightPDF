@@ -1,4 +1,4 @@
-import { llmsFullTxt } from "../(docs)/content.server.ts";
+import { llmsFullTxt } from "../../content.server.ts";
 
 export const prerender = true;
 
