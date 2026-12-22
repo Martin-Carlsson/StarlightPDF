@@ -234,6 +234,8 @@ fn inherited(document: &Document, page: &Object, key: &str) -> Result<Option<Obj
 /// `request` names, saves twice, reopens and gives [`described`]; on failure, checks the target is
 /// unchanged.
 ///
+/// `password=` opens the source, so the target too when that is itself, and the result.
+///
 /// # Errors
 ///
 /// The failure of the first call that fails, or a case failure if the source cannot be read, two
@@ -244,17 +246,19 @@ fn inserted(file: bool, relative: &str, request: &Request) -> Result<String, Fai
         .as_ref()
         .map(ResourcePolicy::new)
         .transpose()?;
+    let itself = request.from == "itself";
+    let mut case = Case::default();
+    if itself {
+        request.password.clone_into(&mut case.password);
+    }
     let target = if relative == "-" {
         Document::create(policy.as_ref(), &CreateOptions::default())?
     } else {
-        opened(relative, file, "", policy.as_ref())?
+        opened(relative, file, &case.password, policy.as_ref())?
     };
     let changed = target.has_changes()?;
     let count = target.page_count()?;
-    let outcome = if request.from == "itself" {
-        if !request.password.is_empty() {
-            return Err(Failure::Case(String::from("itself takes no password")));
-        }
+    let outcome = if itself {
         target.insert_pages(&target, &request.options)
     } else {
         let from = opened(&request.from, file, &request.password, None)?;
@@ -269,10 +273,7 @@ fn inserted(file: bool, relative: &str, request: &Request) -> Result<String, Fai
         }
         return Err(Failure::Pdf(error));
     }
-    let saved = reopen(
-        twice(&target, &SaveOptions::default(), None, &Case::default())?,
-        &Case::default(),
-    )?;
+    let saved = reopen(twice(&target, &SaveOptions::default(), None, &case)?, &case)?;
     described(&saved)
 }
 

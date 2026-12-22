@@ -2026,9 +2026,9 @@ const fn reference(number: u32) -> Object {
 /// destinations, threads, associated files, document actions, an open action other than a
 /// destination or a `GoTo` action without a next one, or any other entry a part neither keeps nor
 /// rewrites (ISO 32000-2:2020, 7.6, 7.7.2, 7.7.4, 12.3.3, 12.4.3, 12.6.2, 12.6.3, 12.7, 14.7,
-/// 14.13). When `copies`, pages copied within that document, which keeps its encryption and
-/// catalog, only form fields or an XFA form, a structure tree or threads, which the copies leave
-/// out.
+/// 14.13). When `copies`, pages copied within that document, which keeps them, not its
+/// encryption, bookmarks, document actions, open action, or embedded file and JavaScript name
+/// trees.
 ///
 /// # Errors
 ///
@@ -2048,7 +2048,7 @@ pub(crate) fn refuse(
     };
     let mut lost = objects.security().is_some() && !part && !copies;
     for (key, value) in catalog {
-        if copies && !matches!(key.as_slice(), b"AcroForm" | b"StructTreeRoot" | b"Threads") {
+        if copies && matches!(key.as_slice(), b"AA" | b"OpenAction" | b"Outlines") {
             continue;
         }
         lost |= match key.as_slice() {
@@ -2076,7 +2076,9 @@ pub(crate) fn refuse(
                 Object::Dictionary(trees) => {
                     let mut other = false;
                     for (tree, root) in trees {
+                        let kept = matches!(tree.as_slice(), b"EmbeddedFiles" | b"JavaScript");
                         other |= tree != b"Dests"
+                            && !(copies && kept)
                             && !matches!(overlay.direct(objects, root)?, Object::Null);
                     }
                     other

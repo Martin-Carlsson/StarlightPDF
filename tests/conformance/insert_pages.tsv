@@ -93,6 +93,11 @@ insert_pages_bytes	tests/corpus/split/attachments.pdf	from=itself	200x200 0 0_0_
 insert_pages_file	tests/corpus/split/attachments.pdf	from=itself	200x200 0 0_0_m_100_100_l_S;200x200 0 0_0_m_100_100_l_S;200x200 0 0_0_m_100_100_l_S;200x200 0 0_0_m_100_100_l_S
 insert_pages_bytes	tests/corpus/split/scripts.pdf	from=itself	200x200 0 0_0_m_100_100_l_S;200x200 0 0_0_m_100_100_l_S;200x200 0 0_0_m_100_100_l_S;200x200 0 0_0_m_100_100_l_S
 insert_pages_file	tests/corpus/split/scripts.pdf	from=itself	200x200 0 0_0_m_100_100_l_S;200x200 0 0_0_m_100_100_l_S;200x200 0 0_0_m_100_100_l_S;200x200 0 0_0_m_100_100_l_S
+# 7.6: an encrypted document into itself keeps its encryption; the result reopens with its password
+insert_pages_bytes	tests/corpus/encryption/r4-rc4-128.pdf	from=itself	password=user	612x792 0 BT_/F1_24_Tf_72_700_Td_(Secret_page)_Tj_ET;612x792 0 BT_/F1_24_Tf_72_700_Td_(Secret_page)_Tj_ET
+insert_pages_file	tests/corpus/encryption/r4-rc4-128.pdf	from=itself	password=user	612x792 0 BT_/F1_24_Tf_72_700_Td_(Secret_page)_Tj_ET;612x792 0 BT_/F1_24_Tf_72_700_Td_(Secret_page)_Tj_ET
+insert_pages_bytes	tests/corpus/encryption/r4-aes-128.pdf	from=itself	password=user	612x792 0 BT_/F1_24_Tf_72_700_Td_(Secret_page)_Tj_ET;612x792 0 BT_/F1_24_Tf_72_700_Td_(Secret_page)_Tj_ET
+insert_pages_file	tests/corpus/encryption/r4-aes-128.pdf	from=itself	password=user	612x792 0 BT_/F1_24_Tf_72_700_Td_(Secret_page)_Tj_ET;612x792 0 BT_/F1_24_Tf_72_700_Td_(Secret_page)_Tj_ET
 # 12.7, 14.7, 12.4.3: but its copies would lose their form fields, structure and beads
 insert_pages_bytes	tests/corpus/split/form-fields.pdf	from=itself	LossRefused
 insert_pages_file	tests/corpus/split/form-fields.pdf	from=itself	LossRefused
@@ -100,6 +105,9 @@ insert_pages_bytes	tests/corpus/split/structure-tree.pdf	from=itself	LossRefused
 insert_pages_file	tests/corpus/split/structure-tree.pdf	from=itself	LossRefused
 insert_pages_bytes	tests/corpus/split/threads.pdf	from=itself	LossRefused
 insert_pages_file	tests/corpus/split/threads.pdf	from=itself	LossRefused
+# 14.12: as any catalog entry it does not keep, document parts, whose nodes the copies would point outside the tree
+insert_pages_bytes	tests/corpus/split/document-parts.pdf	from=itself	LossRefused
+insert_pages_file	tests/corpus/split/document-parts.pdf	from=itself	LossRefused
 # A target created under the case's memory budget: 150 pages' bookkeeping overruns 4 KiB, 3 pages' fit; a budget of 0 is none
 insert_pages_bytes	-	from=tests/corpus/redact/resources-many-pages.pdf	memory_budget=4096	BudgetExceeded
 insert_pages_bytes	-	from=tests/corpus/insert/inherited.pdf	memory_budget=0	InvalidArgument

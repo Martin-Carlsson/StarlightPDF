@@ -1537,7 +1537,7 @@ impl Page {
     }
 }
 
-/// A document's pages, iterated as a list is: the count read at each step, `u32::MAX` once done.
+/// A document's pages, iterated as a list is: the next index, `u32::MAX` once past the last.
 #[pyclass(frozen, module = "starlightpdf")]
 struct Pages(AtomicU32, Py<Document>);
 
@@ -1548,11 +1548,12 @@ impl Pages {
         slf
     }
 
-    /// The next page.
+    /// The next page, read in one step, so a change between steps cannot fail it; `None` past the
+    /// last.
     ///
     /// # Errors
     ///
-    /// A `PdfError` from [`document::Document::page_count`] and [`document::Document::page`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
+    /// A `PdfError` from [`document::Document::page`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     fn __next__(&self, py: Python<'_>) -> PyResult<Option<Page>> {
         let Ok(index) = self
             .0
@@ -1562,11 +1563,10 @@ impl Pages {
         };
         let document = &self.1.get().inner;
         let found = py
-            .detach(|| {
-                if index >= document.page_count()? {
-                    return Ok(None);
-                }
-                page_at(document, index).map(Some)
+            .detach(|| match page_at(document, index) {
+                Ok(page) => Ok(Some(page)),
+                Err(error) if error.code() == ErrorCode::InvalidArgument => Ok(None),
+                Err(error) => Err(error),
             })
             .into_py_result()?;
         if found.is_none() {

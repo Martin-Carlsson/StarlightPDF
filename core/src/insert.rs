@@ -33,14 +33,19 @@ const OPERATION: &str = "Document::insert_pages";
 /// What an insert adds to the target: objects by number and the kids its node takes.
 type Added = (Vec<(ObjectId, Object)>, Vec<Object>);
 
-/// Another document's objects as a document its pages were inserted into numbers them: object
-/// `n` of it is `base + n` there, read through a snapshot of it, its links as `links` keeps them.
+/// Another document's objects as a document its pages were inserted into numbers them.
+///
+/// Object `n` of it is `base + n` there, but the optional content groups `groups` lists, read
+/// through a snapshot of it, its links as `links` keeps them.
 #[derive(Debug)]
 pub(crate) struct Import {
     /// The number of its object 0.
     base: u32,
     /// One past its highest number.
     end: u32,
+    /// The optional content groups that keep their numbers, ascending, and what they hold of the
+    /// budget: the document's own, where it inserts into itself (ISO 32000-2:2020, 8.11.4.2).
+    groups: (Box<[u32]>, Held),
     /// Its links, rewritten as read, where some are.
     links: Option<Inserted>,
     /// Its changes, as when inserted.
@@ -117,8 +122,8 @@ impl Import {
         Ok(Some((generation, self.moved(from, object)?)))
     }
 
-    /// `object` with each reference moved by the base, one past its numbers null, a stream's
-    /// stored data read from it (ISO 32000-2:2020, 7.3.10).
+    /// `object` with each reference moved by the base, one past its numbers null, one to a group
+    /// of `groups` kept, a stream's stored data read from it (ISO 32000-2:2020, 7.3.10).
     ///
     /// # Errors
     ///
@@ -127,6 +132,9 @@ impl Import {
         let size = self.end.saturating_sub(self.base);
         Ok(match object {
             Object::Reference(id) if id.number == 0 || id.number >= size => Object::Null,
+            Object::Reference(id) if self.groups.0.binary_search(&id.number).is_ok() => {
+                Object::Reference(id)
+            }
             Object::Reference(id) => Object::Reference(ObjectId {
                 generation: id.generation,
                 number: self.base.saturating_add(id.number),
@@ -546,6 +554,40 @@ fn grafted(
         .is_some_and(|_| source.wrong(rebuilt).is_none()))
 }
 
+/// The optional content groups the document of `from` and `source` lists, ascending, each once.
+///
+/// With what they hold of the budget of `store`'s document; none unless it inserts into `itself`,
+/// whose copies then show and hide as its pages do (ISO 32000-2:2020, 8.11.4.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::BudgetExceeded`] where they do not fit; reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::StaleHandle`] once the document changed.
+fn groups(
+    (from, source): (Objects<'_>, &Overlay),
+    (store, itself): (&Arc<Store>, bool),
+) -> Result<(Box<[u32]>, Held), PdfError> {
+    let mut listed = Vec::new();
+    if itself {
+        let properties = source.entry(from, &source.catalog(from)?.1, b"OCProperties")?;
+        if let Object::Array(items) = source.entry(from, &properties, b"OCGs")? {
+            listed = items;
+        }
+    }
+    let held = store.hold(
+        u64::try_from(listed.len().saturating_mul(size_of::<u32>())).unwrap_or(u64::MAX),
+        OPERATION,
+    )?;
+    let mut numbers = room(listed.len(), OPERATION)?;
+    for item in listed {
+        if let Object::Reference(id) = item {
+            numbers.push(id.number);
+        }
+    }
+    numbers.sort_unstable();
+    numbers.dedup();
+    Ok((numbers.into_boxed_slice(), held))
+}
+
 /// Inserts pages of the document of `from` and `source`, a part of a split when `part`, into that
 /// of `objects` and `overlay`, as [`Document::insert_pages`](crate::document::Document::insert_pages)
 /// describes.
@@ -583,8 +625,9 @@ pub(crate) fn insert(
     if count == 0 {
         return Ok(());
     }
+    let itself = Arc::ptr_eq(overlay, from_overlay);
     if !options.allow_loss {
-        part::refuse(from, &source, (part, Arc::ptr_eq(overlay, from_overlay)))?;
+        part::refuse(from, &source, (part, itself))?;
     }
     // The new nodes first, then the source's objects.
     let made = overlay.next();
@@ -597,6 +640,7 @@ pub(crate) fn insert(
         end: base
             .checked_add(source.next().max(from.size()))
             .ok_or_else(|| PdfError::new(ErrorCode::LimitExceeded, OPERATION))?,
+        groups: groups((from, source.as_ref()), (store, itself))?,
         links: None,
         source,
         store: Arc::clone(from_store),

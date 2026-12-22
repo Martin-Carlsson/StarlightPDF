@@ -896,9 +896,10 @@ impl Document {
     ///
     /// What [`Document::split`] refuses to lose, and a link, `IRT` or `Popup` to a page not
     /// inserted or its annotation, fail with [`ErrorCode::LossRefused`] unless `allow_loss`,
-    /// which leaves them out as split does. From this document, which keeps its catalog, of what
-    /// split refuses only form fields, a structure tree and threads fail, as the copies leave out
-    /// their fields, structure and beads. A page or `index` past the last fails with
+    /// which leaves them out as split does. From this document, which keeps them, its encryption,
+    /// bookmarks, document actions, open action, and embedded file and JavaScript name trees do
+    /// not fail; the rest of what split refuses does, form fields even when the pages inserted hold
+    /// none. Its copies use its optional content groups. A page or `index` past the last fails with
     /// [`ErrorCode::InvalidArgument`]. A failure changes nothing.
     ///
     /// # Errors
