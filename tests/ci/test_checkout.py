@@ -32,7 +32,7 @@ CHECKOUTS = {
     ("ci.yml", "changes"): (GITHUB_SHA, "FETCH_HEAD"),
     ("ci.yml", "check"): (GITHUB_SHA, "FETCH_HEAD"),
     ("ci.yml", "ci"): (GITHUB_SHA, "FETCH_HEAD"),
-    ("ci.yml", "deploy"): (GITHUB_SHA, "FETCH_HEAD"),
+    ("ci.yml", "deploy"): ("refs/heads/main", "FETCH_HEAD"),
     ("release.yml", "check"): (GITHUB_SHA, GITHUB_SHA),
     ("release.yml", "wheel"): (SHA, "FETCH_HEAD"),
     ("release.yml", "npm"): (SHA, "FETCH_HEAD"),

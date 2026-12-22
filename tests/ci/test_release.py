@@ -26,6 +26,7 @@ ENV = {
     "GIT_COMMITTER_DATE": "2026-12-01T00:00:00Z",
 }
 GATE = "All checks pass"
+PUSH = 3  # The suite of a push's run, in every test.
 GH = """#!/bin/sh
 [ "$1" = api ] || exit 1
 case $2 in
@@ -100,7 +101,11 @@ def run(
             text=True,
             check=False,
         ).stdout.strip()
-        runs = [{"id": s, "check_suite_id": s} for s in suites]
+        runs = [
+            {"id": s, "check_suite_id": s, "event": event}
+            for event, ids in (("schedule", suites), ("push", (PUSH,)))
+            for s in ids
+        ]
         answers: dict[str, dict[str, object]] = {
             "runs.json": {"total_count": len(runs), "workflow_runs": runs},
             "checks.json": {"total_count": len(checks), "check_runs": checks},
@@ -252,6 +257,15 @@ class Release(unittest.TestCase):
         with self.subTest("no CI run"):
             done = run("nightly-2026-12-01", "1.2.0", GREEN, ())
             self.assertNotEqual(done.returncode, 0)
+
+    def test_push_run(self) -> None:
+        """A push's run, which checks nothing, neither passes nor fails a nightly."""
+        later = [gate(10, 1, "success"), gate(11, PUSH, "skipped")]
+        done = run("nightly-2026-12-01", "1.2.0", later)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        only = [gate(10, PUSH, "success")]
+        done = run("nightly-2026-12-01", "1.2.0", only, ())
+        self.assertNotEqual(done.returncode, 0)
 
     def test_workflow(self) -> None:
         """release.yml builds wheels on CI's runners for python; ci.yml has the gate."""

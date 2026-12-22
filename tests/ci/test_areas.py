@@ -218,7 +218,7 @@ class AreasTest(unittest.TestCase):
             "tests/ci/test_fuzz.py": {"ci-areas", "ci-fuzz", "licenses", "ruff"},
             "tests/ci/test_removed.py": {"ci-areas", "licenses", "ruff"},
             "REUSE.toml": {"ci-licenses", "licenses"},
-            "ci/fuzz-areas.txt": {*FUZZ, "ci-areas", "licenses"},
+            "ci/fuzz-areas.txt": {*FUZZ, "ci-areas", "ci-deploy", "licenses"},
             "ci/mypy.sh": {
                 "corpus",
                 "docs-python",
@@ -343,7 +343,7 @@ class AreasTest(unittest.TestCase):
                 "python",
                 "shell",
             },
-            "ci/check/removed.sh": {"ci-areas", "licenses", "shell"},
+            "ci/check/removed.sh": {"ci-areas", "ci-deploy", "licenses", "shell"},
             "ci/docs.py": {*DOCS, "ci-docs", "licenses", "ruff"},
             "website/src/docs/features/pages.md": {*DOCS, "licenses", "website"},
             "bindings/python/tests/test_pages.py": {"licenses", "python", "ruff"},
@@ -352,6 +352,7 @@ class AreasTest(unittest.TestCase):
             cases[f"ci/check/{script.name}"] = {
                 script.stem,
                 "ci-areas",
+                "ci-deploy",
                 "licenses",
                 "shell",
             }

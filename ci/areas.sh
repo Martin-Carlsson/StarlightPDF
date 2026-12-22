@@ -85,8 +85,8 @@ while IFS= read -r path || [ -n "${path}" ]; do
     ci/dependencies.sh) select_areas ci-dependencies dependencies ;;
     ci/python-dependencies.py) select_areas ci-python-dependencies dependencies ;;
     ci/website-dependencies.py) select_areas ci-website-dependencies website-dependencies ;;
-    ci/check/corpus.sh) select_areas ci-areas ci-corpus corpus ;;
-    ci/check/website-dependencies.sh) select_areas ci-areas ci-website-dependencies website-dependencies ;;
+    ci/check/corpus.sh) select_areas ci-areas ci-corpus ci-deploy corpus ;;
+    ci/check/website-dependencies.sh) select_areas ci-areas ci-deploy ci-website-dependencies website-dependencies ;;
     ci/wasm-package.sh)
       select_areas docs-javascript javascript javascript-join javascript-main-thread javascript-node javascript-worker \
         website
@@ -120,15 +120,15 @@ while IFS= read -r path || [ -n "${path}" ]; do
       ;;
     ci/fuzz-areas.txt)
       select_fuzz
-      select_areas ci-areas
+      select_areas ci-areas ci-deploy
       ;;
     ci/lints.sh) select_areas core fuzz javascript memory python ;;
     clippy.toml) select_areas core docs-rust fuzz javascript memory python ;;
     # The area map, its areas and what every area runs.
     ci/areas.sh | ci/check.sh | ci/lib.sh | ci/setup.sh | .github/workflows/ci.yml) select_every ;;
-    # ci-areas checks the area list they make.
+    # ci-areas checks the area list they make; ci-deploy reads it.
     ci/check/*.sh)
-      select_areas ci-areas
+      select_areas ci-areas ci-deploy
       if [ -f "${path}" ]; then
         path=${path#ci/check/}
         select_areas "${path%.sh}"
