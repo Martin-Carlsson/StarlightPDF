@@ -85,7 +85,18 @@ export async function insertPages(api, environment, file, args) {
     }
     throw error;
   }
-  return described(api, await reopen(api, await twice(api, target, new Map(), opening), opening));
+  const bytes = await twice(api, target, new Map(), opening);
+  // An unencrypted result opens with any password, so without one it must fail (7.6.4.4).
+  if (opening.size > 0) {
+    const code = await reopen(api, bytes, new Map()).then(
+      () => "none",
+      (/** @type {unknown} */ error) => (error instanceof api.PdfError ? error.code : "none"),
+    );
+    if (code !== "InvalidPassword") {
+      throw new Error("the result opens without its password");
+    }
+  }
+  return described(api, await reopen(api, bytes, opening));
 }
 
 /**

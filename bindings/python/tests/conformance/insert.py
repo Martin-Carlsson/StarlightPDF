@@ -92,7 +92,26 @@ def insert_pages(kind: str, args: list[str]) -> str:
             msg = f"failing with {error.code}, the insert changed the target"
             raise ValueError(msg) from error
         raise
-    return described(reopen(twice(target, {}, opening), opening))
+    data = twice(target, {}, opening)
+    if opening:
+        locked(data)
+    return described(reopen(data, opening))
+
+
+def locked(data: bytes) -> None:
+    """Fail unless `data` needs a password to open.
+
+    An unencrypted file opens with any password, so without one it must fail
+    (ISO 32000-2:2020, 7.6.4.4).
+    """
+    try:
+        reopen(data, {})
+    except starlightpdf.PdfError as error:
+        if error.code != "InvalidPassword":
+            raise
+    else:
+        msg = "the result opens without its password"
+        raise ValueError(msg)
 
 
 def described(document: starlightpdf.Document) -> str:

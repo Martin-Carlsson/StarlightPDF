@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 
+use starlightpdf::ErrorCode;
 use starlightpdf::arrange::InsertPagesOptions;
 use starlightpdf::document::{CreateOptions, Document, OpenOptions, PageOptions, SaveOptions};
 use starlightpdf::limits::{ResourcePolicy, ResourcePolicyOptions};
@@ -273,7 +274,19 @@ fn inserted(file: bool, relative: &str, request: &Request) -> Result<String, Fai
         }
         return Err(Failure::Pdf(error));
     }
-    let saved = reopen(twice(&target, &SaveOptions::default(), None, &case)?, &case)?;
+    let bytes = twice(&target, &SaveOptions::default(), None, &case)?;
+    // An unencrypted result opens with any password, so without one it must fail (7.6.4.4).
+    if !case.password.is_empty()
+        && reopen(bytes.clone(), &Case::default())
+            .err()
+            .map(|error| error.code())
+            != Some(ErrorCode::InvalidPassword)
+    {
+        return Err(Failure::Case(String::from(
+            "the result opens without its password",
+        )));
+    }
+    let saved = reopen(bytes, &case)?;
     described(&saved)
 }
 
