@@ -96,8 +96,9 @@ backwards.insert_pages(b, pages=[4, 3, 2, 1, 0])
 
 ### Duplicate a page
 
-A document can insert its own pages. A page listed twice is copied twice. The loss check still applies: a
-document with bookmarks, for example, needs `allow_loss`, though nothing is lost.
+A document can insert its own pages. A page listed twice is copied twice. It keeps its bookmarks, attachments and
+the like, so only what the copies lose needs `allow_loss`: form fields, structure, article beads and links to pages
+not copied.
 
 ```rust
 let mut copy = InsertPagesOptions::default();
@@ -231,8 +232,9 @@ them. The source is read as it is now: changing or closing it later changes noth
 
 Fails with `InvalidArgument` for a page or `index` past the last. Fails with `LossRefused`, unless `allow_loss`, for
 an encrypted source, for what the source holds outside its pages (bookmarks, form fields, a structure tree,
-attachments, scripts and the like), and for a link, `IRT` or `Popup` to a page or annotation not inserted. The
-check is the same when the source is this document. A failure changes nothing.
+attachments, scripts and the like), and for a link, `IRT` or `Popup` to a page or annotation not inserted. When the
+source is this document, which keeps what it holds, of that only form fields, a structure tree and threads fail, as
+the copies leave out their fields, structure and beads. A failure changes nothing.
 
 ### `Document.split`
 

@@ -584,7 +584,7 @@ pub(crate) fn insert(
         return Ok(());
     }
     if !options.allow_loss {
-        part::refuse(from, &source, from.security().is_some() && !part)?;
+        part::refuse(from, &source, (part, Arc::ptr_eq(overlay, from_overlay)))?;
     }
     // The new nodes first, then the source's objects.
     let made = overlay.next();

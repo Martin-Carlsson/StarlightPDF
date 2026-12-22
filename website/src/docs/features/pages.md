@@ -64,8 +64,8 @@ for (let index = 0; index < (await document.pageCount()); index++) {
 }
 ```
 ```python
-for index in range(document.page_count):
-    print(f"{index}: {document.page(index=index).rotation}°")
+for index, page in enumerate(document.pages):
+    print(f"{index}: {page.rotation}°")
 ```
 
 ### Read a boundary
@@ -184,7 +184,8 @@ def page(self, *, index: int) -> Page
 | ------- | ------- | -------- | ---------------------- |
 | `index` | integer | required | Zero-based page index. |
 
-Returns a `Page`. Fails with `InvalidArgument` for an index past the last page.
+Returns a `Page`. Fails with `InvalidArgument` for an index past the last page. In Python, `document.pages` iterates
+the pages as a list would, reading the page count at each step.
 
 ### `Document.page_count`
 

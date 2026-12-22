@@ -86,6 +86,20 @@ insert_pages_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/encryption/r
 insert_pages_file	tests/corpus/insert/target.pdf	from=tests/corpus/encryption/r4-aes-128.pdf	password=user	LossRefused
 insert_pages_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/encryption/r4-aes-128.pdf	password=user	allow_loss	100x50 270 /X_Do>0.9_g;100x50 270 3_w_/X_Do>0.8_g;612x792 0 BT_/F1_24_Tf_72_700_Td_(Secret_page)_Tj_ET
 insert_pages_file	tests/corpus/insert/target.pdf	from=tests/corpus/encryption/r4-aes-128.pdf	password=user	allow_loss	100x50 270 /X_Do>0.9_g;100x50 270 3_w_/X_Do>0.8_g;612x792 0 BT_/F1_24_Tf_72_700_Td_(Secret_page)_Tj_ET
+# 12.3.3, 7.7.4, 7.11.4: a document into itself keeps its bookmarks, attachments and scripts, so loses none
+insert_pages_bytes	tests/corpus/split/bookmarks.pdf	from=itself	200x200 0 0_0_m_100_100_l_S;200x200 0 0_0_m_100_100_l_S;200x200 0 0_0_m_100_100_l_S;200x200 0 0_0_m_100_100_l_S
+insert_pages_file	tests/corpus/split/bookmarks.pdf	from=itself	200x200 0 0_0_m_100_100_l_S;200x200 0 0_0_m_100_100_l_S;200x200 0 0_0_m_100_100_l_S;200x200 0 0_0_m_100_100_l_S
+insert_pages_bytes	tests/corpus/split/attachments.pdf	from=itself	200x200 0 0_0_m_100_100_l_S;200x200 0 0_0_m_100_100_l_S;200x200 0 0_0_m_100_100_l_S;200x200 0 0_0_m_100_100_l_S
+insert_pages_file	tests/corpus/split/attachments.pdf	from=itself	200x200 0 0_0_m_100_100_l_S;200x200 0 0_0_m_100_100_l_S;200x200 0 0_0_m_100_100_l_S;200x200 0 0_0_m_100_100_l_S
+insert_pages_bytes	tests/corpus/split/scripts.pdf	from=itself	200x200 0 0_0_m_100_100_l_S;200x200 0 0_0_m_100_100_l_S;200x200 0 0_0_m_100_100_l_S;200x200 0 0_0_m_100_100_l_S
+insert_pages_file	tests/corpus/split/scripts.pdf	from=itself	200x200 0 0_0_m_100_100_l_S;200x200 0 0_0_m_100_100_l_S;200x200 0 0_0_m_100_100_l_S;200x200 0 0_0_m_100_100_l_S
+# 12.7, 14.7, 12.4.3: but its copies would lose their form fields, structure and beads
+insert_pages_bytes	tests/corpus/split/form-fields.pdf	from=itself	LossRefused
+insert_pages_file	tests/corpus/split/form-fields.pdf	from=itself	LossRefused
+insert_pages_bytes	tests/corpus/split/structure-tree.pdf	from=itself	LossRefused
+insert_pages_file	tests/corpus/split/structure-tree.pdf	from=itself	LossRefused
+insert_pages_bytes	tests/corpus/split/threads.pdf	from=itself	LossRefused
+insert_pages_file	tests/corpus/split/threads.pdf	from=itself	LossRefused
 # A target created under the case's memory budget: 150 pages' bookkeeping overruns 4 KiB, 3 pages' fit; a budget of 0 is none
 insert_pages_bytes	-	from=tests/corpus/redact/resources-many-pages.pdf	memory_budget=4096	BudgetExceeded
 insert_pages_bytes	-	from=tests/corpus/insert/inherited.pdf	memory_budget=0	InvalidArgument

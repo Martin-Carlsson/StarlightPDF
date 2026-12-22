@@ -31,7 +31,7 @@ macro_rules! record {
 use alloc::sync::Arc;
 use core::cell::Cell;
 use core::str::FromStr;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use core::{mem, ptr};
 use std::io;
 use std::path::PathBuf;
@@ -887,11 +887,9 @@ impl Document {
     /// A `TypeError` unless `index` is an integer; else a `PdfError` from [`document::Document::page`]: [`ErrorCode::InvalidArgument`], also for `index` out of range, [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     #[pyo3(signature = (*, index))]
     fn page(slf: &Bound<'_, Self>, py: Python<'_>, index: &Bound<'_, PyAny>) -> PyResult<Page> {
-        let options = record!(PageOptions {
-            index: whole(index, "Document.page", "index")?,
-        });
+        let at = whole(index, "Document.page", "index")?;
         let document = &slf.get().inner;
-        py.detach(|| document.page(&options))
+        py.detach(|| page_at(document, at))
             .map(|found| Page(found, slf.clone().unbind()))
             .into_py_result()
     }
@@ -906,12 +904,18 @@ impl Document {
         py.detach(|| self.inner.page_count()).into_py_result()
     }
 
+    /// The pages, iterated as a list is.
+    #[getter]
+    fn pages(slf: &Bound<'_, Self>) -> Pages {
+        Pages(AtomicU32::new(0), slf.clone().unbind())
+    }
+
     /// Writes the document to `sink`; `progress(done, total)` returns `True` to go on; anything
     /// else cancels.
     ///
     /// A `Rewrite` of the same document with the same options and library version gives the
-    /// same bytes on every platform, native or WebAssembly, unless the output is encrypted (its
-    /// initialization vectors are random).
+    /// same bytes on every platform, native or WebAssembly, unless the output is AES-encrypted
+    /// (its initialization vectors are random); RC4 output is reproducible.
     ///
     /// # Errors
     ///
@@ -1533,6 +1537,45 @@ impl Page {
     }
 }
 
+/// A document's pages, iterated as a list is: the count read at each step, `u32::MAX` once done.
+#[pyclass(frozen, module = "starlightpdf")]
+struct Pages(AtomicU32, Py<Document>);
+
+#[pymethods]
+impl Pages {
+    /// Itself.
+    const fn __iter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
+        slf
+    }
+
+    /// The next page.
+    ///
+    /// # Errors
+    ///
+    /// A `PdfError` from [`document::Document::page_count`] and [`document::Document::page`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
+    fn __next__(&self, py: Python<'_>) -> PyResult<Option<Page>> {
+        let Ok(index) = self
+            .0
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |at| at.checked_add(1))
+        else {
+            return Ok(None);
+        };
+        let document = &self.1.get().inner;
+        let found = py
+            .detach(|| {
+                if index >= document.page_count()? {
+                    return Ok(None);
+                }
+                page_at(document, index).map(Some)
+            })
+            .into_py_result()?;
+        if found.is_none() {
+            self.0.store(u32::MAX, Ordering::Relaxed);
+        }
+        Ok(found.map(|page| Page(page, self.1.clone_ref(py))))
+    }
+}
+
 /// A caller's binary file object.
 struct Reader {
     /// The file object.
@@ -1974,6 +2017,7 @@ fn init(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<InfoDictionary>()?;
     module.add_class::<ObjectId>()?;
     module.add_class::<Page>()?;
+    module.add_class::<Pages>()?;
     module.add_class::<Rect>()?;
     module.add_class::<ResourcePolicy>()?;
     module.add_class::<SaveReport>()?;
@@ -2050,6 +2094,18 @@ fn out_of_range(operation: &str, name: &str) -> PyErr {
         None,
         None,
     )
+}
+
+/// The page at `index` of `document`.
+///
+/// # Errors
+///
+/// As [`document::Document::page`].
+fn page_at(
+    document: &document::Document,
+    index: u32,
+) -> Result<page::Page, starlightpdf::PdfError> {
+    document.page(&record!(PageOptions { index: index }))
 }
 
 /// A `PdfError` with these details.

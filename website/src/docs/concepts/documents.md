@@ -154,4 +154,3 @@ Returns a [`Version`](/docs/reference/types#version). To read only the header wi
 ## Limits
 
 - `revert`, which drops unsaved changes, is not implemented. Close and reopen instead.
-- Python has no `doc.pages` iterator. Use `page_count` and `page(index=…)`.

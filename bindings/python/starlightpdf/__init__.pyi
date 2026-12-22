@@ -30,6 +30,7 @@ __all__ = [
     "InfoDictionary",
     "ObjectId",
     "Page",
+    "Pages",
     "PdfError",
     "Rect",
     "ResourcePolicy",
@@ -374,6 +375,11 @@ class Page:
     def set_rotation(self, *, degrees: int) -> None: ...
 
 @final
+class Pages:
+    def __iter__(self) -> Self: ...
+    def __next__(self) -> Page: ...
+
+@final
 class Encryption:
     @override
     def __eq__(self, other: object, /) -> bool: ...
@@ -492,6 +498,8 @@ class Document:
     def has_changes(self) -> bool: ...
     @property
     def page_count(self) -> int: ...
+    @property
+    def pages(self) -> Pages: ...
     @property
     def catalog(self) -> ObjectId: ...
     @property

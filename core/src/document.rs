@@ -896,7 +896,9 @@ impl Document {
     ///
     /// What [`Document::split`] refuses to lose, and a link, `IRT` or `Popup` to a page not
     /// inserted or its annotation, fail with [`ErrorCode::LossRefused`] unless `allow_loss`,
-    /// which leaves them out as split does. A page or `index` past the last fails with
+    /// which leaves them out as split does. From this document, which keeps its catalog, of what
+    /// split refuses only form fields, a structure tree and threads fail, as the copies leave out
+    /// their fields, structure and beads. A page or `index` past the last fails with
     /// [`ErrorCode::InvalidArgument`]. A failure changes nothing.
     ///
     /// # Errors
@@ -1207,8 +1209,8 @@ impl Document {
     /// A failed save to a file leaves the previous file intact.
     ///
     /// A rewrite of the same document with the same options and library version gives the
-    /// same bytes on every platform, native or WebAssembly, unless the output is encrypted (its
-    /// initialization vectors are random).
+    /// same bytes on every platform, native or WebAssembly, unless the output is AES-encrypted
+    /// (its initialization vectors are random); RC4 output is reproducible.
     ///
     /// # Errors
     ///
@@ -1643,11 +1645,7 @@ impl Document {
         let objects = self.store.objects(SPLIT);
         let reading = Reading::new(&self.overlay);
         if !options.allow_loss {
-            part::refuse(
-                objects,
-                &self.overlay,
-                objects.security().is_some() && !self.part,
-            )?;
+            part::refuse(objects, &self.overlay, (self.part, false))?;
         }
         // Counted as read, as counting first would walk the page tree twice (7.7.3.2).
         let pages = Pages::read(objects, &self.overlay, &self.store)?;
