@@ -80,7 +80,7 @@ it("every documentation page is prerendered with every tab panel and no inline s
 it("the documentation's search finds a page and opens it, breaking no CSP rule", { timeout: LIMIT }, async () => {
   const { report } = await browse(`const frame = await open("/docs");
 const win = frame.contentWindow;
-await until("SvelteKit to start", () => Object.keys(win.history.state ?? {}).some((key) => key.startsWith("sveltekit:")));
+await started(frame);
 const doc = frame.contentDocument;
 doc.querySelector('button[aria-keyshortcuts]').click();
 const input = await until("the search field", () => doc.querySelector('[data-slot="command-input"]'));
@@ -102,7 +102,7 @@ it("/ and Cmd or Ctrl+K open the search, but not while typing in a field or with
   const { report } = await browse(`const frame = await open("/docs");
 frame.style.width = "600px";
 const win = frame.contentWindow;
-await until("SvelteKit to start", () => Object.keys(win.history.state ?? {}).some((key) => key.startsWith("sveltekit:")));
+await started(frame);
 const doc = frame.contentDocument;
 const trigger = await until("the search trigger's hint", () =>
   doc.querySelector('[data-slot="dialog-shortcut"]')?.textContent ? doc.querySelector(".search-trigger") : null,
@@ -166,7 +166,7 @@ it("a language chosen in one tab group is chosen in every group, and still after
     .map((list) => list.querySelector('[aria-selected="true"]').textContent.trim());
 const first = await open(${JSON.stringify(path)});
 const win = first.contentWindow;
-await until("SvelteKit to start", () => Object.keys(win.history.state ?? {}).some((key) => key.startsWith("sveltekit:")));
+await started(first);
 const tabs = [...first.contentDocument.querySelector('[role="tablist"]').querySelectorAll('[role="tab"]')];
 const last = tabs.at(-1);
 const label = last.textContent.trim();
@@ -177,9 +177,7 @@ await until("every group with " + label + " to show it", () => {
   return shown.length > 0 && shown.every((one) => one === label);
 });
 const again = await open(${JSON.stringify(path)});
-await until("SvelteKit to start again", () =>
-  Object.keys(again.contentWindow.history.state ?? {}).some((key) => key.startsWith("sveltekit:")),
-);
+await started(again, "SvelteKit to start again");
 await until("the reloaded page to show " + label, () => {
   const shown = chosen(again.contentDocument, label);
   return shown.length > 0 && shown.every((one) => one === label);
@@ -201,7 +199,7 @@ it("find in page reveals a panel in its group only, and stores no language until
   assert.ok(path !== undefined, "no documentation page has two tab groups");
   const { report } = await browse(`const frame = await open(${JSON.stringify(path)});
 const win = frame.contentWindow;
-await until("SvelteKit to start", () => Object.keys(win.history.state ?? {}).some((key) => key.startsWith("sveltekit:")));
+await started(frame);
 const doc = frame.contentDocument;
 const selected = (group) => group.querySelector('[role="tab"][aria-selected="true"]').textContent.trim();
 const labels = (group) => [...group.querySelectorAll('[role="tab"]')].map((tab) => tab.textContent.trim());
@@ -262,7 +260,7 @@ it("hovering a sidebar link loads its page's data, which the click then shows wi
 }, async () => {
   const { report } = await browse(`const frame = await open("/docs?lang=python");
 const win = frame.contentWindow;
-await until("SvelteKit to start", () => Object.keys(win.history.state ?? {}).some((key) => key.startsWith("sveltekit:")));
+await started(frame);
 const doc = frame.contentDocument;
 const link = await until("a sidebar link naming the language", () =>
   doc.querySelector('.sidebar .nav-link:not([aria-current])[href*="?lang="]'),
@@ -298,7 +296,7 @@ it("a chosen tab names its language in the URL, keeping the fragment, focus and 
 }, async () => {
   const { report } = await browse(`const frame = await open("/docs/quick-start");
 const win = frame.contentWindow;
-await until("SvelteKit to start", () => Object.keys(win.history.state ?? {}).some((key) => key.startsWith("sveltekit:")));
+await started(frame);
 const doc = frame.contentDocument;
 const anchor = doc.querySelector("#content a.anchor");
 anchor.click();
@@ -343,7 +341,7 @@ return { ...chosen, linked, settled: win.location.href === there && win.history.
 it("a copy button tells screen readers the code was copied", { timeout: LIMIT }, async () => {
   const { report } = await browse(`const frame = await open("/docs/quick-start");
 const win = frame.contentWindow;
-await until("SvelteKit to start", () => Object.keys(win.history.state ?? {}).some((key) => key.startsWith("sveltekit:")));
+await started(frame);
 Object.defineProperty(win.navigator.clipboard, "writeText", { value: async () => undefined });
 win.document.querySelector("button[data-copy]").click();
 await until("the announcement", () =>
@@ -360,7 +358,7 @@ it("the table of contents marks the heading jumped to until the reader scrolls",
 const marked = (doc) => doc.querySelector('.toc-link[aria-current="location"]')?.hash;
 const frame = await open("/docs/features/sources");
 const win = frame.contentWindow;
-await until("SvelteKit to start", () => Object.keys(win.history.state ?? {}).some((key) => key.startsWith("sveltekit:")));
+await started(frame);
 const doc = frame.contentDocument;
 const links = [...doc.querySelectorAll(".toc-link")];
 const missed = [];
@@ -382,9 +380,7 @@ if (close === undefined) {
   throw new Error("/docs/features/sources has no heading with the next one in the top third below it");
 }
 const loaded = await open("/docs/features/sources#" + close.id);
-await until("SvelteKit to start again", () =>
-  Object.keys(loaded.contentWindow.history.state ?? {}).some((key) => key.startsWith("sveltekit:")),
-);
+await started(loaded, "SvelteKit to start again");
 await frames(loaded.contentWindow);
 return { loaded: marked(loaded.contentDocument) === "#" + close.id, missed };`);
   assert.deepEqual(report, { ok: true, text: { loaded: true, missed: [] } });
@@ -413,7 +409,7 @@ const shown = (frame) => {
 };
 const first = await open("/docs");
 const win = first.contentWindow;
-await until("SvelteKit to start", () => Object.keys(win.history.state ?? {}).some((key) => key.startsWith("sveltekit:")));
+await started(first);
 const system = win.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
 const before = shown(first);
 first.contentDocument.querySelector('button[aria-label="Toggle theme"]').click();
