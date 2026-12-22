@@ -222,6 +222,8 @@ jobs:
       cancel-in-progress: false
     runs-on: ubuntu-26.04
     timeout-minutes: 10
+    # Reads public data alone: the checkout and the star count.
+    permissions: {}
     steps:
       - name: Check out
         run: |
@@ -238,7 +240,27 @@ jobs:
           git checkout -q --detach FETCH_HEAD
       - name: Install the website's tools
         run: sh ci/setup.sh website
+      - name: Read the repository's star count
+        id: stars
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for n in 1 2 3 4; do
+            gh api "repos/${GITHUB_REPOSITORY}" --jq .stargazers_count >"${RUNNER_TEMP}/stars" &
+            for ((s = 0; s < FETCH_LIMIT; s++)); do kill -0 "$!" 2>/dev/null || break; sleep 1; done
+            kill "$!" 2>/dev/null || true
+            wait "$!" && break
+            ((n < 4)) || exit 1
+          done
+          stars=$(<"${RUNNER_TEMP}/stars")
+          if [[ ! "${stars}" =~ ^(0|[1-9][0-9]*)$ ]]; then
+            echo "not a star count: ${stars}" >&2
+            exit 1
+          fi
+          echo "stars=${stars}" >>"${GITHUB_OUTPUT}"
       - name: Build the website
+        env:
+          PUBLIC_STARS: ${{ steps.stars.outputs.stars }}
         run: sh ci/check.sh website
       - name: Deploy the website
         working-directory: website

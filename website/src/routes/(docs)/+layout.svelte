@@ -5,8 +5,10 @@ import "./prose.css";
 import "./code.css";
 import { Drawer, DrawerBackdrop, DrawerContent, DrawerTitle, DrawerTrigger } from "@ui-sdk/svelte/drawer";
 import { onMount, setContext } from "svelte";
+import { PUBLIC_STARS } from "$app/env/public";
 import { afterNavigate, goto } from "$app/navigation";
 import { page } from "$app/state";
+import GitHub from "./GitHub.svelte";
 import { LANGUAGE, Language } from "./language.svelte.ts";
 import Search from "./Search.svelte";
 import Sidebar from "./Sidebar.svelte";
@@ -47,7 +49,7 @@ afterNavigate(() => {
     </nav>
     <div class="header-end">
       <Search />
-      <a class="github" href="https://github.com/Martin-Carlsson/StarlightPDF">GitHub</a>
+      <GitHub count={PUBLIC_STARS} />
       <ThemeToggle />
     </div>
   </div>

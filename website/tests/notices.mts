@@ -57,9 +57,9 @@ async function npmPackage(line: string): Promise<NpmPackage> {
   return { directory, id: `${name} ${version}`, licences: licences.length, texts };
 }
 
-/** The standard output of `command` run in the repository root; a rejection with its standard error unless it exits 0. */
-export async function run(command: string, args: readonly string[]): Promise<string> {
-  const child = spawn(command, args, { cwd: ROOT, stdio: ["ignore", "pipe", "pipe"] });
+/** The standard output of `command` run in `cwd`, by default the repository root; a rejection with its standard error unless it exits 0. */
+export async function run(command: string, args: readonly string[], cwd = ROOT): Promise<string> {
+  const child = spawn(command, args, { cwd, stdio: ["ignore", "pipe", "pipe"] });
   const [stdout, stderr] = [child.stdout, child.stderr].map((stream) => {
     const decoder = new TextDecoder();
     const chunks: string[] = [];
