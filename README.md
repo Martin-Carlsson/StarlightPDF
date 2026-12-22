@@ -4,14 +4,14 @@ An open-source PDF library that aims to cover everything you can do with a PDF: 
 
 Website: [starlightpdf.com](https://starlightpdf.com)
 
-> **Project status:** StarlightPDF is at the vision stage. The lists below describe where the project is going, and the status markers show how far each part has come.
+> **Project status:** StarlightPDF is at the vision stage, with no release yet; many public methods fail with `NotImplemented`. The lists below describe where the project is going, and the status markers show how far each part has come.
 
 ## Legend
 
 | Status | Meaning |
 | --- | --- |
 | ✅ | Done |
-| 👨‍💻 | Working |
+| 👨‍💻 | In progress |
 | 🔜 | Next up |
 | 💤 | Backlog |
 
@@ -27,7 +27,7 @@ StarlightPDF will be available as a dependency in:
 | 💤 | .NET (C#, F#, VB.NET) | NuGet |
 | 💤 | Go | Go modules |
 | 💤 | Java, Kotlin, Scala | Maven Central |
-| 👨‍💻 | JavaScript and TypeScript (Node.js, Deno, Bun, browser) | npm, WebAssembly |
+| 👨‍💻 | JavaScript and TypeScript (Node.js, browser) | npm, WebAssembly |
 | 💤 | Swift and Objective-C | Swift Package Manager, CocoaPods |
 | 💤 | Dart and Flutter | pub.dev |
 | 🔜 | PHP | Packagist |
@@ -43,16 +43,16 @@ StarlightPDF will be available as a dependency in:
 
 ## Architecture
 
-All logic is written once, in a Rust core crate. Four interfaces expose it:
+All logic is written once, in a Rust core crate. Four interfaces are to expose it; so far only the PyO3 and WebAssembly bindings exist:
 
 | Interface | Tool | For |
 | --- | --- | --- |
 | C API | `extern "C"`, cbindgen header | Most listed languages |
 | Native bindings | PyO3, UniFFI | Python (PyO3), Swift and Kotlin (UniFFI) |
-| WebAssembly | wasm-bindgen | JavaScript (Node.js, Deno, Bun, browser) |
+| WebAssembly | wasm-bindgen | JavaScript (Node.js, browser) |
 | Command line | Standalone command-line tool | Everything else |
 
-CI builds prebuilt binaries per platform and publishes them to each package registry.
+A release builds prebuilt wheels per platform and the npm package, and publishes the wheels to PyPI.
 
 Design decisions are recorded in [`.architecture-decisions/`](.architecture-decisions/).
 
