@@ -22,6 +22,11 @@ const LANGUAGES: ReadonlyMap<string, readonly [label: string, grammar: ShjLangua
   ["text", ["Text", "plain"]],
 ]);
 
+/** Words after a checked language that ci/docs.py reads and the reader never sees. */
+const MARKERS = new Set(["alone", "ignore", "no_run"]);
+const CHECKED = new Set(["python", "rust", "ts"]);
+const SPACES = /\s+/u;
+
 const SUBSECTION = 3;
 /** Nodes whose text a heading or the description would lose: raw HTML and Svelte. */
 const RAW = new Set(["html", "html_comment", "mustache", "svelte_tag", "svelte_block", "svelte_branch"]);
@@ -219,6 +224,14 @@ async function highlightAll(fences: readonly { code: string; lang: string }[], p
   return new Map(pairs);
 }
 
+/** Records a fence's info string words after its language unless they are markers of a checked language. */
+function markers(lang: string, meta: string, problems: string[]): void {
+  const words = meta.split(SPACES).filter((word) => word !== "");
+  if (words.length > 0 && (!CHECKED.has(lang) || words.some((word) => !MARKERS.has(word)))) {
+    problems.push(`a fence "${lang} ${meta}": only ${[...MARKERS].join(", ")}, after ${[...CHECKED].join(", ")}`);
+  }
+}
+
 /** Renders the root blocks with highlighted fences. */
 async function renderRoots(markdown: string, found: Collected): Promise<{ roots: Root[]; source: string }> {
   const { nodes, source } = parse_markdown_svelte(markdown, { plugins: [collect(found)] });
@@ -226,7 +239,8 @@ async function renderRoots(markdown: string, found: Collected): Promise<{ roots:
   const renderer = new CursorHTMLRenderer();
   renderer.code_braces = false;
   renderer.highlight = {
-    block(code, lang) {
+    block(code, lang, meta) {
+      markers(lang, meta, found.problems);
       fences.push({ code, lang });
       return null;
     },

@@ -21,7 +21,7 @@ The package is ESM only, with TypeScript types. It needs Node.js 24 or newer, or
 
 Both have the same API. Without rendering, calls that need it reject with `CapabilityMissing`:
 
-```ts
+```ts alone
 import { readFile } from "node:fs/promises";
 import { Document, PdfError, Sink, Source, capabilities } from "starlightpdf/without-rendering";
 
@@ -51,7 +51,7 @@ In Node.js and in a worker a call holds the thread until it is done, though it r
 
 On a page's main thread the page stays responsive: the package starts its own worker and sends each call there. It loads `worker.js` and the `.wasm` file relative to its own URL, so serve the package's files as they are; resolve `"starlightpdf"` with a bundler or an import map.
 
-```ts
+```ts no_run
 import { Document, Sink, Source } from "starlightpdf";
 
 const response = await fetch("input.pdf");
@@ -73,7 +73,7 @@ A progress callback or `Sink.fromAppend` on a page's main thread is called synch
 
 Without them `crossOriginIsolated` is `false` and such a call rejects with `Unsupported`. Calls without callbacks work either way.
 
-```ts
+```ts no_run
 import { Document, Sink, Source } from "starlightpdf";
 
 const response = await fetch("input.pdf");
@@ -91,7 +91,7 @@ await document.save(await Sink.inMemory(), (done, total) => {
 
 A worker of your own that opens files the page posts to it. The page:
 
-```ts
+```ts no_run
 const worker = new Worker(new URL("pdf-worker.js", import.meta.url), { type: "module" });
 worker.addEventListener("message", (event) => {
   console.log(`pages: ${event.data}`);
@@ -101,7 +101,7 @@ worker.postMessage(await (await fetch("input.pdf")).blob());
 
 The worker, `pdf-worker.js`:
 
-```ts
+```ts no_run
 import { Document, Source } from "starlightpdf";
 
 addEventListener("message", async (event) => {

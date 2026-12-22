@@ -204,7 +204,7 @@ pub fn apply_redactions(
 ) -> Result<(), PdfError>
 ```
 ```ts
-applyRedactions(progress?: Progress | null, options?: { pages?: number[] }): Promise<void>
+applyRedactions(progress?: Progress | null, options?: { readonly pages?: readonly number[] }): Promise<void>
 ```
 ```python
 def apply_redactions(

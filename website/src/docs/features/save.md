@@ -205,7 +205,7 @@ await document.save(await Sink.inMemory(), (done, total) => {
   return true;
 });
 ```
-```python
+```python alone
 from starlightpdf import Document, Sink, Source
 
 

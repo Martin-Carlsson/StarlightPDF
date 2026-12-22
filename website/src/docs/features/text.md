@@ -78,7 +78,7 @@ The page's text in blocks of `unit`, as the page shows it now.
 pub fn blocks(&self, options: &BlocksOptions) -> Result<Blocks, PdfError>
 ```
 ```ts
-blocks(options?: { unit?: BlockUnit }): AsyncIterable<Block>
+blocks(options?: { readonly unit?: BlockUnit }): AsyncIterable<Block>
 ```
 ```python
 def blocks(self, *, unit: BlockUnit = "Paragraph") -> Blocks

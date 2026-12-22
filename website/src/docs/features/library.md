@@ -33,7 +33,7 @@ print(f"{major}.{minor}")
 
 Rendering is a capability a build can leave out: the Rust crate without its `rendering` feature, or the npm entry point `starlightpdf/without-rendering`. Check before you render; a call that needs it fails `CapabilityMissing`. See [Installation](/docs/installation#rendering).
 
-```ts
+```ts alone
 import { capabilities } from "starlightpdf/without-rendering";
 
 console.log(await capabilities()); // []
@@ -74,7 +74,7 @@ pub fn capabilities() -> Vec<Capability>
 function capabilities(): Promise<Capability[]>;
 ```
 ```python
-def capabilities() -> list[Literal["Conversion", "Ocr", "Printing", "Rendering", "Signing"]]: ...
+def capabilities() -> list[Capability]: ...
 ```
 
 Never fails.

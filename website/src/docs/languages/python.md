@@ -61,8 +61,8 @@ with Document.open(Source.from_file("input.pdf")) as document:
         print(bookmark.info.title)
 ```
 
-`document.pages` iterates the pages as a list would: each step reads the page count again, so a page inserted ahead
-is reached.
+`document.pages` iterates the pages as a list would: each step reads the next page, so a page inserted ahead is
+reached.
 
 ## Threads
 

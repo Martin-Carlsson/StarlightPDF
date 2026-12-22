@@ -254,19 +254,14 @@ Scripts and actions in a PDF are never run. They can be read, as data.
 The deviations tolerated so far, up to the resource policy's `warning_limit`, as a cursor of [`Deviation`](/docs/reference/types#deviation).
 
 ```rust
-let warnings = document.warnings()?;
-while let Some(warning) = warnings.next()? {
-    println!("{}", warning.clause);
-}
+pub fn warnings(&self) -> Result<Deviations, PdfError>
 ```
 ```ts
-for await (const warning of document.warnings()) {
-  console.log(warning.clause);
-}
+warnings(): AsyncIterable<Deviation>
 ```
 ```python
-for warning in document.warnings:
-    print(warning.clause)
+@property
+def warnings(self) -> Deviations
 ```
 
 Lists the warnings found when it is called; later reads may add more. Fails with `DocumentClosed`.
@@ -276,13 +271,14 @@ Lists the warnings found when it is called; later reads may add more. Fails with
 How many deviations `warning_limit` kept out of `warnings`.
 
 ```rust
-let dropped: u64 = document.dropped_warnings()?;
+pub fn dropped_warnings(&self) -> Result<u64, PdfError>
 ```
 ```ts
-const dropped: number = await document.droppedWarnings();
+droppedWarnings(): Promise<number>
 ```
 ```python
-dropped: int = document.dropped_warnings
+@property
+def dropped_warnings(self) -> int
 ```
 
 Fails with `DocumentClosed`.

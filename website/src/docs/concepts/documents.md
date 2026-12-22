@@ -98,23 +98,17 @@ A [progress callback](/docs/concepts/long-operations) must not change the docume
 Closes the document. Later calls on it and its dependent handles fail `DocumentClosed`; closing again does nothing. Never writes.
 
 ```rust
-document.close(&CloseOptions::default())?;
+pub fn close(&self, options: &CloseOptions) -> Result<(), PdfError>
 ```
 ```ts
-await document.close();
-
-// Or close at the end of the scope:
-await using document = await Document.open(source);
+close(): Promise<void>
 ```
 ```python
-document.close()
-
-# Or close at the end of the block:
-with Document.open(source) as document:
-    ...
+def close(self) -> None
 ```
 
-`CloseOptions` has no fields. Never fails.
+`CloseOptions` has no fields. Never fails. In JavaScript, `await using` closes at the end of the scope; in Python, `with`
+closes at the end of the block.
 
 In JavaScript, `close` does not free memory either: it is freed when the garbage collector collects the document and every page, annotation, bookmark and cursor of it.
 
@@ -123,13 +117,14 @@ In JavaScript, `close` does not free memory either: it is freed when the garbage
 Whether the document differs from its source: after an edit, or for a document made by `Document.create` or `Document.split`.
 
 ```rust
-let changed: bool = document.has_changes()?;
+pub fn has_changes(&self) -> Result<bool, PdfError>
 ```
 ```ts
-const changed: boolean = await document.hasChanges();
+hasChanges(): Promise<boolean>
 ```
 ```python
-changed: bool = document.has_changes
+@property
+def has_changes(self) -> bool
 ```
 
 A save does not reset it; a document opened from the saved bytes has none. Fails with `DocumentClosed`.
@@ -139,14 +134,14 @@ A save does not reset it; a document opened from the saved bytes has none. Fails
 The effective PDF version: the header's, or the catalog's `Version` entry when that is later (ISO 32000-2:2020, 7.5.2, 7.7.2).
 
 ```rust
-let version = document.version()?;
-println!("{}.{}", version.major, version.minor);
+pub fn version(&self) -> Result<Version, PdfError>
 ```
 ```ts
-const [major, minor] = await document.version();
+version(): Promise<[number, number]>
 ```
 ```python
-major, minor = document.version
+@property
+def version(self) -> tuple[int, int]
 ```
 
 Returns a [`Version`](/docs/reference/types#version). To read only the header without opening, use [`header_version`](/docs/features/library). Fails with `DocumentClosed`, `Io`, `Malformed`, `LimitExceeded`, `BudgetExceeded`, `StaleHandle` or `Unsupported` when reading the catalog fails.

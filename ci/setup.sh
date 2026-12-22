@@ -152,12 +152,12 @@ for arg; do
   # A fuzz area of ci/fuzz-areas.txt sets up as fuzz.
   if awk -v a="${area}" '$1 == a { found = 1 } END { exit !found }' ci/fuzz-areas.txt; then area=fuzz; fi
   case ${area} in
-    javascript | javascript-* | mods | website | website-advisories) node_npm ;;
+    docs-javascript | javascript | javascript-* | mods | website | website-advisories) node_npm ;;
     *) ;;
   esac
   case ${area} in
-    advisories | audits | ci-notices | core | dependencies | dependency-licenses | fuzz | javascript | javascript-* | \
-      memory | memory-pages | python | tool-dependencies | website)
+    advisories | audits | ci-notices | core | dependencies | dependency-licenses | docs-* | fuzz | javascript | \
+      javascript-* | memory | memory-pages | python | tool-dependencies | website)
       # rust-toolchain.toml's.
       rustup toolchain install --no-self-update
       cargo fetch --locked
@@ -197,7 +197,7 @@ for arg; do
       nightly=$(sed -n "s/^nightly='\(.*\)'$/\1/p" ci/fuzz.sh)
       rustup toolchain install --no-self-update --profile minimal "${nightly:?}"
       ;;
-    javascript | javascript-* | website)
+    docs-javascript | javascript | javascript-* | website)
       rustup target add wasm32-unknown-unknown
       fetch wasm-bindgen-cli@0.2.130 \
         'wasm-bindgen/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-x86_64-unknown-linux-musl.tar.gz 9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f' \
@@ -216,7 +216,7 @@ for arg; do
     # The tools of the lints hook.sh check runs.
     hook) sh ci/setup.sh mods ruff shell ;;
     mods) npx_cache prettier@3.10.3 ;;
-    corpus | python) wheels ;;
+    corpus | docs-python | python) wheels ;;
     ruff)
       wheels
       tool ruff \

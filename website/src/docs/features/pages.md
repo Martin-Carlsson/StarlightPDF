@@ -174,7 +174,7 @@ The page at `index`.
 pub fn page(&self, options: &PageOptions) -> Result<Page, PdfError>
 ```
 ```ts
-page(options: { index: number }): Promise<Page>
+page(options: { readonly index: number }): Promise<Page>
 ```
 ```python
 def page(self, *, index: int) -> Page
@@ -185,7 +185,7 @@ def page(self, *, index: int) -> Page
 | `index` | integer | required | Zero-based page index. |
 
 Returns a `Page`. Fails with `InvalidArgument` for an index past the last page. In Python, `document.pages` iterates
-the pages as a list would, reading the page count at each step.
+the pages as a list would, reading the next page at each step.
 
 ### `Document.page_count`
 
@@ -227,7 +227,7 @@ A page boundary in default user space (ISO 32000-2:2020, 14.11.2).
 pub fn boundary(&self, options: &BoundaryOptions) -> Result<Rect, PdfError>
 ```
 ```ts
-boundary(options?: { kind?: Boundary }): Promise<Rect>
+boundary(options?: { readonly kind?: Boundary }): Promise<Rect>
 ```
 ```python
 def boundary(self, *, kind: Boundary = "Crop") -> Rect
@@ -267,7 +267,7 @@ Turns the page clockwise by `degrees` from its current rotation.
 pub fn rotate_by(&self, options: &RotateByOptions) -> Result<(), PdfError>
 ```
 ```ts
-rotateBy(options: { degrees: number }): Promise<void>
+rotateBy(options: { readonly degrees: number }): Promise<void>
 ```
 ```python
 def rotate_by(self, *, degrees: int) -> None
@@ -287,7 +287,7 @@ Sets the rotation.
 pub fn set_rotation(&self, options: &SetRotationOptions) -> Result<(), PdfError>
 ```
 ```ts
-setRotation(options: { degrees: number }): Promise<void>
+setRotation(options: { readonly degrees: number }): Promise<void>
 ```
 ```python
 def set_rotation(self, *, degrees: int) -> None

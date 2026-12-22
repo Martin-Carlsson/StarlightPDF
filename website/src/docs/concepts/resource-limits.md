@@ -108,33 +108,22 @@ with Document.open(Source.from_file("deep-bookmarks.pdf"), policy) as document:
 Makes a policy. Each option left unset takes its default.
 
 ```rust
-use starlightpdf::limits::{ResourcePolicy, ResourcePolicyOptions};
-
-let mut options = ResourcePolicyOptions::default();
-options.decoded_limit = Some(1 << 30);
-options.depth_limit = Some(256);
-options.memory_budget = Some(1 << 30);
-options.object_limit = Some(16_777_216);
-options.warning_limit = Some(1000);
-let policy = ResourcePolicy::new(&options)?;
+// starlightpdf::limits
+pub fn new(options: &ResourcePolicyOptions) -> Result<ResourcePolicy, PdfError>
 ```
 ```ts
-const policy = await ResourcePolicy.create({
-  decodedLimit: 2 ** 30,
-  depthLimit: 256,
-  memoryBudget: 2 ** 30,
-  objectLimit: 16_777_216,
-  warningLimit: 1000,
-});
+static create(options: ResourcePolicyOptions): Promise<ResourcePolicy>
 ```
 ```python
-policy = ResourcePolicy(
-    decoded_limit=1 << 30,
-    depth_limit=256,
-    memory_budget=1 << 30,
-    object_limit=16_777_216,
-    warning_limit=1000,
-)
+def __new__(
+    cls,
+    *,
+    decoded_limit: int | None = None,
+    depth_limit: int | None = None,
+    memory_budget: int | None = None,
+    object_limit: int | None = None,
+    warning_limit: int | None = None,
+) -> Self
 ```
 
 | Option          | Type                | Default    | Description                                                                                                             |
