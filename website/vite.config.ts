@@ -1,7 +1,7 @@
 import adapter from "@sveltejs/adapter-static";
 import { sveltekit } from "@sveltejs/kit/vite";
 import tailwindcss from "@tailwindcss/vite";
-import { createLogger, defineConfig } from "vite";
+import { createLogger, defineConfig, type Plugin } from "vite";
 import { listNpmPackages, path } from "./npm-packages.ts";
 
 const logger = createLogger();
@@ -11,6 +11,18 @@ const npm = listNpmPackages(path("../target/website/npm-packages.txt"), [
   path("src/"),
   path("../target/website/package/without-rendering/"),
 ]);
+
+const DOCS = path("src/docs/");
+// The pages' load reads src/docs on the server alone, whose changes Vite does not take to the browser.
+const reloadDocs: Plugin = {
+  name: "reload-docs",
+  apply: "serve",
+  hotUpdate({ file, modules, server }) {
+    if (this.environment.name === "ssr" && modules.length > 0 && file.startsWith(DOCS)) {
+      server.environments.client.hot.send({ type: "full-reload" });
+    }
+  },
+};
 
 export default defineConfig({
   // A warning fails the build.
@@ -24,6 +36,7 @@ export default defineConfig({
     },
   },
   plugins: [
+    reloadDocs,
     npm.client,
     tailwindcss(),
     sveltekit({

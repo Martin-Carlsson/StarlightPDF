@@ -1,6 +1,7 @@
-import { href, type NavPage, pages } from "../../docs/navigation.ts";
+import { href, type NavPage, navigation, pages } from "../../docs/navigation.ts";
 import { render } from "./markdown.server.ts";
 import type { DocPage, Link, Rendered, SearchEntry } from "./types.ts";
+import { unmarked } from "./unmarked.server.ts";
 
 const FILE = /^\/src\/docs\/(?<slug>.+)\.md$/u;
 
@@ -20,6 +21,7 @@ if (unlisted.length > 0 || missing.length > 0) {
   );
 }
 
+const SPACES = /\s+/gu;
 const rendered = new Map<string, Promise<Rendered>>();
 
 function rendering(page: NavPage): Promise<Rendered> {
@@ -44,6 +46,11 @@ function link(page: NavPage | undefined): Link | null {
   return { href: href(page.slug), title: page.title };
 }
 
+/** The path of the page's Markdown, by llmstxt.org: `/docs/index.md` for `index`, else its path plus `.md`. */
+function markdownHref(slug: string): string {
+  return `/docs/${slug}.md`;
+}
+
 /** The page at `slug`, or null when there is none. */
 export async function docPage(slug: string): Promise<DocPage | null> {
   const at = pages.findIndex((listed) => listed.slug === slug);
@@ -65,4 +72,37 @@ export function searchIndex(): Promise<SearchEntry[]> {
       };
     }),
   );
+}
+
+/** The Markdown of the page at `slug`, as readers see it, or null when there is none. */
+export function docMarkdown(slug: string): string | null {
+  const source = sources.get(slug);
+  if (source === undefined) {
+    return null;
+  }
+  return unmarked(source);
+}
+
+/** The llms.txt of llmstxt.org: the introduction's description, then each group's pages, linking their Markdown. */
+export async function llmsTxt(): Promise<string> {
+  const descriptions = new Map(
+    await Promise.all(
+      pages.map(async (page) => {
+        const { description } = await rendering(page);
+        return [page.slug, description.replaceAll(SPACES, " ")] as const;
+      }),
+    ),
+  );
+  const sections = navigation.map((group) => {
+    const items = group.pages.map(
+      ({ slug, title }) => `- [${title}](${markdownHref(slug)}): ${descriptions.get(slug) ?? ""}`,
+    );
+    return `## ${group.title}\n\n${items.join("\n")}\n`;
+  });
+  return [`# StarlightPDF\n\n> ${descriptions.get("index") ?? ""}\n`, ...sections].join("\n");
+}
+
+/** Every page's Markdown, in the navigation's order. */
+export function llmsFullTxt(): string {
+  return pages.map(({ slug }) => docMarkdown(slug) ?? "").join("\n");
 }

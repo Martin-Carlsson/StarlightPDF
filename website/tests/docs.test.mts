@@ -212,13 +212,70 @@ await until("the found panel to show", () => selected(group) === label);
 const after = others.map(selected);
 const stored = () => win.localStorage.getItem("starlightpdf:language");
 const found = stored();
+const search = win.location.search;
 const tab = [...group.querySelectorAll('[role="tab"]')].find((each) => each.textContent.trim() !== label);
 tab.click();
 await until("the clicked tab to show", () => selected(group) === tab.textContent.trim());
-return { others: others.length, kept: after.every((one, index) => one === before[index]), found, clicked: stored() !== null };`);
+return { others: others.length, kept: after.every((one, index) => one === before[index]), found, search, clicked: stored() !== null };`);
   const { text } = report as { text?: { others?: number } };
   assert.ok((text?.others ?? 0) > 0, `no other group shares the found language: ${JSON.stringify(report)}`);
-  assert.deepEqual(report, { ok: true, text: { clicked: true, found: null, kept: true, others: text?.others } });
+  assert.deepEqual(report, {
+    ok: true,
+    text: { clicked: true, found: null, kept: true, others: text?.others, search: "" },
+  });
+});
+
+it("?lang= chooses its language in every group and stores it, and the next page's URL keeps it", {
+  timeout: LIMIT,
+}, async () => {
+  const paths = await docPaths();
+  const htmls = await Promise.all(paths.map((each) => readFile(join(SITE, builtFile(each)), "utf8")));
+  const path = paths.find((_, index) => (htmls[index]?.match(TAB_GROUPS)?.length ?? 0) > 1);
+  assert.ok(path !== undefined, "no documentation page has two tab groups");
+  const { report } = await browse(`const frame = await open(${JSON.stringify(`${path}?lang=python`)});
+const win = frame.contentWindow;
+await until("SvelteKit to start", () => Object.keys(win.history.state ?? {}).some((key) => key.startsWith("sveltekit:")));
+const doc = frame.contentDocument;
+const shown = [...doc.querySelectorAll('[role="tablist"]')]
+  .filter((list) => [...list.querySelectorAll('[role="tab"]')].some((tab) => tab.textContent.trim() === "Python"))
+  .map((list) => list.querySelector('[aria-selected="true"]').textContent.trim());
+const stored = win.localStorage.getItem("starlightpdf:language");
+const link = doc.querySelector('.sidebar .nav-link:not([aria-current])');
+link.click();
+await until("the next page", () => win.location.pathname === link.pathname);
+await until("its URL to name the language", () => win.location.search !== "");
+return { groups: shown.length > 1, search: win.location.search, shown: [...new Set(shown)], stored };`);
+  assert.deepEqual(report, {
+    ok: true,
+    text: { groups: true, search: "?lang=python", shown: ["Python"], stored: "python" },
+  });
+});
+
+it("a chosen tab names its language in the URL, keeping the fragment, focus and history", {
+  timeout: LIMIT,
+}, async () => {
+  const { report } = await browse(`const frame = await open("/docs/quick-start");
+const win = frame.contentWindow;
+await until("SvelteKit to start", () => Object.keys(win.history.state ?? {}).some((key) => key.startsWith("sveltekit:")));
+const doc = frame.contentDocument;
+const anchor = doc.querySelector("#content a.anchor");
+anchor.click();
+await until("the fragment", () => win.location.hash === anchor.hash);
+const entries = win.history.length;
+const tab = [...doc.querySelectorAll('[role="tab"]')].find((each) => each.textContent.trim() === "JavaScript");
+tab.focus();
+tab.click();
+await until("the URL to name the language", () => win.location.search !== "");
+return {
+  entries: win.history.length - entries,
+  focused: doc.activeElement === tab,
+  kept: win.location.hash === anchor.hash,
+  search: win.location.search,
+};`);
+  assert.deepEqual(report, {
+    ok: true,
+    text: { entries: 0, focused: true, kept: true, search: "?lang=javascript" },
+  });
 });
 
 it("a copy button tells screen readers the code was copied", { timeout: LIMIT }, async () => {
@@ -369,4 +426,32 @@ it("each prerendered page's CSP lists the hash of each of its inline scripts, ap
     found,
     files.map((file) => ({ file, others: true, own: true, unlisted: [] })),
   );
+});
+
+const LLMS_LINK = /^- \[[^\]]+\]\((?<url>[^)\s]+)\)/gmu;
+const LLMS_TITLE = /^# \S/u;
+const LLMS_SUMMARY = /^> \S/u;
+/** An opening fence's words after its language that only ci/docs.py reads. */
+const FENCE_MARKERS = /^(?<open>```[a-z]+)(?: (?:alone|no_run))+$/gmu;
+
+// llmstxt.org, "Format": an H1, a blockquote, then lists of links; "Proposal": a page's Markdown is at its URL plus
+// .md, and a directory's at index.md.
+it("llms.txt links each page's Markdown once, and llms-full.txt holds them all in its order", {
+  timeout: LIMIT,
+}, async () => {
+  const text = await readFile(join(SITE, "llms.txt"), "utf8");
+  const [title = "", , summary = ""] = text.split("\n");
+  assert.ok(LLMS_TITLE.test(title), `llms.txt starts with ${title}, not its H1`);
+  assert.ok(LLMS_SUMMARY.test(summary), `llms.txt has ${summary}, not its blockquote, after its H1`);
+  const urls = [...text.matchAll(LLMS_LINK)].map(({ groups }) => groups ?? {}).map(({ url = "" }) => url);
+  const files = (await readdir(DOCS, { recursive: true })).filter((name) => name.endsWith(".md"));
+  assert.equal(new Set(urls).size, urls.length, `a page linked twice in ${JSON.stringify(urls)}`);
+  assert.deepEqual(new Set(urls), new Set(files.map((name) => `/docs/${name.replaceAll(sep, "/")}`)));
+  const markdown = await Promise.all(urls.map((url) => readFile(join(SITE, url), "utf8")));
+  const sources = await Promise.all(urls.map((url) => readFile(join(DOCS, url.slice("/docs/".length)), "utf8")));
+  assert.deepEqual(
+    markdown,
+    sources.map((source) => source.replaceAll(FENCE_MARKERS, "$<open>")),
+  );
+  assert.equal(await readFile(join(SITE, "llms-full.txt"), "utf8"), markdown.join("\n"));
 });

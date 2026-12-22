@@ -4,8 +4,8 @@ import "./shell.css";
 import "./prose.css";
 import "./code.css";
 import { Drawer, DrawerBackdrop, DrawerContent, DrawerTitle, DrawerTrigger } from "@ui-sdk/svelte/drawer";
-import { onMount, setContext } from "svelte";
-import { afterNavigate } from "$app/navigation";
+import { setContext } from "svelte";
+import { afterNavigate, goto } from "$app/navigation";
 import { LANGUAGE, Language } from "./language.svelte.ts";
 import Search from "./Search.svelte";
 import Sidebar from "./Sidebar.svelte";
@@ -16,11 +16,26 @@ const language = new Language();
 setContext(LANGUAGE, language);
 let menu = $state(false);
 
-onMount(() => {
-  language.restore();
-});
-afterNavigate(() => {
+/** Names the chosen language in the URL in place: no history entry, scroll or focus change. */
+function carry(): void {
+  // `page.url` misses a shallow change and `page.shallow.url` a later fragment; the address bar has both.
+  const url = language.named(new URL(location.href));
+  if (url !== null) {
+    goto(url, { replace: true, shallow: true });
+  }
+}
+
+afterNavigate(({ to, type }) => {
   menu = false;
+  if (type === "enter" && to !== null) {
+    language.restore(to.url);
+  }
+  carry();
+});
+$effect(() => {
+  if (language.chosen !== null) {
+    carry();
+  }
 });
 </script>
 

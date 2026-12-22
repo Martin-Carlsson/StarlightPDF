@@ -10,6 +10,7 @@ import {
 } from "@mdsvex/render/html-cursor";
 import { type ShjLanguage, type ShjToken, tokenize } from "@speed-highlight/core";
 import type { Block, Heading, Rendered } from "./types.ts";
+import { MARKERS } from "./unmarked.server.ts";
 
 /** Fence languages: their tab label and highlighter grammar. */
 const LANGUAGES: ReadonlyMap<string, readonly [label: string, grammar: ShjLanguage]> = new Map([
@@ -22,8 +23,6 @@ const LANGUAGES: ReadonlyMap<string, readonly [label: string, grammar: ShjLangua
   ["text", ["Text", "plain"]],
 ]);
 
-/** Words after a checked language that ci/docs.py reads and the reader never sees. */
-const MARKERS = new Set(["alone", "no_run"]);
 const CHECKED = new Set(["python", "rust", "ts"]);
 const SPACES = /\s+/u;
 
