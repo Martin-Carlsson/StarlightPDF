@@ -257,6 +257,40 @@ return { groups: shown.length > 1, search: win.location.search, shown: [...new S
   });
 });
 
+it("hovering a sidebar link loads its page's data, which the click then shows without a reload or a CSP breach", {
+  timeout: LIMIT,
+}, async () => {
+  const { report } = await browse(`const frame = await open("/docs?lang=python");
+const win = frame.contentWindow;
+await until("SvelteKit to start", () => Object.keys(win.history.state ?? {}).some((key) => key.startsWith("sveltekit:")));
+const doc = frame.contentDocument;
+const link = await until("a sidebar link naming the language", () =>
+  doc.querySelector('.sidebar .nav-link:not([aria-current])[href*="?lang="]'),
+);
+const { pathname, search } = link;
+const fetched = () =>
+  win.performance
+    .getEntriesByType("resource")
+    .filter(({ name }) => new URL(name).pathname === pathname + "/__data.json").length;
+link.dispatchEvent(new win.MouseEvent("mouseover", { bubbles: true }));
+await until("the hovered page's data", () => fetched() > 0);
+link.click();
+await until("the hovered page", () => win.location.pathname === pathname);
+return { ...(await inspect(frame)), fetched: fetched(), kept: frame.contentDocument === doc, search: win.location.search, linked: search };`);
+  assert.deepEqual(report, {
+    ok: true,
+    text: {
+      fetched: 1,
+      icon: OK,
+      kept: true,
+      linked: "?lang=python",
+      search: "?lang=python",
+      titled: true,
+      violations: [],
+    },
+  });
+});
+
 const JAVASCRIPT = "?lang=javascript";
 
 it("a chosen tab names its language in the URL, keeping the fragment, focus and history, through Back and Forward", {
