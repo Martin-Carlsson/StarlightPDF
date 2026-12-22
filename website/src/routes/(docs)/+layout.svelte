@@ -4,38 +4,27 @@ import "./shell.css";
 import "./prose.css";
 import "./code.css";
 import { Drawer, DrawerBackdrop, DrawerContent, DrawerTitle, DrawerTrigger } from "@ui-sdk/svelte/drawer";
-import { setContext } from "svelte";
+import { onMount, setContext } from "svelte";
 import { afterNavigate, goto } from "$app/navigation";
+import { page } from "$app/state";
 import { LANGUAGE, Language } from "./language.svelte.ts";
 import Search from "./Search.svelte";
 import Sidebar from "./Sidebar.svelte";
 import ThemeToggle from "./ThemeToggle.svelte";
 
 const { children } = $props();
-const language = new Language();
+// In place: no history entry, scroll or focus change.
+const language = new Language((url) => goto(url, { replace: true, shallow: true }));
 setContext(LANGUAGE, language);
 let menu = $state(false);
 
-/** Names the chosen language in the URL in place: no history entry, scroll or focus change. */
-function carry(): void {
-  // `page.url` misses a shallow change and `page.shallow.url` a later fragment; the address bar has both.
-  const url = language.named(new URL(location.href));
-  if (url !== null) {
-    goto(url, { replace: true, shallow: true });
-  }
-}
-
-afterNavigate(({ to, type }) => {
-  menu = false;
-  if (type === "enter" && to !== null) {
-    language.restore(to.url);
-  }
-  carry();
+onMount(() => {
+  language.restore(page.url);
 });
-$effect(() => {
-  if (language.chosen !== null) {
-    carry();
-  }
+afterNavigate(() => {
+  menu = false;
+  // The shell's links name the language; the pages' own do not.
+  language.carry();
 });
 </script>
 
@@ -54,7 +43,7 @@ $effect(() => {
     </Drawer>
     <a class="wordmark" href="/" data-sveltekit-reload>StarlightPDF</a>
     <nav class="header-links" aria-label="Site">
-      <a class="header-link" href="/docs">Docs</a>
+      <a class="header-link" href={language.href("/docs")}>Docs</a>
     </nav>
     <div class="header-end">
       <Search />

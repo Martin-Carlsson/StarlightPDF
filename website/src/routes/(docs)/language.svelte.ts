@@ -15,9 +15,16 @@ export class Language {
   chosen: string | null = $state(null);
   #stored: string | null = $state(null);
   readonly current: string | null = $derived(this.chosen ?? this.#stored);
+  readonly #name: string | undefined = $derived([...NAMES].find(([, language]) => language === this.chosen)?.[0]);
+  readonly #replace: (url: URL) => void;
+
+  /** `replace` puts a URL in the address bar in place of the current one. */
+  constructor(replace: (url: URL) => void) {
+    this.#replace = replace;
+  }
 
   /** Chooses the language `url` names, else takes the stored one. */
-  restore(url: URL): void {
+  restore(url: { readonly searchParams: Pick<URLSearchParams, "get"> }): void {
     const named = NAMES.get(url.searchParams.get(PARAMETER) ?? "");
     if (named !== undefined) {
       this.choose(named);
@@ -37,16 +44,26 @@ export class Language {
     } catch {
       // Site data is blocked: the choice lasts for this page.
     }
+    this.carry();
   }
 
-  /** `url` naming the chosen language, or null when it does or none is chosen. */
-  named(url: URL): URL | null {
-    const name = [...NAMES].find(([, language]) => language === this.chosen)?.[0];
-    if (name === undefined || url.searchParams.get(PARAMETER) === name) {
-      return null;
+  /** Names the chosen language in the address bar, if it does not yet. */
+  carry(): void {
+    // `page.url` misses a shallow change and `page.shallow.url` a later fragment; the address bar has both.
+    const url = new URL(location.href);
+    if (this.#name !== undefined && url.searchParams.get(PARAMETER) !== this.#name) {
+      url.searchParams.set(PARAMETER, this.#name);
+      this.#replace(url);
     }
-    const next = new URL(url);
-    next.searchParams.set(PARAMETER, name);
-    return next;
+  }
+
+  /** The site path `path`, naming the chosen language. */
+  href(path: string): string {
+    if (this.#name === undefined) {
+      return path;
+    }
+    const url = new URL(path, location.href);
+    url.searchParams.set(PARAMETER, this.#name);
+    return `${url.pathname}${url.search}${url.hash}`;
   }
 }

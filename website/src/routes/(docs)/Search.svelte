@@ -16,13 +16,16 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@ui-sdk/svelte/dialog";
+import { getContext } from "svelte";
 import { goto } from "$app/navigation";
+import { LANGUAGE, type Language } from "./language.svelte.ts";
 import type { SearchEntry } from "./types.ts";
 
 interface Result extends CommandDataItem {
   page: string | null;
 }
 
+const language = getContext<Language>(LANGUAGE);
 let open = $state(false);
 let status: "idle" | "loading" | "error" = $state("idle");
 let entries: SearchEntry[] | null = $state(null);
@@ -57,7 +60,7 @@ function load(): void {
 
 async function run(value: string): Promise<void> {
   open = false;
-  await goto(value);
+  await goto(language.href(value));
 }
 
 function results(data: CommandData): CommandDataItem[] {

@@ -20,15 +20,15 @@ let value = $derived(fences.find(({ lang }) => lang === language.current)?.lang 
   hiddenUntilFound
   onValueChange={(next, details) => {
     value = next;
-    // Find in page shows this group's match without choosing a language for every group.
-    if (next !== null && details.reason !== "find-in-page") {
+    // Arrow keys choose here, a press in its click, as pressing the tab shown changes no value. Find in page only shows.
+    if (next !== null && details.reason === "list-navigation") {
       language.choose(next);
     }
   }}
 >
   <TabsList aria-label="Language">
     {#each fences as fence (fence.lang)}
-      <TabsTab value={fence.lang}>{fence.label}</TabsTab>
+      <TabsTab value={fence.lang} onclick={() => language.choose(fence.lang)}>{fence.label}</TabsTab>
     {/each}
   </TabsList>
   {#each fences as fence (fence.lang)}

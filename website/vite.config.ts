@@ -12,13 +12,14 @@ const npm = listNpmPackages(path("../target/website/npm-packages.txt"), [
   path("../target/website/package/without-rendering/"),
 ]);
 
-const DOCS = path("src/docs/");
 // The pages' load reads src/docs on the server alone, whose changes Vite does not take to the browser.
 const reloadDocs: Plugin = {
   name: "reload-docs",
   apply: "serve",
   hotUpdate({ file, modules, server }) {
-    if (this.environment.name === "ssr" && modules.length > 0 && file.startsWith(DOCS)) {
+    // Vite gives both as normalized paths, with forward slashes on Windows too.
+    const docs = `${this.environment.config.root}/src/docs/`;
+    if (this.environment.name === "ssr" && modules.length > 0 && file.startsWith(docs)) {
       server.environments.client.hot.send({ type: "full-reload" });
     }
   },

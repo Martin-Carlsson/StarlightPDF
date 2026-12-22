@@ -1,10 +1,13 @@
 <script lang="ts">
 import { announce, prepareAnnouncements } from "@ui-sdk/core";
+import { getContext } from "svelte";
 import { on } from "svelte/events";
 import CodeTabs from "../../CodeTabs.svelte";
+import { LANGUAGE, type Language } from "../../language.svelte.ts";
 import Toc from "../../Toc.svelte";
 
 const { data } = $props();
+const language = getContext<Language>(LANGUAGE);
 const COPIED_FOR = 2000;
 
 function copy(button: Element, code: string): void {
@@ -64,12 +67,12 @@ function copyButtons(article: HTMLElement): () => void {
     </article>
     <nav class="pager" aria-label="Previous and next page">
       {#if data.previous}
-        <a class="pager-link previous" href={data.previous.href} rel="prev"
+        <a class="pager-link previous" href={language.href(data.previous.href)} rel="prev"
           ><span class="pager-label">Previous</span>{data.previous.title}</a
         >
       {/if}
       {#if data.next}
-        <a class="pager-link next" href={data.next.href} rel="next"
+        <a class="pager-link next" href={language.href(data.next.href)} rel="next"
           ><span class="pager-label">Next</span>{data.next.title}</a
         >
       {/if}

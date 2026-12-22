@@ -153,7 +153,7 @@ return { ...result, apple, open: shown() };`);
 const TAB_GROUP = /data-slot="tabs"/u;
 const TAB_GROUPS = /data-slot="tabs"/gu;
 
-it("a language chosen in one tab group is chosen in every group, and still after a reload", {
+it("a language chosen in one tab group is chosen in every group, and still after a reload, which names it in no URL until a tab is pressed", {
   timeout: LIMIT,
 }, async () => {
   const paths = await docPaths();
@@ -184,8 +184,11 @@ await until("the reloaded page to show " + label, () => {
   const shown = chosen(again.contentDocument, label);
   return shown.length > 0 && shown.every((one) => one === label);
 });
-return { first: label === tabs[0].textContent.trim() };`);
-  assert.deepEqual(report, { ok: true, text: { first: false } });
+const restored = again.contentWindow.location.search;
+again.contentDocument.querySelector('[role="tab"][aria-selected="true"]').click();
+await until("the pressed tab to name its language", () => again.contentWindow.location.search !== "");
+return { first: label === tabs[0].textContent.trim(), restored };`);
+  assert.deepEqual(report, { ok: true, text: { first: false, restored: "" } });
 });
 
 // HTML, 6.6.2: find in page fires beforematch on a hidden="until-found" element before it reveals it.
@@ -225,20 +228,23 @@ return { others: others.length, kept: after.every((one, index) => one === before
   });
 });
 
-it("?lang= chooses its language in every group and stores it, and the next page's URL keeps it", {
+it("?lang= chooses its language in every group over the stored one, and the next page's URL keeps it", {
   timeout: LIMIT,
 }, async () => {
   const paths = await docPaths();
   const htmls = await Promise.all(paths.map((each) => readFile(join(SITE, builtFile(each)), "utf8")));
   const path = paths.find((_, index) => (htmls[index]?.match(TAB_GROUPS)?.length ?? 0) > 1);
   assert.ok(path !== undefined, "no documentation page has two tab groups");
-  const { report } = await browse(`const frame = await open(${JSON.stringify(`${path}?lang=python`)});
+  const { report } = await browse(`localStorage.setItem("starlightpdf:language", "rust");
+const frame = await open(${JSON.stringify(`${path}?lang=python`)});
 const win = frame.contentWindow;
-await until("SvelteKit to start", () => Object.keys(win.history.state ?? {}).some((key) => key.startsWith("sveltekit:")));
 const doc = frame.contentDocument;
-const shown = [...doc.querySelectorAll('[role="tablist"]')]
-  .filter((list) => [...list.querySelectorAll('[role="tab"]')].some((tab) => tab.textContent.trim() === "Python"))
-  .map((list) => list.querySelector('[aria-selected="true"]').textContent.trim());
+const selected = () =>
+  [...doc.querySelectorAll('[role="tablist"]')]
+    .filter((list) => [...list.querySelectorAll('[role="tab"]')].some((tab) => tab.textContent.trim() === "Python"))
+    .map((list) => list.querySelector('[aria-selected="true"]').textContent.trim());
+await until("every group with Python to show it", () => selected().length > 0 && selected().every((one) => one === "Python"));
+const shown = selected();
 const stored = win.localStorage.getItem("starlightpdf:language");
 const link = doc.querySelector('.sidebar .nav-link:not([aria-current])');
 link.click();
@@ -251,7 +257,9 @@ return { groups: shown.length > 1, search: win.location.search, shown: [...new S
   });
 });
 
-it("a chosen tab names its language in the URL, keeping the fragment, focus and history", {
+const JAVASCRIPT = "?lang=javascript";
+
+it("a chosen tab names its language in the URL, keeping the fragment, focus and history, through Back and Forward", {
   timeout: LIMIT,
 }, async () => {
   const { report } = await browse(`const frame = await open("/docs/quick-start");
@@ -266,15 +274,35 @@ const tab = [...doc.querySelectorAll('[role="tab"]')].find((each) => each.textCo
 tab.focus();
 tab.click();
 await until("the URL to name the language", () => win.location.search !== "");
-return {
+const chosen = {
   entries: win.history.length - entries,
   focused: doc.activeElement === tab,
   kept: win.location.hash === anchor.hash,
   search: win.location.search,
-};`);
+};
+const at = win.location.href;
+const next = doc.querySelector('a[rel="next"]');
+// The pager's link is kept and points on once the next page shows.
+const { pathname, search: linked } = next;
+next.click();
+await until("the next page", () => win.location.pathname === pathname);
+const there = win.location.href;
+win.history.back();
+await until("Back", () => win.location.href === at);
+win.history.forward();
+await until("Forward", () => win.location.href === there);
+await new Promise((done) => setTimeout(done, 300));
+return { ...chosen, linked, settled: win.location.href === there && win.history.length - entries === 1 };`);
   assert.deepEqual(report, {
     ok: true,
-    text: { entries: 0, focused: true, kept: true, search: "?lang=javascript" },
+    text: {
+      entries: 0,
+      focused: true,
+      kept: true,
+      linked: JAVASCRIPT,
+      search: JAVASCRIPT,
+      settled: true,
+    },
   });
 });
 
