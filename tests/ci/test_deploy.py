@@ -16,6 +16,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 CI = ROOT / ".github" / "workflows" / "ci.yml"
 MAIN = "refs/heads/main"
 PARENT = "1" * 40
+RUN_ID = "7"
 STEP = 6  # Indent of a step.
 WEBSITE = "website/src/app.html"
 OTHER = "fuzz/fuzz_targets/x.rs"
@@ -187,6 +188,11 @@ class Expression:
         return self.context[word]
 
 
+def unwrap(text: str) -> str:
+    """Return expression `text` without its `${{ }}`."""
+    return re.sub(r"^\$\{\{(.*)\}\}$", r"\1", text.strip())
+
+
 def jobs() -> list[str]:
     """Return ci.yml's job ids in order."""
     found: list[str] = []
@@ -197,10 +203,17 @@ def jobs() -> list[str]:
 
 
 def simulate(
-    event: str, ref: str, outputs: dict[str, dict[str, str]], failing: str = ""
+    event: str,
+    ref: str,
+    outputs: dict[str, dict[str, str]],
+    failing: str = "",
+    groups: dict[str, str] | None = None,
 ) -> dict[str, str]:
-    """Return each job's result: skipped, failure for job `failing`, else success."""
-    context = {"github.event_name": event, "github.ref": ref}
+    """Return each job's result: skipped, failure for job `failing`, else success.
+
+    Fills `groups` with each concurrency group; one is shared only by a job that runs.
+    """
+    context = {"github.event_name": event, "github.ref": ref, "github.run_id": RUN_ID}
     ancestors: dict[str, set[str]] = {}
     results: dict[str, str] = {}
     for job in jobs():
@@ -216,13 +229,20 @@ def simulate(
             "success": all(r == "success" for r in above),
             "failure": "failure" in above,
         }
-        text = re.sub(r"^\$\{\{(.*)\}\}$", r"\1", own.get("if", "success()"))
+        text = unwrap(own.get("if", "success()"))
         if not STATUS.search(text):
             text = f"success() && ({text})"
         ran = bool(Expression(text, context, status).value())
         results[job] = (
             ("failure" if job == failing else "success") if ran else "skipped"
         )
+        if group := keys(job, 6, "concurrency").get("group"):
+            name = str(Expression(unwrap(group), context, status).value())
+            if (name == RUN_ID) == ran:
+                msg = f"job {job}, run {ran}, takes concurrency group {name}"
+                raise AssertionError(msg)
+            if groups is not None:
+                groups[job] = name
         context[f"needs.{job}.result"] = results[job]
         for key, value in outputs.get(job, {}).items() if ran else ():
             context[f"needs.{job}.outputs.{key}"] = value
@@ -263,9 +283,15 @@ class Deploy(unittest.TestCase):
 
     def test_deploys_one_at_a_time(self) -> None:
         """Workflow syntax, `jobs.<job_id>.concurrency`: one group, no run cancelled."""
-        block = keys("deploy", 6, "concurrency")
-        self.assertNotIn("${{", block["group"])
-        self.assertEqual(block["cancel-in-progress"], "false")
+        self.assertEqual(
+            keys("deploy", 6, "concurrency")["cancel-in-progress"], "false"
+        )
+        push: dict[str, str] = {}
+        nightly: dict[str, str] = {}
+        simulate("push", MAIN, {"changes": areas("push", WEBSITE)}, groups=push)
+        tagged = {"changes": areas("schedule", ""), "tag": {"tagged": "true"}}
+        simulate("schedule", MAIN, tagged, groups=nightly)
+        self.assertEqual(push["deploy"], nightly["deploy"])
 
     def test_pull_request_never_deploys(self) -> None:
         """Whatever the jobs output or fail, a pull request neither tags nor deploys."""

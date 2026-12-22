@@ -211,13 +211,14 @@ jobs:
   deploy:
     name: Deploy the website
     needs: [changes, check, tag]
-    # The nightly once tagged; a push that changes the website.
-    if: github.ref == 'refs/heads/main' && !cancelled() && (needs.tag.outputs.tagged == 'true' || needs.changes.outputs.website == 'true')
+    # The nightly once tagged; a push that changes the website. The group repeats the condition.
+    if: github.ref == 'refs/heads/main' && (needs.tag.outputs.tagged == 'true' || needs.changes.outputs.website == 'true') && !cancelled()
     # Holds the Cloudflare secrets; the owner restricts it to main.
     environment: website
     # One at a time, each of main's newest commit, so the site never goes back; a newer waiting deploy replaces one.
+    # A skipped one takes its run's group.
     concurrency:
-      group: website
+      group: ${{ github.ref == 'refs/heads/main' && (needs.tag.outputs.tagged == 'true' || needs.changes.outputs.website == 'true') && 'website' || github.run_id }}
       cancel-in-progress: false
     runs-on: ubuntu-26.04
     timeout-minutes: 10

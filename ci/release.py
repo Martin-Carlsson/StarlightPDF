@@ -96,13 +96,17 @@ def check_version(given: str, sha: str) -> None:
 
 
 def check_ci(sha: str) -> None:
-    """Fail unless the latest gate check of a CI run on `sha` passed."""
+    """Fail unless the latest gate check of a nightly's CI run on `sha` passed."""
     repo = "repos/{owner}/{repo}"
     runs = api(
         f"{repo}/actions/workflows/{WORKFLOW}/runs?head_sha={sha}&per_page=100",
         "workflow_runs",
     )
-    suites = {run.get("check_suite_id") for run in runs} - {None}
+    # A push's run checks nothing.
+    nightly = [
+        run for run in runs if run.get("event") in {"schedule", "workflow_dispatch"}
+    ]
+    suites = {run.get("check_suite_id") for run in nightly} - {None}
     checks = api(
         f"{repo}/commits/{sha}/check-runs?check_name={GATE.replace(' ', '%20')}"
         "&filter=all&per_page=100",
