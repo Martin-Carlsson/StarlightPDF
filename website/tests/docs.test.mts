@@ -221,6 +221,54 @@ return { others: others.length, kept: after.every((one, index) => one === before
   assert.deepEqual(report, { ok: true, text: { clicked: true, found: null, kept: true, others: text?.others } });
 });
 
+it("a copy button tells screen readers the code was copied", { timeout: LIMIT }, async () => {
+  const { report } = await browse(`const frame = await open("/docs/quick-start");
+const win = frame.contentWindow;
+await until("SvelteKit to start", () => Object.keys(win.history.state ?? {}).some((key) => key.startsWith("sveltekit:")));
+Object.defineProperty(win.navigator.clipboard, "writeText", { value: async () => undefined });
+win.document.querySelector("button[data-copy]").click();
+await until("the announcement", () =>
+  [...win.document.querySelectorAll('[aria-live="polite"]')].some((region) => region.textContent === "Copied"),
+);
+return true;`);
+  assert.deepEqual(report, { ok: true, text: true });
+});
+
+// A subsection close below a heading sits in the top third of the viewport once the heading is jumped to.
+it("the table of contents marks the heading jumped to until the reader scrolls", { timeout: LIMIT }, async () => {
+  const { report } = await browse(`const frames = (win) =>
+  new Promise((done) => win.requestAnimationFrame(() => win.requestAnimationFrame(done)));
+const marked = (doc) => doc.querySelector('.toc-link[aria-current="location"]')?.hash;
+const frame = await open("/docs/features/sources");
+const win = frame.contentWindow;
+await until("SvelteKit to start", () => Object.keys(win.history.state ?? {}).some((key) => key.startsWith("sveltekit:")));
+const doc = frame.contentDocument;
+const links = [...doc.querySelectorAll(".toc-link")];
+const missed = [];
+for (const link of links) {
+  link.click();
+  await frames(win);
+  if (marked(doc) !== link.hash) {
+    missed.push(link.hash);
+  }
+}
+win.dispatchEvent(new win.WheelEvent("wheel"));
+win.scrollTo(0, 0);
+await until("the first heading to be marked after scrolling", () => marked(doc) === links[0].hash);
+const line = win.innerHeight / 3 - Number.parseFloat(win.getComputedStyle(doc.documentElement).scrollPaddingTop);
+const headings = links.map((link) => doc.getElementById(link.hash.slice(1)));
+const close = headings.find((heading, index) =>
+  headings[index + 1] && headings[index + 1].getBoundingClientRect().top - heading.getBoundingClientRect().top < line,
+);
+const loaded = await open("/docs/features/sources#" + close.id);
+await until("SvelteKit to start again", () =>
+  Object.keys(loaded.contentWindow.history.state ?? {}).some((key) => key.startsWith("sveltekit:")),
+);
+await frames(loaded.contentWindow);
+return { loaded: marked(loaded.contentDocument) === "#" + close.id, missed };`);
+  assert.deepEqual(report, { ok: true, text: { loaded: true, missed: [] } });
+});
+
 // A probe's `Canvas` system colour and the page's background are dark exactly when the used scheme is dark.
 it("a chosen theme is the colour scheme of every page, the opposite of the system's, and still after a reload", {
   timeout: LIMIT,

@@ -1,4 +1,6 @@
 <script lang="ts">
+import { announce, prepareAnnouncements } from "@ui-sdk/core";
+import { on } from "svelte/events";
 import CodeTabs from "../../CodeTabs.svelte";
 import Toc from "../../Toc.svelte";
 
@@ -10,6 +12,7 @@ function copy(button: Element, code: string): void {
     () => {
       button.setAttribute("data-copied", "");
       button.setAttribute("aria-label", "Copied");
+      announce("Copied");
       setTimeout(() => {
         button.removeAttribute("data-copied");
         button.setAttribute("aria-label", "Copy code");
@@ -35,11 +38,9 @@ function click(event: MouseEvent): void {
 function copyButtons(article: HTMLElement): () => void {
   if (globalThis.isSecureContext && "clipboard" in navigator) {
     article.setAttribute("data-clipboard", "");
+    prepareAnnouncements(document);
   }
-  article.addEventListener("click", click);
-  return () => {
-    article.removeEventListener("click", click);
-  };
+  return on(article, "click", click);
 }
 </script>
 

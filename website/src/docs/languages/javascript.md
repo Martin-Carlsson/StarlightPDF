@@ -104,7 +104,7 @@ The worker, `pdf-worker.js`:
 ```ts
 import { Document, Source } from "starlightpdf";
 
-addEventListener("message", async (event: MessageEvent<Blob>) => {
+addEventListener("message", async (event) => {
   await using document = await Document.open(await Source.fromBlob(event.data));
   postMessage(await document.pageCount());
 });
