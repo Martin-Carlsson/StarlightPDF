@@ -19,6 +19,12 @@ criteria = "safe-to-deploy"
 delta = "1.11.2 -> 1.14.0"
 notes = "Read the whole src diff: CPPFLAGS, include_external, build_for_host, trim_paths_root, nvcc probe fixes, unwrap removal via unpoisoned-lock helpers, MSVC lib.exe command file (writes <lib>.rsp in OUT_DIR on Windows), emcc.exe lookup on PATH; target/generated.rs only adds table rows; no new unsafe, deps or net."
 
+[[audits.cc]]
+who = "Claude Opus 5.5 <noreply@anthropic.com>"
+criteria = "safe-to-deploy"
+delta = "1.14.0 -> 1.15.0"
+notes = "Read the whole diff: a hint after a failed Clang cross-compile when stderr names a missing system header; the parallel reactor treats pidfd, kqueue, kevent and poll failures as lost wake-ups (falls back to the timeout or a sleep, closes a kqueue it cannot drain) with the same FFI calls and arguments: sound; docs; no new unsafe, deps, fs, net or process use."
+
 [[audits.cfg-if]]
 who = "Claude Opus 5.5 <noreply@anthropic.com>"
 criteria = "safe-to-deploy"
@@ -73,6 +79,12 @@ criteria = "safe-to-deploy"
 version = "0.1.35"
 notes = "No build.rs; reads MAKEFLAGS-style env and opens the fifo or fds it names, as advertised; read the unix unsafe (pipe, fcntl, poll, ioctl, sigaction, pthread_kill, pre_exec): sound; Windows uses named semaphores; no net."
 
+[[audits.jobserver]]
+who = "Claude Opus 5.5 <noreply@anthropic.com>"
+criteria = "safe-to-deploy"
+delta = "0.1.35 -> 0.1.36"
+notes = "Read the whole diff: unix configure now adds its pre_exec hook only for pipe fds it created and keeps the client alive in it, so reused fd numbers are no longer made inheritable (a fix); fn-pointer cast for sigaction spelled via *const (); wasm helper shutdown wakes a blocked acquire; tests and CI files; no new deps, fs, net or process use."
+
 [[audits.js-sys]]
 who = "Claude Opus 5.5 <noreply@anthropic.com>"
 criteria = "safe-to-deploy"
@@ -84,6 +96,12 @@ who = "Claude Sonnet 5.5 <noreply@anthropic.com>"
 criteria = "safe-to-deploy"
 version = "0.2.191"
 notes = "Read build.rs (cfg and env probes, runs RUSTC --version); grepped src: extern C declarations and type definitions linking only system libraries (c, m, rt, pthread, util); no fs, net or process use."
+
+[[audits.libc]]
+who = "Claude Opus 5.5 <noreply@anthropic.com>"
+criteria = "safe-to-deploy"
+delta = "0.2.191 -> 0.2.192"
+notes = "Read the full diff: build.rs only adds the qtee cfg name; new extern declarations, constants and structs per target, a const cstr! macro checking interior NULs, safe bounds-checked ICMP6_FILTER helpers and a QNX-only SIGEV_PULSE_INIT writing within sigevent; no new link libraries, fs, net or process use."
 
 [[audits.libfuzzer-sys]]
 who = "Claude Opus 5.5 <noreply@anthropic.com>"

@@ -1899,7 +1899,7 @@ FILES: dict[str, list[str | bytes]] = {
     # mask, off the page, clipped by a glyph.
     "redact/pattern-unproven.pdf": [
         CATALOG,
-        f"<< /Type /Pages /Kids [{refs([*range(3, 9), 24, 26])}] /Count 8 >>",
+        f"<< /Type /Pages /Kids [{refs([3, 4, 5, 6, 7, 8, 24, 26])}] /Count 8 >>",
         page("/Resources << /Pattern << /P 15 0 R >> >> /Contents 9 0 R"),
         page("/Resources << /Pattern << /P 16 0 R >> >> /Contents 10 0 R"),
         page(

@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 # shellcheck source=ci/lib.sh
 . ci/lib.sh
 # Nightly for cargo-fuzz only, pinned by date, as ci/setup.sh installs; fetch locks deps as cargo fuzz has no --locked.
-nightly='nightly-2026-12-15'
+nightly='nightly-2026-12-22'
 table=ci/fuzz-areas.txt
 area=${1:?usage: sh ci/fuzz.sh AREA}
 tmp=$(mktemp -d)

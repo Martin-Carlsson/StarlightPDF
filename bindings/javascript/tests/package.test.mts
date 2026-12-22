@@ -121,7 +121,7 @@ test("declarations cover every export and type-check a strict caller", async () 
   await writeFile(join(dir, "tsconfig.json"), JSON.stringify(config));
   await exec(
     process.execPath,
-    [npm("npx-cli.js"), "--offline", "--yes", "--package", "typescript@7.0.2", "tsc", "--project", dir],
+    [npm("npx-cli.js"), "--offline", "--yes", "--package", "typescript@7.1.2", "tsc", "--project", dir],
     dir,
   );
 });

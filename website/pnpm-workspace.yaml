@@ -7,3 +7,5 @@ strictDepBuilds: true
 strictPeerDependencies: true
 trustPolicy: no-downgrade
 verifyStoreIntegrity: true
+skills:
+  dirs: []

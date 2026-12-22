@@ -1,2 +1,2 @@
-@layer ui-sdk;
+@import "@ui-sdk/core/layer.css";
 @import "tailwindcss";
