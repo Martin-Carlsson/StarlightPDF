@@ -1,6 +1,6 @@
 # Pages
 
-Read a page's size and rotation, turn it, and add blank pages.
+Read a page's size and rotation, turn, crop and scale it, and add blank pages.
 
 ```rust
 use std::io::{self, Write as _};
@@ -133,6 +133,56 @@ sys.stdout.write(f"{page.rotation}\n")  # 270
 
 page.set_rotation(degrees=180)
 sys.stdout.write(f"{page.rotation}\n")  # 180
+```
+
+### Crop and scale
+
+`set_boundary` sets a boundary in default user space; `scale_by` scales the page with its content.
+
+```rust
+use starlightpdf::page::{ScaleByOptions, SetBoundaryOptions};
+
+let mut margins = SetBoundaryOptions::default();
+margins.x = 36.0_f64;
+margins.y = 36.0_f64;
+margins.width = 540.0_f64;
+margins.height = 720.0_f64;
+page.set_boundary(&margins)?;
+
+let mut half = ScaleByOptions::default();
+half.scale = 0.5_f64;
+page.scale_by(&half)?;
+let cropped = page.boundary(&BoundaryOptions::default())?;
+writeln!(io::stdout(), "{} x {}", cropped.width, cropped.height)?; // 270 x 360
+```
+```ts
+await page.setBoundary({ x: 36, y: 36, width: 540, height: 720 });
+await page.scaleBy({ scale: 0.5 });
+const cropped = await page.boundary();
+console.log(`${cropped.width} x ${cropped.height}`); // 270 x 360
+```
+```python
+page.set_boundary(x=36, y=36, width=540, height=720)
+page.scale_by(scale=0.5)
+cropped = page.boundary()
+sys.stdout.write(f"{cropped.width} x {cropped.height}\n")  # 270.0 x 360.0
+```
+
+### Map displayed points to user space
+
+`user_space_matrix` maps a point on the displayed page, origin top-left, to default user space.
+
+```rust
+let matrix = page.user_space_matrix()?;
+writeln!(io::stdout(), "{} {}", matrix.dx, matrix.dy)?; // 0 792, the top-left corner
+```
+```ts
+const matrix = await page.userSpaceMatrix();
+console.log(matrix.dx, matrix.dy); // 0 792, the top-left corner
+```
+```python
+matrix = page.user_space_matrix
+sys.stdout.write(f"{matrix.dx} {matrix.dy}\n")  # 0.0 792.0, the top-left corner
 ```
 
 ### Insert a blank page
@@ -307,6 +357,81 @@ def set_rotation(self, *, degrees: int) -> None
 
 Fails with `InvalidArgument` for any other value.
 
+### `Page.set_boundary`
+
+Sets a page boundary in default user space (ISO 32000-2:2020, 14.11.2).
+
+```rust
+pub fn set_boundary(&self, options: &SetBoundaryOptions) -> Result<(), PdfError>
+```
+```ts
+setBoundary(options: SetBoundaryOptions): Promise<void>
+```
+```python
+def set_boundary(
+    self,
+    *,
+    kind: Boundary = "Crop",
+    x: float,
+    y: float,
+    width: float,
+    height: float,
+) -> None
+```
+
+| Option   | Type                                         | Default                | Description                                |
+| -------- | -------------------------------------------- | ---------------------- | ------------------------------------------ |
+| `kind`   | [`Boundary`](/docs/reference/types#boundary) | `Crop`                 | `Art`, `Bleed`, `Crop`, `Media` or `Trim`. |
+| `x`      | number                                       | 0; in Python, required | Left edge.                                 |
+| `y`      | number                                       | 0; in Python, required | Bottom edge.                               |
+| `width`  | number                                       | required               | Above 0.                                   |
+| `height` | number                                       | required               | Above 0.                                   |
+
+Writes the page's own box, so pages sharing an inherited one keep it. A box other than `Media` is stored clipped to the
+media box. Setting `Media` keeps the content's place in user space and the other boxes within it, removing one wholly
+outside. Fails with `InvalidArgument` for a width or height not above 0, a number not finite, or a box other than
+`Media` wholly outside the media box.
+
+### `Page.scale_by`
+
+Scales the page about the origin of default user space.
+
+```rust
+pub fn scale_by(&self, options: &ScaleByOptions) -> Result<(), PdfError>
+```
+```ts
+scaleBy(options: { readonly scale: number }): Promise<void>
+```
+```python
+def scale_by(self, *, scale: float) -> None
+```
+
+| Option  | Type   | Default  | Description      |
+| ------- | ------ | -------- | ---------------- |
+| `scale` | number | required | Factor, above 0. |
+
+Scales every boundary, the content and the annotations; `Rotate` and `UserUnit` stay. Fails with `InvalidArgument` for
+a scale not above 0 or not finite, or a result that cannot be written. A failure changes nothing.
+
+### `Page.user_space_matrix`
+
+Maps displayed coordinates, points from the displayed page's top-left, to default user space (ISO 32000-2:2020,
+8.3.2.3).
+
+```rust
+pub fn user_space_matrix(&self) -> Result<Matrix, PdfError>
+```
+```ts
+userSpaceMatrix(): Promise<Matrix>
+```
+```python
+@property
+def user_space_matrix(self) -> Matrix
+```
+
+Returns a [`Matrix`](/docs/reference/types#matrix) holding the rotation, crop box offset and `UserUnit`. A `Rotate` not
+a multiple of 90 counts as 0 and a `UserUnit` not above 0 as 1.
+
 ### `Document.insert_blank_page`
 
 Inserts an empty page.
@@ -338,10 +463,11 @@ Returns the new `Page`. Fails with `InvalidArgument` for a side that is not a po
 
 ## Limits
 
-- Pages cannot be deleted, moved, scaled or cropped yet: `Page.delete`, `Page.index`, `Page.set_index`,
-  `Page.scale_by` and `Page.set_boundary` exist in Rust only and fail `NotImplemented`. So do `Page.label`,
-  `Page.transition`, `Page.set_transition`, `Page.superimpose` and `Page.user_space_matrix`. See
+- Pages cannot be deleted or moved yet: `Page.delete`, `Page.index` and `Page.set_index` exist in Rust only and fail
+  `NotImplemented`. So do `Page.label`, `Page.transition`, `Page.set_transition` and `Page.superimpose`. See
   [Not yet implemented](/docs/reference/unimplemented).
+- A crop hides content without removing it.
+- Bookmarks and links pointing into a scaled page keep their coordinates.
 - To reorder or drop pages, copy the ones you want into a new document: see
   [Combine and split](/docs/features/arrange).
 - No language has a sequence of pages yet; loop over the indexes, as above.

@@ -2,6 +2,7 @@
 import { decode, pixel } from "./decode.mjs";
 import { PIXELS, matched } from "./render.mjs";
 import {
+  EDITS,
   OPEN,
   area,
   bounded,
@@ -38,6 +39,7 @@ import {
   stringBytes,
   text,
   tokens,
+  turned,
   twice,
   unfiltered,
   white,
@@ -154,7 +156,7 @@ export async function annotate(api, environment, file, args) {
   if (path === undefined) {
     throw new Error("takes a path");
   }
-  const given = parse(options, new Set([...OPEN, ...ANNOTATE]), ["index"]);
+  const given = parse(options, new Set([...OPEN, ...ANNOTATE, ...EDITS]), ["index"]);
   const adding = ["x", "y", "width", "height", "quads", "color"].some((key) => given.has(key));
   if ((adding && !given.has("kind")) || (given.get("kind") ?? "Redact") !== "Redact") {
     throw new Error("a mark needs kind=Redact");
@@ -164,6 +166,7 @@ export async function annotate(api, environment, file, args) {
     return made;
   }
   let document = await open(api, made, given);
+  await turned(api, document, given);
   const index = integer(given.get("index"));
   const shown = await document.page({ index });
   if (given.has("closed")) {
@@ -560,7 +563,12 @@ function redactGiven(options, expected) {
     throw new Error(`bad cancel '${counts.join(" ")}'`);
   }
   const named = options.map((arg) => (arg.startsWith("cancel=") ? "cancel" : arg));
-  const given = parse(named, new Set([...OPEN, ...REDACT]), ["read"], [["read", oneOf([...REDACT_READS.keys()])]]);
+  const given = parse(
+    named,
+    new Set([...OPEN, ...REDACT, ...EDITS]),
+    ["read"],
+    [["read", oneOf([...REDACT_READS.keys()])]],
+  );
   const read = given.get("read") ?? "";
   const indexed = REDACT_READS.get(read);
   const code = /^[A-Za-z]+$/u.test(expected);
@@ -632,6 +640,7 @@ export async function redact(api, environment, file, args, expected) {
     return made;
   }
   const document = await open(api, made, given);
+  await turned(api, document, given);
   for (const { colour, page: index, place } of marks) {
     const [x = 0, y = 0, width = 0, height = 0] = place;
     await (await document.page({ index })).addAnnotation(null, { color: colour, height, kind: "Redact", width, x, y });
