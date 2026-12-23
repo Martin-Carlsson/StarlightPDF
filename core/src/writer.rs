@@ -1108,8 +1108,8 @@ pub(crate) fn rewrite(run: &Rewrite<'_>, sink: &Sink) -> Result<u64, PdfError> {
     Ok(out.written)
 }
 
-/// The `Root` and `Info` of `trailer` as written: where `run` encrypts, a direct one as an object
-/// of its own, or its strings would not be encrypted (ISO 32000-2:2020, 7.5.5, 7.6.2).
+/// The `Root` and `Info` of `trailer` as written: under `run`'s new protection, a direct one as
+/// an object of its own, or its strings would not be encrypted (ISO 32000-2:2020, 7.5.5, 7.6.2).
 ///
 /// # Errors
 ///
@@ -1125,7 +1125,7 @@ fn roots(
             entries.extend_from_slice(b" /");
             entries.extend_from_slice(key);
             entries.push(b' ');
-            if (run.encrypt || run.protection.is_some()) && !matches!(found, Object::Reference(_)) {
+            if run.protection.is_some() && !matches!(found, Object::Reference(_)) {
                 let number = numbers.reserve(DONE)?;
                 numbers.added.push((number, found));
                 entries.extend_from_slice(format!("{number} 0 R").as_bytes());

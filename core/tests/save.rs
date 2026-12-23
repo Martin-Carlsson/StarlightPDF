@@ -929,7 +929,7 @@ fn a_bookmark_with_a_view_is_added_on_a_page_with_a_malformed_box() -> Result<()
 }
 
 /// An `Info` the trailer holds directly, against Table 15, is encrypted by a save with new
-/// passwords or the source's (ISO 32000-2:2020, 7.5.5, 7.6.2).
+/// passwords (ISO 32000-2:2020, 7.5.5, 7.6.2).
 ///
 /// So for a split part; it reads back the same with the password.
 ///
@@ -945,21 +945,18 @@ fn a_direct_info_is_encrypted_when_saved() -> Result<(), String> {
         .and_then(|parts| parts.next())
         .map_err(|error| failure(&error))?
         .ok_or("no part")?;
-    let encrypted = "encryption/r3-rc4-128-info-direct.pdf";
-    let kept = opened(read(&corpus(encrypted))?, "user").map_err(|error| failure(&error))?;
-    let mut cases = vec![(encrypted, &kept, None)];
-    for cipher in [Cipher::Rc4, Cipher::Aes128, Cipher::Aes256] {
-        cases.extend([(path, &source, Some(cipher)), (path, &part, Some(cipher))]);
-    }
-    for (relative, document, cipher) in cases {
-        let file = parse(&read(&corpus(relative))?)?;
-        let info = file.get(&file.trailer, "Info");
-        let mut secrets = Vec::new();
-        info.strings(&mut secrets);
+    let file = parse(&read(&corpus(path))?)?;
+    let info = file.get(&file.trailer, "Info");
+    let mut secrets = Vec::new();
+    info.strings(&mut secrets);
+    let ciphers = [Cipher::Rc4, Cipher::Aes128, Cipher::Aes256];
+    for (cipher, document) in ciphers
+        .map(|cipher| [(cipher, &source), (cipher, &part)])
+        .concat()
+    {
         for optimizations in [vec![], vec![Optimization::ObjectStreams]] {
             let checked = || -> Result<(), String> {
-                let user = if cipher.is_some() { "user" } else { "" };
-                let mut options = protected(cipher, (user, ""), &[]);
+                let mut options = protected(Some(cipher), ("user", ""), &[]);
                 options.optimizations.clone_from(&optimizations);
                 let written = saved(document, &options)?;
                 let reread = opened(written.clone(), "user").map_err(|error| failure(&error))?;
@@ -970,10 +967,7 @@ fn a_direct_info_is_encrypted_when_saved() -> Result<(), String> {
                 )?;
                 ensure_unreadable(written, &secrets)
             };
-            checked().map_err(|error| {
-                let name = cipher.map(Cipher::name);
-                format!("{relative}, {name:?}, {optimizations:?}: {error}")
-            })?;
+            checked().map_err(|error| format!("{}, {optimizations:?}: {error}", cipher.name()))?;
         }
     }
     Ok(())
