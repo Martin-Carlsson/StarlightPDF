@@ -92,10 +92,13 @@ export const SAVE = [
 ];
 /** The split options' keys. */
 export const SPLIT = ["allow_loss", "by", "count", "starts"];
-/** The page edit keys, `I@D`. */
-export const TURNS = ["rotate_by", "set_rotation"];
+/** The page edit keys: `rotate_by=I@D`, `scale_by=I@S`, `set_boundary=I@Kind@x,y,w,h`, `set_rotation=I@D`. */
+export const EDITS = ["rotate_by", "scale_by", "set_boundary", "set_rotation"];
+/** Where `parse` keeps the page edits, `key=value` in order, tab-separated; a key no case can give. */
+const EDITED = "\tedits";
 /** The keys `draw_image` takes. */
 const DRAW = [
+  ...EDITS,
   "decoded_limit",
   "draws",
   "format",
@@ -157,9 +160,30 @@ function upTo(most) {
 }
 
 /**
- * The page edit `key=text`, `I@D`: a page index and degrees, `-?[0-9]+` within the core's i32 for `rotate_by`, else
- * up to U16.
- * @type {(key: string, text: string) => [number, number]}
+ * A page edit's number: a decimal, optionally followed by `e` and an exponent `-?[0-9]+` within the core's i32, or
+ * `inf`, `-inf` or `nan`.
+ * @type {(text: string) => number}
+ */
+function editNumber(text) {
+  const named = new Map([
+    ["inf", Infinity],
+    ["-inf", -Infinity],
+    ["nan", NaN],
+  ]).get(text);
+  if (named !== undefined) {
+    return named;
+  }
+  const match = /^-?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:e(-?)([0-9]+))?$/u.exec(text);
+  if (match === null || Number(match[2] ?? "0") > I32 + (match[1] === "-" ? 1 : 0)) {
+    throw new Error(`bad number '${text}'`);
+  }
+  return Number(text);
+}
+
+/**
+ * The page edit `key=text`: its page index and the call making it. Degrees are `-?[0-9]+` within the core's i32 for
+ * `rotate_by`, up to U16 for `set_rotation`; numbers are `editNumber`s.
+ * @type {(key: string, text: string) => [number, (shown: Page) => Promise<void>]}
  */
 function turn(key, text) {
   const at = text.indexOf("@");
@@ -167,36 +191,57 @@ function turn(key, text) {
     throw new Error(`bad page edit '${text}'`);
   }
   const index = integer(text.slice(0, at), U32);
-  const degrees = text.slice(at + 1);
-  if (key !== "rotate_by") {
-    return [index, integer(degrees, U16)];
+  const rest = text.slice(at + 1);
+  if (key === "set_rotation") {
+    const degrees = integer(rest, U16);
+    return [index, async (shown) => shown.setRotation({ degrees })];
   }
-  const magnitude = degrees.startsWith("-") ? degrees.slice(1) : degrees;
-  const negative = magnitude !== degrees;
+  if (key === "scale_by") {
+    const scale = editNumber(rest);
+    return [index, async (shown) => shown.scaleBy({ scale })];
+  }
+  if (key === "set_boundary") {
+    const split = rest.indexOf("@");
+    const values = rest
+      .slice(split + 1)
+      .split(",")
+      .map(editNumber);
+    if (split < 0 || values.length !== 4) {
+      throw new Error(`bad page edit '${text}'`);
+    }
+    const kind = /** @type {Boundary} */ (oneOf(BOXES)(rest.slice(0, split)));
+    const [x = 0, y = 0, width = 0, height = 0] = values;
+    return [index, async (shown) => shown.setBoundary({ height, kind, width, x, y })];
+  }
+  const magnitude = rest.startsWith("-") ? rest.slice(1) : rest;
+  const negative = magnitude !== rest;
   const value = integer(magnitude, negative ? I32 + 1 : I32);
-  return [index, negative ? -value : value];
+  const degrees = negative ? -value : value;
+  return [index, async (shown) => shown.rotateBy({ degrees })];
 }
 
 /**
- * Applies the page edits `given` holds in order; a failed one must change nothing.
+ * Applies the page edits `given` holds in order; a failed one must change nothing, and after one that succeeds the
+ * handle that made it must give the id a new handle of its page gives.
  * @type {(api: Api, document: Document, given: Map<string, string>) => Promise<void>}
  */
 export async function turned(api, document, given) {
-  const edits = TURNS.filter((key) => given.has(key));
-  if (edits.length > 1) {
-    throw new Error("holds more than one page edit");
-  }
-  for (const key of edits) {
-    const [index, degrees] = turn(key, /** @type {string} */ (given.get(key)));
+  for (const edit of given.get(EDITED)?.split("\t") ?? []) {
+    const equals = edit.indexOf("=");
+    const [index, make] = turn(edit.slice(0, equals), edit.slice(equals + 1));
     const before = await document.hasChanges();
     const shown = await document.page({ index });
     try {
-      await (key === "rotate_by" ? shown.rotateBy({ degrees }) : shown.setRotation({ degrees }));
+      await make(shown);
     } catch (error) {
       if (error instanceof api.PdfError && (await document.hasChanges()) !== before) {
         throw new Error(`failing with ${error.code}, the edit changed the document`);
       }
       throw error;
+    }
+    const [made, again] = [await shown.id(), await (await document.page({ index })).id()];
+    if (made.number !== again.number || made.generation !== again.generation) {
+      throw new Error("the edit left its page another object");
     }
   }
 }
@@ -531,7 +576,7 @@ export const FAMILIES = new Map(
         takes: ["closed"],
       },
     ],
-    ["object", { needs: [], read: readObject, takes: ["closed", "id", "path", ...TURNS] }],
+    ["object", { needs: [], read: readObject, takes: ["closed", "id", "path", ...EDITS] }],
     [
       "stream_data",
       {
@@ -574,7 +619,7 @@ export const FAMILIES = new Map(
           await close();
           return rect(await shown.boundary({ kind: /** @type {Boundary} */ (given.get("box")) }));
         },
-        takes: ["box", "closed", "counted", "index"],
+        takes: ["box", "closed", "counted", "index", ...EDITS],
       },
     ],
     [
@@ -586,7 +631,20 @@ export const FAMILIES = new Map(
           await close();
           return String(await shown.rotation());
         },
-        takes: ["closed", "counted", "index", ...TURNS],
+        takes: ["closed", "counted", "index", ...EDITS],
+      },
+    ],
+    [
+      "user_space_matrix",
+      {
+        needs: ["index"],
+        read: async (_api, document, given, close) => {
+          const shown = await page(document, given);
+          await close();
+          const { dx, dy, m11, m12, m21, m22 } = await shown.userSpaceMatrix();
+          return [m11, m12, m21, m22, dx, dy].map(rounded).join(" ");
+        },
+        takes: ["closed", "counted", "index", ...EDITS],
       },
     ],
     [
@@ -627,7 +685,7 @@ export const FAMILIES = new Map(
           }
           return found.join(";") || "none";
         },
-        takes: ["closed", "decode", "details", "id"],
+        takes: ["closed", "decode", "details", "id", ...EDITS],
       },
     ],
     [
@@ -689,7 +747,7 @@ const VALUES = new Map(
     ["quads", listOf(real, ",", false)],
     ["recipients", (text) => hexBytes(text, true)],
     ["restrictions", listOf(oneOf(PERMISSIONS), ",", true)],
-    ...TURNS.map((key) => /** @type {[string, (text: string) => unknown]} */ ([key, (text) => turn(key, text)])),
+    ...EDITS.map((key) => /** @type {[string, (text: string) => unknown]} */ ([key, (text) => turn(key, text)])),
     ["standards", listOf(oneOf(STANDARDS), ",", true)],
     ["starts", listOf(upTo(U32), ",", true)],
     ["usage", oneOf(USAGES)],
@@ -734,8 +792,8 @@ function idOf(text) {
 }
 
 /**
- * The keys and values of `options`, each of `takes` once, each value of the grammar `VALUES` or `values` gives it;
- * fails unless `needs` are among them.
+ * The keys and values of `options`, each of `takes` once but the page edits, kept in order under `EDITED`, each value
+ * of the grammar `VALUES` or `values` gives it; fails unless `needs` are among them.
  * @param {string[]} options
  * @param {Set<string>} takes
  * @param {string[]} needs
@@ -760,7 +818,12 @@ export function parse(options, takes, needs, values = []) {
     } catch {
       throw new Error(`bad argument '${arg}'`);
     }
-    given.set(key, value);
+    if (EDITS.includes(key)) {
+      const earlier = given.get(EDITED);
+      given.set(EDITED, earlier === undefined ? arg : `${earlier}\t${arg}`);
+    } else {
+      given.set(key, value);
+    }
   }
   const missing = needs.filter((key) => !given.has(key));
   if (missing.length > 0) {
@@ -1448,13 +1511,15 @@ async function drawn(api, environment, args) {
     on === undefined
       ? await api.Document.create(await policyOf(api, given))
       : await open(api, await api.Source.fromBytes(await environment.bytes(on)), given);
-  const created =
+  const blank =
     on === undefined
       ? await document.insertBlankPage({
           ...(pageHeight === undefined ? {} : { height: pageHeight }),
           ...(pageWidth === undefined ? {} : { width: pageWidth }),
         })
-      : await document.page({ index });
+      : undefined;
+  await turned(api, document, given);
+  const created = blank ?? (await document.page({ index }));
   const mask = given.has("mask") ? await api.Source.fromBytes(await environment.bytes(given.get("mask") ?? "")) : null;
   /** @type {(key: string) => number | undefined} */
   const optional = (key) => (given.has(key) ? real(given.get(key)) : undefined);

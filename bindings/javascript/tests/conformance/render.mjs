@@ -2,11 +2,11 @@
 import { decode, pixel } from "./decode.mjs";
 import { needsRendering, withoutRendering } from "./optimize.mjs";
 import {
+  EDITS,
   FAMILIES,
   OPEN,
   SAVE,
   SPLIT,
-  TURNS,
   U8,
   digest,
   hex,
@@ -128,7 +128,7 @@ export async function rendered(api, environment, file, args, expected) {
   const named = options.map((arg) => (arg.startsWith("cancel=") ? "cancel" : arg));
   const given = parse(
     named,
-    new Set([...OPEN, ...RENDER, "details", "part", ...SPLIT, ...TURNS]),
+    new Set([...OPEN, ...RENDER, "details", "part", ...SPLIT, ...EDITS]),
     [],
     [["format", oneOf(RASTERS)]],
   );
@@ -253,7 +253,7 @@ async function compared(api, environment, file, path, options, expected) {
   const chosen = parse(options.filter(ours), own, []);
   const given = parse(
     options.filter((arg) => !ours(arg)),
-    new Set([...OPEN, ...SAVE, "set_title", ...TURNS]),
+    new Set([...OPEN, ...SAVE, "set_title", ...EDITS]),
     [],
   );
   const tilde = holds.indexOf("~");
