@@ -74,8 +74,7 @@ function safari(url: string): Started {
       await command("POST", "/session", { capabilities: { alwaysMatch: { browserName: "Safari" } } }),
     );
     session = `/session/${made.value.sessionId}`;
-    const from = performance.now();
-    await command("POST", `${session}/url`, { url }).finally(() => console.error(`navigation took ${performance.now() - from} ms`));
+    await command("POST", `${session}/url`, { url });
   };
   return {
     failed: Promise.race([driver.failed, open().then(async () => driver.failed)]),
