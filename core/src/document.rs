@@ -351,8 +351,8 @@ impl Document {
         navigation::bookmarks(&self.store, &self.overlay)
     }
 
-    /// The document catalog's object: the trailer's `Root`, or without a trailer the catalog last in
-    /// the file (ISO 32000-2:2020, 7.5.5, 7.7.2).
+    /// The document catalog's object: the trailer's `Root`, or without a trailer, or a damaged one
+    /// without it before the damage, the catalog last in the file (ISO 32000-2:2020, 7.5.5, 7.7.2).
     ///
     /// # Errors
     ///
@@ -1013,8 +1013,8 @@ impl Document {
     }
 
     /// Opens `source`, reading its header and cross-reference data (ISO 32000-2:2020, 7.5); a
-    /// damaged table is rebuilt, bytes before the header tolerated, each with a warning, unless
-    /// `strict`. An encrypted file opens with its user or owner password, or none when the user
+    /// damaged table is rebuilt, a damaged trailer read up to the damage, bytes before the header
+    /// tolerated, each with a warning, unless `strict`. An encrypted file opens with its user or owner password, or none when the user
     /// password is empty (ISO 32000-2:2020, 7.6.4); the private key is not used yet.
     ///
     /// A forward-only source fails with [`ErrorCode::NotSeekable`].

@@ -10,6 +10,7 @@ use crate::writer::doubtful;
 use crate::xref_stream::{self, PLACE, Place, Section};
 use crate::{ErrorCode, PdfError};
 use alloc::sync::Arc;
+use core::mem::replace;
 use core::ops::ControlFlow;
 
 /// Bytes per entry (ISO 32000-2:2020, 7.5.4).
@@ -17,6 +18,9 @@ const ENTRY_LEN: u64 = 20;
 
 /// Bytes of an entry before its end-of-line marker (ISO 32000-2:2020, 7.5.4).
 const FIELDS: usize = 18;
+
+/// Object 0's entry, the head of the free list (ISO 32000-2:2020, 7.5.4).
+const HEAD: &[u8; FIELDS] = b"0000000000 65535 f";
 
 /// The keyword before the newest section's offset (ISO 32000-2:2020, 7.5.5).
 const STARTXREF: &[u8] = b"startxref";
@@ -82,6 +86,10 @@ enum Lookup {
     Trailer(At, u64, u64),
 }
 
+/// A trailer dictionary and, where damaged, the entries before the damage, all it holds
+/// (ISO 32000-2:2020, 7.5.5).
+pub(crate) type TrailerAt = (At, Option<u32>);
+
 /// What is asked of a section.
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Want {
@@ -134,8 +142,8 @@ pub(crate) fn entry(
         let links = match held {
             Some(section) => section.links(),
             None => (
-                offset_at(objects, trailer, b"XRefStm")?,
-                offset_at(objects, trailer, b"Prev")?,
+                offset_at(objects, (trailer, None), b"XRefStm")?,
+                offset_at(objects, (trailer, None), b"Prev")?,
             ),
         };
         if let Some(hybrid) = links.0 {
@@ -261,6 +269,36 @@ fn measure(objects: Objects<'_>, start: u64, entries: u64) -> Result<u64, PdfErr
     })
 }
 
+/// The first object number of a table's subsection at `start`, listed as `first`.
+///
+/// 0 where it is the `leading` one, listed as 1, and starts with object 0's entry, recorded where
+/// `want` is the trailer (ISO 32000-2:2020, 7.5.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] where recorded when strict.
+fn numbered(
+    objects: Objects<'_>,
+    (first, start): (u64, u64),
+    leading: bool,
+    want: Want,
+) -> Result<u64, PdfError> {
+    if !leading || first != 1 {
+        return Ok(first);
+    }
+    let mut bytes = [0; FIELDS];
+    let read = objects
+        .source()
+        .read(start, &mut bytes, objects.operation())?;
+    if read != FIELDS || bytes != *HEAD {
+        return Ok(first);
+    }
+    if want == Want::Trailer {
+        objects.deviation("7.5.4", "table numbered from 1", None, Some(start))?;
+    }
+    Ok(0)
+}
+
 /// `number generation obj` right at the reader, the start of an indirect object
 /// (ISO 32000-2:2020, 7.3.10); a failure other than [`ErrorCode::Io`] or the operation's end is
 /// [`ErrorCode::Malformed`].
@@ -293,19 +331,26 @@ where
     }
 }
 
-/// The non-negative integer at `key` of `trailer`, when present.
+/// The non-negative integer at `key` of `trailer`, when present, read as its first `kept` entries
+/// where given (ISO 32000-2:2020, 7.5.5).
 ///
 /// # Errors
 ///
 /// [`ErrorCode::Malformed`] for a damaged dictionary or a value no non-negative integer, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
-fn offset_at(objects: Objects<'_>, trailer: At, key: &[u8]) -> Result<Option<u64>, PdfError> {
-    objects.get(trailer, key)?.map_or(Ok(None), |found| {
-        found
-            .integer()
-            .and_then(|offset| u64::try_from(offset).ok())
-            .map(Some)
-            .ok_or_else(|| objects.malformed())
-    })
+fn offset_at(
+    objects: Objects<'_>,
+    (trailer, kept): TrailerAt,
+    key: &[u8],
+) -> Result<Option<u64>, PdfError> {
+    objects
+        .get_kept(trailer, key, kept)?
+        .map_or(Ok(None), |found| {
+            found
+                .integer()
+                .and_then(|offset| u64::try_from(offset).ok())
+                .map(Some)
+                .ok_or_else(|| objects.malformed())
+        })
 }
 
 /// The entry at `offset` for object `number`, each entry `step` bytes, if it fits
@@ -411,7 +456,7 @@ fn section(objects: Objects<'_>, offset: u64, want: Want) -> Result<Lookup, PdfE
         offset.saturating_add(u64::try_from(XREF.len()).unwrap_or_default()),
         objects.operation(),
     );
-    let (mut total, mut size): (u64, u64) = (0, 0);
+    let (mut total, mut size, mut leading): (u64, u64, bool) = (0, 0, true);
     loop {
         objects.charge(&mut reader)?;
         let first = match reader.token()? {
@@ -439,9 +484,10 @@ fn section(objects: Objects<'_>, offset: u64, want: Want) -> Result<Lookup, PdfE
         };
         reader.skip_white_space()?;
         let start = reader.position();
-        let (Ok(first_number), Ok(entries)) = (u64::try_from(first), u64::try_from(count)) else {
+        let (Ok(listed), Ok(entries)) = (u64::try_from(first), u64::try_from(count)) else {
             return Err(malformed());
         };
+        let first_number = numbered(objects, (listed, start), replace(&mut leading, false), want)?;
         let step = measure(objects, start, entries)?;
         if step != ENTRY_LEN && want == Want::Trailer {
             objects.deviation(
@@ -563,8 +609,8 @@ fn stream_rows(
     let unpaced = objects.unpaced();
     let mut data = decoder(unpaced, None, start, length, dictionary, true)?;
     let links = (
-        offset_at(objects, dictionary, b"XRefStm")?,
-        offset_at(objects, dictionary, b"Prev")?,
+        offset_at(objects, (dictionary, None), b"XRefStm")?,
+        offset_at(objects, (dictionary, None), b"Prev")?,
     );
     let refuse = |within: usize, error: &PdfError| {
         if error.code() == ErrorCode::LimitExceeded && !objects.work().is_some_and(Meter::exhausted)
@@ -665,7 +711,7 @@ fn table_entry(objects: Objects<'_>, offset: u64, number: u32) -> Result<Lookup,
     );
     let ended = loop {
         objects.charge(&mut reader)?;
-        let first = match reader.token()? {
+        let listed = match reader.token()? {
             Token::Keyword(Keyword::Trailer) => {
                 let trailer = reader
                     .head(objects.depth_limit())?
@@ -691,6 +737,7 @@ fn table_entry(objects: Objects<'_>, offset: u64, number: u32) -> Result<Lookup,
         let entries = u64::try_from(count).ok().ok_or_else(malformed)?;
         reader.skip_white_space()?;
         let start = reader.position();
+        let first = numbered(objects, (listed, start), first_read, Want::Entry(number))?;
         let step = measure(objects, start, entries)?;
         let end = entries
             .checked_mul(step)
@@ -724,8 +771,8 @@ fn table_entry(objects: Objects<'_>, offset: u64, number: u32) -> Result<Lookup,
     };
     if let (Some(trailer), Some(list)) = (ended, places) {
         let links = (
-            offset_at(objects, trailer, b"XRefStm")?,
-            offset_at(objects, trailer, b"Prev")?,
+            offset_at(objects, (trailer, None), b"XRefStm")?,
+            offset_at(objects, (trailer, None), b"Prev")?,
         );
         if let Some(held) = Section::table(trailer, links, list) {
             let _held = objects.keep_section(offset, held);
@@ -748,28 +795,34 @@ fn table_lookup(entry: XrefEntry, trailer: At) -> Lookup {
     }
 }
 
-/// The newest trailer, the entries the sections along the `Prev` chain from `newest` declare
-/// and one more than the highest object number they declare.
+/// The newest trailer, with the entries before its damage where damaged, the entries the sections
+/// along the `Prev` chain from `newest` declare and one more than the highest object number they
+/// declare.
 ///
 /// Trailers' `Size` is not used (ISO 32000-2:2020, 7.5.4, 7.5.6 and 7.5.8).
 ///
 /// # Errors
 ///
 /// [`ErrorCode::Malformed`] for a damaged section or trailer, a loop in the `Prev` chain or, when strict, table entries not 20 bytes, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget.
-pub(crate) fn walk(objects: Objects<'_>, newest: u64) -> Result<(At, u64, u64), PdfError> {
+pub(crate) fn walk(objects: Objects<'_>, newest: u64) -> Result<(TrailerAt, u64, u64), PdfError> {
     walk_for(objects, newest, Want::Trailer)
 }
 
-/// The newest trailer, the sum over the sections along the `Prev` chain of what `want` counts
-/// and one more than the highest object number they declare.
+/// The newest trailer, with the entries before its damage where damaged, the sum over the
+/// sections along the `Prev` chain of what `want` counts and one more than the highest object
+/// number they declare.
 ///
 /// # Errors
 ///
 /// [`ErrorCode::Malformed`] for a damaged section or trailer, a loop in the `Prev` chain or, when strict, table entries not 20 bytes, [`ErrorCode::Unsupported`] for a stream in an image or unknown filter, [`ErrorCode::LimitExceeded`] past a limit or a field wider than 8 bytes, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget.
-fn walk_for(objects: Objects<'_>, newest: u64, want: Want) -> Result<(At, u64, u64), PdfError> {
+fn walk_for(
+    objects: Objects<'_>,
+    newest: u64,
+    want: Want,
+) -> Result<(TrailerAt, u64, u64), PdfError> {
     let mut chain = Chain::new(newest);
     let mut offset = newest;
-    let mut first = None;
+    let (mut first, mut kept) = (None, None);
     let (mut total, mut size): (u64, u64) = (0, 0);
     loop {
         let Lookup::Trailer(trailer, entries, end) = section(objects, offset, want)? else {
@@ -778,19 +831,31 @@ fn walk_for(objects: Objects<'_>, newest: u64, want: Want) -> Result<(At, u64, u
         total = total.saturating_add(entries);
         size = size.max(end);
         let newest_trailer = *first.get_or_insert(trailer);
-        if let Some(hybrid) = offset_at(objects, trailer, b"XRefStm")? {
+        let at_newest = trailer == newest_trailer;
+        // The newest trailer damaged: the entries before the damage (ISO 32000-2:2020, 7.5.5).
+        let linked = match offset_at(objects, (trailer, None), b"XRefStm") {
+            Err(error) if error.code() == ErrorCode::Malformed && at_newest => {
+                kept = objects.salvage(trailer)?;
+                if kept.is_none() {
+                    return Err(error);
+                }
+                offset_at(objects, (trailer, kept), b"XRefStm")?
+            }
+            found => found?,
+        };
+        if let Some(hybrid) = linked {
             let Lookup::Trailer(_, more, beyond) = section(objects, hybrid, want)? else {
                 return Err(objects.malformed());
             };
             total = total.saturating_add(more);
             size = size.max(beyond);
         }
-        match offset_at(objects, trailer, b"Prev")? {
+        match offset_at(objects, (trailer, kept.filter(|_| at_newest)), b"Prev")? {
             Some(prev) => {
                 chain.step(prev, objects.operation())?;
                 offset = prev;
             }
-            None => return Ok((newest_trailer, total, size)),
+            None => return Ok(((newest_trailer, kept), total, size)),
         }
     }
 }
