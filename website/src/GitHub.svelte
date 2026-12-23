@@ -1,5 +1,5 @@
 <script lang="ts">
-import { stars } from "../../stars.ts";
+import { stars } from "./stars.ts";
 
 // The repository's star count; undefined shows none.
 const { count }: { count: number | undefined } = $props();

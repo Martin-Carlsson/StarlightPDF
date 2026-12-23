@@ -17,7 +17,7 @@ const HTML = "text/html; charset=utf-8";
 const HEADER = /^\s+(?<name>[^:]+):\s*(?<value>.*)$/u;
 const DEVTOOLS = /DevTools listening on (?<address>ws:\/\/\S+)\s/u;
 
-/** Page script: `until`, which waits for what `check` finds. */
+/** Page script: `until`, which waits for what `check` finds, and `started`, which waits for a frame to hydrate. */
 const UNTIL = `const until = async (what, check) => {
   for (let i = 0; i < 200; i += 1) {
     const found = check();
@@ -27,7 +27,11 @@ const UNTIL = `const until = async (what, check) => {
     await new Promise((done) => setTimeout(done, 50));
   }
   throw new Error("timed out waiting for " + what);
-};`;
+};
+// SvelteKit sets history.state before it hydrates, but history.scrollRestoration only once hydrated, as it starts
+// its router. Until then the page's elements have no handlers.
+const started = (frame, what = "SvelteKit to start") =>
+  until(what, () => frame.contentWindow.history.scrollRestoration === "manual");`;
 
 const TYPES = new Map([
   [".html", HTML],
@@ -95,10 +99,6 @@ function harness(run: string): string {
 <title>site</title>
 <script type="module">
 ${UNTIL}
-// SvelteKit sets history.state before it hydrates, but history.scrollRestoration only once hydrated, as it starts
-// its router. Until then the page's elements have no handlers.
-const started = (frame, what = "SvelteKit to start") =>
-  until(what, () => frame.contentWindow.history.scrollRestoration === "manual");
 const open = (path) =>
   new Promise((done) => {
     const frame = document.createElement("iframe");

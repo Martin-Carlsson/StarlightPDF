@@ -1,4 +1,5 @@
 <script lang="ts">
+import "../../site.css";
 import "./layout.css";
 import "./shell.css";
 import "./prose.css";
@@ -8,11 +9,11 @@ import { onMount, setContext } from "svelte";
 import { PUBLIC_STARS } from "$app/env/public";
 import { afterNavigate, goto } from "$app/navigation";
 import { page } from "$app/state";
-import GitHub from "./GitHub.svelte";
+import GitHub from "../../GitHub.svelte";
+import ThemeToggle from "../../ThemeToggle.svelte";
 import { LANGUAGE, Language } from "./language.svelte.ts";
 import Search from "./Search.svelte";
 import Sidebar from "./Sidebar.svelte";
-import ThemeToggle from "./ThemeToggle.svelte";
 
 const { children } = $props();
 // In place: no history entry, scroll or focus change.
