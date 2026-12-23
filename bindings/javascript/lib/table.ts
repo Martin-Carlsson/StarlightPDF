@@ -90,9 +90,10 @@ export function read(id: number, offset: bigint, buffer: Uint8Array): number {
   }
   const start = Number(offset);
   const end = start + buffer.length;
+  // In Safari a File whose file is gone may have size 0; only reading it whole throws.
   const bytes =
     input instanceof Blob
-      ? new Uint8Array(new FileReaderSync().readAsArrayBuffer(input.slice(start, end)))
+      ? new Uint8Array(new FileReaderSync().readAsArrayBuffer(input.size === 0 ? input : input.slice(start, end)))
       : input.subarray(start, end);
   buffer.set(bytes);
   return bytes.length;
