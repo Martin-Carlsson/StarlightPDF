@@ -28,6 +28,7 @@ import mesh
 import parse
 import png
 import redact
+import reduce
 import repair
 import save
 import security
@@ -66,6 +67,7 @@ def main() -> None:
         parse.files(),
         png.files(),
         redact.files(),
+        reduce.files(),
         repair.files(),
         save.files(),
         security.files(),
