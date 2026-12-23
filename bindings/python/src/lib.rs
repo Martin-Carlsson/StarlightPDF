@@ -1933,9 +1933,14 @@ impl SaveReport {
     }
 }
 
-/// A signature in the document, and its document.
+/// A signature in the document.
 #[pyclass(frozen, module = "starlightpdf")]
-struct Signature(signatures::Signature, Py<Document>);
+struct Signature {
+    /// Its document, kept.
+    _document: Py<Document>,
+    /// The signature.
+    signature: signatures::Signature,
+}
 
 #[pymethods]
 impl Signature {
@@ -1946,7 +1951,7 @@ impl Signature {
     /// A `PdfError` from [`signatures::Signature::info`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`] for a digest algorithm it does not name or an unknown filter.
     #[getter]
     fn info(&self, py: Python<'_>) -> PyResult<SignatureInfo> {
-        let found = py.detach(|| self.0.info()).into_py_result()?;
+        let found = py.detach(|| self.signature.info()).into_py_result()?;
         Ok(SignatureInfo {
             certificates: found.certificates,
             contact: found.contact,
@@ -1979,7 +1984,9 @@ impl Signature {
             roots: given.get(key, Vec::new())?,
             time: given.get(key, String::new())?,
         });
-        let found = py.detach(|| self.0.verify(&options)).into_py_result()?;
+        let found = py
+            .detach(|| self.signature.verify(&options))
+            .into_py_result()?;
         Ok(Verification {
             changes: found.changes.name(),
             intact: found.intact,
@@ -2070,7 +2077,12 @@ impl Signatures {
     /// A `PdfError` from [`signatures::Signatures::next`]: [`ErrorCode::DocumentClosed`].
     fn __next__(&self, py: Python<'_>) -> PyResult<Option<Signature>> {
         py.detach(|| self.0.next())
-            .map(|found| found.map(|each| Signature(each, self.1.clone_ref(py))))
+            .map(|found| {
+                found.map(|each| Signature {
+                    _document: self.1.clone_ref(py),
+                    signature: each,
+                })
+            })
             .into_py_result()
     }
 }
