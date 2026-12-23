@@ -2,6 +2,7 @@
 
 pub(super) mod subset;
 
+use alloc::collections::{BTreeMap, BTreeSet};
 use core::iter::repeat_n;
 
 use crate::font_program::encoding::{self, Label, Names};
@@ -274,6 +275,30 @@ impl Font {
             font.name(bytes, u32::from(font.count), spent);
         }
         Ok(font)
+    }
+
+    /// Each code's text by its glyph in `glyphs`: the lowest character of the Unicode `cmap`, else
+    /// the code in Mac OS Roman where the (1, 0) one maps it (ISO 32000-2:2020, 9.6.5.4); adds the
+    /// work to `spent`.
+    pub(crate) fn texts(
+        &self,
+        bytes: &[u8],
+        glyphs: &[Option<u32>],
+        spent: &mut u64,
+    ) -> Vec<Option<char>> {
+        let wanted = glyphs.iter().copied().flatten().filter(|glyph| *glyph != 0);
+        let table = self.maps.unicode.and_then(|at| bytes.get(at..));
+        let found = table.map_or_default(|data| characters(data, wanted.collect(), spent));
+        (0..=u8::MAX)
+            .zip(glyphs)
+            .map(|(code, slot)| {
+                let glyph = (*slot)?;
+                found.get(&glyph).copied().or_else(|| {
+                    let roman = self.mapped(bytes, Table::MacRoman, u32::from(code));
+                    encoding::roman(code).filter(|_character| roman == Some(glyph))
+                })
+            })
+            .collect()
     }
 }
 
@@ -588,6 +613,45 @@ fn arguments(data: &[u8], at: usize, flags: u16) -> Option<([i64; 2], usize)> {
         };
     }
     Some((pair, second.checked_add(width)?))
+}
+
+/// The lowest character a `cmap` subtable maps to each glyph `wanted`; adds the work to `spent`.
+fn characters(table: &[u8], mut wanted: BTreeSet<u32>, spent: &mut u64) -> BTreeMap<u32, char> {
+    let mut found = BTreeMap::new();
+    if short(table, 0) != Some(12) {
+        for character in '\0'..='\u{FFFF}' {
+            if wanted.is_empty() {
+                break;
+            }
+            *spent = spent.saturating_add(GLYPH_WORK);
+            let glyph = lookup(table, u32::from(character));
+            found.extend(
+                glyph
+                    .filter(|index| wanted.remove(index))
+                    .map(|index| (index, character)),
+            );
+        }
+        return found;
+    }
+    // Groups ascend, and each takes the glyphs it maps out of `wanted`.
+    let (groups, _) = table.get(16..).unwrap_or_default().as_chunks::<12>();
+    for group in groups.iter().take(size(field(table, 12, 4).unwrap_or(0))) {
+        if wanted.is_empty() {
+            break;
+        }
+        *spent = spent.saturating_add(GLYPH_WORK);
+        let [first, last, base] = [0, 4, 8].map(|at| field(group, at, 4).unwrap_or(0));
+        let Some(length) = last.checked_sub(first) else {
+            continue;
+        };
+        let glyphs = base..=base.saturating_add(length);
+        while let Some(glyph) = wanted.range(glyphs.clone()).next().copied() {
+            let _taken: bool = wanted.remove(&glyph);
+            let character = first.saturating_add(glyph.saturating_sub(base));
+            found.extend(char::from_u32(character).map(|text| (glyph, text)));
+        }
+    }
+    found
 }
 
 /// The cubic of the quadratic from `from` by `pull` to `to`.

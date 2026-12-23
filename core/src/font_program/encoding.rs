@@ -2051,6 +2051,14 @@ pub(crate) const fn macintosh_glyphs() -> &'static [&'static str] {
     &MACINTOSH
 }
 
+/// The character of `code` in Mac OS Roman.
+pub(crate) fn roman(code: u8) -> Option<char> {
+    let name = code
+        .checked_sub(128)
+        .map_or_else(|| ascii(code), |index| word(MAC_OS, index));
+    text(name?.as_bytes())
+}
+
 /// The code of `name` in Mac OS Roman.
 pub(crate) fn roman_code(name: &[u8]) -> Option<u8> {
     ascii_code(name).or_else(|| {

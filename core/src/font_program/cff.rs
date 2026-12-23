@@ -2,6 +2,8 @@
 
 pub(super) mod subset;
 
+use alloc::collections::{BTreeMap, BTreeSet};
+
 use crate::font_program::charstring::{self, Dialect, Source};
 use crate::font_program::encoding::{
     self, EXPERT_CHARSET, EXPERT_ENCODING, EXPERT_SUBSET, ISO_ADOBE, Label, Names,
@@ -158,6 +160,34 @@ impl Font {
     /// The glyph of `cid`.
     pub(crate) fn cid(&self, cid: u32) -> Option<u32> {
         self.find(u16::try_from(cid).ok()?).map(u32::from)
+    }
+
+    /// The name of each code in its encoding (TN 5176, 12); adds the work to `spent`.
+    pub(crate) fn code_names<'font>(
+        &'font self,
+        bytes: &'font [u8],
+        spent: &mut u64,
+    ) -> Vec<Option<&'font [u8]>> {
+        if self.keyed {
+            return Vec::new();
+        }
+        if let Some(runs) = predefined(self.top.encoding) {
+            let list = encoding::standard_strings();
+            let name = |code| list.get(usize::from(encoding::listed(runs, code)?));
+            return (0..=u8::MAX)
+                .map(|code| name(code).map(|word| word.as_bytes()))
+                .collect();
+        }
+        *spent = spent.saturating_add(u64::from(self.glyphs.count).saturating_mul(GLYPH_WORK));
+        let wanted: BTreeSet<u32> = self.codes.iter().copied().map(u32::from).collect();
+        let named: BTreeMap<u32, &[u8]> = self
+            .names(bytes)
+            .filter(|entry| wanted.contains(&entry.1))
+            .map(|(name, glyph)| (glyph, name))
+            .collect();
+        (0..=u8::MAX)
+            .map(|code| named.get(&self.built_in(code)?).copied())
+            .collect()
     }
 
     /// The first glyph of the charset's `id`.
@@ -478,12 +508,7 @@ fn charset_table(data: &[u8], at: usize, count: usize) -> Option<Vec<u16>> {
 
 /// The glyph of each code (TN 5176, 12).
 fn codes(data: &[u8], at: usize, charset: &[[u16; 2]], glyphs: u16) -> Option<Vec<u16>> {
-    let predefined: Option<&[(u8, u8, u16)]> = match at {
-        0 => Some(&STANDARD_ENCODING),
-        1 => Some(&EXPERT_ENCODING),
-        _ => None,
-    };
-    if let Some(runs) = predefined {
+    if let Some(runs) = predefined(at) {
         let glyph = |code| find(charset, encoding::listed(runs, code)?);
         return Some((0..=u8::MAX).map(|code| glyph(code).unwrap_or(0)).collect());
     }
@@ -648,6 +673,15 @@ fn packed(rest: &[u8]) -> Option<(i64, &[u8])> {
         }
     }
     None
+}
+
+/// The SIDs of the predefined encoding `at` stands for (TN 5176, 12).
+const fn predefined(at: usize) -> Option<&'static [(u8, u8, u16)]> {
+    match at {
+        0 => Some(&STANDARD_ENCODING),
+        1 => Some(&EXPERT_ENCODING),
+        _ => None,
+    }
 }
 
 /// The Private DICT of `dict` read: its length and position.

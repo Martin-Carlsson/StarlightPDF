@@ -376,7 +376,9 @@ impl Font {
         let names = if self.tables.composite.is_some() {
             Vec::new()
         } else {
-            named(job, owner, self.tables.built_in)?
+            let embedded = self.program.as_deref();
+            let own = embedded.filter(|_program| self.tables.embedded);
+            named(job, owner, &self.tables, own.map(|found| &found.program))?
         };
         let read = self.reach(job);
         let extent = job
@@ -436,8 +438,8 @@ struct Tables {
     bbox: Option<[Fixed; 4]>,
     /// Each code of a simple font whose glyph's name marks nothing.
     blanks: Vec<bool>,
-    /// The encoding a simple font's codes are named by where its own names none: none for its
-    /// program's (9.6.5).
+    /// The encoding that names a simple font's codes for text where its own has no base: none for
+    /// its program's (9.6.5).
     built_in: Option<Base>,
     /// Its part as a Type 0 font.
     composite: Option<Composite>,

@@ -335,8 +335,8 @@ pub(super) fn missing(job: &Job<'_>, owner: &Object) -> Result<Fixed, PdfError> 
     Ok(Fixed::from_object(found.value()).unwrap_or_default())
 }
 
-/// Each code's text by the name the encoding of the simple font `owner` gives it, `built_in`'s
-/// where that names none (9.10.2).
+/// Each code's text by the name the encoding of the simple font `owner` gives it; where that has
+/// no base, else by the built-in one of `tables`, else by `program`, its embedded one (9.10.2).
 ///
 /// # Errors
 ///
@@ -344,15 +344,26 @@ pub(super) fn missing(job: &Job<'_>, owner: &Object) -> Result<Fixed, PdfError> 
 pub(super) fn named(
     job: &Job<'_>,
     owner: &Object,
-    built_in: Option<Base>,
+    tables: &Tables,
+    program: Option<&Program>,
 ) -> Result<Vec<Option<char>>, PdfError> {
     let encoding = Encoding::read(job, owner)?;
     looked_up(job)?;
+    let base = encoding.base.or(tables.built_in);
+    let mut texts = Vec::new();
+    if let Some(own) = program.filter(|_own| base.is_none()) {
+        looked_up(job)?;
+        let mut spent = 0;
+        texts = own.texts(&tables.glyphs, &mut spent);
+        job.spend(spent)?;
+    }
     Ok((0..=u8::MAX)
         .map(|code| {
-            let own = encoding.base.is_none().then_some(built_in).flatten();
-            let name = encoding.name(code).or_else(|| own?.glyph_name(code));
-            name.and_then(encoding::text)
+            let name = encoding.name(code).or_else(|| base?.glyph_name(code));
+            name.map_or_else(
+                || texts.get(usize::from(code)).copied().flatten(),
+                encoding::text,
+            )
         })
         .collect())
 }
@@ -512,6 +523,9 @@ pub(super) fn simple(
     } else {
         None
     };
+    if symbolic == Some(false) {
+        tables.built_in = Some(Base::Standard);
+    }
     looked_up(job)?;
     tables.glyphs = glyphs(&held.program, &encoding, symbolic);
     if symbolic.is_some() {
