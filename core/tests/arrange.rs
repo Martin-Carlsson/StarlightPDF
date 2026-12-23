@@ -11,9 +11,12 @@ use core::error::Error;
 use core::ops::Range;
 use core::sync::atomic::{AtomicUsize, Ordering};
 use std::path::PathBuf;
+use std::sync::{Mutex, PoisonError};
 use std::{fs, io};
 
-use starlightpdf::arrange::{InsertBlankPageOptions, InsertPagesOptions, SplitBy, SplitOptions};
+use starlightpdf::arrange::{
+    ImposeOptions, InsertBlankPageOptions, InsertPagesOptions, SplitBy, SplitOptions,
+};
 use starlightpdf::document::{
     CloseOptions, CreateOptions, Document, OpenOptions, PageOptions, SaveOptions,
 };
@@ -25,6 +28,7 @@ use starlightpdf::limits::{ResourcePolicy, ResourcePolicyOptions};
 use starlightpdf::objects::{ObjectId, ObjectOptions, StreamDataOptions};
 use starlightpdf::output::{MemorySinkOptions, Sink};
 use starlightpdf::page::{Boundary, BoundaryOptions, Page, SetRotationOptions};
+use starlightpdf::progress::Progress;
 #[cfg(feature = "rendering")]
 use starlightpdf::rendering::RenderOptions;
 use starlightpdf::{ErrorCode, PdfError};
@@ -186,6 +190,23 @@ type Naming = fn(&str) -> String;
 
 /// The name link `at` of [`Counted::named`] uses, by its index.
 type Order = fn(usize) -> usize;
+
+/// A progress callback that keeps what each call tells and never cancels.
+#[derive(Default)]
+struct Told {
+    /// Each call's done and total, in order.
+    calls: Mutex<Vec<(u64, u64)>>,
+}
+
+impl Progress for Told {
+    fn update(&self, done: u64, total: u64) -> bool {
+        self.calls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((done, total));
+        true
+    }
+}
 
 /// A document holding pages inserted from another inserts into itself, those pages included
 /// (ISO 32000-2:2020, 7.7.3.2, 7.7.3.4).
@@ -892,6 +913,35 @@ fn an_edit_makes_a_split_stale() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// A document imposed from another reads it as a split part does: after the source's next edit
+/// it is stale, and one imposed after the edit holds the edit (handles ADR).
+///
+/// # Errors
+///
+/// If a call fails, the imposed document is read or saved after the edit, or the later one
+/// misses it.
+#[test]
+fn an_edit_makes_an_imposed_document_stale() -> Result<(), Box<dyn Error>> {
+    let document = corpus("split/pages.pdf")?;
+    let mut alone = ImposeOptions::default();
+    alone.columns = Some(1);
+    let imposed = document.impose(None, &alone)?;
+    if imposed.page_count()? != 5 {
+        return Err("five pages one to a sheet made other than five sheets".into());
+    }
+    drop(document.insert_blank_page(&InsertBlankPageOptions::default())?);
+    let stale = Some(ErrorCode::StaleHandle);
+    if imposed.page_count().err().map(|error| error.code()) != stale
+        || bytes(&imposed).err().map(|error| error.code()) != stale
+    {
+        return Err("a document imposed before an edit was used".into());
+    }
+    if document.impose(None, &alone)?.page_count()? != 6 {
+        return Err("a document imposed after an edit missed it".into());
+    }
+    Ok(())
+}
+
 /// After an edit, a page whose `Parent` is a reference to a reference keeps its inherited crop
 /// box and rotation; one whose `Parent` refers to an integer is malformed (ISO 32000-2:2020,
 /// 7.3.10, 7.7.3.4).
@@ -1337,6 +1387,60 @@ fn images(document: &Document, page: &str) -> Result<Vec<&'static str>, Box<dyn 
         held = text(document, referred(&held, "/Parent")?)?;
     }
     Err("no /Resources".into())
+}
+
+/// Imposing tells its progress once per sheet, the sheets done of all: five pages, two to a
+/// sheet, make three.
+///
+/// # Errors
+///
+/// If a call fails or the calls differ.
+#[test]
+fn impose_tells_progress_each_sheet() -> Result<(), Box<dyn Error>> {
+    let told = Told::default();
+    drop(corpus("split/pages.pdf")?.impose(Some(&told), &ImposeOptions::default())?);
+    let calls = told
+        .calls
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    if *calls != [(1, 3), (2, 3), (3, 3)] {
+        return Err(format!("told {calls:?}").into());
+    }
+    Ok(())
+}
+
+/// Imposing leaves its source as it was, whether it refuses to lose the bookmarks or, allowed
+/// to, leaves them out, and the source still edits after (ISO 32000-2:2020, 12.3.3).
+///
+/// # Errors
+///
+/// If a call fails, the first imposition is not refused, or the source saves or reads otherwise
+/// after imposing or misses its edit.
+#[test]
+fn imposing_leaves_the_source_unchanged() -> Result<(), Box<dyn Error>> {
+    let document = corpus("split/bookmarks.pdf")?;
+    let before = bytes(&document)?;
+    let pages = every(&document)?;
+    let refused = document
+        .impose(None, &ImposeOptions::default())
+        .err()
+        .map(|error| error.code());
+    if refused != Some(ErrorCode::LossRefused) {
+        return Err(format!("{refused:?}, not LossRefused").into());
+    }
+    let mut lossy = ImposeOptions::default();
+    lossy.allow_loss = true;
+    drop(bytes(&document.impose(None, &lossy)?)?);
+    if document.has_changes()? || bytes(&document)? != before || every(&document)? != pages {
+        return Err("imposing changed the source".into());
+    }
+    drop(document.insert_blank_page(&blank(200.0, 100.0, None))?);
+    same(
+        &every(&saved(&document)?)?,
+        &["0 0 200 200 0", "0 0 200 200 0", "0 0 200 100 0"],
+    )?;
+    Ok(())
 }
 
 /// Reading an inserted page's encrypted content reads the source as reading it there does,

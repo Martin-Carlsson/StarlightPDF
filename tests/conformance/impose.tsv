@@ -1,0 +1,114 @@
+# operation	arguments	expected
+# impose PATH [open keys] [columns= rows= margin= sheet_width= sheet_height= kind= allow_loss] [cancel[=N]]: imposes the
+#   file, cancel letting N progress calls through (0 without N), fails if that changed the source, saves the result
+#   twice with the default options, alike, opens it again strict and reads each sheet without a warning; expects each
+#   sheet's MediaBox as x y width height, ;-separated, or the error code.
+# imposed and the impose options read that result in another family, as part= and the split options read a part.
+#   margin=, sheet_width= and sheet_height= also take inf, -inf and nan.
+# Unless given, 2 columns and 1 row of cells on A4 landscape, ISO 216's 297 by 210 mm = 841.8898 by 595.2756 points, no
+#   margin. A cell is (W - (columns + 1) margin) / columns by (H - (rows + 1) margin) / rows, cell r, c from the top
+#   left at margin + c (cell width + margin) across, margin + r (cell height + margin) down; a page shows as displayed,
+#   cut to its crop box, at its UserUnit, turned by its Rotate, scaled by the largest factor that fits it in its cell
+#   and centred there (ISO 32000-2:2020, 7.7.3.3, 8.10, 14.11.2). The sheets render at 72 dpi, so a point is a pixel.
+#
+# 7.7.3.2, 7.7.3.4: five pages inheriting boxes, rotations and resources, two to a sheet, make 3 sheets
+impose_bytes	tests/corpus/split/pages.pdf	0 0 841.8898 595.2756;0 0 841.8898 595.2756;0 0 841.8898 595.2756
+impose_file	tests/corpus/split/pages.pdf	0 0 841.8898 595.2756;0 0 841.8898 595.2756;0 0 841.8898 595.2756
+# Five pages of 100 by 100, red, green, blue, yellow and magenta: pages 1 and 2, 3 and 4, then 5 in the left cell.
+#   Sheets render 842 by 595; cells are 420.9449 by 595.2756, so a page scales by 4.2094 to 420.9449 square, from
+#   87.1654 to 508.1102 down. The cells' centres are 210, 297 and 631, 297.
+render_bytes	tests/corpus/impose/five.pdf	imposed	842x595 210,297=ff0000 631,297=00ff00
+render_bytes	tests/corpus/impose/five.pdf	imposed	index=1	842x595 210,297=0000ff 631,297=ffff00
+render_bytes	tests/corpus/impose/five.pdf	imposed	index=2	842x595 210,297=ff00ff 631,297=ffffff
+# 2 by 2 cells of 100 on a sheet of 200 square, each page at factor 1: left to right, then top to bottom, the fifth
+#   page alone at the top left of a second sheet
+impose_bytes	tests/corpus/impose/five.pdf	columns=2	rows=2	sheet_width=200	sheet_height=200	0 0 200 200;0 0 200 200
+impose_file	tests/corpus/impose/five.pdf	columns=2	rows=2	sheet_width=200	sheet_height=200	0 0 200 200;0 0 200 200
+render_bytes	tests/corpus/impose/five.pdf	imposed	columns=2	rows=2	sheet_width=200	sheet_height=200	200x200 50,50=ff0000 150,50=00ff00 50,150=0000ff 150,150=ffff00
+render_bytes	tests/corpus/impose/five.pdf	imposed	columns=2	rows=2	sheet_width=200	sheet_height=200	index=1	200x200 50,50=ff00ff 150,50=ffffff 50,150=ffffff 150,150=ffffff
+# A sheet of 230 by 120 with a margin of 10: cells of (230 - 30) / 2 = 100 by 120 - 20 = 100 at 10 and 120 across,
+#   10 down. Page 1, 200 by 100, left half red, right half blue, scales by min(100 / 200, 100 / 100) = 0.5 to 100 by
+#   50, 25 down its cell: red 10 to 60, blue 60 to 110 across, both 35 to 85 down. Page 2, 25 by 50, green, scales by
+#   min(4, 2) = 2 to 50 by 100, 25 across its cell: 145 to 195 across, 10 to 110 down. Margins and the rest are white.
+render_bytes	tests/corpus/impose/fit.pdf	imposed	margin=10	sheet_width=230	sheet_height=120	230x120 35,60=ff0000 85,60=0000ff 60,20=ffffff 60,100=ffffff 5,60=ffffff 115,60=ffffff 130,60=ffffff 170,60=00ff00 210,60=ffffff 225,60=ffffff 170,5=ffffff 170,115=ffffff
+# 9.4.3, 9.8: ab-rotate-90 displays 792 by 612, A at 717.6, 72 and B at 717.6, 79.2, each 12 by 7.2. Cells of 396 by 400
+#   at 10, 10: the page scales by min(396 / 792, 400 / 612) = 0.5 to 396 by 306, (400 - 306) / 2 = 47 down its cell,
+#   so A is at 10 + 358.8 = 368.8, 10 + 47 + 36 = 93, B 3.6 lower, each 6 by 3.6.
+blocks_bytes	tests/corpus/blocks/ab-rotate-90.pdf	index=0	unit=Character	imposed	margin=10	sheet_width=822	sheet_height=420	U+0041 368.8 93 6 3.6;U+0042 368.8 96.6 6 3.6
+# 7.7.3.3, 14.11.2: crop box 50 50 150 130 turned by 90 displays 80 by 100, red at its top left, green at its bottom
+#   right; user x, y shows at y - 50, x - 50. In one cell of 80 by 100 at 60, 60 it is at factor 1, so red is at 70, 70
+#   and green at 130, 150. The blue square at user 0 to 40, outside the crop box, would show at 10 to 50.
+render_bytes	tests/corpus/render/output-crop-rotate.pdf	imposed	columns=1	margin=60	sheet_width=200	sheet_height=220	200x220 70,70=ff0000 130,150=00ff00 130,70=ffffff 30,30=ffffff
+# 7.7.3.3: in a cell its displayed size a page is at factor 1. Of 100 by 60, 20 square red at user 0 0, green at 0 40
+#   and blue at 80 40: turned by 180 user x, y shows at 100 - x, y; turned by -90, which is 270, at 60 - y, 100 - x.
+render_bytes	tests/corpus/render/output-rotate-180.pdf	imposed	columns=1	sheet_width=100	sheet_height=60	100x60 90,10=ff0000 90,50=00ff00 10,50=0000ff 10,10=ffffff
+render_bytes	tests/corpus/render/output-rotate-270.pdf	imposed	columns=1	sheet_width=60	sheet_height=100	60x100 50,90=ff0000 10,90=00ff00 10,10=0000ff 50,10=ffffff
+# 7.7.3.3: UserUnit 2 shows the 50 unit square page 100 points square, its left half red, so it fills a cell of 100 at
+#   factor 1; the sheet has no UserUnit, so it renders 100 by 100.
+render_bytes	tests/corpus/render/output-user-unit.pdf	imposed	columns=1	sheet_width=100	sheet_height=100	100x100 25,50=ff0000 75,50=ffffff
+# 8.11.4.3: the default configuration's BaseState OFF hides B, green, ON shows A, red, and OFF then hides C, blue, also
+#   on a sheet; 8.11.4.4: printing applies AS, where A's PrintState is OFF
+render_bytes	tests/corpus/render/layer-hidden-base.pdf	imposed	columns=1	sheet_width=100	sheet_height=100	100x100 16,50=ff0000 49,50=ffffff 82,50=ffffff
+render_bytes	tests/corpus/render/layer-hidden-base.pdf	imposed	columns=1	sheet_width=100	sheet_height=100	usage=Print	100x100 16,50=ffffff 49,50=ffffff 82,50=ffffff
+# 12.5: a page with annotations; allow_loss leaves them out, so annotation-display, with no content of its own, is
+#   white where alone its annotations draw red, green, green and blue
+impose_bytes	tests/corpus/render/annotation-display.pdf	LossRefused
+impose_file	tests/corpus/render/annotation-display.pdf	LossRefused
+impose_bytes	tests/corpus/render/annotation-display.pdf	allow_loss	0 0 841.8898 595.2756
+impose_file	tests/corpus/render/annotation-display.pdf	allow_loss	0 0 841.8898 595.2756
+render_bytes	tests/corpus/render/annotation-display.pdf	imposed	allow_loss	columns=1	sheet_width=100	sheet_height=100	100x100 12,25=ffffff 37,25=ffffff 12,75=ffffff 37,75=ffffff
+# 12.7: form fields; two pages on one sheet
+impose_bytes	tests/corpus/split/form-fields.pdf	LossRefused
+impose_file	tests/corpus/split/form-fields.pdf	LossRefused
+impose_bytes	tests/corpus/split/form-fields.pdf	allow_loss	0 0 841.8898 595.2756
+impose_file	tests/corpus/split/form-fields.pdf	allow_loss	0 0 841.8898 595.2756
+# 7.6: encryption, of one page; allow_loss leaves it out
+impose_bytes	tests/corpus/encryption/r4-aes-128.pdf	password=user	LossRefused
+impose_file	tests/corpus/encryption/r4-aes-128.pdf	password=user	LossRefused
+impose_bytes	tests/corpus/encryption/r4-aes-128.pdf	password=user	allow_loss	0 0 841.8898 595.2756
+impose_file	tests/corpus/encryption/r4-aes-128.pdf	password=user	allow_loss	0 0 841.8898 595.2756
+encryption_bytes	tests/corpus/encryption/r4-aes-128.pdf	password=user	imposed	allow_loss	Unencrypted false none
+# 12.3.3: bookmarks, of two pages
+impose_bytes	tests/corpus/split/bookmarks.pdf	LossRefused
+impose_file	tests/corpus/split/bookmarks.pdf	LossRefused
+impose_bytes	tests/corpus/split/bookmarks.pdf	allow_loss	0 0 841.8898 595.2756
+impose_file	tests/corpus/split/bookmarks.pdf	allow_loss	0 0 841.8898 595.2756
+# 14.7: a structure tree, of two pages
+impose_bytes	tests/corpus/split/structure-tree.pdf	LossRefused
+impose_file	tests/corpus/split/structure-tree.pdf	LossRefused
+impose_bytes	tests/corpus/split/structure-tree.pdf	allow_loss	0 0 841.8898 595.2756
+impose_file	tests/corpus/split/structure-tree.pdf	allow_loss	0 0 841.8898 595.2756
+# A progress callback that returns false cancels: at once, or after 2 of 3 sheets
+impose_bytes	tests/corpus/split/pages.pdf	cancel	Cancelled
+impose_file	tests/corpus/split/pages.pdf	cancel	Cancelled
+impose_bytes	tests/corpus/split/pages.pdf	cancel=2	Cancelled
+impose_file	tests/corpus/split/pages.pdf	cancel=2	Cancelled
+# No cell: 0 columns or rows; a sheet side not above 0; a negative or non-finite number; a margin leaving cells of
+#   (230 - 3 x 60) / 2 = 25 by 120 - 2 x 60 = 0, or of (100 - 4 x 25) / 3 = 0 by 100 - 2 x 25 = 50
+impose_bytes	tests/corpus/split/pages.pdf	columns=0	InvalidArgument
+impose_file	tests/corpus/split/pages.pdf	columns=0	InvalidArgument
+impose_bytes	tests/corpus/split/pages.pdf	rows=0	InvalidArgument
+impose_file	tests/corpus/split/pages.pdf	rows=0	InvalidArgument
+impose_bytes	tests/corpus/split/pages.pdf	sheet_width=0	InvalidArgument
+impose_file	tests/corpus/split/pages.pdf	sheet_width=0	InvalidArgument
+impose_bytes	tests/corpus/split/pages.pdf	sheet_height=0	InvalidArgument
+impose_file	tests/corpus/split/pages.pdf	sheet_height=0	InvalidArgument
+impose_bytes	tests/corpus/split/pages.pdf	sheet_width=-100	InvalidArgument
+impose_file	tests/corpus/split/pages.pdf	sheet_width=-100	InvalidArgument
+impose_bytes	tests/corpus/split/pages.pdf	margin=-1	InvalidArgument
+impose_file	tests/corpus/split/pages.pdf	margin=-1	InvalidArgument
+impose_bytes	tests/corpus/split/pages.pdf	sheet_height=inf	InvalidArgument
+impose_file	tests/corpus/split/pages.pdf	sheet_height=inf	InvalidArgument
+impose_bytes	tests/corpus/split/pages.pdf	margin=nan	InvalidArgument
+impose_file	tests/corpus/split/pages.pdf	margin=nan	InvalidArgument
+impose_bytes	tests/corpus/split/pages.pdf	margin=60	sheet_width=230	sheet_height=120	InvalidArgument
+impose_file	tests/corpus/split/pages.pdf	margin=60	sheet_width=230	sheet_height=120	InvalidArgument
+impose_bytes	tests/corpus/split/pages.pdf	columns=3	margin=25	sheet_width=100	sheet_height=100	InvalidArgument
+impose_file	tests/corpus/split/pages.pdf	columns=3	margin=25	sheet_width=100	sheet_height=100	InvalidArgument
+# Booklets, posters and tiles are not implemented
+impose_bytes	tests/corpus/split/pages.pdf	kind=Booklet	NotImplemented
+impose_file	tests/corpus/split/pages.pdf	kind=Booklet	NotImplemented
+impose_bytes	tests/corpus/split/pages.pdf	kind=Poster	NotImplemented
+impose_file	tests/corpus/split/pages.pdf	kind=Poster	NotImplemented
+impose_bytes	tests/corpus/split/pages.pdf	kind=Tile	NotImplemented
+impose_file	tests/corpus/split/pages.pdf	kind=Tile	NotImplemented
