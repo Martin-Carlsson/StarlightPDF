@@ -431,9 +431,11 @@ impl Subset {
                 return Ok(None);
             };
             let mut spent = 0;
-            let parsed = Program::parse(bytes, &mut spent);
+            let parsed = Program::parse(bytes, None, &mut spent);
             job.spend(spent)?;
-            let found = parsed.map_or(Ok(None), |program| {
+            // A damaged program stays whole.
+            let usable = parsed.ok().filter(|program| !program.is_damaged());
+            let found = usable.map_or(Ok(None), |program| {
                 // The program rebuilt is held beside its source; past the limit it stays whole.
                 let held = program.held();
                 let rebuilt = |length: usize| {

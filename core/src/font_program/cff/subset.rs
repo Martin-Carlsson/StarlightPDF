@@ -289,14 +289,14 @@ fn encoding_length(data: &[u8], at: usize) -> Option<usize> {
 }
 
 /// The entries of the DICT `data`, taken from what is `left` of the limit: one per operator,
-/// where its first is, with its last's operands, as the parser takes; none when it is broken
-/// (TN 5176, 4).
+/// where its first is, with its last's operands, as the parser takes; none when it is broken or
+/// damaged (TN 5176, 4).
 fn entries<'font>(data: &'font [u8], left: &mut usize) -> Option<Vec<Entry<'font>>> {
     *left = left.checked_sub(data.len())?;
     let mut found: Vec<Entry<'font>> = Vec::new();
     // Each operator's place in `found`: the plain ones, then the escaped.
     let mut slots = [usize::MAX; 0x200];
-    walk(data, |operator, operands, _values| {
+    let damaged = walk(data, |operator, operands, _values| {
         let slot = operator
             .checked_sub(0x0C00)
             .map_or(operator, |low| low | 0x100);
@@ -311,7 +311,7 @@ fn entries<'font>(data: &'font [u8], left: &mut usize) -> Option<Vec<Entry<'font
         }
     })
     .ok()?;
-    Some(found)
+    (!damaged).then_some(found)
 }
 
 /// An INDEX of `items` (TN 5176, 5).
