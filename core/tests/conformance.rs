@@ -20,6 +20,8 @@ mod redact;
 mod render;
 #[path = "conformance/sfnt.rs"]
 mod sfnt;
+#[path = "conformance/signatures.rs"]
+mod signatures;
 #[path = "conformance/suite.rs"]
 mod suite;
 
@@ -605,6 +607,12 @@ fn call(operation: &str, args: &[&str], expected: &str) -> Result<String, String
             .split_first()
             .ok_or_else(|| format!("{operation} takes a path"))?;
         return bookmarks::call(operation, file, relative, rest, expected);
+    }
+    if family == "signatures" && operation != family {
+        let (&relative, rest) = args
+            .split_first()
+            .ok_or_else(|| format!("{operation} takes a path"))?;
+        return signatures::call(operation, file, relative, rest, expected);
     }
     if family == "insert_pages" && operation != family {
         let (&relative, rest) = args

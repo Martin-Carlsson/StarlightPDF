@@ -153,5 +153,10 @@ name = "to-unicode"
 path = "fuzz_targets/to_unicode.rs"
 test = false
 
+[[bin]]
+name = "signatures"
+path = "fuzz_targets/signatures.rs"
+test = false
+
 [lints]
 workspace = true

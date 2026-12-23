@@ -1,0 +1,157 @@
+# operation	arguments	expected
+# Without index= and read=: the field of each signature, in order, `,`-separated, or none. index=N (0-based, in that
+#   order) with read=KEY gives one value of signature N; empty text or bytes is none.
+#   Info reads: field, reason, location, contact, signing_time (ISO 8601), kind, digest (names), signer (RFC 4514),
+#   certificates (SHA-256 hex of the concatenated DER, signer first).
+#   Verify reads, which need time= (ISO 8601) and take roots= (a corpus file of concatenated DER; absent: no roots):
+#   intact, trusted (true or false), changes, revocation (names). Without signing a verify read fails CapabilityMissing.
+# ISO 32000-2:2020, 12.7.5.5: signed signature fields in field tree order (FT inherited, 12.7.4.1), not unsigned Witness
+signatures_bytes	tests/corpus/save/signed.pdf	Author,Approvals.Manager
+signatures_file	tests/corpus/save/signed.pdf	Author,Approvals.Manager
+# 12.7.5.5: no signature field, no signature
+signatures_bytes	tests/corpus/page-count/one-page.pdf	none
+signatures_file	tests/corpus/page-count/one-page.pdf	none
+# 12.8.1, Table 255: the field and Reason, Location, ContactInfo (Malm\366 in PDFDocEncoding, 7.9.2.2), M (7.9.4)
+signatures_bytes	tests/corpus/signatures/approval.pdf	index=0	read=field	Signature
+signatures_file	tests/corpus/signatures/approval.pdf	index=0	read=field	Signature
+signatures_bytes	tests/corpus/signatures/approval.pdf	index=0	read=reason	I approve this document
+signatures_file	tests/corpus/signatures/approval.pdf	index=0	read=reason	I approve this document
+signatures_bytes	tests/corpus/signatures/approval.pdf	index=0	read=location	Malmö
+signatures_file	tests/corpus/signatures/approval.pdf	index=0	read=location	Malmö
+signatures_bytes	tests/corpus/signatures/approval.pdf	index=0	read=contact	signer@example.com
+signatures_file	tests/corpus/signatures/approval.pdf	index=0	read=contact	signer@example.com
+signatures_bytes	tests/corpus/signatures/approval.pdf	index=0	read=signing_time	2025-06-15T10:30:00+02:00
+signatures_file	tests/corpus/signatures/approval.pdf	index=0	read=signing_time	2025-06-15T10:30:00+02:00
+# 12.8.1: a DocTimeStamp has no M
+signatures_bytes	tests/corpus/signatures/timestamp.pdf	index=0	read=signing_time	none
+signatures_file	tests/corpus/signatures/timestamp.pdf	index=0	read=signing_time	none
+# 12.8.2.2: no DocMDP reference is an approval; DocMDP P 1, P absent (default 2), P 3; 12.8.5: Type DocTimeStamp
+signatures_bytes	tests/corpus/signatures/approval.pdf	index=0	read=kind	Approval
+signatures_file	tests/corpus/signatures/approval.pdf	index=0	read=kind	Approval
+signatures_bytes	tests/corpus/signatures/certification-p1.pdf	index=0	read=kind	Certification
+signatures_file	tests/corpus/signatures/certification-p1.pdf	index=0	read=kind	Certification
+signatures_bytes	tests/corpus/signatures/certification-p2.pdf	index=0	read=kind	CertificationForms
+signatures_file	tests/corpus/signatures/certification-p2.pdf	index=0	read=kind	CertificationForms
+signatures_bytes	tests/corpus/signatures/certification-p3.pdf	index=0	read=kind	CertificationAnnotations
+signatures_file	tests/corpus/signatures/certification-p3.pdf	index=0	read=kind	CertificationAnnotations
+signatures_bytes	tests/corpus/signatures/timestamp.pdf	index=0	read=kind	DocumentTimestamp
+signatures_file	tests/corpus/signatures/timestamp.pdf	index=0	read=kind	DocumentTimestamp
+# RFC 5652, 5.3: the SignerInfo digestAlgorithm SHA-1, SHA-384, SHA-512 (FIPS 180-4); SHA-224 has no Digest
+signatures_bytes	tests/corpus/signatures/rsa-pkcs1-sha1.pdf	index=0	read=digest	Sha1
+signatures_file	tests/corpus/signatures/rsa-pkcs1-sha1.pdf	index=0	read=digest	Sha1
+signatures_bytes	tests/corpus/signatures/rsa-pkcs1-sha384.pdf	index=0	read=digest	Sha384
+signatures_file	tests/corpus/signatures/rsa-pkcs1-sha384.pdf	index=0	read=digest	Sha384
+signatures_bytes	tests/corpus/signatures/rsa-pkcs1-sha512.pdf	index=0	read=digest	Sha512
+signatures_file	tests/corpus/signatures/rsa-pkcs1-sha512.pdf	index=0	read=digest	Sha512
+signatures_bytes	tests/corpus/signatures/digest-sha224.pdf	index=0	read=digest	Unsupported
+signatures_file	tests/corpus/signatures/digest-sha224.pdf	index=0	read=digest	Unsupported
+# RFC 5652, 5.1, 5.3: the certificates stored CA first come signer first, the signer found by its sid; RFC 4514 subject,
+#   most specific first, the comma in O escaped
+signatures_bytes	tests/corpus/signatures/approval.pdf	index=0	read=certificates	708801ec2f576585bea53c5e57ef3bf6ce6c92f90fd1e24edf91036fac7505f6
+signatures_file	tests/corpus/signatures/approval.pdf	index=0	read=certificates	708801ec2f576585bea53c5e57ef3bf6ce6c92f90fd1e24edf91036fac7505f6
+signatures_bytes	tests/corpus/signatures/approval.pdf	index=0	read=signer	CN=Ada Signer,OU=Approvals,O=Example Signers\, Ltd.,L=Stockholm,C=SE
+signatures_file	tests/corpus/signatures/approval.pdf	index=0	read=signer	CN=Ada Signer,OU=Approvals,O=Example Signers\, Ltd.,L=Stockholm,C=SE
+# 12.8.1: Contents that is no CMS: no signer, no certificates, Sha256; adbe.x509.rsa_sha1 Cert is not read
+signatures_bytes	tests/corpus/save/signed.pdf	index=0	read=signer	none
+signatures_file	tests/corpus/save/signed.pdf	index=0	read=signer	none
+signatures_bytes	tests/corpus/save/signed.pdf	index=1	read=certificates	none
+signatures_file	tests/corpus/save/signed.pdf	index=1	read=certificates	none
+signatures_bytes	tests/corpus/save/signed.pdf	index=0	read=digest	Sha256
+signatures_file	tests/corpus/save/signed.pdf	index=0	read=digest	Sha256
+signatures_bytes	tests/corpus/signatures/subfilter-x509-rsa-sha1.pdf	index=0	read=certificates	none
+signatures_file	tests/corpus/signatures/subfilter-x509-rsa-sha1.pdf	index=0	read=certificates	none
+# 12.8.1; RFC 5652, 5.4, 5.6: intact when the digest of the ByteRange bytes equals message-digest, the signature over the
+#   signed attributes verifies and ByteRange leaves out exactly Contents; not with one byte changed or a wider gap
+signatures_bytes	tests/corpus/signatures/approval.pdf	index=0	read=intact	time=2026-01-01T00:00:00Z	true
+signatures_file	tests/corpus/signatures/approval.pdf	index=0	read=intact	time=2026-01-01T00:00:00Z	true
+signatures_bytes	tests/corpus/signatures/byte-changed.pdf	index=0	read=intact	time=2026-01-01T00:00:00Z	false
+signatures_file	tests/corpus/signatures/byte-changed.pdf	index=0	read=intact	time=2026-01-01T00:00:00Z	false
+signatures_bytes	tests/corpus/signatures/wide-gap.pdf	index=0	read=intact	time=2026-01-01T00:00:00Z	false
+signatures_file	tests/corpus/signatures/wide-gap.pdf	index=0	read=intact	time=2026-01-01T00:00:00Z	false
+# RFC 8017, 8.2 (PKCS #1 v1.5) and 8.1 (PSS); FIPS 186-5, 6.4.2 (ECDSA, P-256 and P-384); each with SHA-1, 256, 384, 512
+signatures_bytes	tests/corpus/signatures/rsa-pkcs1-sha1.pdf	index=0	read=intact	time=2026-01-01T00:00:00Z	true
+signatures_file	tests/corpus/signatures/rsa-pkcs1-sha1.pdf	index=0	read=intact	time=2026-01-01T00:00:00Z	true
+signatures_bytes	tests/corpus/signatures/rsa-pkcs1-sha256.pdf	index=0	read=intact	time=2026-01-01T00:00:00Z	true
+signatures_file	tests/corpus/signatures/rsa-pkcs1-sha256.pdf	index=0	read=intact	time=2026-01-01T00:00:00Z	true
+signatures_bytes	tests/corpus/signatures/rsa-pkcs1-sha384.pdf	index=0	read=intact	time=2026-01-01T00:00:00Z	true
+signatures_file	tests/corpus/signatures/rsa-pkcs1-sha384.pdf	index=0	read=intact	time=2026-01-01T00:00:00Z	true
+signatures_bytes	tests/corpus/signatures/rsa-pkcs1-sha512.pdf	index=0	read=intact	time=2026-01-01T00:00:00Z	true
+signatures_file	tests/corpus/signatures/rsa-pkcs1-sha512.pdf	index=0	read=intact	time=2026-01-01T00:00:00Z	true
+signatures_bytes	tests/corpus/signatures/rsa-pss-sha1.pdf	index=0	read=intact	time=2026-01-01T00:00:00Z	true
+signatures_file	tests/corpus/signatures/rsa-pss-sha1.pdf	index=0	read=intact	time=2026-01-01T00:00:00Z	true
+signatures_bytes	tests/corpus/signatures/rsa-pss-sha256.pdf	index=0	read=intact	time=2026-01-01T00:00:00Z	true
+signatures_file	tests/corpus/signatures/rsa-pss-sha256.pdf	index=0	read=intact	time=2026-01-01T00:00:00Z	true
+signatures_bytes	tests/corpus/signatures/rsa-pss-sha384.pdf	index=0	read=intact	time=2026-01-01T00:00:00Z	true
+signatures_file	tests/corpus/signatures/rsa-pss-sha384.pdf	index=0	read=intact	time=2026-01-01T00:00:00Z	true
+signatures_bytes	tests/corpus/signatures/rsa-pss-sha512.pdf	index=0	read=intact	time=2026-01-01T00:00:00Z	true
+signatures_file	tests/corpus/signatures/rsa-pss-sha512.pdf	index=0	read=intact	time=2026-01-01T00:00:00Z	true
+signatures_bytes	tests/corpus/signatures/ecdsa-p256-sha1.pdf	index=0	read=intact	time=2026-01-01T00:00:00Z	true
+signatures_file	tests/corpus/signatures/ecdsa-p256-sha1.pdf	index=0	read=intact	time=2026-01-01T00:00:00Z	true
+signatures_bytes	tests/corpus/signatures/ecdsa-p256-sha256.pdf	index=0	read=intact	time=2026-01-01T00:00:00Z	true
+signatures_file	tests/corpus/signatures/ecdsa-p256-sha256.pdf	index=0	read=intact	time=2026-01-01T00:00:00Z	true
+signatures_bytes	tests/corpus/signatures/ecdsa-p256-sha384.pdf	index=0	read=intact	time=2026-01-01T00:00:00Z	true
+signatures_file	tests/corpus/signatures/ecdsa-p256-sha384.pdf	index=0	read=intact	time=2026-01-01T00:00:00Z	true
+signatures_bytes	tests/corpus/signatures/ecdsa-p256-sha512.pdf	index=0	read=intact	time=2026-01-01T00:00:00Z	true
+signatures_file	tests/corpus/signatures/ecdsa-p256-sha512.pdf	index=0	read=intact	time=2026-01-01T00:00:00Z	true
+signatures_bytes	tests/corpus/signatures/ecdsa-p384-sha1.pdf	index=0	read=intact	time=2026-01-01T00:00:00Z	true
+signatures_file	tests/corpus/signatures/ecdsa-p384-sha1.pdf	index=0	read=intact	time=2026-01-01T00:00:00Z	true
+signatures_bytes	tests/corpus/signatures/ecdsa-p384-sha256.pdf	index=0	read=intact	time=2026-01-01T00:00:00Z	true
+signatures_file	tests/corpus/signatures/ecdsa-p384-sha256.pdf	index=0	read=intact	time=2026-01-01T00:00:00Z	true
+signatures_bytes	tests/corpus/signatures/ecdsa-p384-sha384.pdf	index=0	read=intact	time=2026-01-01T00:00:00Z	true
+signatures_file	tests/corpus/signatures/ecdsa-p384-sha384.pdf	index=0	read=intact	time=2026-01-01T00:00:00Z	true
+signatures_bytes	tests/corpus/signatures/ecdsa-p384-sha512.pdf	index=0	read=intact	time=2026-01-01T00:00:00Z	true
+signatures_file	tests/corpus/signatures/ecdsa-p384-sha512.pdf	index=0	read=intact	time=2026-01-01T00:00:00Z	true
+# RFC 5280, 6.1: signer, CA and root valid in 2026 (signer 2024 to 2030); none without roots, with an unrelated root, at
+#   2031 (signer expired) or with an issuer without basicConstraints cA (6.1.4 k); the path is checked apart from intact
+signatures_bytes	tests/corpus/signatures/approval.pdf	index=0	read=trusted	roots=tests/corpus/signatures/root.der	time=2026-01-01T00:00:00Z	true
+signatures_file	tests/corpus/signatures/approval.pdf	index=0	read=trusted	roots=tests/corpus/signatures/root.der	time=2026-01-01T00:00:00Z	true
+signatures_bytes	tests/corpus/signatures/approval.pdf	index=0	read=trusted	time=2026-01-01T00:00:00Z	false
+signatures_file	tests/corpus/signatures/approval.pdf	index=0	read=trusted	time=2026-01-01T00:00:00Z	false
+signatures_bytes	tests/corpus/signatures/approval.pdf	index=0	read=trusted	roots=tests/corpus/signatures/other-root.der	time=2026-01-01T00:00:00Z	false
+signatures_file	tests/corpus/signatures/approval.pdf	index=0	read=trusted	roots=tests/corpus/signatures/other-root.der	time=2026-01-01T00:00:00Z	false
+signatures_bytes	tests/corpus/signatures/approval.pdf	index=0	read=trusted	roots=tests/corpus/signatures/root.der	time=2031-01-01T00:00:00Z	false
+signatures_file	tests/corpus/signatures/approval.pdf	index=0	read=trusted	roots=tests/corpus/signatures/root.der	time=2031-01-01T00:00:00Z	false
+signatures_bytes	tests/corpus/signatures/issuer-not-ca.pdf	index=0	read=trusted	roots=tests/corpus/signatures/root.der	time=2026-01-01T00:00:00Z	false
+signatures_file	tests/corpus/signatures/issuer-not-ca.pdf	index=0	read=trusted	roots=tests/corpus/signatures/root.der	time=2026-01-01T00:00:00Z	false
+signatures_bytes	tests/corpus/signatures/byte-changed.pdf	index=0	read=trusted	roots=tests/corpus/signatures/root.der	time=2026-01-01T00:00:00Z	true
+signatures_file	tests/corpus/signatures/byte-changed.pdf	index=0	read=trusted	roots=tests/corpus/signatures/root.der	time=2026-01-01T00:00:00Z	true
+# 12.8.2.2: the signed bytes run to the end; after them DocMDP P 1 allows no change, P 2 filling fields and signing,
+#   P 3 also annotations; with no DocMDP every change is allowed
+signatures_bytes	tests/corpus/signatures/approval.pdf	index=0	read=changes	time=2026-01-01T00:00:00Z	Unchanged
+signatures_file	tests/corpus/signatures/approval.pdf	index=0	read=changes	time=2026-01-01T00:00:00Z	Unchanged
+signatures_bytes	tests/corpus/signatures/p1-changed.pdf	index=0	read=changes	time=2026-01-01T00:00:00Z	Disallowed
+signatures_file	tests/corpus/signatures/p1-changed.pdf	index=0	read=changes	time=2026-01-01T00:00:00Z	Disallowed
+signatures_bytes	tests/corpus/signatures/p2-filled.pdf	index=0	read=changes	time=2026-01-01T00:00:00Z	Allowed
+signatures_file	tests/corpus/signatures/p2-filled.pdf	index=0	read=changes	time=2026-01-01T00:00:00Z	Allowed
+signatures_bytes	tests/corpus/signatures/p2-signed.pdf	index=0	read=changes	time=2026-01-01T00:00:00Z	Allowed
+signatures_file	tests/corpus/signatures/p2-signed.pdf	index=0	read=changes	time=2026-01-01T00:00:00Z	Allowed
+signatures_bytes	tests/corpus/signatures/p2-annotated.pdf	index=0	read=changes	time=2026-01-01T00:00:00Z	Disallowed
+signatures_file	tests/corpus/signatures/p2-annotated.pdf	index=0	read=changes	time=2026-01-01T00:00:00Z	Disallowed
+signatures_bytes	tests/corpus/signatures/p3-annotated.pdf	index=0	read=changes	time=2026-01-01T00:00:00Z	Allowed
+signatures_file	tests/corpus/signatures/p3-annotated.pdf	index=0	read=changes	time=2026-01-01T00:00:00Z	Allowed
+signatures_bytes	tests/corpus/signatures/p3-page-changed.pdf	index=0	read=changes	time=2026-01-01T00:00:00Z	Disallowed
+signatures_file	tests/corpus/signatures/p3-page-changed.pdf	index=0	read=changes	time=2026-01-01T00:00:00Z	Disallowed
+signatures_bytes	tests/corpus/signatures/approval-changed.pdf	index=0	read=changes	time=2026-01-01T00:00:00Z	Allowed
+signatures_file	tests/corpus/signatures/approval-changed.pdf	index=0	read=changes	time=2026-01-01T00:00:00Z	Allowed
+# Revocation is not checked (no CRL or OCSP is read)
+signatures_bytes	tests/corpus/signatures/approval.pdf	index=0	read=revocation	roots=tests/corpus/signatures/root.der	time=2026-01-01T00:00:00Z	Unknown
+signatures_file	tests/corpus/signatures/approval.pdf	index=0	read=revocation	roots=tests/corpus/signatures/root.der	time=2026-01-01T00:00:00Z	Unknown
+# 12.8.1: Contents that is no CMS is neither intact nor trusted
+signatures_bytes	tests/corpus/save/signed.pdf	index=0	read=intact	time=2026-01-01T00:00:00Z	false
+signatures_file	tests/corpus/save/signed.pdf	index=0	read=intact	time=2026-01-01T00:00:00Z	false
+signatures_bytes	tests/corpus/save/signed.pdf	index=0	read=trusted	roots=tests/corpus/signatures/root.der	time=2026-01-01T00:00:00Z	false
+signatures_file	tests/corpus/save/signed.pdf	index=0	read=trusted	roots=tests/corpus/signatures/root.der	time=2026-01-01T00:00:00Z	false
+# SubFilter adbe.pkcs7.sha1 (12.8.3.3), adbe.x509.rsa_sha1 (12.8.3.2), ETSI.RFC3161 (12.8.5); RFC 5652, 5.3: digest SHA-224;
+#   RFC 8419: Ed25519; RFC 5480: curve P-521
+signatures_bytes	tests/corpus/signatures/subfilter-pkcs7-sha1.pdf	index=0	read=intact	time=2026-01-01T00:00:00Z	Unsupported
+signatures_file	tests/corpus/signatures/subfilter-pkcs7-sha1.pdf	index=0	read=intact	time=2026-01-01T00:00:00Z	Unsupported
+signatures_bytes	tests/corpus/signatures/subfilter-x509-rsa-sha1.pdf	index=0	read=intact	time=2026-01-01T00:00:00Z	Unsupported
+signatures_file	tests/corpus/signatures/subfilter-x509-rsa-sha1.pdf	index=0	read=intact	time=2026-01-01T00:00:00Z	Unsupported
+signatures_bytes	tests/corpus/signatures/timestamp.pdf	index=0	read=intact	time=2026-01-01T00:00:00Z	Unsupported
+signatures_file	tests/corpus/signatures/timestamp.pdf	index=0	read=intact	time=2026-01-01T00:00:00Z	Unsupported
+signatures_bytes	tests/corpus/signatures/digest-sha224.pdf	index=0	read=intact	time=2026-01-01T00:00:00Z	Unsupported
+signatures_file	tests/corpus/signatures/digest-sha224.pdf	index=0	read=intact	time=2026-01-01T00:00:00Z	Unsupported
+signatures_bytes	tests/corpus/signatures/key-ed25519.pdf	index=0	read=intact	time=2026-01-01T00:00:00Z	Unsupported
+signatures_file	tests/corpus/signatures/key-ed25519.pdf	index=0	read=intact	time=2026-01-01T00:00:00Z	Unsupported
+signatures_bytes	tests/corpus/signatures/curve-p521.pdf	index=0	read=intact	time=2026-01-01T00:00:00Z	Unsupported
+signatures_file	tests/corpus/signatures/curve-p521.pdf	index=0	read=intact	time=2026-01-01T00:00:00Z	Unsupported

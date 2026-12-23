@@ -51,6 +51,7 @@ suites!(
     save_tsv,
     scale_by_tsv,
     set_boundary_tsv,
+    signatures_tsv,
     split_tsv,
     stream_data_tsv,
     user_space_matrix_tsv,
