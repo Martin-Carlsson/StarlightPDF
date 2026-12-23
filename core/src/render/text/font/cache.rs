@@ -4,7 +4,7 @@ use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
 
 use crate::PdfError;
-use crate::font_program::{Fault, Program};
+use crate::font_program::{Fault, Program, is_collection};
 use crate::overlay::Object;
 use crate::render::data::{self, Resolved};
 use crate::render::interpret::Run;
@@ -30,16 +30,18 @@ const OUTLINES: u64 = 0x8_0000;
 pub(crate) struct Cache {
     /// Fallback faces.
     faces: Yielding<Vec<(Face, Rc<Embedded>)>>,
-    /// Outlines by program and glyph, each with when it was last used and its bytes.
-    outlines: BTreeMap<(Source, u32), (Rc<Traced>, u64, u64)>,
+    /// Outlines by program, its font's table directory and glyph, each with when it was last used
+    /// and its bytes.
+    outlines: BTreeMap<Glyph, (Rc<Traced>, u64, u64)>,
     /// Their bytes.
     outlines_held: u64,
     /// The outlines asked for, which date their use.
     outlines_used: u64,
-    /// Programs by stream; none: it cannot be used.
-    programs: Yielding<Kept<Option<Rc<Embedded>>>>,
+    /// Programs by stream and, for a collection, the name that picks its font; none: it cannot be
+    /// used.
+    programs: Yielding<Kept<Picked, Option<Rc<Embedded>>>>,
     /// What dictionaries give, by theirs.
-    tables: Yielding<Kept<Rc<Tables>>>,
+    tables: Yielding<Kept<u32, Rc<Tables>>>,
 }
 
 impl Cache {
@@ -62,7 +64,7 @@ impl Cache {
         if kept.is_some() {
             return Ok(kept);
         }
-        let (made, size) = parsed(job, Some(Err(face)), Some(face.bytes().to_vec()))?;
+        let (made, size) = parsed(job, Some(Err(face)), Some(face.bytes().to_vec()), None)?;
         if let Some(read) = made.as_ref() {
             job.lend(read, size)?;
             self.faces.offer(job);
@@ -71,8 +73,8 @@ impl Cache {
         Ok(made)
     }
 
-    /// The program in `file`, a stream or a reference to it; one that cannot be used is a
-    /// warning and none.
+    /// The program in `file`, a stream or a reference to it, of a collection the font named
+    /// `name`; one that cannot be used is a warning and none.
     ///
     /// # Errors
     ///
@@ -81,16 +83,28 @@ impl Cache {
         &mut self,
         job: &Job<'_>,
         file: &Resolved,
+        name: &[u8],
     ) -> Result<Option<Rc<Embedded>>, PdfError> {
         let key = file.id().map(|id| id.number);
-        if let Some(found) = key.and_then(|known| self.programs.entries_mut().get(known)) {
+        let kept = key.and_then(|known| {
+            self.programs.entries_mut().get(|entry| {
+                entry.0 == known && entry.1.as_deref().is_none_or(|picking| picking == name)
+            })
+        });
+        if let Some(found) = kept {
             return Ok(found);
         }
         let stream = data::followed(job, file)?;
         let read = data::whole(job, &stream, most(job));
         let bytes = job.tolerate(read, "9.9", UNUSABLE)?;
-        let (made, size) = parsed(job, key.map(Ok), bytes)?;
+        let picking = bytes
+            .as_deref()
+            .filter(|program| is_collection(program))
+            .map(|_program| name.to_vec());
+        let (made, mut size) = parsed(job, key.map(Ok), bytes, Some(name))?;
         if key.is_some() {
+            let held = picking.as_ref().map_or(0, Vec::capacity);
+            size = size.saturating_add(u64::try_from(held).unwrap_or(u64::MAX));
             self.programs.entries_mut().trim(size, most(job));
         }
         if let Some(embedded) = made.as_ref() {
@@ -98,7 +112,9 @@ impl Cache {
         }
         if let Some(known) = key {
             self.programs.offer(job);
-            self.programs.entries_mut().put(known, made.clone(), size);
+            self.programs
+                .entries_mut()
+                .put((known, picking), made.clone(), size);
         }
         Ok(made)
     }
@@ -114,7 +130,8 @@ impl Cache {
         embedded: &Embedded,
         glyph: u32,
     ) -> Result<Rc<Traced>, PdfError> {
-        let key = embedded.source.map(|source| (source, glyph));
+        let member = embedded.program.member();
+        let key = embedded.source.map(|source| (source, member, glyph));
         self.outlines_used = self.outlines_used.saturating_add(1);
         if let Some(found) = key.and_then(|known| self.outlines.get_mut(&known)) {
             found.1 = self.outlines_used;
@@ -178,18 +195,21 @@ pub(super) struct Embedded {
     pub source: Option<Source>,
 }
 
-/// Values by object number, the least recently used first.
-struct Kept<T> {
+/// A glyph: where its program is from, the table directory of its font and its number.
+type Glyph = (Source, usize, u32);
+
+/// Values by key, the least recently used first.
+struct Kept<K, T> {
     /// The values and their bytes.
-    entries: Vec<(u32, T, u64)>,
+    entries: Vec<(K, T, u64)>,
     /// The bytes in all.
     held: u64,
 }
 
-impl<T: Clone> Kept<T> {
-    /// The value of `key`, now the most recently used.
-    fn get(&mut self, key: u32) -> Option<T> {
-        let at = self.entries.iter().position(|entry| entry.0 == key)?;
+impl<K, T: Clone> Kept<K, T> {
+    /// The value of the first key `wanted` takes, now the most recently used.
+    fn get(&mut self, wanted: impl Fn(&K) -> bool) -> Option<T> {
+        let at = self.entries.iter().position(|entry| wanted(&entry.0))?;
         let entry = self.entries.remove(at);
         let value = entry.1.clone();
         self.entries.push(entry);
@@ -197,7 +217,7 @@ impl<T: Clone> Kept<T> {
     }
 
     /// Adds `value` of `size` bytes.
-    fn put(&mut self, key: u32, value: T, size: u64) {
+    fn put(&mut self, key: K, value: T, size: u64) {
         self.held = self.held.saturating_add(size);
         self.entries.push((key, value, size));
     }
@@ -213,14 +233,14 @@ impl<T: Clone> Kept<T> {
     }
 }
 
-impl<T> Clear for Kept<T> {
+impl<K, T> Clear for Kept<K, T> {
     fn clear(&mut self) {
         self.entries.clear();
         self.held = 0;
     }
 }
 
-impl<T> Default for Kept<T> {
+impl<K, T> Default for Kept<K, T> {
     fn default() -> Self {
         Self {
             entries: Vec::new(),
@@ -228,6 +248,9 @@ impl<T> Default for Kept<T> {
         }
     }
 }
+
+/// A program's stream and, for a collection, the name that picks its font.
+type Picked = (u32, Option<Vec<u8>>);
 
 /// Where a program is from, which keys its outlines: the number of its stream, else a fallback
 /// face.
@@ -244,12 +267,17 @@ pub(in crate::render::text) fn load(
 ) -> Result<Rc<Font>, PdfError> {
     let job = run.job;
     let key = font.id().map(|id| id.number);
-    if let Some(tables) =
-        key.and_then(|number| run.caches.fonts.loaded.tables.entries_mut().get(number))
-    {
+    if let Some(tables) = key.and_then(|number| {
+        run.caches
+            .fonts
+            .loaded
+            .tables
+            .entries_mut()
+            .get(|entry| *entry == number)
+    }) {
         let cache = &mut run.caches.fonts.loaded;
         let mut program = match tables.file {
-            Some(id) => cache.program(job, &data::reference(id))?,
+            Some(id) => cache.program(job, &data::reference(id), &tables.named)?,
             None => None,
         };
         if program.is_none()
@@ -298,8 +326,8 @@ fn most(job: &Job<'_>) -> u64 {
     job.objects.decoded_limit().min(HELD)
 }
 
-/// The program in `bytes`, from `source`, and the bytes it holds; one that cannot be used is a
-/// warning and none, one used past a flaw a warning.
+/// The program in `bytes`, from `source`, of a collection the font named `wanted`, and the bytes
+/// it holds; one that cannot be used is a warning and none, one used past a flaw a warning.
 ///
 /// # Errors
 ///
@@ -308,6 +336,7 @@ fn parsed(
     job: &Job<'_>,
     source: Option<Source>,
     bytes: Option<Vec<u8>>,
+    wanted: Option<&[u8]>,
 ) -> Result<(Option<Rc<Embedded>>, u64), PdfError> {
     let mut made = None;
     let mut size = TABLE_SIZE;
@@ -315,7 +344,7 @@ fn parsed(
         job.spend(u64::try_from(read.len()).unwrap_or(u64::MAX))?;
         // Its reading's work counts though it fails, as the failure is kept.
         let mut spent = 0;
-        let parsed = Program::parse(read, &mut spent);
+        let parsed = Program::parse(read, wanted, &mut spent);
         job.spend(spent)?;
         match parsed {
             Ok(program) => {

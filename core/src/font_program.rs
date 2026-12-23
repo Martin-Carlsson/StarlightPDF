@@ -198,6 +198,14 @@ impl Program {
         found.unwrap_or(THOUSANDTH)
     }
 
+    /// Where the table directory of its font lies: past 0 in a collection's.
+    pub(crate) const fn member(&self) -> usize {
+        match self.kind {
+            Kind::Sfnt(ref font, _) => font.directory(),
+            Kind::Cff(_) | Kind::Type1(_) => 0,
+        }
+    }
+
     /// The glyph called `name`; for TrueType through the `cmap`, then `post` (9.6.5.4).
     pub(crate) fn named(&self, name: &[u8]) -> Option<u32> {
         if let Kind::Type1(ref font) = self.kind {
@@ -246,24 +254,29 @@ impl Program {
         }
     }
 
-    /// The program in `bytes`, whatever its dictionary calls it; adds the work reading it took
-    /// past its bytes to `spent`, though it fails.
+    /// The program in `bytes`, whatever its dictionary calls it, of a collection the font named
+    /// `wanted`; adds the work reading it took past its bytes to `spent`, though it fails.
     ///
     /// # Errors
     ///
     /// [`Fault::Broken`] for a damaged program, [`Fault::Limit`] past 4 GiB or a limit of its format.
-    pub(crate) fn parse(mut bytes: Vec<u8>, spent: &mut u64) -> Result<Self, Fault> {
+    pub(crate) fn parse(
+        mut bytes: Vec<u8>,
+        wanted: Option<&[u8]>,
+        spent: &mut u64,
+    ) -> Result<Self, Fault> {
         // Spans count in 32 bits.
         let Ok(length) = u32::try_from(bytes.len()) else {
             return Err(Fault::Limit);
         };
-        let mut damaged = false;
+        // A collection is no program 9.9 lists.
+        let mut damaged = is_collection(&bytes);
         let kind = if truetype::matches(&bytes) {
-            let mut font = truetype::Font::parse(&bytes, spent)?;
+            let mut font = truetype::Font::parse(&bytes, wanted, spent)?;
             let compact = match font.compact() {
                 Some(span) => {
                     let compact = cff::Font::parse(&bytes, span, spent)?;
-                    damaged = compact.is_damaged();
+                    damaged |= compact.is_damaged();
                     font.name(&bytes, compact.glyphs(), spent);
                     Some(compact)
                 }
@@ -428,6 +441,11 @@ fn encoded(first: u8, rest: &[u8]) -> Option<(i64, &[u8])> {
 /// The big-endian number of `width` bytes at `at`.
 fn field(bytes: &[u8], at: usize, width: usize) -> Option<u32> {
     bytes.get(at..at.checked_add(width)?).map(number)
+}
+
+/// Whether `bytes` hold a TrueType collection (ISO/IEC 14496-22, 5.1).
+pub(crate) fn is_collection(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"ttcf")
 }
 
 /// Appends `value` in `width` bytes, highest first; none when it does not fit.

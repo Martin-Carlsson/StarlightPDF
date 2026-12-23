@@ -431,7 +431,7 @@ impl Subset {
                 return Ok(None);
             };
             let mut spent = 0;
-            let parsed = Program::parse(bytes, &mut spent);
+            let parsed = Program::parse(bytes, None, &mut spent);
             job.spend(spent)?;
             // A damaged program stays whole.
             let usable = parsed.ok().filter(|program| !program.is_damaged());

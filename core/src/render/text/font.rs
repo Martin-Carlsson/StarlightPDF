@@ -27,7 +27,7 @@ use crate::render::text::type3::Procedures;
 use crate::{ErrorCode, PdfError};
 use cache::Embedded;
 use composite::Composite;
-use simple::{missing, named, simple, widths};
+use simple::{missing, named, simple, untagged, widths};
 
 /// The bytes a font's dictionary gives at least.
 const TABLE_SIZE: u64 = 0x1100;
@@ -449,6 +449,9 @@ struct Tables {
     lent: Vec<Option<Face>>,
     /// `Widths` or a standard font's fallback face give its advances.
     measured: bool,
+    /// The `BaseFont`, the `CIDFont`'s for Type 0, without its subset tag, of a font with a
+    /// program: it picks a collection's font.
+    named: Vec<u8>,
     /// Its part as a Type 3 font.
     procedures: Option<Procedures>,
     /// Each code's advance up, where a Type 3 font's `FontMatrix` turns it.
@@ -501,6 +504,7 @@ impl Tables {
                 .saturating_add(u64::try_from(map).unwrap_or(u64::MAX))
         });
         let procedures = self.procedures.as_ref().map_or(0, Procedures::bytes);
+        let named = u64::try_from(self.named.capacity()).unwrap_or(u64::MAX);
         let lent = self
             .lent
             .capacity()
@@ -509,6 +513,7 @@ impl Tables {
             .saturating_add(u64::try_from(lent).unwrap_or(u64::MAX))
             .saturating_add(composite)
             .saturating_add(procedures)
+            .saturating_add(named)
             .saturating_add(self.descriptor.as_ref().map_or(0, data::size))
             .saturating_add(self.encoding.as_ref().map_or(0, Encoding::bytes))
     }
@@ -756,7 +761,12 @@ fn made(
     let mut program = if let Some(found) = listed.as_ref() {
         let stream = &found.0;
         tables.file = stream.id();
-        run.caches.fonts.loaded.program(job, stream)?
+        let base = data::entry(job, described, b"BaseFont")?;
+        tables.named = untagged(data::name(base.value()).unwrap_or_default()).to_vec();
+        run.caches
+            .fonts
+            .loaded
+            .program(job, stream, &tables.named)?
     } else {
         None
     };

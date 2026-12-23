@@ -617,7 +617,7 @@ fn substituted(
 }
 
 /// `name` without a subset tag (9.9.2).
-fn untagged(name: &[u8]) -> &[u8] {
+pub(super) fn untagged(name: &[u8]) -> &[u8] {
     let tagged = name
         .get(..7)
         .is_some_and(|tag| tag.iter().take(6).all(u8::is_ascii_uppercase) && tag.ends_with(b"+"));
