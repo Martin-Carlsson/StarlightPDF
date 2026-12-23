@@ -9,6 +9,10 @@ from pdf import TRAILER, V17, V20, document, objects, stream
 
 NOTE = "<< /Type /Annot /Subtype /Text /Rect [10 20 30 40] >>"
 
+# A highlight of QuadPoints {} over its Rect, and those QuadPoints.
+HIGHLIGHT = "<< /Type /Annot /Subtype /Highlight /Rect [10 20 30 40] /QuadPoints {} >>"
+QUADS = "[10 40 30 40 10 20 30 20]"
+
 
 def pages(*kids: str) -> list[str]:
     """Return a catalog, a root node and pages 3 on, each with `kids`' entries."""
@@ -227,6 +231,22 @@ def square() -> bytes:
     )
 
 
+def highlighted(annots: str, *rest: str) -> bytes:
+    """Return a 200 by 100 page of Annots `annots`, then objects `rest`, 4 on (12.5.6.10).
+
+    For a scale: an annotation listed twice is read once, and QuadPoints that annotations
+    share are scaled once (12.5.2).
+    """
+    return write(
+        [
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Annots [{annots}] >>",
+            *rest,
+        ]
+    )
+
+
 def files() -> dict[str, bytes]:
     """Return each file by its path under tests/corpus."""
     return {
@@ -246,6 +266,10 @@ def files() -> dict[str, bytes]:
         "pages/parent-direct.pdf": parent_direct(),
         "pages/rotate-inherited.pdf": rotate_inherited(),
         "pages/rotate-real.pdf": rotate_real(),
+        "pages/scale-listed-twice.pdf": highlighted("4 0 R 4 0 R", HIGHLIGHT.format(QUADS)),
+        "pages/scale-shared-quads.pdf": highlighted(
+            "4 0 R 5 0 R", *[HIGHLIGHT.format("6 0 R")] * 2, QUADS
+        ),
         "pages/square.pdf": square(),
         "pages/user-unit-huge.pdf": user_unit_huge(),
         "split/xfa-form.pdf": xfa_form(),
