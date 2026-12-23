@@ -10,7 +10,6 @@ use crate::writer::doubtful;
 use crate::xref_stream::{self, PLACE, Place, Section};
 use crate::{ErrorCode, PdfError};
 use alloc::sync::Arc;
-use core::mem::replace;
 use core::ops::ControlFlow;
 
 /// Bytes per entry (ISO 32000-2:2020, 7.5.4).
@@ -271,26 +270,30 @@ fn measure(objects: Objects<'_>, start: u64, entries: u64) -> Result<u64, PdfErr
 
 /// The first object number of a table's subsection at `start`, listed as `first`.
 ///
-/// 0 where it is the `leading` one, listed as 1, and starts with object 0's entry, recorded where
-/// `want` is the trailer (ISO 32000-2:2020, 7.5.4).
+/// 0 where it leads the table at `leading`, the file's first, its trailer without `Prev`, is
+/// listed as 1 and starts with object 0's entry, recorded where `want` is the trailer
+/// (ISO 32000-2:2020, 7.5.4 and 7.5.6).
 ///
 /// # Errors
 ///
-/// [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] where recorded when strict.
+/// [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] where recorded when strict; as [`table_trailer`] and [`offset_at`].
 fn numbered(
     objects: Objects<'_>,
     (first, start): (u64, u64),
-    leading: bool,
+    leading: Option<u64>,
     want: Want,
 ) -> Result<u64, PdfError> {
-    if !leading || first != 1 {
+    let Some(table) = leading.filter(|_| first == 1) else {
         return Ok(first);
-    }
+    };
     let mut bytes = [0; FIELDS];
     let read = objects
         .source()
         .read(start, &mut bytes, objects.operation())?;
-    if read != FIELDS || bytes != *HEAD {
+    if read != FIELDS
+        || bytes != *HEAD
+        || offset_at(objects, (table_trailer(objects, table)?, None), b"Prev")?.is_some()
+    {
         return Ok(first);
     }
     if want == Want::Trailer {
@@ -456,7 +459,7 @@ fn section(objects: Objects<'_>, offset: u64, want: Want) -> Result<Lookup, PdfE
         offset.saturating_add(u64::try_from(XREF.len()).unwrap_or_default()),
         objects.operation(),
     );
-    let (mut total, mut size, mut leading): (u64, u64, bool) = (0, 0, true);
+    let (mut total, mut size, mut leading): (u64, u64, Option<u64>) = (0, 0, Some(offset));
     loop {
         objects.charge(&mut reader)?;
         let first = match reader.token()? {
@@ -487,7 +490,7 @@ fn section(objects: Objects<'_>, offset: u64, want: Want) -> Result<Lookup, PdfE
         let (Ok(listed), Ok(entries)) = (u64::try_from(first), u64::try_from(count)) else {
             return Err(malformed());
         };
-        let first_number = numbered(objects, (listed, start), replace(&mut leading, false), want)?;
+        let first_number = numbered(objects, (listed, start), leading.take(), want)?;
         let step = measure(objects, start, entries)?;
         if step != ENTRY_LEN && want == Want::Trailer {
             objects.deviation(
@@ -737,7 +740,8 @@ fn table_entry(objects: Objects<'_>, offset: u64, number: u32) -> Result<Lookup,
         let entries = u64::try_from(count).ok().ok_or_else(malformed)?;
         reader.skip_white_space()?;
         let start = reader.position();
-        let first = numbered(objects, (listed, start), first_read, Want::Entry(number))?;
+        let leading = first_read.then_some(offset);
+        let first = numbered(objects, (listed, start), leading, Want::Entry(number))?;
         let step = measure(objects, start, entries)?;
         let end = entries
             .checked_mul(step)
@@ -792,6 +796,53 @@ fn table_lookup(entry: XrefEntry, trailer: At) -> Lookup {
         Lookup::Free(entry, trailer)
     } else {
         Lookup::Entry(entry)
+    }
+}
+
+/// The trailer of the table at `offset` (ISO 32000-2:2020, 7.5.4 and 7.5.5).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged table or trailer, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
+fn table_trailer(objects: Objects<'_>, offset: u64) -> Result<At, PdfError> {
+    let malformed = || objects.malformed();
+    let mut reader = Reader::new(
+        objects.source(),
+        offset.saturating_add(u64::try_from(XREF.len()).unwrap_or_default()),
+        objects.operation(),
+    );
+    loop {
+        objects.charge(&mut reader)?;
+        match reader.token()? {
+            Token::Keyword(Keyword::Trailer) => {
+                return reader
+                    .head(objects.depth_limit())?
+                    .dictionary()
+                    .ok_or_else(malformed);
+            }
+            Token::Integer(_) => {}
+            Token::ArrayEnd
+            | Token::ArrayStart
+            | Token::DictionaryEnd
+            | Token::DictionaryStart
+            | Token::Keyword(_)
+            | Token::Name(_)
+            | Token::Real(_)
+            | Token::Reference(_)
+            | Token::String(_) => return Err(malformed()),
+        }
+        let Token::Integer(count) = reader.token()? else {
+            return Err(malformed());
+        };
+        let entries = u64::try_from(count).ok().ok_or_else(malformed)?;
+        reader.skip_white_space()?;
+        let start = reader.position();
+        let step = measure(objects, start, entries)?;
+        let end = entries
+            .checked_mul(step)
+            .and_then(|len| start.checked_add(len))
+            .ok_or_else(malformed)?;
+        reader.seek(end);
     }
 }
 

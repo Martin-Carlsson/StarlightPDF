@@ -144,6 +144,19 @@ fn a_catalog_in_an_object_stream_is_found_without_the_xref_stream() {
     assert_eq!(found, Ok(()), "lost-xref-stream.pdf");
 }
 
+/// Updates whose damaged trailer holds `Prev` only after the damage save: the saved file opens
+/// strict without warnings, of every page, 2 where the update adds one (ISO 32000-2:2020, 7.5.5,
+/// 7.5.6).
+///
+/// # Panics
+///
+/// If a call fails, a page count differs or the saved file warns.
+#[test]
+fn a_damaged_trailer_hiding_prev_saves() {
+    saves("trailer-damaged-prev-after.pdf", 1);
+    saves("trailer-damaged-prev-after-page.pdf", 2);
+}
+
 /// A file cut 30 bytes into its third page has the two before it and saves: the saved file opens
 /// strict without warnings, of 2 pages (ISO 32000-2:2020, 7.5.5, 7.7.3.2).
 ///

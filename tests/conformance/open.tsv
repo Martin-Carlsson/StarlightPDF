@@ -167,3 +167,5 @@ open_bytes	tests/corpus/repair/trailer-damaged-encrypt-unreadable.pdf	Malformed
 open_file	tests/corpus/repair/trailer-damaged-encrypt-unreadable.pdf	Malformed
 open_bytes	tests/corpus/repair/trailer-damaged-encrypt-id-unreadable.pdf	Malformed
 open_file	tests/corpus/repair/trailer-damaged-encrypt-id-unreadable.pdf	Malformed
+open_bytes	tests/corpus/repair/trailer-damaged-encrypt-inline.pdf	Malformed
+open_file	tests/corpus/repair/trailer-damaged-encrypt-inline.pdf	Malformed

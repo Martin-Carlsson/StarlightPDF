@@ -706,6 +706,8 @@ page_count_bytes	tests/corpus/repair/trailer-damaged-no-table.pdf	1
 page_count_file	tests/corpus/repair/trailer-damaged-no-table.pdf	1
 page_count_bytes	tests/corpus/repair/trailer-damaged-before-root.pdf	1
 page_count_file	tests/corpus/repair/trailer-damaged-before-root.pdf	1
+page_count_bytes	tests/corpus/repair/trailer-damaged-prev-nowhere.pdf	1
+page_count_file	tests/corpus/repair/trailer-damaged-prev-nowhere.pdf	1
 page_count_bytes	tests/corpus/repair/trailer-damaged.pdf	strict	Malformed
 page_count_file	tests/corpus/repair/trailer-damaged.pdf	strict	Malformed
 page_count_bytes	tests/corpus/repair/trailer-damaged-no-table.pdf	strict	Malformed

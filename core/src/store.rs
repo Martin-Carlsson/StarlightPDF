@@ -1725,8 +1725,8 @@ impl<'store> Objects<'store> {
         if self.checked { self.bounds } else { None }
     }
 
-    /// The value of key `key` of the dictionary at `dictionary`, reading it whole, or its first
-    /// `left` entries where given, and keeping its keys (ISO 32000-2:2020, 7.3.7).
+    /// The value of key `key` of the dictionary at `dictionary`, reading it whole and keeping its
+    /// keys, or its first `left` entries where given (ISO 32000-2:2020, 7.3.7).
     ///
     /// # Errors
     ///
@@ -1747,7 +1747,7 @@ impl<'store> Objects<'store> {
             keys: Default::default(),
             length: 0,
         };
-        let mut found = None;
+        let (mut found, whole) = (None, left.is_none());
         loop {
             let token = if left == Some(0) {
                 Token::DictionaryEnd
@@ -1760,14 +1760,14 @@ impl<'store> Objects<'store> {
                     indexed.length =
                         u32::try_from(reader.position().saturating_sub(dictionary.offset()))
                             .unwrap_or(u32::MAX);
-                    // Not kept when the entries were rebuilt meanwhile: `dictionary` may then be
-                    // another; locks taken in `set_rebuilt`'s order.
+                    // Not kept when partial, or when the entries were rebuilt meanwhile:
+                    // `dictionary` may then be another; locks taken in `set_rebuilt`'s order.
                     let current = self
                         .store
                         .rebuilt
                         .read()
                         .unwrap_or_else(PoisonError::into_inner);
-                    if current.is_some() == rebuilt {
+                    if current.is_some() == rebuilt && whole {
                         *self
                             .store
                             .dictionary
@@ -3508,15 +3508,19 @@ impl<'store> Objects<'store> {
     ///
     /// # Errors
     ///
-    /// Reading, but for damaged syntax: [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
+    /// [`ErrorCode::Malformed`] where the damage is in `Encrypt`'s value, so the file never reads as unencrypted (7.6.1); reading, but for other damaged syntax: [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn salvage(self, at: At) -> Result<Option<u32>, PdfError> {
         let mut reader = self.reader(at)?;
         let _start = reader.token()?;
         let mut kept = 0_u32;
         loop {
+            let mut encrypt = false;
             let read = reader.token().and_then(|token| match token {
                 Token::DictionaryEnd => Ok(false),
-                Token::Name(_) => reader.value(self.inner_depth()).map(|_| true),
+                Token::Name(key) => {
+                    encrypt = key == b"Encrypt";
+                    reader.value(self.inner_depth()).map(|_| true)
+                }
                 Token::ArrayEnd
                 | Token::ArrayStart
                 | Token::DictionaryStart
@@ -3530,7 +3534,9 @@ impl<'store> Objects<'store> {
             match read {
                 Ok(true) => kept = kept.saturating_add(1),
                 Ok(false) => return Ok(None),
-                Err(error) if error.code() == ErrorCode::Malformed => return Ok(Some(kept)),
+                Err(error) if error.code() == ErrorCode::Malformed && !encrypt => {
+                    return Ok(Some(kept));
+                }
                 Err(error) => return Err(error),
             }
         }
@@ -4576,6 +4582,7 @@ impl Store {
     /// [`ErrorCode::Malformed`] when strict; as [`decryption::open`], [`ErrorCode::InvalidPassword`] for a wrong password, [`ErrorCode::Unsupported`] for another handler, `V` or `R`, or an object stream in an unknown filter, [`ErrorCode::Malformed`] for a damaged object or `Encrypt` dictionary; [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget.
     fn rebuild(&mut self, at_startxref: bool, password: &str) -> Result<(), PdfError> {
         self.declared = 0;
+        self.trailer = Trailer::Scanned(None, None);
         let mut found = repair::scan(
             self.objects(OPEN),
             self.policy.charge(),
@@ -4660,7 +4667,8 @@ impl Store {
     /// are dictionaries, leaving a limit or an unsupported feature met there to later reads, after
     /// authenticating `password` when encrypted; returns the entries the sections declare. A
     /// damaged newest trailer reads as its entries before the damage, the catalog found by
-    /// scanning where `Root` is not one of them. A failure tells whether `startxref` led nowhere
+    /// scanning where `Root` is not one of them, and fails where neither `Prev` nor object 0's
+    /// entry is. A failure tells whether `startxref` led nowhere
     /// (ISO 32000-2:2020, 7.5.5 to 7.5.8, 7.6, 7.7.2).
     ///
     /// # Errors
@@ -4679,6 +4687,19 @@ impl Store {
         self.trailer = Trailer::read((trailer, kept));
         let opened = self.objects(OPEN);
         if kept.is_some() {
+            // `Prev` perhaps after the damage: an update, without object 0's entry, is rebuilt
+            // (ISO 32000-2:2020, 7.5.4 and 7.5.6).
+            let prev = opened
+                .get(trailer, b"Prev")
+                .map_err(|error| (false, error))?;
+            if prev.is_none()
+                && xref::entry(opened, newest, 0)
+                    .map_err(|error| (false, error))?
+                    .0
+                    .is_none()
+            {
+                return Err((false, opened.malformed()));
+            }
             opened
                 .deviation("7.5.5", "trailer damaged", None, Some(trailer.offset()))
                 .map_err(|error| (false, error))?;
