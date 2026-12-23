@@ -171,6 +171,11 @@ pub(crate) fn append(
         let entries = carried(objects, trailer, table, &mut own)?;
         update = Some((own, table, entries));
     }
+    // Its offsets would not hold.
+    let refused = || PdfError::new(ErrorCode::IncrementalRefused, OPERATION);
+    if objects.rebuilt() {
+        return Err(refused());
+    }
     let mut out = Out {
         buffer: Vec::with_capacity(CHUNK),
         embedded: &files,
@@ -180,14 +185,13 @@ pub(crate) fn append(
         sink,
         written: 0,
     };
-    copy(&mut out, run)?;
+    copy(&mut out, run, update.is_some())?;
     if let Some((own, table, entries)) = update {
         updated(&mut out, run, own, (table, entries))?;
     }
     out.flush()?;
-    // Its offsets would not hold.
     if objects.rebuilt() {
-        return Err(PdfError::new(ErrorCode::IncrementalRefused, OPERATION));
+        return Err(refused());
     }
     Ok(out.written)
 }
@@ -279,13 +283,13 @@ fn carried(
     Ok(text)
 }
 
-/// Copies `run`'s source to `out` in pieces, then an end-of-line where it ends without one (ISO
-/// 32000-2:2020, 7.5.1, 7.5.6).
+/// Copies `run`'s source to `out` in pieces, then, where an update `follows`, an end-of-line where
+/// it ends without one (ISO 32000-2:2020, 7.5.1, 7.5.6).
 ///
 /// # Errors
 ///
 /// [`ErrorCode::Malformed`] for a source that ends early, [`ErrorCode::Io`] if the source or the output fails, [`ErrorCode::Cancelled`] when the progress callback cancels.
-fn copy(out: &mut Out<'_>, run: &Rewrite<'_>) -> Result<(), PdfError> {
+fn copy(out: &mut Out<'_>, run: &Rewrite<'_>, follows: bool) -> Result<(), PdfError> {
     let objects = run.objects;
     let total = objects.file_length()?;
     let (mut buffer, mut done, mut last) = (vec![0; CHUNK], 0_u64, b'\n');
@@ -302,7 +306,7 @@ fn copy(out: &mut Out<'_>, run: &Rewrite<'_>) -> Result<(), PdfError> {
         done = done.saturating_add(size(count));
         report(run.progress, done, total)?;
     }
-    if !matches!(last, b'\n' | b'\r') {
+    if follows && !matches!(last, b'\n' | b'\r') {
         out.put(b"\n")?;
     }
     Ok(())

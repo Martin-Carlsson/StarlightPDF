@@ -1478,6 +1478,13 @@ fn an_incremental_save_is_refused_with_nothing_written() -> Result<(), String> {
         .and_then(|parts| parts.next())
         .map_err(|error| failure(&error))?
         .ok_or("no part")?;
+    // Changed, the save finds the embedded files, reading object 8, which rebuilds the table.
+    let walking = opened(
+        read(&corpus("encryption/r4-aes-128-eff-rebuilt-walking.pdf"))?,
+        "user",
+    )
+    .map_err(|error| failure(&error))?;
+    let _turned = rotated(&walking).map_err(|error| failure(&error))?;
     let mut cases = vec![
         ("create", created, incremental.clone()),
         ("split", part, incremental.clone()),
@@ -1486,6 +1493,7 @@ fn an_incremental_save_is_refused_with_nothing_written() -> Result<(), String> {
             turned("repair/xref-missing.pdf")?,
             incremental.clone(),
         ),
+        ("rebuilt by the save", walking, incremental.clone()),
     ];
     #[cfg(feature = "rendering")]
     {
@@ -1651,6 +1659,8 @@ fn an_incremental_update_keeps_the_sources_cross_reference_kind() -> Result<(), 
 /// An opened document with no change saves incrementally as its source's bytes exactly (ISO
 /// 32000-2:2020, 7.5.6).
 ///
+/// Also a source with no end-of-line after `%%EOF`, which gains one only before an update.
+///
 /// # Errors
 ///
 /// If a call fails or the output differs from the source.
@@ -1670,7 +1680,19 @@ fn an_unchanged_document_saves_incrementally_as_its_source() -> Result<(), Strin
             &format!("{relative}: not the source's bytes"),
         )?;
     }
-    Ok(())
+    let mut source = read(&corpus("page-count/one-page.pdf"))?;
+    source.truncate(source.trim_ascii_end().len());
+    let document = opened(source.clone(), "").map_err(|error| failure(&error))?;
+    ensure(
+        incremental(&document)?.1 == source,
+        "no end-of-line: not the source's bytes",
+    )?;
+    let _options = rotated(&document).map_err(|error| failure(&error))?;
+    let bytes = incremental(&document)?.1;
+    ensure(
+        update(&source, &bytes)?.starts_with(b"\n"),
+        "no end-of-line: the update does not begin on a new line",
+    )
 }
 
 /// Adds the bookmark Kept to page 1 (ISO 32000-2:2020, 12.3.3).
