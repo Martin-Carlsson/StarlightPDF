@@ -216,12 +216,12 @@ pub(crate) fn begin(run: &Run<'_, '_>, key: Place) -> Result<Block, PdfError> {
 /// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for a glyph it cannot place or, under strict, draw; [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) under strict, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded), [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::warn`.
 fn drawable(job: &Job<'_>, shown: &Font, code: &font::Code, lost: bool) -> Result<bool, PdfError> {
     let held = shown.has_glyphs() && !shown.lacks(code);
-    if !lost && code.measured && held {
+    if !lost && code.placed && held {
         return Ok(true);
     }
     if !shown.is_embedded() && shown.is_blank(code) {
         Ok(false)
-    } else if code.measured && !held && !job.objects.strict() {
+    } else if code.placed && !held && !job.objects.strict() {
         // Drawn as nothing; the advance still places what follows.
         let (clause, message) = shown.unheld();
         job.warn(clause, message)?;
@@ -517,10 +517,7 @@ pub(crate) fn refused(
     code: &font::Code,
 ) -> Result<(), PdfError> {
     let job = run.job;
-    // Where such a glyph leaves what follows is not known (9.6.2.2).
-    if shown.lacks_width(code) {
-        return Err(job.unsupported());
-    }
+    stood(job, shown, code)?;
     let space = scaled(&run.state.text, code.origin);
     if !flat(&space.then(&text.matrix).then(&run.state.matrix)) {
         let _drawn: bool = drawable(job, shown, code, false)?;
@@ -630,10 +627,7 @@ fn show(run: &mut Run<'_, '_>, text: &mut Block, bytes: &[u8]) -> Result<(), Pdf
             job.warn("9.7.6.3", "a string ends within a code")?;
             break;
         };
-        // Where such a glyph leaves what follows is not known (9.6.2.2).
-        if shown.lacks_width(&code) {
-            return Err(job.unsupported());
-        }
+        stood(job, &shown, &code)?;
         if marking.draws() {
             mark(run, text, &shown, &code, marking)?;
         }
@@ -644,7 +638,7 @@ fn show(run: &mut Run<'_, '_>, text: &mut Block, bytes: &[u8]) -> Result<(), Pdf
         }
         let moved = [code.advance, code.rise, divisor, spacing];
         advance(text, settings, vertical, moved);
-        text.lost |= !code.measured && settings.size != Fixed::default();
+        text.lost |= !code.placed && settings.size != Fixed::default();
         rest = rest.get(code.length..).unwrap_or_default();
     }
     Ok(())
@@ -673,6 +667,23 @@ fn show_array(run: &mut Run<'_, '_>, text: &mut Block, items: &[Object]) -> Resu
         } else {
             job.warn("9.4.3", "TJ holds neither a string nor a number")?;
         }
+    }
+    Ok(())
+}
+
+/// Warns where a width stands in for that of `code` of `shown` (9.6.2.1, 9.6.2.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) under strict for a glyph a standard font's face lacks, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded), [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`.
+fn stood(job: &Job<'_>, shown: &Font, code: &font::Code) -> Result<(), PdfError> {
+    if code.placed && !code.measured {
+        let (clause, message) = shown.unmeasured();
+        return job.warn(clause, message);
+    }
+    // Where it leaves what follows is not known.
+    if shown.lacks_width(code) {
+        return Err(job.unsupported());
     }
     Ok(())
 }

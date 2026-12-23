@@ -41,7 +41,7 @@ const UNUSABLE: &str = "an embedded font program cannot be used";
 /// A code and what the font says of it.
 #[derive(Clone, Copy)]
 pub(crate) struct Code {
-    /// The advance, in the font's units.
+    /// The advance, in the font's units, or what stands in for it.
     pub advance: Fixed,
     /// Its bytes.
     pub length: usize,
@@ -49,6 +49,8 @@ pub(crate) struct Code {
     pub measured: bool,
     /// The position vector of vertical writing.
     pub origin: [Fixed; 2],
+    /// Rendering may place what follows it: its advance is known or, outside strict, stood in for.
+    pub placed: bool,
     /// How far up the advance goes, in the font's units: a Type 3 font's may.
     pub rise: Fixed,
     /// The code, or its CID.
@@ -211,12 +213,15 @@ impl Font {
             return composite.code(job, bytes);
         }
         Ok(bytes.first().map(|byte| {
-            let width = self.tables.advance(*byte);
+            let known = self.tables.advance(*byte);
+            let width = self.tables.widths.get(usize::from(*byte)).copied();
             Code {
                 advance: width.unwrap_or_default(),
                 length: 1,
-                measured: width.is_some(),
+                measured: known.is_some(),
                 origin: [Fixed::default(); 2],
+                placed: known.is_some()
+                    || (self.tables.procedures.is_none() && !job.objects.strict()),
                 rise: self
                     .tables
                     .rises
@@ -391,6 +396,8 @@ impl Font {
     pub(super) fn unheld(&self) -> (&'static str, &'static str) {
         if self.tables.composite.is_some() {
             ("9.7.4", "a composite font is not embedded")
+        } else if self.tables.stand_in == StandIn::Faced {
+            self.unmeasured()
         } else if self.tables.stand_in == StandIn::Symbolic {
             (
                 "9.6.5.4",
@@ -402,6 +409,11 @@ impl Font {
                 "a font not embedded has a glyph no bundled face holds",
             )
         }
+    }
+
+    /// The clause and message of a code of a simple font whose advance is not known.
+    pub(super) fn unmeasured(&self) -> (&'static str, &'static str) {
+        self.tables.unmeasured
     }
 }
 
@@ -438,7 +450,8 @@ struct Tables {
     encoding: Option<Encoding>,
     /// What `Font::extent` found.
     extent: Cell<Option<[Fixed; 2]>>,
-    /// The face that stands in for a simple font not embedded whose advances are known.
+    /// The face that stands in for a simple font not embedded; under strict, one whose advances
+    /// are known.
     face: Option<Face>,
     /// That program's stream.
     file: Option<ObjectId>,
@@ -459,7 +472,9 @@ struct Tables {
     texts: OnceCell<Rc<Texts>>,
     /// The codes whose advance is not known, a bit each.
     unknown: [u64; 4],
-    /// Each code's advance.
+    /// The clause and message of a code of a simple font whose advance is not known.
+    unmeasured: (&'static str, &'static str),
+    /// Each code's advance, or that of the glyph that draws it, 0 where none does.
     widths: Vec<Fixed>,
 }
 

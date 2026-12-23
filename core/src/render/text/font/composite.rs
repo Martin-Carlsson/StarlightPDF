@@ -61,6 +61,7 @@ impl Composite {
             length,
             measured: true,
             origin,
+            placed: true,
             rise: Fixed::default(),
             selector: cid,
             spaced: length == 1 && bytes.first() == Some(&b' '),

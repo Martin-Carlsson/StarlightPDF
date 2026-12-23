@@ -133,7 +133,7 @@ fn codes(
         };
         text::refused(run, text, &shown, &code)?;
         // It has no box.
-        if !code.measured {
+        if !code.placed {
             return Err(job.unsupported());
         }
         let settings = &run.state.text;
