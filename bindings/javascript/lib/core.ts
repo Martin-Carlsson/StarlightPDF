@@ -12,6 +12,7 @@ import type {
   Deviation,
   DrawImageOptions,
   Encryption,
+  ImposeOptions,
   InfoDictionary,
   InsertBlankPageOptions,
   InsertPagesOptions,
@@ -71,6 +72,7 @@ export interface Signatures {
   free: [number, undefined];
   hasChanges: [number, boolean];
   headerVersion: [Uint8Array, [number, number]];
+  impose: [{ document: number; options: ImposeOptions; progress: Callback<[number, number]> | null }, number];
   infoDictionary: [number, InfoDictionary];
   insertBlankPage: [{ document: number; options: InsertBlankPageOptions }, number];
   insertPages: [{ document: number; options: InsertPagesOptions; source: number }, undefined];
@@ -238,6 +240,11 @@ const operations: { [K in Name]: (arg: Signatures[K][0]) => Signatures[K][1] } =
   headerVersion(bytes) {
     const [major = 0, minor = 0] = headerVersion(bytes);
     return [major, minor];
+  },
+  impose({ document, options, progress }) {
+    const imposed = get(documents, document);
+    // Added last, as the core forgets it whatever then fails.
+    return hold(documents, imposed.impose(progress === null ? undefined : add(updates, progress), options));
   },
   infoDictionary(document) {
     return get(documents, document).infoDictionary();

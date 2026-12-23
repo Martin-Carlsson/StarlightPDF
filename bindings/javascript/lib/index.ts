@@ -98,6 +98,7 @@ function unloaded<K extends Name>(name: K, arg: Signatures[K][0], why: string): 
     free: "free",
     hasChanges: "Document.hasChanges",
     headerVersion: "headerVersion",
+    impose: "Document.impose",
     infoDictionary: "Document.infoDictionary",
     insertBlankPage: "Document.insertBlankPage",
     insertPages: "Document.insertPages",
@@ -539,6 +540,9 @@ export type ImageFormat =
   | "Xbm"
   | "Xpm";
 
+/** How `Document.impose` puts pages on sheets; only `NUp` is implemented. */
+export type Imposition = "Booklet" | "NUp" | "Poster" | "Tile";
+
 /** A save optimization. */
 export type Optimization = "CompressStreams" | "Deduplicate" | "Linearize" | "ObjectStreams" | "SubsetFonts";
 
@@ -641,6 +645,24 @@ export interface SplitOptions {
   readonly count?: number;
   /** First pages of the parts, for `Ranges`. */
   readonly starts?: readonly number[];
+}
+
+/** Options for `Document.impose`; sizes in points. */
+export interface ImposeOptions {
+  /** Leave out what the sheets cannot keep instead of failing with `LossRefused`. */
+  readonly allowLoss?: boolean;
+  /** Cells across a sheet; unset 2. */
+  readonly columns?: number;
+  /** Unset: `NUp`. */
+  readonly kind?: Imposition;
+  /** Around the sheet and between cells; unset 0. */
+  readonly margin?: number;
+  /** Cells down a sheet; unset 1. */
+  readonly rows?: number;
+  /** Unset: A4 landscape. */
+  readonly sheetHeight?: number;
+  /** Unset: A4 landscape. */
+  readonly sheetWidth?: number;
 }
 
 /** The document information dictionary (ISO 32000-2:2020, 14.3.3); an absent entry empty, dates ISO 8601. */
@@ -1020,6 +1042,18 @@ export class Document {
   /** Whether the document differs from its source: an edit, or made by `create` or a split. */
   async hasChanges(): Promise<boolean> {
     return call("hasChanges", handles.get(this) ?? 0);
+  }
+
+  /**
+   * A new document of the pages, several to a sheet, calling `progress` on this thread after each sheet; rethrows what
+   * it throws. On a page's main thread, `progress` needs cross-origin isolation. After this document's next edit, the
+   * result fails `StaleHandle`.
+   */
+  async impose(progress: Progress | null = null, options: ImposeOptions = {}): Promise<Document> {
+    const thrown: unknown[] = [];
+    const [made, transfer] = progress === null ? [null, []] : await passed(progress, thrown, "Document.impose");
+    const arg = { document: handles.get(this) ?? 0, options, progress: made };
+    return hold(new Document(), await rethrown(thrown, call("impose", arg, transfer)));
   }
 
   /** The document information dictionary. */
