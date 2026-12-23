@@ -13,22 +13,24 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::sync::Arc;
 use core::cell::{Cell, RefCell};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::io;
+use std::sync::{Mutex, PoisonError};
 
 use crate::annotations;
 use crate::crypto::md5::Md5;
 use crate::crypto::sha2::sha256;
-use crate::decryption::{Encryptor, Handler, embedded_files, stored, typed};
+use crate::decryption::{Encryptor, Handler, Protected, embedded_files, stored, typed};
 use crate::document::Optimization;
 use crate::limits::{Charge, mapped, reserved};
 use crate::metadata::text;
 use crate::object_stream::Sequences;
 use crate::objects::ObjectId;
-use crate::output::Sink;
+use crate::output::{Append, AppendSinkOptions, Sink};
 use crate::overlay::{Data, Dictionary, Object, Overlay, stored_generation};
 use crate::page;
 use crate::progress::Progress;
 use crate::pull::Pull as _;
-use crate::store::{Bounds, Objects, signature};
+use crate::store::{Bounds, Objects, signature, without_crypt};
 use crate::stream;
 use crate::syntax::{Value, is_regular, write_real};
 use crate::writer::dedup::Merged;
@@ -66,6 +68,15 @@ const PACKED: u64 = 1 << 39;
 
 /// Objects written between progress reports.
 pub(crate) const STEP: usize = 1024;
+
+/// A progress told nothing is done, of a pass before the one told of.
+struct Before<'run>(&'run dyn Progress);
+
+impl Progress for Before<'_> {
+    fn update(&self, _done: u64, total: u64) -> bool {
+        self.0.update(0, total)
+    }
+}
 
 /// A stream's data as written.
 pub(crate) enum Body<'run> {
@@ -114,6 +125,20 @@ pub(crate) trait Change {
         old: u32,
         object: &Object,
     ) -> Result<Option<Object>, PdfError>;
+}
+
+/// Hashes what is appended.
+#[derive(Default)]
+struct Hashed(Mutex<Md5>);
+
+impl Append for Hashed {
+    fn append(&self, bytes: &[u8]) -> io::Result<()> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .update(bytes);
+        Ok(())
+    }
 }
 
 /// Stream data made while written: twice, first only counted, the same bytes each time.
@@ -295,7 +320,7 @@ struct Out<'sink> {
     buffer: Vec<u8>,
     /// The streams encrypted as embedded files though untyped, by old number.
     embedded: &'sink BTreeSet<u32>,
-    /// The source's handler, encrypting what is written; none when it is not.
+    /// The handler encrypting what is written; none when it is not.
     handler: Option<&'sink Handler>,
     /// The hash of the bytes given so far, until taken.
     hash: Option<Md5>,
@@ -374,6 +399,8 @@ pub(crate) struct Rewrite<'run> {
     pub part: bool,
     /// Told of progress, and may cancel.
     pub progress: Option<&'run dyn Progress>,
+    /// The new protection, instead of the source's (ISO 32000-2:2020, 7.6.4).
+    pub protection: Option<&'run Protected>,
     /// Few of the objects are reached: the table holds only those.
     pub sparse: bool,
     /// The version: the header's, or the catalog's when later (7.5.2, 7.7.2).
@@ -672,8 +699,9 @@ fn embedded(
     }
 }
 
-/// Appends to the trailer's `entries` the source's `Encrypt` dictionary, made [`direct`], where
-/// `run` keeps it; the handler that then encrypts (ISO 32000-2:2020, 7.6.2).
+/// Appends to the trailer's `entries` the `Encrypt` dictionary of `run`'s new protection, or the
+/// source's, made [`direct`], where `run` keeps it; the handler that then encrypts
+/// (ISO 32000-2:2020, 7.6.2).
 ///
 /// # Errors
 ///
@@ -683,6 +711,11 @@ fn encryption<'run>(
     entries: &mut Vec<u8>,
     numbers: &mut Numbers<'_>,
 ) -> Result<Option<&'run Handler>, PdfError> {
+    if let Some(new) = run.protection {
+        entries.extend_from_slice(b" /Encrypt ");
+        value(entries, Object::Dictionary(new.dictionary.clone()), numbers)?;
+        return Ok(Some(&new.handler));
+    }
     let objects = run.objects;
     let Some(handler) = objects.security().filter(|_| run.encrypt) else {
         return Ok(None);
@@ -745,14 +778,14 @@ fn fetched<'run>(
 /// Writes the cross-reference table and the trailer, or, when `packed`, a cross-reference
 /// stream, after `entries`, the trailer's entries written (ISO 32000-2:2020, 7.5.4, 7.5.5, 7.5.8).
 ///
-/// The file identifier keeps the source's first element unless `new` (14.4).
+/// The file identifier is as [`identify`] gives it (14.4).
 ///
 /// # Errors
 ///
 /// [`ErrorCode::LimitExceeded`] past the object numbers, the policy's objects or the offsets a file takes, or past a limit reading the source's trailer, [`ErrorCode::Malformed`] for a damaged trailer, [`ErrorCode::Io`] if the source or the output fails, [`ErrorCode::BudgetExceeded`] when memory runs out.
 fn finish(
     out: &mut Out<'_>,
-    (objects, new): (Objects<'_>, bool),
+    run: &Rewrite<'_>,
     numbers: &mut Numbers<'_>,
     (entries, packed): (&[u8], bool),
 ) -> Result<(), PdfError> {
@@ -761,7 +794,7 @@ fn finish(
         let number = numbers.reserve(table)?;
         out.flush()?;
         let mut text = entries.to_vec();
-        identify(out, objects, new, &mut text)?;
+        identify(out, run, &mut text)?;
         return xref_stream::write(out, &numbers.slots, number, &text, table);
     }
     let count = numbers.slots.len().saturating_add(1);
@@ -772,7 +805,7 @@ fn finish(
     out.flush()?;
     let mut text = format!("trailer\n<< /Size {count}").into_bytes();
     text.extend_from_slice(entries);
-    identify(out, objects, new, &mut text)?;
+    identify(out, run, &mut text)?;
     text.extend_from_slice(format!(" >>\nstartxref\n{table}\n%%EOF\n").as_bytes());
     out.put(&text)?;
     out.flush()
@@ -802,35 +835,54 @@ pub(crate) fn highest_first(out: &mut Vec<u8>, value: u64, width: usize) {
     }
 }
 
-/// Appends `/ID` to `text`: the source's first element unless `new`, then the hash of the
-/// bytes written (ISO 32000-2:2020, 14.4).
+/// The first element of the file identifier of what `run` writes with a new protection.
+///
+/// The source's, else the hash of what `run` writes neither protected, changed nor optimized, as
+/// far as it can be read, so that it depends on the content alone (ISO 32000-2:2020, 14.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged trailer, [`ErrorCode::LimitExceeded`] past a limit reading it, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
+pub(crate) fn identifier(run: &Rewrite<'_>) -> Result<Vec<u8>, PdfError> {
+    if let Some(kept) = kept_identifier(run)?.filter(|kept| !kept.is_empty()) {
+        return Ok(kept);
+    }
+    let hashed = Arc::new(Hashed::default());
+    let append: Arc<dyn Append> = Arc::<Hashed>::clone(&hashed);
+    let before = run.progress.map(Before);
+    let plain = Rewrite {
+        changes: None,
+        encrypt: false,
+        optimizations: &[],
+        owner: None,
+        progress: before.as_ref().map(|found| -> &dyn Progress { found }),
+        protection: None,
+        ..*run
+    };
+    match rewrite(&plain, &Sink::from_append(&append, &AppendSinkOptions)?) {
+        Err(error) if !doubtful(&error) => return Err(error),
+        Ok(_) | Err(_) => {}
+    }
+    let hash = hashed.0.lock().unwrap_or_else(PoisonError::into_inner);
+    Ok(hash.clone().finish().to_vec())
+}
+
+/// Appends `/ID` to `text`: the new protection's first element, else the source's unless `run`
+/// writes a part, then the hash of the bytes written (ISO 32000-2:2020, 14.4).
 ///
 /// For want of a first element, the hash, or an empty string where the key encrypting the file
 /// depends on it (7.6.4.3.2).
 ///
 /// # Errors
 ///
-/// Unless `new`, reading the source's trailer: [`ErrorCode::Malformed`] for a damaged one, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out.
-fn identify(
-    out: &mut Out<'_>,
-    objects: Objects<'_>,
-    new: bool,
-    text: &mut Vec<u8>,
-) -> Result<(), PdfError> {
+/// As [`kept_identifier`].
+fn identify(out: &mut Out<'_>, run: &Rewrite<'_>, text: &mut Vec<u8>) -> Result<(), PdfError> {
     let digest = out.hash.take().map_or_default(Md5::finish);
-    let kept = if new {
-        None
-    } else {
-        objects.owned_trailer()?.take(b"ID")
+    let kept = match run.protection {
+        Some(new) => Some(new.id.clone()),
+        None => kept_identifier(run)?,
     };
-    let first = match kept {
-        Some(Object::Array(elements)) => match elements.into_iter().next() {
-            Some(Object::String(element)) => Some(element),
-            Some(_) | None => None,
-        },
-        Some(_) | None => None,
-    }
-    .unwrap_or_else(|| {
+    let first = kept.unwrap_or_else(|| {
         if out.handler.is_some_and(Handler::identified) {
             Vec::new()
         } else {
@@ -843,6 +895,24 @@ fn identify(
     hex(text, &digest);
     text.push(b']');
     Ok(())
+}
+
+/// The first element of the source's file identifier; none for a part (ISO 32000-2:2020, 14.4).
+///
+/// # Errors
+///
+/// Unless a part, reading the source's trailer: [`ErrorCode::Malformed`] for a damaged one, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out.
+fn kept_identifier(run: &Rewrite<'_>) -> Result<Option<Vec<u8>>, PdfError> {
+    if run.part {
+        return Ok(None);
+    }
+    Ok(match run.objects.owned_trailer()?.take(b"ID") {
+        Some(Object::Array(elements)) => match elements.into_iter().next() {
+            Some(Object::String(element)) => Some(element),
+            Some(_) | None => None,
+        },
+        Some(_) | None => None,
+    })
 }
 
 /// The bytes `made` writes.
@@ -1011,12 +1081,7 @@ pub(crate) fn rewrite(run: &Rewrite<'_>, sink: &Sink) -> Result<u64, PdfError> {
         Some(mut gathered) => gathered.finish(&mut out, &mut numbers)?,
         None => false,
     };
-    finish(
-        &mut out,
-        (objects, run.part),
-        &mut numbers,
-        (&entries, packed),
-    )?;
+    finish(&mut out, run, &mut numbers, (&entries, packed))?;
     report(run.progress, total, total)?;
     Ok(out.written)
 }
@@ -1203,6 +1268,45 @@ fn transform<'run>(
         return compress::compress(run, entries, data);
     }
     Ok((entries, Body::Kept(data)))
+}
+
+/// Stream `entries` without the `Crypt` filter one of an unencrypted source may begin with.
+///
+/// A reader would take the data as not encrypted. The filters or the first may be a reference
+/// (ISO 32000-2:2020, 7.4.10).
+///
+/// # Errors
+///
+/// [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
+fn uncrypted(run: &Rewrite<'_>, mut entries: Dictionary) -> Result<Dictionary, PdfError> {
+    let direct = |object: &Object| match run.overlay.direct(run.objects, object.clone()) {
+        Err(error) if doubtful(&error) => Ok(object.clone()),
+        found => found,
+    };
+    let opened = |object: &Object| {
+        let mut found = direct(object)?;
+        if let Object::Array(ref mut items) = found
+            && let Some(first) = items.first_mut()
+        {
+            *first = direct(first)?;
+        }
+        Ok(found)
+    };
+    let is_crypt = |object: &Object| matches!(*object, Object::Name(ref name) if name == b"Crypt");
+    let Some(filter) = entries.iter_mut().find(|entry| entry.0 == b"Filter") else {
+        return Ok(entries);
+    };
+    let found = opened(&filter.1)?;
+    if !is_crypt(&found)
+        && !matches!(found, Object::Array(ref items) if items.first().is_some_and(is_crypt))
+    {
+        return Ok(entries);
+    }
+    filter.1 = found;
+    if let Some(parameters) = entries.iter_mut().find(|entry| entry.0 == b"DecodeParms") {
+        parameters.1 = opened(&parameters.1)?;
+    }
+    Ok(without_crypt(entries))
 }
 
 /// Nulls in `object`, where `run` has changes, each reference of generation [`ADDED`] from
@@ -1449,7 +1553,7 @@ fn with_crypt(entries: &mut Dictionary, name: Vec<u8>) {
 /// Writes object `number`, `old` before, 0 for one a change adds: `object`, and a stream's data,
 /// as `run` transforms it, with its `Length` (ISO 32000-2:2020, 7.3.8, 7.3.10).
 ///
-/// Its strings and data are encrypted where `out` keeps the source's encryption (7.6.3).
+/// Its strings and data are encrypted where `out` has a handler (7.6.3).
 ///
 /// # Errors
 ///
@@ -1506,8 +1610,11 @@ fn write(
         }
     };
     // Re-encoded, it keeps that filter too (7.6.6).
-    if let (Some(id), Some(_), None) = (source, out.handler, stored.as_ref()) {
+    if let (Some(id), true, None) = (source, run.encrypt, stored.as_ref()) {
         crypt = stream::crypt_filter(run.objects, id)?;
+    }
+    if run.protection.is_some() {
+        (crypt, entries) = (None, uncrypted(run, entries)?);
     }
     let mut cipher = None;
     if let Some(handler) = out.handler {

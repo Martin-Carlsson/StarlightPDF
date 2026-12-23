@@ -1,0 +1,58 @@
+# operation	arguments	expected
+# saved_password= opens what was saved, instead of password=
+# ISO 32000-2:2020, 7.6.4.3.3 Algorithm 2.A, 7.6.4.3.2 Algorithm 2: a file saved with only a user password opens with it alone
+encryption_bytes	tests/corpus/page-count/one-page.pdf	saved	cipher=Aes256	user_password=secret	InvalidPassword
+encryption_bytes	tests/corpus/page-count/one-page.pdf	saved	cipher=Aes256	user_password=secret	saved_password=wrong	InvalidPassword
+encryption_bytes	tests/corpus/page-count/one-page.pdf	saved	cipher=Aes256	user_password=secret	saved_password=secret	Aes256 false none
+encryption_bytes	tests/corpus/page-count/one-page.pdf	saved	cipher=Aes128	user_password=secret	InvalidPassword
+encryption_bytes	tests/corpus/page-count/one-page.pdf	saved	cipher=Aes128	user_password=secret	saved_password=wrong	InvalidPassword
+encryption_bytes	tests/corpus/page-count/one-page.pdf	saved	cipher=Aes128	user_password=secret	saved_password=secret	Aes128 false none
+encryption_bytes	tests/corpus/page-count/one-page.pdf	saved	cipher=Rc4	user_password=secret	InvalidPassword
+encryption_bytes	tests/corpus/page-count/one-page.pdf	saved	cipher=Rc4	user_password=secret	saved_password=wrong	InvalidPassword
+encryption_bytes	tests/corpus/page-count/one-page.pdf	saved	cipher=Rc4	user_password=secret	saved_password=secret	Rc4 false none
+# 7.6.3: the pages decrypt to the same pixels: the empty one, and two with a font, text and annotations
+render_bytes	tests/corpus/page-count/one-page.pdf	saved	cipher=Aes256	user_password=secret	saved_password=secret	same
+render_bytes	tests/corpus/optimize/objects.pdf	saved	cipher=Aes256	user_password=secret	saved_password=secret	same
+render_bytes	tests/corpus/page-count/one-page.pdf	saved	cipher=Aes128	user_password=secret	saved_password=secret	same
+render_bytes	tests/corpus/optimize/objects.pdf	saved	cipher=Aes128	user_password=secret	saved_password=secret	same
+render_bytes	tests/corpus/page-count/one-page.pdf	saved	cipher=Rc4	user_password=secret	saved_password=secret	same
+render_bytes	tests/corpus/optimize/objects.pdf	saved	cipher=Rc4	user_password=secret	saved_password=secret	same
+# 7.6.4.4, Algorithms 7 and 12: with both passwords either opens it
+# 7.6.4.2, Table 22: bit 12 prints at high quality only where bit 3 prints; bit 9 fills forms even where bit 6 is clear, and bit 6 fills them too, so denying FillForms denies Annotate
+encryption_bytes	tests/corpus/page-count/one-page.pdf	saved	cipher=Aes256	user_password=user	owner_password=owner	restrictions=Print	saved_password=user	Aes256 false Print,PrintHighQuality
+encryption_bytes	tests/corpus/page-count/one-page.pdf	saved	cipher=Aes256	user_password=user	owner_password=owner	restrictions=Print	saved_password=owner	Aes256 false Print,PrintHighQuality
+encryption_bytes	tests/corpus/page-count/one-page.pdf	saved	cipher=Aes128	user_password=user	owner_password=owner	restrictions=FillForms	saved_password=user	Aes128 false Annotate,FillForms
+encryption_bytes	tests/corpus/page-count/one-page.pdf	saved	cipher=Aes128	user_password=user	owner_password=owner	restrictions=FillForms	saved_password=owner	Aes128 false Annotate,FillForms
+encryption_bytes	tests/corpus/page-count/one-page.pdf	saved	cipher=Rc4	user_password=user	owner_password=owner	restrictions=Print,FillForms	saved_password=user	Rc4 false Annotate,FillForms,Print,PrintHighQuality
+encryption_bytes	tests/corpus/page-count/one-page.pdf	saved	cipher=Rc4	user_password=user	owner_password=owner	restrictions=Print,FillForms	saved_password=owner	Rc4 false Annotate,FillForms,Print,PrintHighQuality
+# 7.6.4.2, Table 22: nothing follows from the others: bit 9 fills forms without bit 6, bit 11 assembles without bit 4 and bit 4 not at all, bit 3 prints without bit 12
+# 7.6.4.3: with only an owner password the user password is empty, and the restrictions hold
+encryption_bytes	tests/corpus/page-count/one-page.pdf	saved	cipher=Aes256	owner_password=owner	restrictions=Annotate,Assemble,PrintHighQuality	Aes256 false Annotate,Assemble,PrintHighQuality
+encryption_bytes	tests/corpus/page-count/one-page.pdf	saved	cipher=Rc4	owner_password=owner	restrictions=Copy,Edit	Rc4 false Copy,Edit
+# 7.6: new protection replaces that of the source, whose passwords no longer open it
+info_bytes	tests/corpus/encryption/r4-aes-128.pdf	password=user	saved	cipher=Aes256	user_password=new	owner_password=boss	saved_password=new	key=title	Secret title
+encryption_bytes	tests/corpus/encryption/r4-aes-128.pdf	password=user	saved	cipher=Aes256	user_password=new	owner_password=boss	InvalidPassword
+encryption_bytes	tests/corpus/encryption/r4-aes-128.pdf	password=user	saved	cipher=Aes256	user_password=new	owner_password=boss	saved_password=owner	InvalidPassword
+# 7.6: a part of a split is encrypted as a document is, by its own object numbers (7.6.3.2); its content is q 100 0 0 100 50 50 cm /Im1 Do Q
+encryption_bytes	tests/corpus/split/pages.pdf	by=Pages	count=1	part=1	cipher=Aes128	user_password=secret	InvalidPassword
+encryption_bytes	tests/corpus/split/pages.pdf	by=Pages	count=1	part=1	cipher=Aes128	user_password=secret	saved_password=secret	Aes128 false none
+stream_data_bytes	tests/corpus/split/pages.pdf	by=Pages	count=1	part=1	cipher=Aes128	user_password=secret	saved_password=secret	path=Pages/Kids/0/Contents	7120313030203020302031303020353020353020636d202f496d3120446f2051
+# RFC 4013, 2.2: saved with U+00E9, opened with e and U+0301, then the reverse
+encryption_bytes	tests/corpus/page-count/one-page.pdf	saved	cipher=Aes256	user_password=café	saved_password=café	Aes256 false none
+encryption_bytes	tests/corpus/page-count/one-page.pdf	saved	cipher=Aes256	user_password=café	saved_password=café	Aes256 false none
+# 7.6.4.3.2, Algorithm 2 step a: PDFDocEncoding has U+00E9 but not U+0301, so these two lines also fail if an editor makes the two forms one; nor has it U+0416
+encryption_bytes	tests/corpus/page-count/one-page.pdf	saved	cipher=Rc4	user_password=café	saved_password=café	Rc4 false none
+save_bytes	tests/corpus/page-count/one-page.pdf	cipher=Rc4	user_password=café	InvalidArgument
+save_bytes	tests/corpus/page-count/one-page.pdf	cipher=Aes128	user_password=user	owner_password=Ж	InvalidArgument
+# RFC 4013, 2.3 and RFC 3454, C.7: U+2FF0 is prohibited; RFC 4013, 2.5 and RFC 3454, 7 and A.1: U+1F600 is unassigned, which a stored string must not hold
+save_bytes	tests/corpus/page-count/one-page.pdf	cipher=Aes256	user_password=a⿰b	InvalidArgument
+save_bytes	tests/corpus/page-count/one-page.pdf	cipher=Aes256	user_password=user	owner_password=a⿰b	InvalidArgument
+save_bytes	tests/corpus/page-count/one-page.pdf	cipher=Aes256	user_password=smile😀	InvalidArgument
+save_bytes	tests/corpus/page-count/one-page.pdf	cipher=Aes256	user_password=user	owner_password=smile😀	InvalidArgument
+# 7.6.4: removing the encryption takes no password or restriction; a cipher takes a password that is not empty
+save_bytes	tests/corpus/page-count/one-page.pdf	cipher=Unencrypted	user_password=secret	InvalidArgument
+save_bytes	tests/corpus/page-count/one-page.pdf	cipher=Unencrypted	owner_password=secret	InvalidArgument
+save_bytes	tests/corpus/page-count/one-page.pdf	cipher=Unencrypted	restrictions=Print	InvalidArgument
+save_bytes	tests/corpus/page-count/one-page.pdf	cipher=Aes256	user_password=	owner_password=	InvalidArgument
+save_bytes	tests/corpus/page-count/one-page.pdf	cipher=Aes128	user_password=	owner_password=	InvalidArgument
+save_bytes	tests/corpus/page-count/one-page.pdf	cipher=Rc4	user_password=	owner_password=	InvalidArgument

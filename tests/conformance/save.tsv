@@ -25,15 +25,19 @@ save_bytes	tests/corpus/page-count/one-page.pdf	mode=Incremental	NotImplemented
 save_file	tests/corpus/page-count/one-page.pdf	mode=Incremental	NotImplemented
 save_bytes	tests/corpus/page-count/one-page.pdf	mode=InPlace	NotImplemented
 save_file	tests/corpus/page-count/one-page.pdf	mode=InPlace	NotImplemented
-# 7.6.3, 7.6.4, 7.6.5: encrypting is not implemented
-save_bytes	tests/corpus/page-count/one-page.pdf	cipher=Aes256	NotImplemented
-save_file	tests/corpus/page-count/one-page.pdf	cipher=Aes256	NotImplemented
-save_bytes	tests/corpus/page-count/one-page.pdf	user_password=secret	NotImplemented
-save_file	tests/corpus/page-count/one-page.pdf	user_password=secret	NotImplemented
-save_bytes	tests/corpus/page-count/one-page.pdf	owner_password=secret	NotImplemented
-save_file	tests/corpus/page-count/one-page.pdf	owner_password=secret	NotImplemented
-save_bytes	tests/corpus/page-count/one-page.pdf	restrictions=Print	NotImplemented
-save_file	tests/corpus/page-count/one-page.pdf	restrictions=Print	NotImplemented
+# 7.6.4: a cipher needs a password; a password or a restriction, a cipher
+save_bytes	tests/corpus/page-count/one-page.pdf	cipher=Aes256	InvalidArgument
+save_file	tests/corpus/page-count/one-page.pdf	cipher=Aes256	InvalidArgument
+save_bytes	tests/corpus/page-count/one-page.pdf	user_password=secret	InvalidArgument
+save_file	tests/corpus/page-count/one-page.pdf	user_password=secret	InvalidArgument
+save_bytes	tests/corpus/page-count/one-page.pdf	owner_password=secret	InvalidArgument
+save_file	tests/corpus/page-count/one-page.pdf	owner_password=secret	InvalidArgument
+save_bytes	tests/corpus/page-count/one-page.pdf	restrictions=Print	InvalidArgument
+save_file	tests/corpus/page-count/one-page.pdf	restrictions=Print	InvalidArgument
+# 7.6.4.3.2, 7.6.4.4: RC4 draws nothing at random, so ci/save-digests.sh finds the same bytes in every process and build
+save_bytes	tests/corpus/page-count/one-page.pdf	cipher=Rc4	user_password=secret	owner_password=owner	restrictions=Print	ok
+save_file	tests/corpus/page-count/one-page.pdf	cipher=Rc4	user_password=secret	owner_password=owner	restrictions=Print	ok
+# 7.6.5: encrypting for certificates is not implemented
 save_bytes	tests/corpus/page-count/one-page.pdf	recipients=00	NotImplemented
 save_file	tests/corpus/page-count/one-page.pdf	recipients=00	NotImplemented
 # 7.5.2: writing another version is not implemented

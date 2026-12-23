@@ -1,8 +1,11 @@
 //! The standard security handler: authenticating a password, decrypting strings and streams and
 //! encrypting them again as saved (ISO 32000-2:2020, 7.6.2 to 7.6.4).
 
+mod protection;
 #[cfg(test)]
 mod tests;
+
+pub(crate) use protection::{Protected, Protection};
 
 use alloc::collections::BTreeSet;
 use core::cell::RefCell;
@@ -320,14 +323,7 @@ impl Entries {
             apply(key, &mut value);
             return self.user.get(..32) == Some(value.as_slice());
         }
-        let mut md5 = Md5::default();
-        md5.update(&PAD);
-        md5.update(&self.id);
-        let mut value = md5.finish();
-        for round in 0..=19 {
-            apply(&xored(key, round), &mut value);
-        }
-        self.user.get(..BLOCK) == Some(value.as_slice())
+        self.user.get(..BLOCK) == Some(self.user_hash(key).as_slice())
     }
 
     /// The file encryption key from a padded password (ISO 32000-2:2020, 7.6.4.3.2,
@@ -469,6 +465,29 @@ impl Entries {
             return unwrapped(&self.hash(truncated, key_salt, &[]), &self.user_key);
         }
         Ok(None)
+    }
+
+    /// `U`, or with `U` as `user` `O`, for prepared password `truncated` and random `salts`, and
+    /// the key that wraps the file encryption key, revision 6 (ISO 32000-2:2020, 7.6.4.4,
+    /// Algorithms 8 and 9).
+    fn sealed(&self, truncated: &[u8], salts: [u8; BLOCK], user: &[u8]) -> (Vec<u8>, Vec<u8>) {
+        let (validation, key_salt) = salts.split_at(8);
+        let mut entry = self.hash(truncated, validation, user);
+        entry.extend_from_slice(&salts);
+        (entry, self.hash(truncated, key_salt, user))
+    }
+
+    /// The bytes of `U` that `key` gives, revisions 3 and 4 (ISO 32000-2:2020, 7.6.4.4,
+    /// Algorithm 5 steps a to e).
+    fn user_hash(&self, key: &[u8]) -> [u8; BLOCK] {
+        let mut md5 = Md5::default();
+        md5.update(&PAD);
+        md5.update(&self.id);
+        let mut value = md5.finish();
+        for round in 0..=19 {
+            apply(&xored(key, round), &mut value);
+        }
+        value
     }
 }
 
@@ -894,9 +913,8 @@ fn authenticate(
 /// prohibited, as writers that skip `SASLprep` hash it (ISO 32000-2:2020, 7.6.4.3.3, Algorithm 2.A
 /// steps a and b).
 fn candidates(password: &str) -> Vec<Vec<u8>> {
-    let cut = |bytes: &[u8]| bytes.get(..PASSWORD_LIMIT).unwrap_or(bytes).to_vec();
-    let typed = cut(password.as_bytes());
-    match query(password).map(|prepared| cut(prepared.as_bytes())) {
+    let typed = cut(password);
+    match query(password).map(|prepared| cut(&prepared)) {
         Some(prepared) if prepared != typed => vec![prepared, typed],
         Some(_) | None => vec![typed],
     }
@@ -910,6 +928,20 @@ fn cipher(methods: [Method; 3]) -> Cipher {
         Some(Method::Rc4) => Cipher::Rc4,
         Some(Method::Identity) | None => Cipher::Unencrypted,
     }
+}
+
+/// The UTF-8 bytes of `password` used: the first [`PASSWORD_LIMIT`].
+fn cut(password: &str) -> Vec<u8> {
+    let bytes = password.as_bytes();
+    bytes.get(..PASSWORD_LIMIT).unwrap_or(bytes).to_vec()
+}
+
+/// The permissions `P` value `bits` denies in `revision`.
+fn denied(bits: u32, revision: i64) -> Vec<Permission> {
+    PERMISSIONS
+        .into_iter()
+        .filter(|&permission| !allows(bits, revision, permission))
+        .collect()
 }
 
 /// The MD5 digest of `bytes`.
@@ -1247,17 +1279,13 @@ pub(crate) fn open(
         password,
         (&perms, dictionary.map(|id| id.number)),
     )?;
-    let restrictions = PERMISSIONS
-        .into_iter()
-        .filter(|&permission| !allows(permissions, revision, permission))
-        .collect();
     Ok(Some(Handler {
         dictionary,
         embedded,
         encryption: Encryption {
             certificate: false,
             cipher: cipher([stream, strings, embedded]),
-            restrictions,
+            restrictions: denied(permissions, revision),
         },
         filters,
         key,
@@ -1400,6 +1428,14 @@ fn unwrap_key(key: &[u8], wrapped: &[u8]) -> Option<Vec<u8>> {
     let mut plain = wrapped.get(..32)?.to_vec();
     aes.decrypt_cbc(&mut [0; BLOCK], plain.as_chunks_mut::<BLOCK>().0);
     Some(plain)
+}
+
+/// `plain`, whole blocks, encrypted with `key` by AES-256-CBC with a zero IV and no padding
+/// (ISO 32000-2:2020, 7.6.4.4, Algorithms 8 to 10).
+fn wrap_key(key: &[u8], plain: &[u8]) -> Option<Vec<u8>> {
+    let mut wrapped = plain.to_vec();
+    Aes::new(key)?.encrypt_cbc(&[0; BLOCK], &mut wrapped);
+    Some(wrapped)
 }
 
 /// `key`, each byte combined with `round` by exclusive or.

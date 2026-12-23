@@ -44,6 +44,7 @@ suites!(
     page_count_tsv,
     page_id_tsv,
     page_tsv,
+    protect_tsv,
     redact_tsv,
     render_tsv,
     rotation_tsv,

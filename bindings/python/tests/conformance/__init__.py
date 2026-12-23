@@ -124,6 +124,7 @@ SAVE = {
     "owner_password",
     "recipients",
     "restrictions",
+    "saved_password",  # Opens what was saved, instead of `password=`.
     "standards",
     "user_password",
     "version",
@@ -985,7 +986,12 @@ def open_document(
 
 
 def reopen(data: bytes, given: dict[str, str]) -> starlightpdf.Document:
-    """Open `data` with the open options `given`."""
+    """Open the saved `data` with the open options `given`.
+
+    `saved_password=` stands for `password=`; empty opens without a password.
+    """
+    if "saved_password" in given:
+        given = given | {"password": given["saved_password"]}
     return open_document(starlightpdf.Source.from_bytes(bytes=data), given)
 
 

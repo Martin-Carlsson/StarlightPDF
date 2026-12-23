@@ -599,7 +599,7 @@ export interface SaveOptions {
   readonly allowLoss?: boolean;
   /** Allow invalidating signatures. */
   readonly breakSignatures?: boolean;
-  /** Unset keeps the protection, `Unencrypted` removes it. */
+  /** Unset keeps the protection, `Unencrypted` removes it, the others protect with a password. */
   readonly cipher?: Cipher;
   /** To convert the colours pages draw to; all but `Gray` fail with `NotImplemented`. */
   readonly colorSpace?: ColorSpace;
@@ -611,6 +611,7 @@ export interface SaveOptions {
   readonly mode?: SaveMode;
   /** `Linearize` fails with `NotImplemented`. */
   readonly optimizations?: readonly Optimization[];
+  /** Opens the file without `restrictions`; unset is `userPassword`. */
   readonly ownerPassword?: string;
   /** Certificates to encrypt for, instead of passwords. */
   readonly recipients?: Uint8Array;
@@ -618,6 +619,7 @@ export interface SaveOptions {
   readonly restrictions?: readonly Permission[];
   /** To conform to. */
   readonly standards?: readonly Standard[];
+  /** Opens the file; if only `ownerPassword` is set, it opens without a password. */
   readonly userPassword?: string;
   /** The PDF version to write, `[major, minor]`. */
   readonly version?: readonly [number, number];
