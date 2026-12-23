@@ -73,6 +73,8 @@ pub(crate) trait Outline {
 pub(crate) struct Program {
     /// Its bytes; a Type 1 program's are decrypted.
     bytes: Vec<u8>,
+    /// Whether reading it passed over a flaw.
+    damaged: bool,
     /// What it is.
     kind: Kind,
 }
@@ -170,6 +172,11 @@ impl Program {
             .saturating_add(BESIDE)
     }
 
+    /// Whether reading it passed over a flaw.
+    pub(crate) const fn is_damaged(&self) -> bool {
+        self.damaged
+    }
+
     /// The glyph of `character` in the `cmap` table `table`.
     pub(crate) fn mapped(&self, table: Table, character: u32) -> Option<u32> {
         let Kind::Sfnt(ref sfnt, _) = self.kind else {
@@ -250,11 +257,13 @@ impl Program {
         let Ok(length) = u32::try_from(bytes.len()) else {
             return Err(Fault::Limit);
         };
+        let mut damaged = false;
         let kind = if truetype::matches(&bytes) {
             let mut font = truetype::Font::parse(&bytes, spent)?;
             let compact = match font.compact() {
                 Some(span) => {
                     let compact = cff::Font::parse(&bytes, span, spent)?;
+                    damaged = compact.is_damaged();
                     font.name(&bytes, compact.glyphs(), spent);
                     Some(compact)
                 }
@@ -263,11 +272,17 @@ impl Program {
             Kind::Sfnt(font, compact)
         } else if cff::matches(&bytes) {
             let whole = Span { at: 0, length };
-            Kind::Cff(cff::Font::parse(&bytes, whole, spent)?)
+            let font = cff::Font::parse(&bytes, whole, spent)?;
+            damaged = font.is_damaged();
+            Kind::Cff(font)
         } else {
             Kind::Type1(type1::Font::parse(&mut bytes, spent)?)
         };
-        Ok(Self { bytes, kind })
+        Ok(Self {
+            bytes,
+            damaged,
+            kind,
+        })
     }
 }
 

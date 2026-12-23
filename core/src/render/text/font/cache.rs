@@ -13,6 +13,9 @@ use crate::render::lent::{Clear, Yielding};
 use crate::render::text::bundled::Face;
 use crate::render::text::font::{Font, TABLE_SIZE, Tables, Traced, UNUSABLE, made};
 
+/// The warning of a program used past a flaw.
+const DAMAGED: &str = "an embedded font program is damaged";
+
 /// The most entries of a cache, so that finding one stays cheap.
 const ENTRIES: usize = 256;
 
@@ -296,11 +299,11 @@ fn most(job: &Job<'_>) -> u64 {
 }
 
 /// The program in `bytes`, from `source`, and the bytes it holds; one that cannot be used is a
-/// warning and none.
+/// warning and none, one used past a flaw a warning.
 ///
 /// # Errors
 ///
-/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) under strict for a program past this implementation's limits, [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) under strict for one that cannot be used; [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) also when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`.
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) under strict for a program past this implementation's limits, [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) under strict for one that cannot be used or has a flaw; [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) also when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`.
 fn parsed(
     job: &Job<'_>,
     source: Option<Source>,
@@ -316,6 +319,9 @@ fn parsed(
         job.spend(spent)?;
         match parsed {
             Ok(program) => {
+                if program.is_damaged() {
+                    job.warn("9.9", DAMAGED)?;
+                }
                 size = program.held();
                 made = Some(Rc::new(Embedded { program, source }));
             }
