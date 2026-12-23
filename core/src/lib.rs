@@ -139,12 +139,14 @@ pub mod arrange;
 mod ascii85;
 mod ascii_hex;
 pub mod attachments;
+mod cms;
 pub mod compliance;
 mod crypto;
 #[cfg(feature = "rendering")]
 mod dct;
 mod decryption;
 mod deflate;
+mod der;
 pub mod document;
 pub mod drawing;
 pub mod edit;
@@ -192,6 +194,7 @@ mod used;
 #[cfg(feature = "work-count")]
 mod work;
 mod writer;
+mod x509;
 mod xref;
 mod xref_stream;
 
@@ -484,11 +487,13 @@ pub struct Version {
 /// The parts this build includes.
 #[must_use]
 pub fn capabilities() -> Vec<Capability> {
-    if cfg!(feature = "rendering") {
-        vec![Capability::Rendering]
-    } else {
-        Vec::new()
-    }
+    [
+        (cfg!(feature = "rendering"), Capability::Rendering),
+        (cfg!(feature = "signing"), Capability::Signing),
+    ]
+    .into_iter()
+    .filter_map(|(built, capability)| built.then_some(capability))
+    .collect()
 }
 
 /// Compressor steps the calling thread has taken. For tests only; outside semver.
