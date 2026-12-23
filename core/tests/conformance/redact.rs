@@ -16,9 +16,10 @@ use crate::decode::{Image, inflate};
 use crate::optimize;
 use crate::render::{is_code, matched, pixels};
 use crate::{
-    After, CIPHERS, Case, Failure, MODES, OPEN, Object, ROOT, decimal, entry, failed, filter, hex,
-    integer, lookup, name, number, object_at, open, parse, parse_object, reopen, resolve, round,
-    save_bytes, sha256, source, stream_bytes, string_bytes, tokens, twice, unhex,
+    After, CIPHERS, Case, EDITS, Failure, MODES, OPEN, Object, ROOT, decimal, entry, failed,
+    filter, hex, integer, lookup, name, number, object_at, open, parse, parse_object, reopen,
+    resolve, round, save_bytes, sha256, source, stream_bytes, string_bytes, tokens, turned, twice,
+    unhex,
 };
 
 /// The keys of an annotate case besides those of open.
@@ -474,7 +475,7 @@ pub(crate) fn call(
             others.push(arg);
         }
     }
-    let case = parse(operation, &OPEN, &others)?;
+    let case = parse(operation, &[OPEN.as_slice(), &EDITS].concat(), &others)?;
     request
         .check(redact)
         .map_err(|why| format!("{operation}: {why}"))?;
@@ -484,6 +485,7 @@ pub(crate) fn call(
     let made = source(relative, file)?;
     let result = made.map_err(Failure::Pdf).and_then(|found| {
         let document = open(&found, &case)?;
+        turned(&document, &case)?;
         if redact {
             redacted(&document, &request, &case, expected)
         } else {

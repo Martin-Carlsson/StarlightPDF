@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 
 import starlightpdf
 from conformance import (
+    EDITS,
     IMAGE_READS,
     IMPOSE,
     IMPOSE_KIND,
@@ -24,7 +25,6 @@ from conformance import (
     SAVE,
     SPLIT,
     SUITE_DIR,
-    TURNS,
     after,
     boxes,
     combine,
@@ -62,7 +62,7 @@ def family_given(family: str, options: list[str]) -> dict[str, str]:
     """Return the keys and values of `options` that `family` takes."""
     if family == "save":
         reads = {"read": one_of({"layout", "size", "update", "warnings"})}
-        edits = TURNS | {f"set_{key}" for key in INFO}
+        edits = EDITS | {f"set_{key}" for key in INFO}
         return parse(options, OPEN | SAVE | edits | {"closed", "read"}, set(), reads)
     if family == "split":
         return parse(options, OPEN | SPLIT | {"closed"}, set())
@@ -90,7 +90,7 @@ def perform(family: str, kind: str, args: list[str], expected: str = "") -> str:
     made = source(kind, path)
     document = open_document(made, given)
     set_info(document, given)
-    turned(document, given)
+    turned(document, options)
     if family in {"save", "split"} and "closed" in given:
         document.close()
     if family == "save" and "read" in given:

@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, NamedTuple, TypeAlias, TypedDict, cast
 import starlightpdf
 
 from conformance import (
+    EDITS,
     OPEN,
     PLACE,
     ROOT,
@@ -46,6 +47,7 @@ from conformance import (
     string_bytes,
     text,
     tokens,
+    turned,
     twice,
     unfiltered,
 )
@@ -212,7 +214,9 @@ def annotate(kind: str, args: list[str]) -> str:
     the page.
     """
     path, *options = args
-    given = parse(options, OPEN | ANNOTATE, {"index"}, {"read": one_of({"update"})})
+    given = parse(
+        options, OPEN | ANNOTATE | EDITS, {"index"}, {"read": one_of({"update"})}
+    )
     adding = {"x", "y", "width", "height", "quads", "color"} & given.keys()
     if (adding and "kind" not in given) or given.get("kind", "Redact") != "Redact":
         msg = "a mark needs kind=Redact"
@@ -221,6 +225,7 @@ def annotate(kind: str, args: list[str]) -> str:
         msg = "mode= or read= without saved"
         raise ValueError(msg)
     document = open_document(source(kind, path), given)
+    turned(document, options)
     index = integer(given["index"])
     shown = document.page(index=index)
     if "closed" in given:
@@ -582,7 +587,9 @@ def redact_given(options: list[str], expected: str) -> tuple[dict[str, str], int
         msg = f"bad cancel {counts!r}"
         raise ValueError(msg)
     named_ = ["cancel" if arg.startswith("cancel=") else arg for arg in options]
-    given = parse(named_, OPEN | REDACT, {"read"}, {"read": one_of(set(REDACT_READS))})
+    given = parse(
+        named_, OPEN | REDACT | EDITS, {"read"}, {"read": one_of(set(REDACT_READS))}
+    )
     read = given["read"]
     code = expected.isascii() and expected.isalpha()
     if (
@@ -638,6 +645,7 @@ def redact(kind: str, args: list[str], expected: str) -> str:
     path, *options = args
     given, allowed = redact_given(options, expected)
     document = open_document(source(kind, path), given)
+    turned(document, options)
     marks = [mark(item) for item in pieces(given.get("marks", ""), ";", empty=True)]
     for page_index, (x, y, width, height), colour in marks:
         marking: MarkOptions = {"x": x, "y": y, "width": width, "height": height}

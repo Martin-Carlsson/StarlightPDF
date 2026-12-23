@@ -118,6 +118,8 @@ function unloaded<K extends Name>(name: K, arg: Signatures[K][0], why: string): 
     rotateBy: "Page.rotateBy",
     rotation: "Page.rotation",
     save: "Document.save",
+    scaleBy: "Page.scaleBy",
+    setBoundary: "Page.setBoundary",
     setInfoDictionary: "Document.setInfoDictionary",
     setRotation: "Page.setRotation",
     sink: "Sink.inMemory",
@@ -126,6 +128,7 @@ function unloaded<K extends Name>(name: K, arg: Signatures[K][0], why: string): 
     streamData: "Document.streamData",
     takeBytes: "Sink.takeBytes",
     unsupported: typeof arg === "object" && "operation" in arg ? arg.operation : "",
+    userSpaceMatrix: "Page.userSpaceMatrix",
     version: "Document.version",
     warnings: "Document.warnings",
   };
@@ -461,6 +464,16 @@ export interface Rect {
   readonly y: number;
 }
 
+/** An affine transform: x' = m11·x + m21·y + dx, y' = m12·x + m22·y + dy. */
+export interface Matrix {
+  readonly dx: number;
+  readonly dy: number;
+  readonly m11: number;
+  readonly m12: number;
+  readonly m21: number;
+  readonly m22: number;
+}
+
 /** A block's unit. */
 export type BlockUnit = "Character" | "Column" | "Line" | "Paragraph" | "Word";
 
@@ -712,6 +725,16 @@ export interface DrawImageOptions {
   readonly y?: number;
 }
 
+/** Options for `Page.setBoundary`, in default user space. */
+export interface SetBoundaryOptions {
+  readonly height?: number;
+  /** Unset: `Crop`. */
+  readonly kind?: Boundary;
+  readonly width?: number;
+  readonly x?: number;
+  readonly y?: number;
+}
+
 /** Options for `Page.render`; unset is the default. */
 export interface RenderOptions {
   /** Unset: `Rgb`. */
@@ -944,9 +967,24 @@ export class Page {
     return call("rotation", handles.get(this) ?? 0);
   }
 
+  /** Scales the page, its boundaries, content and annotations by `scale` about the origin of default user space. */
+  async scaleBy(options: { readonly scale: number }): Promise<void> {
+    return call("scaleBy", { options, page: handles.get(this) ?? 0 });
+  }
+
+  /** Sets a boundary as the page's own; another than the media box is stored clipped to it. */
+  async setBoundary(options: SetBoundaryOptions): Promise<void> {
+    return call("setBoundary", { options, page: handles.get(this) ?? 0 });
+  }
+
   /** Sets the rotation clockwise to `degrees`: 0, 90, 180 or 270. */
   async setRotation(options: { readonly degrees: number }): Promise<void> {
     return call("setRotation", { options, page: handles.get(this) ?? 0 });
+  }
+
+  /** The matrix from displayed coordinates, points from the displayed page's top-left, to default user space. */
+  async userSpaceMatrix(): Promise<Matrix> {
+    return call("userSpaceMatrix", handles.get(this) ?? 0);
   }
 }
 
