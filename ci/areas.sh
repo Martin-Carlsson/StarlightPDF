@@ -70,9 +70,12 @@ while IFS= read -r path || [ -n "${path}" ]; do
     tests/corpus/render/image-grey-alpha.png) select_areas fuzz fuzz-save fuzz-save-2 fuzz-save-3 fuzz-save-4 ;;
     *) ;;
   esac
-  # The file the website's tests render and save.
+  # The files the website's tests open.
   case ${path} in
-    tests/corpus/insert/target.pdf) select_areas website ;;
+    tests/corpus/encryption/r4-aes-128.pdf | tests/corpus/insert/links.pdf | tests/corpus/insert/target.pdf | \
+      tests/corpus/pages/page-stream.pdf | tests/corpus/split/form-fields.pdf)
+      select_areas website
+      ;;
     *) ;;
   esac
   case ${path} in

@@ -8,57 +8,112 @@ const PDF = resolve(import.meta.dirname, "..", "..", "tests", "corpus", "insert"
 /** Errors of a script whose page navigated: to its URL at first, and as Vite reloads it on finding a dependency late. */
 const NAVIGATED = /context|navigated/u;
 
+interface Result {
+  readonly exceptionDetails?: { readonly exception?: { readonly description?: string }; readonly text: string };
+  readonly result?: { readonly objectId?: string; readonly value?: unknown };
+  readonly targetId?: string;
+}
+
 interface Reply {
   readonly error?: { readonly message: string };
   readonly id?: number;
-  readonly result?: {
-    readonly exceptionDetails?: { readonly exception?: { readonly description?: string }; readonly text: string };
-    readonly result?: { readonly value?: unknown };
-    readonly targetId?: string;
-  };
+  readonly result?: Result;
 }
 
-/** The reply to one DevTools command sent to `address`. */
-async function command(address: string, method: string, params: Record<string, unknown>): Promise<Reply> {
+/** What a page script throws. */
+class PageError extends Error {}
+
+interface Event {
+  readonly method?: string;
+  readonly params?: Record<string, unknown>;
+}
+
+/** Gives the result of a DevTools command. */
+type Send = (method: string, params: Record<string, unknown>) => Promise<Result>;
+
+/** What `use` gives, connected to DevTools at `address`; `heard` gets each event. */
+async function connected<T>(
+  address: string,
+  use: (send: Send) => Promise<T>,
+  heard: (event: Event) => void = () => undefined,
+): Promise<T> {
   const socket = new WebSocket(address);
+  const waiting = new Map<number, (reply: Reply) => void>();
+  const opened = Promise.withResolvers<void>();
+  const closed = Promise.withResolvers<never>();
+  closed.promise.catch(() => undefined);
+  let id = 0;
+  socket.addEventListener("open", () => {
+    opened.resolve();
+  });
+  socket.addEventListener("message", ({ data }) => {
+    const message = JSON.parse(String(data)) as Event & Reply;
+    if (message.id === undefined) {
+      heard(message);
+    } else {
+      waiting.get(message.id)?.(message);
+      waiting.delete(message.id);
+    }
+  });
+  socket.addEventListener("close", () => {
+    closed.reject(new Error(`DevTools closed ${address}`));
+  });
   try {
-    return await new Promise<Reply>((done, fail) => {
-      socket.addEventListener("open", () => {
-        socket.send(JSON.stringify({ id: 1, method, params }));
-      });
-      socket.addEventListener("message", ({ data }) => {
-        const reply = JSON.parse(String(data)) as Reply;
-        if (reply.id === 1) {
-          done(reply);
-        }
-      });
-      socket.addEventListener("close", () => {
-        fail(new Error(`DevTools closed ${address} before it answered ${method}`));
-      });
+    await Promise.race([opened.promise, closed.promise]);
+    return await use(async (method, params) => {
+      id += 1;
+      const reply = Promise.withResolvers<Reply>();
+      waiting.set(id, reply.resolve);
+      socket.send(JSON.stringify({ id, method, params }));
+      const { error, result } = await Promise.race([reply.promise, closed.promise]);
+      if (error !== undefined) {
+        throw new Error(`${method}: ${error.message}`);
+      }
+      return result ?? {};
     });
   } finally {
     socket.close();
   }
 }
 
-/** What `expression`'s promise gives on the page at DevTools `address`, run again if the page navigates meanwhile. */
-async function evaluate(address: string, expression: string): Promise<unknown> {
-  const { error, result } = await command(address, "Runtime.evaluate", {
-    awaitPromise: true,
-    expression,
-    returnByValue: true,
-  });
-  if (error !== undefined) {
-    if (NAVIGATED.test(error.message)) {
-      return evaluate(address, expression);
+/** What `expression`'s promise gives on the page `send` reaches, run again if the page navigates meanwhile. */
+async function evaluate(send: Send, expression: string): Promise<unknown> {
+  try {
+    const { exceptionDetails: thrown, result } = await send("Runtime.evaluate", {
+      awaitPromise: true,
+      expression,
+      returnByValue: true,
+    });
+    if (thrown === undefined) {
+      return result?.value;
     }
-    throw new Error(error.message);
+    throw new PageError(thrown.exception?.description ?? thrown.text);
+  } catch (error) {
+    if (!(error instanceof PageError) && NAVIGATED.test(String(error))) {
+      return evaluate(send, expression);
+    }
+    throw error;
   }
-  const { exceptionDetails: thrown } = result ?? {};
-  if (thrown !== undefined) {
-    throw new Error(thrown.exception?.description ?? thrown.text);
-  }
-  return result?.result?.value;
+}
+
+/** What `use` gives, given the DevTools of the page at `url` and of its browser, whose events `heard` gets. */
+async function withPage<T>(
+  url: string,
+  use: (page: Send, browser: Send) => Promise<T>,
+  heard?: (event: Event) => void,
+): Promise<T> {
+  return await withChrome("--remote-debugging-port=0", async (devtools) => {
+    const address = await devtools;
+    return connected(
+      address,
+      async (browser) => {
+        const { targetId } = await browser("Target.createTarget", { url });
+        const page = new URL(`/devtools/page/${targetId}`, address).href;
+        return connected(page, (send) => use(send, browser));
+      },
+      heard,
+    );
+  });
 }
 
 /** What `run` (page script, inside an async function) returns at `url`, given `library` and `pdf`, PDF opened with it. */
@@ -70,15 +125,11 @@ const library = await until("globalThis.starlightpdf", () => globalThis.starligh
 const pdf = await library.Document.open(await library.Source.fromBytes(new Uint8Array([${bytes}])));
 ${run}
 })()`;
-  return withChrome("--remote-debugging-port=0", async (devtools) => {
-    const address = await devtools;
-    const { result } = await command(address, "Target.createTarget", { url });
-    return evaluate(new URL(`/devtools/page/${result?.targetId}`, address).href, expression);
-  });
+  return withPage(url, (page) => evaluate(page, expression));
 }
 
 /** Page 1 rendered to PNG at `url`: its first 8 bytes, and its size as the browser decodes it. */
-export async function render(url: string): Promise<unknown> {
+async function render(url: string): Promise<unknown> {
   return await onPage(
     url,
     `const page = await pdf.page({ index: 0 });
@@ -91,10 +142,10 @@ return { height, signature: [...png.subarray(0, 8)], width };`,
 }
 
 /** What `save` gives once a save reports progress and writes a PDF header (ISO 32000-2, 7.5.2). */
-export const SAVED = { header: "%PDF-", reported: true };
+const SAVED = { header: "%PDF-", reported: true };
 
 /** Saves with a progress callback on the main thread at `url`. */
-export async function save(url: string): Promise<unknown> {
+async function save(url: string): Promise<unknown> {
   return await onPage(
     url,
     `const sink = await library.Sink.inMemory();
@@ -106,3 +157,5 @@ await pdf.save(sink, () => {
 return { header: String.fromCharCode(...(await sink.takeBytes()).subarray(0, 5)), reported };`,
   );
 }
+
+export { type Event, evaluate, render, SAVED, type Send, save, withPage };
