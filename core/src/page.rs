@@ -9,6 +9,7 @@
 mod boundary;
 pub(crate) mod display;
 mod image;
+mod scale;
 pub(crate) mod tree;
 
 use alloc::collections::BTreeMap;
@@ -743,16 +744,14 @@ impl Page {
         Ok(u16::try_from(self.turned(ROTATION)?).unwrap_or_default())
     }
 
-    /// Scales the page and its content.
-    ///
-    /// Not implemented: fails with [`ErrorCode::NotImplemented`].
+    /// Scales the page, its boundaries, content and annotations about the origin of default user
+    /// space; `Rotate` and `UserUnit` stay (ISO 32000-2:2020, 14.11.2). A failure changes nothing.
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::NotImplemented`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`] for a scale not above 0 or not finite or a result that cannot be written, [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     pub fn scale_by(&self, options: &ScaleByOptions) -> Result<(), PdfError> {
-        let _: &ScaleByOptions = options;
-        Err(PdfError::new(ErrorCode::NotImplemented, "Page::scale_by"))
+        scale::by(self, options.scale)
     }
 
     /// Sets a page boundary (crop, resize), in default user space, as the page's own. Another box
