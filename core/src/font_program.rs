@@ -73,6 +73,8 @@ pub(crate) trait Outline {
 pub(crate) struct Program {
     /// Its bytes; a Type 1 program's are decrypted.
     bytes: Vec<u8>,
+    /// Whether reading it passed over a flaw.
+    damaged: bool,
     /// What it is.
     kind: Kind,
 }
@@ -170,6 +172,11 @@ impl Program {
             .saturating_add(BESIDE)
     }
 
+    /// Whether reading it passed over a flaw.
+    pub(crate) const fn is_damaged(&self) -> bool {
+        self.damaged
+    }
+
     /// The glyph of `character` in the `cmap` table `table`.
     pub(crate) fn mapped(&self, table: Table, character: u32) -> Option<u32> {
         let Kind::Sfnt(ref sfnt, _) = self.kind else {
@@ -189,6 +196,14 @@ impl Program {
             Kind::Type1(ref font) => Some(font.matrix()),
         };
         found.unwrap_or(THOUSANDTH)
+    }
+
+    /// Where the table directory of its font lies: past 0 in a collection's.
+    pub(crate) const fn member(&self) -> usize {
+        match self.kind {
+            Kind::Sfnt(ref font, _) => font.directory(),
+            Kind::Cff(_) | Kind::Type1(_) => 0,
+        }
     }
 
     /// The glyph called `name`; for TrueType through the `cmap`, then `post` (9.6.5.4).
@@ -216,38 +231,52 @@ impl Program {
             .flat_map(|font| font.names(&self.bytes))
     }
 
-    /// Passes the outline of `glyph` to `out`; returns the steps it took, after an error beside it.
-    /// After an error, what came is to be dropped.
+    /// Passes the outline of `glyph` to `out`; returns the steps it took, after an error beside it,
+    /// and whether the outline was kept from a damaged glyph. After an error, what came is to be
+    /// dropped.
     ///
     /// # Errors
     ///
     /// [`Fault::Broken`] for a missing or damaged glyph or [`Fault::Limit`] past a limit, with the steps taken.
-    pub(crate) fn outline(&self, glyph: u32, out: &mut dyn Outline) -> Result<u64, (Fault, u64)> {
+    pub(crate) fn outline(
+        &self,
+        glyph: u32,
+        out: &mut dyn Outline,
+    ) -> Result<(u64, bool), (Fault, u64)> {
         match self.kind {
-            Kind::Cff(ref font) | Kind::Sfnt(_, Some(ref font)) => {
-                font.outline(&self.bytes, glyph, out)
-            }
+            Kind::Cff(ref font) | Kind::Sfnt(_, Some(ref font)) => font
+                .outline(&self.bytes, glyph, out)
+                .map(|steps| (steps, false)),
             Kind::Sfnt(ref font, None) => font.outline(&self.bytes, glyph, out),
-            Kind::Type1(ref font) => font.outline(&self.bytes, glyph, out),
+            Kind::Type1(ref font) => font
+                .outline(&self.bytes, glyph, out)
+                .map(|steps| (steps, false)),
         }
     }
 
-    /// The program in `bytes`, whatever its dictionary calls it; adds the work reading it took
-    /// past its bytes to `spent`, though it fails.
+    /// The program in `bytes`, whatever its dictionary calls it, of a collection the font named
+    /// `wanted`; adds the work reading it took past its bytes to `spent`, though it fails.
     ///
     /// # Errors
     ///
     /// [`Fault::Broken`] for a damaged program, [`Fault::Limit`] past 4 GiB or a limit of its format.
-    pub(crate) fn parse(mut bytes: Vec<u8>, spent: &mut u64) -> Result<Self, Fault> {
+    pub(crate) fn parse(
+        mut bytes: Vec<u8>,
+        wanted: Option<&[u8]>,
+        spent: &mut u64,
+    ) -> Result<Self, Fault> {
         // Spans count in 32 bits.
         let Ok(length) = u32::try_from(bytes.len()) else {
             return Err(Fault::Limit);
         };
+        // A collection is no program 9.9 lists.
+        let mut damaged = is_collection(&bytes);
         let kind = if truetype::matches(&bytes) {
-            let mut font = truetype::Font::parse(&bytes, spent)?;
+            let mut font = truetype::Font::parse(&bytes, wanted, spent)?;
             let compact = match font.compact() {
                 Some(span) => {
                     let compact = cff::Font::parse(&bytes, span, spent)?;
+                    damaged |= compact.is_damaged();
                     font.name(&bytes, compact.glyphs(), spent);
                     Some(compact)
                 }
@@ -256,11 +285,17 @@ impl Program {
             Kind::Sfnt(font, compact)
         } else if cff::matches(&bytes) {
             let whole = Span { at: 0, length };
-            Kind::Cff(cff::Font::parse(&bytes, whole, spent)?)
+            let font = cff::Font::parse(&bytes, whole, spent)?;
+            damaged = font.is_damaged();
+            Kind::Cff(font)
         } else {
             Kind::Type1(type1::Font::parse(&mut bytes, spent)?)
         };
-        Ok(Self { bytes, kind })
+        Ok(Self {
+            bytes,
+            damaged,
+            kind,
+        })
     }
 }
 
@@ -406,6 +441,11 @@ fn encoded(first: u8, rest: &[u8]) -> Option<(i64, &[u8])> {
 /// The big-endian number of `width` bytes at `at`.
 fn field(bytes: &[u8], at: usize, width: usize) -> Option<u32> {
     bytes.get(at..at.checked_add(width)?).map(number)
+}
+
+/// Whether `bytes` hold a TrueType collection (ISO/IEC 14496-22, 5.1).
+pub(crate) fn is_collection(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"ttcf")
 }
 
 /// Appends `value` in `width` bytes, highest first; none when it does not fit.
