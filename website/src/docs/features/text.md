@@ -123,11 +123,14 @@ Fails with:
 - `NotImplemented` for any unit other than `Character`.
 - `CapabilityMissing` without the rendering capability.
 - `LimitExceeded` past the [work limit](/docs/concepts/resource-limits).
-- `Unsupported` for a character code of unknown width, vertical writing, and text `Page.render` cannot draw.
+- `Unsupported` for a Type 3 font's character code without a width, and vertical writing; under `strict`, also for
+  text that makes `Page.render` fail so.
 
 ## Limits
 
 - `Word`, `Line`, `Paragraph` and `Column` fail `NotImplemented`, so there are no headings yet.
 - Vertical writing fails `Unsupported`.
+- Text in a predefined CMap other than Identity that you did not [supply](/docs/features/open), and what follows it on
+  the line, is left out with a warning.
 - `Page.text`, `Page.tables`, `Document.search`, `Document.convert_to` and `Document.recognize` (OCR) exist in Rust
   only and fail `NotImplemented`. See [Not yet implemented](/docs/reference/unimplemented).

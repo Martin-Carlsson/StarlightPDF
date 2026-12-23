@@ -92,6 +92,19 @@ pub(crate) const EXPERT_SUBSET: [(u16, u16); 23] = [
     (327, 20),
 ];
 
+/// Unicode of the bundled faces' glyphs whose names the lists here lack, which name no text.
+const FACES: [(&str, u16); 9] = [
+    ("Gcaron", 0x01E6),
+    ("IJ", 0x0132),
+    ("Idot", 0x0130),
+    ("Scedilla", 0x015E),
+    ("gcaron", 0x01E7),
+    ("ij", 0x0133),
+    ("lira", 0x20A4),
+    ("prescription", 0x211E),
+    ("scedilla", 0x015F),
+];
+
 /// CFF's `ISOAdobe` charset, as a run of SIDs.
 pub(crate) const ISO_ADOBE: [(u16, u16); 1] = [(0, 229)];
 
@@ -1971,6 +1984,19 @@ impl Names {
     }
 }
 
+/// The character of `code`, 127 or more, of `WinAnsiEncoding`; none for a bullet for want of one.
+fn ansi(code: u32) -> Option<u32> {
+    match code {
+        0..128 => None,
+        128..160 => CP1252
+            .get(size(code.saturating_sub(128)))
+            .copied()
+            .filter(|value| *value != 0)
+            .map(u32::from),
+        _ => Some(code),
+    }
+}
+
 /// The name of an ASCII `code` in `WinAnsiEncoding` and `MacRomanEncoding`.
 fn ascii(code: u8) -> Option<&'static str> {
     match code {
@@ -2008,19 +2034,9 @@ pub(crate) fn characters(name: &[u8]) -> Vec<u32> {
     }
     let mut found: Vec<u32> = ascii_code(stem).map(u32::from).into_iter().collect();
     for (word, code) in WIN_ANSI.iter().zip(127_u32..) {
-        if word.as_bytes() != stem {
-            continue;
+        if word.as_bytes() == stem {
+            found.extend(ansi(code));
         }
-        let character = match code {
-            0..128 => None,
-            128..160 => CP1252
-                .get(size(code.saturating_sub(128)))
-                .copied()
-                .filter(|value| *value != 0)
-                .map(u32::from),
-            _ => Some(code),
-        };
-        found.extend(character);
     }
     for (word, value) in OTHERS {
         if word.as_bytes() == stem {
@@ -2049,6 +2065,32 @@ pub(crate) fn listed(runs: &[(u8, u8, u16)], code: u8) -> Option<u16> {
 /// The 258 Macintosh glyph names of `post`.
 pub(crate) const fn macintosh_glyphs() -> &'static [&'static str] {
     &MACINTOSH
+}
+
+/// The names of `character`, that of `WinAnsiEncoding` first (Annex D), a bundled face's last.
+pub(crate) fn names(character: char) -> impl Iterator<Item = &'static str> {
+    let value = u32::from(character);
+    let coded = u8::try_from(value).ok().and_then(ascii);
+    let further = WIN_ANSI
+        .iter()
+        .zip(127_u32..)
+        .filter(move |entry| ansi(entry.1) == Some(value))
+        .map(|entry| *entry.0);
+    let listed = OTHERS
+        .iter()
+        .chain(&NAMED)
+        .chain(&FACES)
+        .filter(move |entry| u32::from(entry.1) == value)
+        .map(|entry| entry.0);
+    coded.into_iter().chain(further).chain(listed)
+}
+
+/// The character of `code` in Mac OS Roman.
+pub(crate) fn roman(code: u8) -> Option<char> {
+    let name = code
+        .checked_sub(128)
+        .map_or_else(|| ascii(code), |index| word(MAC_OS, index));
+    text(name?.as_bytes())
 }
 
 /// The code of `name` in Mac OS Roman.

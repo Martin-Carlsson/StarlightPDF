@@ -216,13 +216,13 @@ pub(crate) fn begin(run: &Run<'_, '_>, key: Place) -> Result<Block, PdfError> {
 /// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for a glyph it cannot place or, under strict, draw; [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) under strict, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded), [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::warn`.
 fn drawable(job: &Job<'_>, shown: &Font, code: &font::Code, lost: bool) -> Result<bool, PdfError> {
     let held = shown.has_glyphs() && !shown.lacks(code);
-    if !lost && code.measured && held {
+    if !lost && code.placed && held {
         return Ok(true);
     }
     if !shown.is_embedded() && shown.is_blank(code) {
         Ok(false)
-    } else if code.measured && !held && !job.objects.strict() {
-        // Drawn as nothing; the advance still places what follows.
+    } else if code.placed && !held && !job.objects.strict() {
+        // Drawn as nothing, or by what stands in; the advance still places what follows.
         let (clause, message) = shown.unheld();
         job.warn(clause, message)?;
         Ok(false)
@@ -394,7 +394,7 @@ fn knockout(run: &mut Run<'_, '_>, text: &mut Block, touched: Area) -> Result<()
     Ok(())
 }
 
-/// Marks what `code` selects at the text matrix.
+/// Marks what `code`, the code `bytes`, selects at the text matrix.
 ///
 /// # Errors
 ///
@@ -403,7 +403,7 @@ fn mark(
     run: &mut Run<'_, '_>,
     text: &mut Block,
     shown: &Font,
-    code: &font::Code,
+    (code, bytes): (&font::Code, &[u8]),
     marking: Marking,
 ) -> Result<(), PdfError> {
     let job = run.job;
@@ -411,7 +411,9 @@ fn mark(
     if flat(&space.then(&text.matrix).then(&run.state.matrix)) {
         return Ok(());
     }
-    if !drawable(job, shown, code, text.lost)? {
+    let held = drawable(job, shown, code, text.lost)?;
+    let substitute = shown.substitute(run, bytes)?;
+    if !held && substitute.is_none() {
         return Ok(());
     }
     // Decided before anything is culled, else pixels would depend on the bands.
@@ -434,7 +436,10 @@ fn mark(
         let matrix = procedures.matrix().then(&space).then(&text.matrix);
         return type3::show(run, procedures, id, matrix);
     }
-    let found = shown.outline(job, &mut run.caches.fonts.loaded, code)?;
+    let found = match substitute {
+        Some(found) => Some(found),
+        None => shown.outline(job, &mut run.caches.fonts.loaded, code)?,
+    };
     let Some((traced, units)) = found else {
         return Ok(());
     };
@@ -517,10 +522,7 @@ pub(crate) fn refused(
     code: &font::Code,
 ) -> Result<(), PdfError> {
     let job = run.job;
-    // Where such a glyph leaves what follows is not known (9.6.2.2).
-    if shown.lacks_width(code) {
-        return Err(job.unsupported());
-    }
+    stood(job, shown, code)?;
     let space = scaled(&run.state.text, code.origin);
     if !flat(&space.then(&text.matrix).then(&run.state.matrix)) {
         let _drawn: bool = drawable(job, shown, code, false)?;
@@ -613,6 +615,9 @@ fn show(run: &mut Run<'_, '_>, text: &mut Block, bytes: &[u8]) -> Result<(), Pdf
         }
         text.clip = Some(Plane::new(&job.planes, area, 0_u8)?);
     }
+    if skipped(job, text, &shown)? {
+        return Ok(());
+    }
     if !shown.is_readable() {
         let space = scaled(&run.state.text, [Fixed::default(); 2]);
         if marking.draws() && !flat(&space.then(&text.matrix).then(&run.state.matrix)) {
@@ -630,12 +635,10 @@ fn show(run: &mut Run<'_, '_>, text: &mut Block, bytes: &[u8]) -> Result<(), Pdf
             job.warn("9.7.6.3", "a string ends within a code")?;
             break;
         };
-        // Where such a glyph leaves what follows is not known (9.6.2.2).
-        if shown.lacks_width(&code) {
-            return Err(job.unsupported());
-        }
+        stood(job, &shown, &code)?;
         if marking.draws() {
-            mark(run, text, &shown, &code, marking)?;
+            let taken = rest.get(..code.length).unwrap_or_default();
+            mark(run, text, &shown, (&code, taken), marking)?;
         }
         let settings = &run.state.text;
         let mut spacing = settings.character;
@@ -644,7 +647,7 @@ fn show(run: &mut Run<'_, '_>, text: &mut Block, bytes: &[u8]) -> Result<(), Pdf
         }
         let moved = [code.advance, code.rise, divisor, spacing];
         advance(text, settings, vertical, moved);
-        text.lost |= !code.measured && settings.size != Fixed::default();
+        text.lost |= !code.placed && settings.size != Fixed::default();
         rest = rest.get(code.length..).unwrap_or_default();
     }
     Ok(())
@@ -673,6 +676,40 @@ fn show_array(run: &mut Run<'_, '_>, text: &mut Block, items: &[Object]) -> Resu
         } else {
             job.warn("9.4.3", "TJ holds neither a string nor a number")?;
         }
+    }
+    Ok(())
+}
+
+/// Whether a string of `shown` is left out of `text`: outside strict, one whose codes cannot be read,
+/// which is warned of, and any after it on the line, as how far it goes is in the `CMap` (9.7.5.2).
+///
+/// # Errors
+///
+/// As `Job::warn`: [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded), [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
+pub(crate) fn skipped(job: &Job<'_>, text: &mut Block, shown: &Font) -> Result<bool, PdfError> {
+    if job.objects.strict() || (!text.lost && shown.is_readable()) {
+        return Ok(false);
+    }
+    if !text.lost {
+        job.warn("9.7.5.2", "a predefined CMap is not supplied")?;
+        text.lost = true;
+    }
+    Ok(true)
+}
+
+/// Warns where a width stands in for that of `code` of `shown` (9.6.2.1, 9.6.2.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) under strict for a glyph a standard font's face lacks, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded), [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`.
+fn stood(job: &Job<'_>, shown: &Font, code: &font::Code) -> Result<(), PdfError> {
+    if code.placed && !code.measured {
+        let (clause, message) = shown.unmeasured();
+        return job.warn(clause, message);
+    }
+    // Where it leaves what follows is not known.
+    if shown.lacks_width(code) {
+        return Err(job.unsupported());
     }
     Ok(())
 }

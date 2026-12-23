@@ -1,6 +1,7 @@
 //! Simple fonts: encodings, widths, standard fonts and substitutes (ISO 32000-2:2020, 9.6).
 
 use alloc::rc::Rc;
+use core::iter;
 
 use crate::PdfError;
 use crate::font_program::encoding::{self, Base};
@@ -12,7 +13,7 @@ use crate::render::interpret::Run;
 use crate::render::job::Job;
 use crate::render::text::bundled::Face;
 use crate::render::text::font::cache::Embedded;
-use crate::render::text::font::{StandIn, Tables, looked_up};
+use crate::render::text::font::{StandIn, THOUSAND, Tables, looked_up};
 use crate::store::SLOT;
 
 /// Other names Acrobat takes for standard fonts, and theirs (PDF Reference 1.7, Appendix H).
@@ -33,6 +34,9 @@ const ALIASES: [(&[u8], &[u8]); 12] = [
 
 /// The most items of `Differences` that mean something: each code once, with a number before it.
 const DIFFERENCES: usize = 512;
+
+/// The warning of `Widths` that cannot be used.
+const MALFORMED: &str = "a font's Widths are malformed";
 
 /// The longest name a reader takes (Annex C).
 const NAME: usize = 127;
@@ -181,15 +185,12 @@ impl Standard {
 }
 
 /// The advance of `glyph` in `face`, in its units, its steps taken from the work; none where it
-/// gives none, and for `.notdef`, which stands for no character.
+/// gives none.
 ///
 /// # Errors
 ///
 /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`.
 fn advance(job: &Job<'_>, face: &Program, glyph: u32) -> Result<Option<Fixed>, PdfError> {
-    if glyph == 0 {
-        return Ok(None);
-    }
     let (width, steps) = match face.advance(glyph) {
         Ok((width, steps)) => (Some(width), steps),
         Err((_fault, steps)) => (None, steps),
@@ -197,6 +198,42 @@ fn advance(job: &Job<'_>, face: &Program, glyph: u32) -> Result<Option<Fixed>, P
     job.spend(steps)?;
     // From 16 fraction bits to 32.
     Ok(width.map(|units| Fixed::from_bits(units.saturating_mul(0x1_0000))))
+}
+
+/// What `read` took of the descriptor of a font with neither `Widths` nor a usable program; none,
+/// with a warning, where it cannot be read: the font still loads, as redaction fails on its text.
+///
+/// # Errors
+///
+/// `read`'s but [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) and, outside strict, [`ErrorCode::Malformed`](crate::ErrorCode::Malformed); as `Job::warn`.
+fn excused<T>(job: &Job<'_>, read: Result<T, PdfError>) -> Result<Option<T>, PdfError> {
+    let (clause, message) = ("9.8.1", "a font descriptor is malformed");
+    match read {
+        Err(error) if error.code() == crate::ErrorCode::Unsupported => {
+            job.warn(clause, message)?;
+            Ok(None)
+        }
+        Ok(_) | Err(_) => job.tolerate(read, clause, message),
+    }
+}
+
+/// Each code's advance: that of the glyph of `face` that `glyphs` gives it, but for `.notdef`.
+///
+/// # Errors
+///
+/// As [`advance`].
+fn faced(
+    job: &Job<'_>,
+    face: &Program,
+    glyphs: &[Option<u32>],
+) -> Result<Vec<Option<Fixed>>, PdfError> {
+    glyphs
+        .iter()
+        .map(|glyph| match *glyph {
+            Some(found) if found != 0 => advance(job, face, found),
+            Some(_) | None => Ok(None),
+        })
+        .collect()
 }
 
 /// The `Flags` of `descriptor`, 0 where absent (9.8.2).
@@ -271,10 +308,79 @@ fn glyphs(program: &Program, encoding: &Encoding, symbolic: Option<bool>) -> Vec
         .collect()
 }
 
+/// The program and glyph that draw `character` in a font whose fallback face is `face`: that face's
+/// or, where it lacks the glyph, another's; none where no face holds it (9.8).
+///
+/// # Errors
+///
+/// As `Cache::face`: [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded), [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) under strict, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
+pub(super) fn holder(
+    run: &mut Run<'_, '_>,
+    face: Face,
+    character: char,
+) -> Result<Option<(Rc<Embedded>, u32)>, PdfError> {
+    let job = run.job;
+    job.spend(u64::try_from(encoding::SCANNED >> 3_u32).unwrap_or(u64::MAX))?;
+    for name in encoding::names(character) {
+        for other in iter::once(face).chain(others(face)) {
+            if let Some(held) = run.caches.fonts.loaded.face(job, other)?
+                && let Some(glyph) = held.program.named(name.as_bytes())
+            {
+                return Ok(Some((held, glyph)));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Whether `Flags` of `descriptor` make a font symbolic, and not nonsymbolic as well (9.8.2).
+///
+/// # Errors
+///
+/// As [`flags`], for a font without a `usable` program as [`excused`].
+fn is_symbolic(job: &Job<'_>, descriptor: &Object, usable: bool) -> Result<bool, PdfError> {
+    let read = flags(job, descriptor);
+    let set = if usable {
+        read?
+    } else {
+        excused(job, read)?.unwrap_or_default()
+    };
+    Ok(set & 0x24 == 4)
+}
+
+/// The fallback face of the font `name` of `descriptor` with `flags`, not a standard one, by what
+/// these say of its style (9.8).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object or, under strict, a deviation, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter of an object stream, [`ErrorCode::Io`](crate::ErrorCode::Io) when the file cannot be read, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`.
+fn likened(
+    job: &Job<'_>,
+    (name, descriptor): (&[u8], &Object),
+    flags: i64,
+) -> Result<Face, PdfError> {
+    let set = |bit: i64| flags & bit != 0;
+    let number = |key: &[u8]| -> Result<Fixed, PdfError> {
+        let found = data::entry(job, descriptor, key)?;
+        Ok(Fixed::from_object(found.value()).unwrap_or_default())
+    };
+    let says = |word: &[u8]| name.windows(word.len()).any(|part| part == word);
+    // FixedPitch, Serif, Italic and ForceBold, or what the name and descriptor say.
+    Ok(picked([
+        set(1),
+        set(2),
+        set(0x40)
+            || number(b"ItalicAngle")? != Fixed::default()
+            || says(b"Italic")
+            || says(b"Oblique"),
+        set(0x4_0000) || number(b"FontWeight")? >= Fixed::from_i64(600) || says(b"Bold"),
+    ]))
+}
+
 /// Each code's advance: the width `program` gives the glyph `glyphs` gives it (9.6.2.2).
 ///
 /// Else that in the standard font's `face` of the names `program` gives the glyph; none where they
-/// have no width, or more than one.
+/// have no width, or more than one, and for `.notdef`, which stands for no character.
 ///
 /// # Errors
 ///
@@ -290,7 +396,8 @@ fn metered(
     looked_up(job)?;
     let mut named: Vec<(u32, Fixed)> = Vec::new();
     for (name, own) in face.names() {
-        if let Some(glyph) = program.named(name)
+        if own != 0
+            && let Some(glyph) = program.named(name)
             && let Some(width) = advance(job, face, own)?
         {
             named.push((glyph, width));
@@ -314,12 +421,10 @@ fn metered(
         })
         .collect();
     for (slot, glyph) in made.iter_mut().zip(glyphs) {
-        if let Some(found) = *glyph
-            && let Some(width) = advance(job, program, found)?
+        if let Some(found) = glyph.filter(|given| *given != 0)
+            && let Some(width) = scaled(job, program, found)?
         {
-            // From glyph space to thousandths of text space.
-            let scale = Fixed::from_bits(program.matrix(found)[0]).times(Fixed::from_i64(1000));
-            *slot = Some(width.times(scale));
+            *slot = Some(width);
         }
     }
     Ok(made)
@@ -336,8 +441,8 @@ pub(super) fn missing(job: &Job<'_>, owner: &Object) -> Result<Fixed, PdfError> 
     Ok(Fixed::from_object(found.value()).unwrap_or_default())
 }
 
-/// Each code's text by the name the encoding of the simple font `owner` gives it, `built_in`'s
-/// where that names none (9.10.2).
+/// Each code's text by the name the encoding of the simple font `owner` gives it; where that has
+/// no base, else by the built-in one of `tables`, else by `program`, its embedded one (9.10.2).
 ///
 /// # Errors
 ///
@@ -345,15 +450,26 @@ pub(super) fn missing(job: &Job<'_>, owner: &Object) -> Result<Fixed, PdfError> 
 pub(super) fn named(
     job: &Job<'_>,
     owner: &Object,
-    built_in: Option<Base>,
+    tables: &Tables,
+    program: Option<&Program>,
 ) -> Result<Vec<Option<char>>, PdfError> {
     let encoding = Encoding::read(job, owner)?;
     looked_up(job)?;
+    let base = encoding.base.or(tables.built_in);
+    let mut texts = Vec::new();
+    if let Some(own) = program.filter(|_own| base.is_none()) {
+        looked_up(job)?;
+        let mut spent = 0;
+        texts = own.texts(&tables.glyphs, &mut spent);
+        job.spend(spent)?;
+    }
     Ok((0..=u8::MAX)
         .map(|code| {
-            let own = encoding.base.is_none().then_some(built_in).flatten();
-            let name = encoding.name(code).or_else(|| own?.glyph_name(code));
-            name.and_then(encoding::text)
+            let name = encoding.name(code).or_else(|| base?.glyph_name(code));
+            name.map_or_else(
+                || texts.get(usize::from(code)).copied().flatten(),
+                encoding::text,
+            )
         })
         .collect())
 }
@@ -413,6 +529,16 @@ fn resolves(encoding: &Encoding, code: u8) -> bool {
     })
 }
 
+/// The advance of `glyph` in `program`, from glyph space to thousandths of text space.
+///
+/// # Errors
+///
+/// As [`advance`].
+fn scaled(job: &Job<'_>, program: &Program, glyph: u32) -> Result<Option<Fixed>, PdfError> {
+    let scale = Fixed::from_bits(program.matrix(glyph)[0]).times(THOUSAND);
+    Ok(advance(job, program, glyph)?.map(|width| width.times(scale)))
+}
+
 /// Takes a simple font's widths and glyphs from `embedded`, its program; gives the program
 /// its glyphs are drawn from, which for one not embedded is a fallback face.
 ///
@@ -447,41 +573,57 @@ pub(super) fn simple(
     let name = untagged(data::name(listed.value()).unwrap_or_default());
     let standard = Standard::of(name);
     let metrics = standard.as_ref().filter(|_found| !tables.measured);
-    if metrics.is_none() && !tables.measured && tables.embedded {
-        job.warn("9.6.2.1", "a font has no Widths")?;
+    let absent = metrics.is_none() && !tables.measured;
+    tables.unmeasured = if metrics.is_some() {
+        (
+            "9.6.2.2",
+            "a standard font without Widths has no width for a code",
+        )
+    } else if absent {
+        ("9.6.2.1", "a font has no Widths")
+    } else {
+        ("9.6.2.1", MALFORMED)
+    };
+    if absent && tables.embedded {
+        let (clause, message) = tables.unmeasured;
+        job.warn(clause, message)?;
     }
     tables.measured |= standard.is_some();
     if !tables.embedded {
         if metrics.is_some() {
             tables.stand_in = StandIn::Faced;
         }
-        let program = substituted(
+        let stand_in = substituted(
             run,
             (name, descriptor.value(), truetype),
             tables,
             &encoding,
             standard.as_ref(),
-        )?;
+        );
+        let program = if absent {
+            excused(job, stand_in)?.flatten()
+        } else {
+            stand_in?
+        };
         if let Some(held) = program.as_ref().filter(|_held| metrics.is_some()) {
-            let mut made = Vec::with_capacity(tables.glyphs.len());
-            for glyph in &tables.glyphs {
-                made.push(match *glyph {
-                    Some(found) => advance(job, &held.program, found)?,
-                    None => None,
-                });
-            }
+            let made = faced(job, &held.program, &tables.glyphs)?;
             tables.advances(&made);
+        }
+        if let Some(held) = program.as_ref() {
+            stood(run, tables, held)?;
         }
         return Ok(program);
     }
-    let Some(held) = embedded else {
-        return Ok(None);
-    };
     let symbolic = if truetype {
-        // Symbolic, and not Nonsymbolic as well (9.8.2).
-        Some(flags(job, descriptor.value())? & 0x24 == 4)
+        Some(is_symbolic(job, descriptor.value(), embedded.is_some())?)
     } else {
         None
+    };
+    if symbolic == Some(false) {
+        tables.built_in = Some(Base::Standard);
+    }
+    let Some(held) = embedded else {
+        return Ok(None);
     };
     looked_up(job)?;
     tables.glyphs = glyphs(&held.program, &encoding, symbolic);
@@ -505,15 +647,63 @@ pub(super) fn simple(
         let made = metered(job, &held.program, &face.program, &tables.glyphs)?;
         tables.advances(&made);
     }
+    stood(run, tables, &held)?;
     Ok(Some(held))
 }
 
-/// Takes the glyphs of a simple font not embedded, `name` of `descriptor`, TrueType or not, or the
-/// standard font `standard`, from a fallback face where its advances are known.
+/// The fallback face of the `CIDFont` `owner`, that of a simple font of its name and descriptor.
 ///
-/// Its codes are named by its encoding, else the built-in one (9.6.5.2, 9.8.2); with `Widths`, a
-/// glyph the face lacks comes from another (9.8). Gives the face; a standard font takes its
-/// `FontBBox` too.
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object or, under strict, a deviation, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter of an object stream, [`ErrorCode::Io`](crate::ErrorCode::Io) when the file cannot be read, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`.
+pub(super) fn stand_in(job: &Job<'_>, owner: &Object) -> Result<Face, PdfError> {
+    let listed = data::entry(job, owner, b"BaseFont")?;
+    let name = untagged(data::name(listed.value()).unwrap_or_default());
+    if let Some(found) = Standard::of(name) {
+        return Ok(found.face);
+    }
+    let descriptor = data::entry(job, owner, b"FontDescriptor")?;
+    let flags = flags(job, descriptor.value())?;
+    likened(job, (name, descriptor.value()), flags)
+}
+
+/// Gives each code of `tables` without a known advance that of the glyph that draws it, `program`'s
+/// or a lent one.
+///
+/// # Errors
+///
+/// As [`advance`].
+fn stood(
+    run: &mut Run<'_, '_>,
+    tables: &mut Tables,
+    program: &Rc<Embedded>,
+) -> Result<(), PdfError> {
+    for code in 0..=u8::MAX {
+        let at = usize::from(code);
+        let glyph = tables.glyphs.get(at).copied().flatten();
+        let Some(found) = glyph.filter(|_given| tables.advance(code).is_none()) else {
+            continue;
+        };
+        let held = match tables.lent.get(at).copied().flatten() {
+            Some(lender) => run.caches.fonts.loaded.face(run.job, lender)?,
+            None => Some(Rc::clone(program)),
+        };
+        if let Some(drawn) = held
+            && let Some(width) = scaled(run.job, &drawn.program, found)?
+            && let Some(slot) = tables.widths.get_mut(at)
+        {
+            *slot = width;
+        }
+    }
+    Ok(())
+}
+
+/// Takes the glyphs of a simple font not embedded, `name` of `descriptor`, TrueType or not, or the
+/// standard font `standard`, from a fallback face; under strict, where its advances are known.
+///
+/// Its codes are named by its encoding, else the built-in one (9.6.5.2, 9.8.2); a glyph the face
+/// lacks comes from another (9.8), but for a standard font without `Widths`. Gives the face; a
+/// standard font takes its `FontBBox` too.
 ///
 /// # Errors
 ///
@@ -526,7 +716,7 @@ fn substituted(
     standard: Option<&Standard>,
 ) -> Result<Option<Rc<Embedded>>, PdfError> {
     let job = run.job;
-    if !tables.measured {
+    if !tables.measured && job.objects.strict() {
         return Ok(None);
     }
     let flags = if standard.is_some() {
@@ -552,22 +742,7 @@ fn substituted(
     let face = if let Some(found) = standard {
         found.face
     } else {
-        let set = |bit: i64| flags & bit != 0;
-        let number = |key: &[u8]| -> Result<Fixed, PdfError> {
-            let found = data::entry(job, descriptor, key)?;
-            Ok(Fixed::from_object(found.value()).unwrap_or_default())
-        };
-        let says = |word: &[u8]| name.windows(word.len()).any(|part| part == word);
-        // FixedPitch, Serif, Italic and ForceBold, or what the name and descriptor say.
-        picked([
-            set(1),
-            set(2),
-            set(0x40)
-                || number(b"ItalicAngle")? != Fixed::default()
-                || says(b"Italic")
-                || says(b"Oblique"),
-            set(0x4_0000) || number(b"FontWeight")? >= Fixed::from_i64(600) || says(b"Bold"),
-        ])
+        likened(job, (name, descriptor), flags)?
     };
     tables.face = Some(face);
     let program = run.caches.fonts.loaded.face(job, face)?;
@@ -584,7 +759,7 @@ fn substituted(
     if tables.stand_in == StandIn::Faced {
         return Ok(program);
     }
-    // A glyph the face lacks comes from the first other that holds it, as `Widths` places it.
+    // A glyph the face lacks comes from the first other that holds it.
     let mut wanted: Vec<u8> = (0..=u8::MAX)
         .filter(|code| {
             let slot = tables.glyphs.get(usize::from(*code));
@@ -640,10 +815,9 @@ pub(super) fn widths(
     owner: &Object,
     fallback: Fixed,
 ) -> Result<Option<Vec<Option<Fixed>>>, PdfError> {
-    let message = "a font's Widths are malformed";
     let read = data::array(job, owner, b"Widths", usize::MAX);
     let Some(items) = job
-        .tolerate(read, "9.6.2.1", message)?
+        .tolerate(read, "9.6.2.1", MALFORMED)?
         .filter(|items| !items.is_empty())
     else {
         return Ok(None);
@@ -673,7 +847,7 @@ pub(super) fn widths(
         bad |= slot.is_none();
     }
     if bad {
-        job.warn("9.6.2.1", message)?;
+        job.warn("9.6.2.1", MALFORMED)?;
     }
     Ok(Some(found))
 }

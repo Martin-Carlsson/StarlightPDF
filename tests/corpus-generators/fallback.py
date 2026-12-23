@@ -3,8 +3,10 @@
 import struct
 from collections.abc import Sequence
 
-from pdf import BINARY, document, stream
-from redact import ID, described, program, truetype, type0
+from blocks import to_unicode
+from pdf import BINARY, document, objects, stream
+from redact import ID, SLTEST, described, program, truetype, type0
+from xref import FREE, ending, member, used
 
 # The 12 standard fonts not Symbol or ZapfDingbats (9.6.2.2).
 LATIN = [
@@ -150,6 +152,171 @@ def twice(name: str) -> list[str | bytes]:
             "/StemV 80 >>"
         ),
     ]
+
+
+def line(shown: str, *fonts: str | bytes, named: str = "/F 5 0 R") -> list[str | bytes]:
+    """Return objects 3 on: a page showing `shown` at 20 points from 10, 50 in F."""
+    return [
+        page("100 100", named),
+        stream("<< ", f"0 0 1 rg BT /F 20 Tf 10 50 Td {shown} Tj ET".encode()),
+        *fonts,
+    ]
+
+
+def serif(
+    shown: str, *fonts: str | bytes, file: str = "", flags: int = 6
+) -> list[str | bytes]:
+    """Return line()'s of `fonts` and the descriptor of `flags`, serif, object 6."""
+    font, *rest = fonts
+    return line(
+        shown,
+        font,
+        (
+            f"<< /Type /FontDescriptor /FontName /SLSerif /Flags {flags} /FontBBox [0 "
+            "0 1000 1000] /ItalicAngle 0 /Ascent 800 /Descent 0 /CapHeight 800 /StemV "
+            f"80 {file}>>"
+        ),
+        *rest,
+    )
+
+
+def composite(
+    shown: str, *pairs: str, program: bytes = b"", flags: int = 6
+) -> list[str | bytes]:
+    """Return serif()'s in a Type 0 font, `pairs` its ToUnicode, of any `program`.
+
+    CIDs 1 to 3 are 300, 400 and 700 wide, others 1000.
+    """
+    return serif(
+        shown,
+        (
+            "<< /Type /Font /Subtype /Type0 /BaseFont /SLSerif /Encoding /Identity-H "
+            "/ToUnicode 8 0 R /DescendantFonts [7 0 R] >>"
+        ),
+        (
+            "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /SLSerif /CIDSystemInfo "
+            "<< /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> "
+            "/FontDescriptor 6 0 R /DW 1000 /W [1 [300 400 700]] >>"
+        ),
+        stream("<< ", to_unicode(*pairs)),
+        *([stream(f"<< /Length1 {len(program)} ", program)] if program else []),
+        file="/FontFile2 9 0 R " if program else "",
+        flags=flags,
+    )
+
+
+def nine(codes: list[str]) -> str:
+    """Return operands of `codes`, four, four 30 above and one 30 below the first."""
+    first, second, last = codes[:4], codes[4:8], codes[8:]
+    return (
+        f"<{''.join(first)}> Tj 0 30 Td <{''.join(second)}> Tj 0 -60 Td "
+        f"<{''.join(last)}>"
+    )
+
+
+def twofold(code: str) -> str:
+    """Return operands of `code` twice, then, F selected again, once below."""
+    return f"<{code * 2}> Tj /F 20 Tf 0 -30 Td <{code}>"
+
+
+def absent(name: str) -> list[str | bytes]:
+    """Return AB in TrueType `name`, not embedded, of no Widths and descriptor."""
+    return line(
+        "(AB)",
+        (
+            f"<< /Type /Font /Subtype /TrueType /BaseFont /{name} /Encoding "
+            "/WinAnsiEncoding >>"
+        ),
+    )
+
+
+def flags_unreadable() -> bytes:
+    """Return a file of A in F, whose program cannot be used, and in G, not embedded.
+
+    Both are TrueType without Widths; the Flags of their descriptors, object 12, are in
+    an object stream of an unknown filter (7.5.7).
+    """
+    font = (
+        "<< /Type /Font /Subtype /TrueType /BaseFont /SLTest /FontDescriptor {} 0 R >>"
+    )
+    descriptor = "<< /Type /FontDescriptor /FontName /SLTest /Flags 12 0 R {}>>"
+    out = bytearray(b"%PDF-2.0\n" + BINARY)
+    offsets = objects(
+        out,
+        [
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            *line(
+                "(A) Tj /G 20 Tf (A)",
+                font.format(6),
+                descriptor.format("/FontFile2 7 0 R "),
+                stream("<< ", b"no font program"),
+                font.format(9),
+                descriptor.format(""),
+                named="/F 5 0 R /G 8 0 R",
+            ),
+            stream("<< /Type /ObjStm /N 1 /First 5 /Filter /Unknown ", b"12 0 32"),
+        ],
+    )
+    return ending(out, FREE + b"".join(map(used, offsets)), member(10, 0))
+
+
+def own(rest: str = "", descriptor: int = 6) -> str:
+    """Return the embedded Type 1 font SLTest, codes 1 to 65 1000 wide."""
+    return (
+        "<< /Type /Font /Subtype /Type1 /BaseFont /SLTest /FirstChar 1 /LastChar 65 "
+        f"/Widths [{' '.join(['1000'] * 65)}] {rest}/FontDescriptor {descriptor} 0 R >>"
+    )
+
+
+# Of a Type 1 program: code 1 is A and 65, StandardEncoding's A, eacute.
+OWN = (
+    b"256 array 0 1 255 {1 index exch /.notdef put} for\n"
+    b"dup 1 /A put\ndup 65 /eacute put\nreadonly"
+)
+THOUSAND = b"\xfa\x7c"
+# The glyphs only the fixed-pitch bundled faces hold, by the character each shows.
+FIXED = {
+    0x15E: "Scedilla",
+    0x15F: "scedilla",
+    0x130: "Idot",
+    0x1E6: "Gcaron",
+    0x1E7: "gcaron",
+    0x132: "IJ",
+    0x133: "ij",
+    0x20A4: "lira",
+    0x211E: "prescription",
+}
+# FixedPitch and ForceBold (9.8.2).
+FIXED_BOLD = 0x40001
+
+
+def mapped(
+    shown: str, flags: int, *cmaps: tuple[int, int, list[int]], differing: bool = False
+) -> list[str | bytes]:
+    """Return line()'s in an embedded TrueType font of `cmaps` without Encoding.
+
+    G is the same font, `differing` in that its Differences name code 65 B. Without
+    `cmaps` its program cannot be used.
+    """
+    ttf = truetype(cmaps=cmaps) if cmaps else b"no font program"
+    widths = " ".join(["1000"] * 142)
+    font = (
+        "<< /Type /Font /Subtype /TrueType /BaseFont /SLTest /FirstChar 1 /LastChar "
+        f"142 /Widths [{widths}] /FontDescriptor 6 0 R"
+    )
+    return line(
+        shown,
+        f"{font} >>",
+        (
+            f"<< /Type /FontDescriptor /FontName /SLTest /Flags {flags} /FontBBox [0 0 "
+            "1000 1000] /ItalicAngle 0 /Ascent 800 /Descent 0 /CapHeight 800 /StemV "
+            "80 /FontFile2 7 0 R >>"
+        ),
+        stream(f"<< /Length1 {len(ttf)} ", ttf),
+        *([f"{font} /Encoding << /Differences [65 /B] >> >>"] if differing else []),
+        named=f"/F 5 0 R{' /G 8 0 R' if differing else ''}",
+    )
 
 
 def index(items: Sequence[bytes]) -> bytes:
@@ -506,6 +673,118 @@ FILES: dict[str, list[str | bytes]] = {
     "render/composite-not-embedded-cmap.pdf": not_embedded(
         "90ms-RKSJ-H", "CIDFontType0", JAPAN1, "790 [500]", "418260"
     ),
+    "render/widths-standard-tab.pdf": line(
+        "(A\\tB)",
+        (
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding "
+            "/WinAnsiEncoding >>"
+        ),
+    ),
+    "render/widths-absent-calibri.pdf": absent("Calibri"),
+    "render/widths-absent-arialmt.pdf": absent("ArialMT"),
+    # Without Widths: alpha, which only the bundled Symbol holds, Ccaron, which none
+    # does, and I.
+    "render/widths-absent-lent.pdf": line(
+        "(ABC)",
+        (
+            "<< /Type /Font /Subtype /Type1 /BaseFont /SLText /Encoding "
+            "<< /Differences [65 /alpha /Ccaron /I] >> >>"
+        ),
+    ),
+    # A, 600 wide, ! by .notdef, 1000 wide, and B, 600 wide, by the program alone.
+    "render/widths-absent-embedded.pdf": line(
+        "(A!B)",
+        (
+            "<< /Type /Font /Subtype /Type1 /BaseFont /SLTest /Encoding "
+            "/WinAnsiEncoding /FontDescriptor 6 0 R >>"
+        ),
+        described("SLTest", 7),
+        program(glyphs=(("A", b"\xf8\xec"), ("B", b"\xf8\xec"))),
+    ),
+    "render/composite-to-unicode.pdf": composite(twofold("0003"), "<0003> <0041>"),
+    # The same characters in a simple font of the same descriptor and width.
+    "render/composite-to-unicode-simple.pdf": serif(
+        twofold("41"),
+        (
+            "<< /Type /Font /Subtype /Type1 /BaseFont /SLSerif /FirstChar 65 /LastChar "
+            "65 /Widths [700] /Encoding /WinAnsiEncoding /FontDescriptor 6 0 R >>"
+        ),
+    ),
+    "render/composite-to-unicode-unusable.pdf": composite(
+        twofold("0003"), "<0003> <0041>", program=b"no font program"
+    ),
+    # A code ToUnicode lacks, one of AA, one of U+0414, then A.
+    "render/composite-to-unicode-undrawn.pdf": composite(
+        "<0001000200040003>",
+        "<0002> <00410041>",
+        "<0003> <0041>",
+        "<0004> <0414>",
+    ),
+    "render/composite-to-unicode-fixed.pdf": composite(
+        nine([f"{cid:04X}" for cid in range(4, 13)]),
+        *(f"<{cid:04X}> <{character:04X}>" for cid, character in enumerate(FIXED, 4)),
+        flags=FIXED_BOLD,
+    ),
+    "render/composite-to-unicode-fixed-simple.pdf": serif(
+        nine([f"{code:02X}" for code in range(65, 74)]),
+        (
+            "<< /Type /Font /Subtype /Type1 /BaseFont /SLSerif /FirstChar 65 /LastChar "
+            f"73 /Widths [{' '.join(['1000'] * 9)}] /Encoding << /Differences [65 "
+            f"/{' /'.join(FIXED.values())}] >> /FontDescriptor 6 0 R >>"
+        ),
+        flags=FIXED_BOLD,
+    ),
+    # Squares, G's, on three lines, the first also with one of 90ms-RKSJ-H before it.
+    "render/predefined-cmap-lost.pdf": [
+        page("100 100", "/F 5 0 R /G 10 0 R"),
+        stream(
+            "<< ",
+            b"0 0 1 rg BT /G 20 Tf 10 70 Td (A) Tj /F 20 Tf <41> Tj /G 20 Tf (A) Tj "
+            b"0 -30 Td (A) Tj ET 1 0 0 rg 80 80 20 20 re f "
+            b"0 0 1 rg BT 10 10 Td (A) Tj ET",
+        ),
+        *type0("90ms-RKSJ-H", embedded=True),
+        str(SLTEST[0]).replace("6 0 R", "11 0 R"),
+        described("SLTest", 12),
+        program(),
+    ],
+    # F has no ToUnicode, G one of code 1 alone; H's program is of StandardEncoding.
+    "render/text-own-encoding-type1.pdf": line(
+        "<014102> Tj /G 20 Tf 0 -30 Td <0141> Tj /H 20 Tf <27>",
+        own(),
+        described("SLTest", 7),
+        program(encoding=OWN, glyphs=(("A", THOUSAND), ("eacute", THOUSAND))),
+        own("/ToUnicode 9 0 R "),
+        stream("<< ", to_unicode("<01> <0058>", last="FF")),
+        own(descriptor=11),
+        described("SLTest", 12),
+        program(glyphs=(("quoteright", THOUSAND),)),
+        named="/F 5 0 R /G 8 0 R /H 10 0 R",
+    ),
+    "render/text-own-encoding-differences.pdf": line(
+        "<0141>",
+        own("/Encoding << /Differences [1 /B] >> "),
+        described("SLTest", 7),
+        program(encoding=OWN, glyphs=(("B", THOUSAND), ("eacute", THOUSAND))),
+    ),
+    # Glyph 1 is code 65 by (1,0) and (3,0), U+00E9 and U+0416 by (3,1).
+    "render/text-truetype-symbolic-unicode.pdf": mapped(
+        "(AB)", 4, (1, 0, [0x41]), (3, 0, [0xF041]), (3, 1, [0xE9, 0x416])
+    ),
+    # Glyph 1 is code 8E by both, eacute in Mac OS Roman.
+    "render/text-truetype-symbolic-roman.pdf": mapped(
+        "<8E41>", 4, (1, 0, [0x8E]), (3, 0, [0xF08E])
+    ),
+    "render/text-truetype-symbolic-only.pdf": mapped(
+        "(AB)", 4, (3, 0, [0xF041, 0xF042])
+    ),
+    "render/text-truetype-nonsymbolic.pdf": mapped(
+        "(A') Tj /G 20 Tf (A')",
+        32,
+        (3, 1, [0x41, 0x42, 0x2019]),
+        differing=True,
+    ),
+    "render/text-truetype-nonsymbolic-unusable.pdf": mapped("(A')", 32),
 }
 
 
@@ -523,4 +802,4 @@ def files() -> dict[str, bytes]:
             trailer=f"<< /Size {{size}} /Root 1 0 R /ID [{ID} {ID}] >>",
         )
         for name, bodies in FILES.items()
-    }
+    } | {"render/widths-absent-flags-unreadable.pdf": flags_unreadable()}

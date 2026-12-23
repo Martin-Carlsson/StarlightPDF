@@ -297,6 +297,24 @@ impl Program {
             kind,
         })
     }
+
+    /// Each code's text: by its name in the built-in encoding, or for TrueType outlines by the
+    /// glyph `glyphs` gives it; adds the work to `spent`.
+    pub(crate) fn texts(&self, glyphs: &[Option<u32>], spent: &mut u64) -> Vec<Option<char>> {
+        let names = match self.kind {
+            Kind::Cff(ref font) | Kind::Sfnt(_, Some(ref font)) => {
+                font.code_names(&self.bytes, spent)
+            }
+            Kind::Sfnt(ref font, None) => return font.texts(&self.bytes, glyphs, spent),
+            Kind::Type1(ref font) => (0..=u8::MAX)
+                .map(|code| font.code_name(&self.bytes, code))
+                .collect(),
+        };
+        names
+            .into_iter()
+            .map(|name| name.and_then(encoding::text))
+            .collect()
+    }
 }
 
 /// Where a piece of a program lies.
