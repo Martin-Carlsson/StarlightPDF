@@ -116,7 +116,7 @@ def trailer_damaged(trailer: str = DAMAGED) -> bytes:
 def updated(
     bodies: Sequence[tuple[int, str]], trailer: str, *, head: bool = False
 ) -> bytes:
-    """Return ONE and an update of objects `bodies`, object 0's entry first if `head` (7.5.6).
+    """Return ONE and an update of `bodies`, object 0's entry first if `head` (7.5.6).
 
     `trailer` formats with `prev`, the offset of ONE's table.
     """
