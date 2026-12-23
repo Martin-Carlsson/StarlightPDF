@@ -359,16 +359,20 @@ render_bytes	tests/corpus/render/text-type3-glyph-missing.pdf	read=warnings	ISO 
 # Adobe TN 5176, 4, Table 3: a reserved Top DICT operator, 22, is ignored with its operand.
 render_bytes	tests/corpus/render/text-cff-reserved-operator.pdf	100x100 50,50=ff0000 13,50=ff0000 86,50=ff0000 4,50=ffffff 50,4=ffffff 50,96=ffffff
 # A font entry of the wrong type warns and its default is used: DW (9.7.4.3), Flags (9.8.2); FirstChar's, or none, leaves
-#   Widths unusable and warns, so its text fails where it paints (9.6.2.1). Widths that give a code no number fail only
-#   text that shows it.
+#   Widths unusable and warns, so its text advances by its program's widths (9.6.2.1): a square A, 100 to 900 of 1000. So
+#   does a code Widths give no number, the Z of KEEPZTEXT, all squares 1000 wide, at size 10 from 20. Strict fails.
 render_bytes	tests/corpus/render/text-dw-wrong-type.pdf	100x100 50,50=ff0000 13,50=ff0000 86,50=ff0000 4,50=ffffff 50,4=ffffff 50,96=ffffff
 render_bytes	tests/corpus/render/text-dw-wrong-type.pdf	read=warnings	ISO 32000-2:2020, 9.7.4.3
-render_bytes	tests/corpus/render/text-first-char-wrong-type.pdf	Unsupported
+render_bytes	tests/corpus/render/text-first-char-wrong-type.pdf	100x100 50,50=ff0000 13,50=ff0000 86,50=ff0000 4,50=ffffff 50,4=ffffff 50,96=ffffff
+render_bytes	tests/corpus/render/text-first-char-wrong-type.pdf	read=warnings	ISO 32000-2:2020, 9.6.2.1;ISO 32000-2:2020, 9.6.2.1
+render_bytes	tests/corpus/render/text-first-char-wrong-type.pdf	strict	Malformed
 render_bytes	tests/corpus/redact/text-widths-first.pdf	index=2	read=warnings	ISO 32000-2:2020, 9.6.2.1;ISO 32000-2:2020, 9.6.2.1
 render_bytes	tests/corpus/render/text-flags-wrong-type.pdf	100x100 50,50=ff0000 13,50=ff0000 86,50=ff0000 4,50=ffffff 50,4=ffffff 50,96=ffffff
 render_bytes	tests/corpus/render/text-flags-wrong-type.pdf	read=warnings	ISO 32000-2:2020, 9.8.2
 render_bytes	tests/corpus/redact/text-widths-null.pdf	200x200 25,96=000000 65,96=000000
-render_bytes	tests/corpus/redact/text-widths-null.pdf	index=1	Unsupported
+render_bytes	tests/corpus/redact/text-widths-null.pdf	index=1	200x200 55,96=000000 65,96=000000 70,96=ffffff 75,96=000000 105,96=000000 115,96=ffffff
+render_bytes	tests/corpus/redact/text-widths-null.pdf	index=1	read=warnings	ISO 32000-2:2020, 9.6.2.1
+render_bytes	tests/corpus/redact/text-widths-null.pdf	strict	index=1	Malformed
 # An RGB image of 1,500,000 x 1 samples, rows of 4.5 MB, past the implementation's 4 MiB a row: it warns and is not
 #   drawn, the rest of the page is; strict fails LimitExceeded.
 render_bytes	tests/corpus/render/image-row-over-cap.pdf	100x100 25,50=0000ff 75,50=0000ff
@@ -812,16 +816,16 @@ render_bytes	tests/corpus/render/standard-borrowed-glyph.pdf	100x100 13,59=fffff
 render_bytes	tests/corpus/render/standard-borrowed-glyph.pdf	read=warnings	ISO 32000-2:2020, 9.6.2.2
 render_bytes	tests/corpus/render/standard-borrowed-glyph.pdf	strict	Unsupported
 #   So does a tab, which WinAnsiEncoding does not name, between A and B at size 20 from 10,50. Outlines read apart from the
-#   library: A, 667 wide, holds 16,36 and 13,43; B, from 23.34, holds 25,45 and 33,45, not 29,45.
-render_bytes	tests/corpus/render/widths-standard-tab.pdf	100x100 16,36=0000ff 13,43=0000ff 25,45=0000ff 33,45=0000ff 29,45=ffffff
+#   library: A, 667 wide, holds 16,36 and 13,43; B, from 23.34, holds 25,45 and 34,45, not 29,45.
+render_bytes	tests/corpus/render/widths-standard-tab.pdf	100x100 16,36=0000ff 13,43=0000ff 25,45=0000ff 34,45=0000ff 29,45=ffffff
 render_bytes	tests/corpus/render/widths-standard-tab.pdf	read=warnings	ISO 32000-2:2020, 9.6.2.2
 render_bytes	tests/corpus/render/widths-standard-tab.pdf	strict	Unsupported
 # ISO 32000-2:2020, 9.6.2.1: a font not standard and not embedded, without Widths, advances by the bundled face's, with a
 #   warning; strict fails. AB in Calibri and ArialMT, without a descriptor: the same A and B, both 667 wide.
-render_bytes	tests/corpus/render/widths-absent-calibri.pdf	100x100 16,36=0000ff 13,43=0000ff 25,45=0000ff 33,45=0000ff 29,45=ffffff
+render_bytes	tests/corpus/render/widths-absent-calibri.pdf	100x100 16,36=0000ff 13,43=0000ff 25,45=0000ff 34,45=0000ff 29,45=ffffff
 render_bytes	tests/corpus/render/widths-absent-calibri.pdf	read=warnings	ISO 32000-2:2020, 9.6.2.1
 render_bytes	tests/corpus/render/widths-absent-calibri.pdf	strict	Unsupported
-render_bytes	tests/corpus/render/widths-absent-arialmt.pdf	100x100 16,36=0000ff 13,43=0000ff 25,45=0000ff 33,45=0000ff 29,45=ffffff
+render_bytes	tests/corpus/render/widths-absent-arialmt.pdf	100x100 16,36=0000ff 13,43=0000ff 25,45=0000ff 34,45=0000ff 29,45=ffffff
 render_bytes	tests/corpus/render/widths-absent-arialmt.pdf	read=warnings	ISO 32000-2:2020, 9.6.2.1
 render_bytes	tests/corpus/render/widths-absent-arialmt.pdf	strict	Unsupported
 #   A glyph another face lends advances by that face's width, one none holds by 0: Symbol's alpha, 631 wide, holds 11,44;

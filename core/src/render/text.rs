@@ -610,6 +610,9 @@ fn show(run: &mut Run<'_, '_>, text: &mut Block, bytes: &[u8]) -> Result<(), Pdf
         }
         text.clip = Some(Plane::new(&job.planes, area, 0_u8)?);
     }
+    if skipped(job, text, &shown)? {
+        return Ok(());
+    }
     if !shown.is_readable() {
         let space = scaled(&run.state.text, [Fixed::default(); 2]);
         if marking.draws() && !flat(&space.then(&text.matrix).then(&run.state.matrix)) {
@@ -669,6 +672,23 @@ fn show_array(run: &mut Run<'_, '_>, text: &mut Block, items: &[Object]) -> Resu
         }
     }
     Ok(())
+}
+
+/// Whether a string of `shown` is left out of `text`: outside strict, one whose codes cannot be read,
+/// which is warned of, and any after it on the line, as how far it goes is in the `CMap` (9.7.5.2).
+///
+/// # Errors
+///
+/// As `Job::warn`: [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded), [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
+pub(crate) fn skipped(job: &Job<'_>, text: &mut Block, shown: &Font) -> Result<bool, PdfError> {
+    if job.objects.strict() || (!text.lost && shown.is_readable()) {
+        return Ok(false);
+    }
+    if !text.lost {
+        job.warn("9.7.5.2", "a predefined CMap is not supplied")?;
+        text.lost = true;
+    }
+    Ok(true)
 }
 
 /// Warns where a width stands in for that of `code` of `shown` (9.6.2.1, 9.6.2.2).

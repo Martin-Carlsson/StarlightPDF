@@ -118,6 +118,9 @@ fn codes(
     if bytes.is_empty() {
         return Ok(());
     }
+    if text::skipped(job, text, &shown)? {
+        return Ok(());
+    }
     if !shown.is_readable() || shown.is_vertical() {
         return Err(job.unsupported());
     }
