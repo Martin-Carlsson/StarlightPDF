@@ -115,6 +115,8 @@ pub(crate) struct Expected<'case> {
     colour: Vec<u8>,
     /// Pixels from the left.
     column: usize,
+    /// `!`: the pixel must differ from the colour by more than the tolerance.
+    differs: bool,
     /// Pixels from the top.
     row: usize,
     /// The token.
@@ -383,7 +385,7 @@ pub(crate) fn is_code(expected: &str) -> bool {
     !expected.is_empty() && expected.bytes().all(|byte| byte.is_ascii_alphabetic())
 }
 
-/// `pixel`'s token where `image` has its colour, else the colour it has.
+/// `pixel`'s token where `image` has its colour, or with `!` another, else the colour it has.
 pub(crate) fn matched(image: &Image, pixel: &Expected<'_>) -> String {
     let place = format!("{},{}", pixel.column, pixel.row);
     let Some(found) = image.pixel(pixel.column, pixel.row) else {
@@ -394,16 +396,19 @@ pub(crate) fn matched(image: &Image, pixel: &Expected<'_>) -> String {
             .iter()
             .zip(&pixel.colour)
             .all(|(&have, &want)| have.abs_diff(want) <= pixel.tolerance);
-    if close {
-        String::from(pixel.token)
-    } else {
+    if close == pixel.differs {
         format!("{place}={}", crate::hex(found))
+    } else {
+        String::from(pixel.token)
     }
 }
 
-/// The pixel `token` names.
+/// The pixel `token` names: `x,y=colour[~T]`, or `x,y=!colour[~T]` for any colour but that.
 fn pixel(token: &str) -> Option<Expected<'_>> {
-    let (place, value) = token.split_once('=')?;
+    let (place, given) = token.split_once('=')?;
+    let (differs, value) = given
+        .strip_prefix('!')
+        .map_or((false, given), |rest| (true, rest));
     let (column, row) = place.split_once(',')?;
     let (digits, tolerance) = match value.split_once('~') {
         Some((digits, allowed)) => (digits, integer(allowed)?),
@@ -418,6 +423,7 @@ fn pixel(token: &str) -> Option<Expected<'_>> {
     Some(Expected {
         colour: crate::unhex(digits)?,
         column: integer(column)?,
+        differs,
         row: integer(row)?,
         token,
         tolerance,

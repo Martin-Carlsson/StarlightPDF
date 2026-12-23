@@ -8,6 +8,8 @@ mod blocks;
 mod bookmarks;
 #[path = "conformance/decode.rs"]
 mod decode;
+#[path = "conformance/forms.rs"]
+mod forms;
 #[path = "conformance/insert.rs"]
 mod insert;
 #[path = "conformance/lzw.rs"]
@@ -532,6 +534,12 @@ fn call(operation: &str, args: &[&str], expected: &str) -> Result<String, String
             .split_first()
             .ok_or_else(|| format!("{operation} takes a path"))?;
         return bookmarks::call(operation, file, relative, rest, expected);
+    }
+    if family == "fields" && operation != family {
+        let (&relative, rest) = args
+            .split_first()
+            .ok_or_else(|| format!("{operation} takes a path"))?;
+        return forms::call(operation, file, relative, rest, expected);
     }
     if family == "insert_pages" && operation != family {
         let (&relative, rest) = args

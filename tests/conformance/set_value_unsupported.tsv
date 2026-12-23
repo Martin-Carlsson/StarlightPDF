@@ -1,0 +1,25 @@
+# operation	path	argument…	expected
+# fields_bytes, fields_file: the steps, reads and results fields.tsv describes.
+# Without rendering, set= on a Text, Dropdown or List field must fail CapabilityMissing, and so must render=; the case
+#   then gives its expected value.
+# ISO 32000-2:2020, 12.7.4.3, 9.6.5.2: a character the DA font cannot show: Ω, without a WinAnsiEncoding code, and ~,
+#   whose glyph SLBox lacks; the field unchanged
+fields_bytes	tests/corpus/forms/text.pdf	set=Left=Ω	Unsupported
+fields_file	tests/corpus/forms/text.pdf	set=Left=Ω	Unsupported
+fields_bytes	tests/corpus/forms/text.pdf	set=Left=~	Unsupported
+fields_file	tests/corpus/forms/text.pdf	set=Left=~	Unsupported
+# 12.7.4.3: a DA font that cannot be read: one DR lacks, one DR gives as a number
+fields_bytes	tests/corpus/forms/unsupported.pdf	set=Gone=A	Unsupported
+fields_file	tests/corpus/forms/unsupported.pdf	set=Gone=A	Unsupported
+fields_bytes	tests/corpus/forms/unsupported.pdf	set=Bad=A	Unsupported
+fields_file	tests/corpus/forms/unsupported.pdf	set=Bad=A	Unsupported
+# 12.7.5.3: a comb field and a rich text field
+fields_bytes	tests/corpus/forms/unsupported.pdf	set=Comb=AB	Unsupported
+fields_file	tests/corpus/forms/unsupported.pdf	set=Comb=AB	Unsupported
+fields_bytes	tests/corpus/forms/unsupported.pdf	set=Rich=A	Unsupported
+fields_file	tests/corpus/forms/unsupported.pdf	set=Rich=A	Unsupported
+# 12.7.9: any field of a form with XFA
+fields_bytes	tests/corpus/forms/xfa-field.pdf	set=Name=A	Unsupported
+fields_file	tests/corpus/forms/xfa-field.pdf	set=Name=A	Unsupported
+fields_bytes	tests/corpus/forms/xfa-field.pdf	set=Check=Yes	Unsupported
+fields_file	tests/corpus/forms/xfa-field.pdf	set=Check=Yes	Unsupported

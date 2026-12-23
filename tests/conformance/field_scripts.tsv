@@ -1,0 +1,12 @@
+# operation	path	argument…	expected
+# fields_bytes, fields_file: the steps, reads and results fields.tsv describes.
+# Without rendering, set= on a Text, Dropdown or List field must fail CapabilityMissing, and so must render=; the case
+#   then gives its expected value.
+# ISO 32000-2:2020, 12.6.3, 12.7.3: scripts are returned, never run: Total, in CO, keeps 0 though its calculation
+#   multiplies Price and Quantity, and Price's validation script, which refuses every value, refuses none
+fields_bytes	tests/corpus/forms/calculated.pdf	set=Price=5	show=value	Price value=5 | Quantity value=3 | Total value=0 | Taxed value=Off
+fields_file	tests/corpus/forms/calculated.pdf	set=Price=5	show=value	Price value=5 | Quantity value=3 | Total value=0 | Taxed value=Off
+fields_bytes	tests/corpus/forms/calculated.pdf	set=Taxed=Yes	show=value	Price value=2 | Quantity value=3 | Total value=0 | Taxed value=Yes
+fields_file	tests/corpus/forms/calculated.pdf	set=Taxed=Yes	show=value	Price value=2 | Quantity value=3 | Total value=0 | Taxed value=Yes
+fields_bytes	tests/corpus/forms/calculated.pdf	show=calculation_script,validation_script	Price calculation_script= validation_script=event.rc = false; | Quantity calculation_script= validation_script= | Total calculation_script=event.value = this.getField("Price").value * this.getField("Quantity").value; validation_script= | Taxed calculation_script= validation_script=
+fields_file	tests/corpus/forms/calculated.pdf	show=calculation_script,validation_script	Price calculation_script= validation_script=event.rc = false; | Quantity calculation_script= validation_script= | Total calculation_script=event.value = this.getField("Price").value * this.getField("Quantity").value; validation_script= | Taxed calculation_script= validation_script=
