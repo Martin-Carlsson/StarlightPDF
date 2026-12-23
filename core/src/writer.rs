@@ -462,18 +462,36 @@ pub(crate) struct Written<'run> {
 }
 
 impl<'run> Written<'run> {
-    /// Object `number` of `run`, as written before changes.
+    /// Object `number` of `run`, as written before changes; null with a warning unless strict
+    /// where it cannot be parsed (ISO 32000-2:2020, 7.3.10).
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::StaleHandle`] once a part's source changed.
+    /// [`ErrorCode::Malformed`] for a damaged object when strict, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::StaleHandle`] once a part's source changed.
     fn get(&mut self, run: &Rewrite<'run>, number: u32) -> Result<Object, PdfError> {
-        match run
+        let read = match run
             .overlay
-            .get_in(run.objects, number, None, &mut self.viewed)?
+            .get_in(run.objects, number, None, &mut self.viewed)
         {
-            Some((_, found)) => Ok(found),
-            None => source(run, number, &mut self.sequence),
+            Ok(Some((_, found))) => Ok(found),
+            Ok(None) => source(run, number, &mut self.sequence),
+            Err(error) => Err(error),
+        };
+        match read {
+            Err(error)
+                if error.code() == ErrorCode::Malformed
+                    && error.object_number == Some(number)
+                    && !run.objects.strict() =>
+            {
+                run.objects.within(run.bounds).deviation(
+                    "7.3.10",
+                    "unparsable object written as null",
+                    Some(number),
+                    error.offset,
+                )?;
+                Ok(Object::Null)
+            }
+            other => other,
         }
     }
 
@@ -928,6 +946,7 @@ pub(crate) fn rewrite(run: &Rewrite<'_>, sink: &Sink) -> Result<u64, PdfError> {
     report(run.progress, 0, total)?;
     let count = objects.slots(next)?;
     let mut charge = objects.memory();
+    let skipped = page::tree::skipped(objects, overlay, &mut charge)?;
     let embedded = embedded(run, &trailer, &mut charge)?;
     // Before the tables, so its bookkeeping is gone when they are made.
     let merged = if run.optimizations.contains(&Optimization::Deduplicate) {
@@ -990,7 +1009,7 @@ pub(crate) fn rewrite(run: &Rewrite<'_>, sink: &Sink) -> Result<u64, PdfError> {
             continue;
         }
         let old = u32::try_from(unpack(slot)).unwrap_or_default();
-        let object = fetched(run, (old, next), &mut written)?;
+        let object = unskipped(run, &skipped, old, fetched(run, (old, next), &mut written)?)?;
         match chunk.as_mut() {
             Some(gathered) if !matches!(object, Object::Stream(..)) => {
                 gathered.add(&mut out, &mut numbers, index, object)?;
@@ -1239,6 +1258,45 @@ pub(crate) fn unmade(run: &Rewrite<'_>, object: &mut Object, past: u32) {
 fn unpack(slot: [u8; 5]) -> u64 {
     slot.iter()
         .fold(0, |value, &byte| value.wrapping_shl(8) | u64::from(byte))
+}
+
+/// `object`, object `old`, where `skipped` lists it as a page tree node with a kid skipped under
+/// it: its kids skipped left out and its `Count` the pages under it (ISO 32000-2:2020, 7.7.3.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::StaleHandle`] once the document changed.
+fn unskipped(
+    run: &Rewrite<'_>,
+    skipped: &[(u32, u64)],
+    old: u32,
+    mut object: Object,
+) -> Result<Object, PdfError> {
+    let Some(&(_, pages)) = skipped
+        .binary_search_by_key(&old, |node| node.0)
+        .ok()
+        .and_then(|at| skipped.get(at))
+    else {
+        return Ok(object);
+    };
+    let objects = run.objects.within(run.bounds);
+    if let Object::Array(items) = run.overlay.entry(objects, &object, b"Kids")? {
+        let mut kids = Vec::with_capacity(items.len());
+        for item in items {
+            if let Object::Reference(id) = item
+                && page::tree::kid(objects, run.overlay, id, &[b"Kids"])?.is_none()
+            {
+                continue;
+            }
+            kids.push(item);
+        }
+        object.set(b"Kids", Some(Object::Array(kids)));
+    }
+    object.set(
+        b"Count",
+        Some(Object::Integer(i64::try_from(pages).unwrap_or(i64::MAX))),
+    );
+    Ok(object)
 }
 
 /// Writes `object` in PDF syntax, references renumbered, a stream in it as a new object written

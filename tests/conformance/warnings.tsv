@@ -152,3 +152,27 @@ warnings_file	tests/corpus/repair/object-stream-unreadable.pdf	details	ISO 32000
 #   Type, so is no object stream (7.5.7)
 warnings_bytes	tests/corpus/repair/scan-false-matches.pdf	details	ISO 32000-2:2020, 7.5.5
 warnings_file	tests/corpus/repair/scan-false-matches.pdf	details	ISO 32000-2:2020, 7.5.5
+# Salvage, ISO 32000-2:2020, 7.7.3.2: a kid missing or no dictionary, skipped
+warnings_bytes	tests/corpus/repair/kid-absent.pdf	ISO 32000-2:2020, 7.7.3.2
+warnings_file	tests/corpus/repair/kid-absent.pdf	ISO 32000-2:2020, 7.7.3.2
+warnings_bytes	tests/corpus/repair/kid-unparsable.pdf	ISO 32000-2:2020, 7.7.3.2
+warnings_file	tests/corpus/repair/kid-unparsable.pdf	ISO 32000-2:2020, 7.7.3.2
+# 7.7.2: the catalog's Pages names a page
+warnings_bytes	tests/corpus/repair/pages-names-page.pdf	ISO 32000-2:2020, 7.7.2
+warnings_file	tests/corpus/repair/pages-names-page.pdf	ISO 32000-2:2020, 7.7.2
+# 7.5.4, 7.5.5 then 7.3.8.2: no table, so a rebuild, no trailer, so a catalog found by scanning, and stream 4 cut by the end
+#   of the file, raw or under FlateDecode
+warnings_bytes	tests/corpus/repair/stream-cut.pdf	id=4 0	ISO 32000-2:2020, 7.5.4;ISO 32000-2:2020, 7.5.5;ISO 32000-2:2020, 7.3.8.2
+warnings_file	tests/corpus/repair/stream-cut.pdf	id=4 0	ISO 32000-2:2020, 7.5.4;ISO 32000-2:2020, 7.5.5;ISO 32000-2:2020, 7.3.8.2
+warnings_bytes	tests/corpus/repair/stream-cut-flate.pdf	id=4 0	ISO 32000-2:2020, 7.5.4;ISO 32000-2:2020, 7.5.5;ISO 32000-2:2020, 7.3.8.2
+warnings_file	tests/corpus/repair/stream-cut-flate.pdf	id=4 0	ISO 32000-2:2020, 7.5.4;ISO 32000-2:2020, 7.5.5;ISO 32000-2:2020, 7.3.8.2
+# 7.5.5: a damaged trailer; without the table, 7.5.4 first
+warnings_bytes	tests/corpus/repair/trailer-damaged.pdf	ISO 32000-2:2020, 7.5.5
+warnings_file	tests/corpus/repair/trailer-damaged.pdf	ISO 32000-2:2020, 7.5.5
+warnings_bytes	tests/corpus/repair/trailer-damaged-no-table.pdf	ISO 32000-2:2020, 7.5.4;ISO 32000-2:2020, 7.5.5
+warnings_file	tests/corpus/repair/trailer-damaged-no-table.pdf	ISO 32000-2:2020, 7.5.4;ISO 32000-2:2020, 7.5.5
+warnings_bytes	tests/corpus/repair/trailer-damaged-before-root.pdf	ISO 32000-2:2020, 7.5.5
+warnings_file	tests/corpus/repair/trailer-damaged-before-root.pdf	ISO 32000-2:2020, 7.5.5
+# 7.5.4: a first subsection 1 5 whose first entry is 0000000000 65535 f counts from 0
+warnings_bytes	tests/corpus/repair/table-from-one.pdf	id=1 0	ISO 32000-2:2020, 7.5.4
+warnings_file	tests/corpus/repair/table-from-one.pdf	id=1 0	ISO 32000-2:2020, 7.5.4
