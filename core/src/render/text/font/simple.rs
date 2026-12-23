@@ -430,6 +430,8 @@ pub(super) fn simple(
     let descriptor = data::entry(job, owner, b"FontDescriptor")?;
     let given = widths(job, owner, missing(job, owner)?)?;
     tables.measured = given.is_some();
+    // A program that cannot be used draws as none embedded, at `Widths` (9.8.2).
+    tables.embedded &= embedded.is_some() || given.is_none();
     tables.advances(&given.unwrap_or_else(|| vec![None; 256]));
     let encoding = Encoding::read(job, owner)?;
     looked_up(job)?;
@@ -449,8 +451,6 @@ pub(super) fn simple(
         job.warn("9.6.2.1", "a font has no Widths")?;
     }
     tables.measured |= standard.is_some();
-    // A program that cannot be used draws as none embedded (9.8.2).
-    tables.embedded &= embedded.is_some();
     if !tables.embedded {
         if metrics.is_some() {
             tables.stand_in = StandIn::Faced;
