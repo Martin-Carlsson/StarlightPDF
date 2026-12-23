@@ -1,0 +1,18 @@
+# operation	arguments	expected
+# user_space_matrix page index=: a b c d e f, mapping a displayed point (x, y), in points from the displayed page's top-left,
+#   to default user space (a x + c y + e, b x + d y + f) (ISO 32000-2:2020, 8.3.2.3, 8.3.4); numbers as draw_image.tsv's
+#   read=matrix, rounded to 4 fraction digits, trailing zeros and point dropped, -0 as 0. It takes the page edits of
+#   set_boundary.tsv.
+# images/pages.pdf is described in draw_image.tsv. The crop box is shown (14.11.2), turned clockwise by Rotate (7.7.3.3), so
+#   the displayed top-left is its top-left at 0, bottom-left at 90, bottom-right at 180 and top-right at 270; a displayed
+#   point is 1 / UserUnit units (14.11.2), and a UserUnit not positive counts as 1, as draw_image does. Content does not
+#   change it.
+user_space_matrix_bytes	tests/corpus/images/pages.pdf	index=0	0 1 1 0 0 0
+user_space_matrix_file	tests/corpus/images/pages.pdf	index=0	0 1 1 0 0 0
+user_space_matrix_bytes	tests/corpus/images/pages.pdf	index=1	-1 0 0 1 200 0
+user_space_matrix_bytes	tests/corpus/images/pages.pdf	index=2	0 -1 -1 0 200 100
+user_space_matrix_bytes	tests/corpus/images/pages.pdf	index=3	1 0 0 -1 50 120
+user_space_matrix_bytes	tests/corpus/images/pages.pdf	index=4	0 1 1 0 50 20
+user_space_matrix_bytes	tests/corpus/images/pages.pdf	index=5	0.5 0 0 -0.5 0 100
+user_space_matrix_bytes	tests/corpus/images/pages.pdf	index=6	1 0 0 -1 0 100
+user_space_matrix_bytes	tests/corpus/images/pages.pdf	index=7	1 0 0 -1 0 100
