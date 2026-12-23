@@ -14,6 +14,7 @@ import bookmarks
 import content
 import damaged
 import document
+import draw
 import fallback
 import flate
 import fn
@@ -53,6 +54,7 @@ def main() -> None:
         content.files(),
         damaged.files(),
         document.files(),
+        draw.files(),
         fallback.files(),
         flate.files(),
         fn.files(),

@@ -493,6 +493,37 @@ fn shown(
     Ok((chosen, page))
 }
 
+/// Page `index` of `document` rendered, `fit` pixels on its longer side when given, as `WxH` and the pixels `expected`
+/// names, each as [`matched`] gives it.
+///
+/// # Errors
+///
+/// The failure of the first call that fails, or a case failure if `expected` names no pixels, the render cannot be read
+/// or, without rendering, it is no `CapabilityMissing`.
+pub(crate) fn shown_at(
+    document: &Document,
+    index: u32,
+    fit: Option<u32>,
+    expected: &str,
+) -> Result<String, Failure> {
+    let named = pixels(expected)
+        .ok_or_else(|| Failure::Case(format!("bad expected value '{expected}'")))?;
+    let mut at = PageOptions::default();
+    at.index = index;
+    let mut options = RenderOptions::default();
+    options.fit = fit;
+    let sink = Sink::in_memory(&MemorySinkOptions::default())?;
+    let rendered = document.page(&at)?.render(&sink, None, &options);
+    if !cfg!(feature = "rendering") {
+        return without_rendering("render", rendered.err(), expected).map_err(Failure::Case);
+    }
+    rendered?;
+    let image = Image::read(&sink.take_bytes()?).map_err(|why| Failure::Case(String::from(why)))?;
+    let mut parts = vec![format!("{}x{}", image.width, image.height)];
+    parts.extend(named.iter().map(|pixel| matched(&image, pixel)));
+    Ok(parts.join(" "))
+}
+
 /// `within-render` when each warning a save of `document` with `case`'s options records is one, of its clause and
 /// message, that a render of every page of `fresh`, the same file opened again, records.
 ///
