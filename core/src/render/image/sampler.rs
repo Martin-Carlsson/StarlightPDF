@@ -14,11 +14,22 @@ use crate::render::math;
 use crate::render::plane::Plane;
 use crate::render::{OPERATION, allocate};
 
+/// What the weights of a block's texels add up to along an axis at most, unless each has 1.
+const AXIS_WEIGHT: u64 = 0x8000;
+
 /// The fewest texels across counted a byte at a time.
 const BITS_AT_ONCE: u32 = 4;
 
+/// What the weights of a block's texels add up to at most, but for rounding, unless each has 1,
+/// when the work limit bounds them; a [`Sum`] holds twice this.
+const BLOCK_WEIGHT: u64 = 0x8000_0000;
+
 /// The bits a determinant keeps, so that times a side it fits.
 const KEPT: u32 = 94;
+
+/// A whole reduction off by at most a sample shifted by this over a side is only rounded: a term is
+/// off by up to 2^-33, over 2^-7, a sample at 9216 an inch in points, times 2^16 samples a side.
+const NOMINAL: u32 = 10;
 
 /// Two to the 32.
 const ONE: i128 = 0x1_0000_0000;
@@ -102,7 +113,7 @@ impl Mark {
 struct Place {
     /// The number.
     index: i64,
-    /// The rest, over the scale's divisor.
+    /// The rest, over the scale's pitch.
     part: i128,
 }
 
@@ -233,20 +244,33 @@ impl Placed {
         };
         [pixels(across, width), pixels(down, height)]
     }
+
+    /// Whether the image's sides lie along the page's.
+    fn upright(&self) -> bool {
+        self.axes
+            .iter()
+            .all(|axis| axis.across == 0 || axis.down == 0)
+    }
 }
 
 /// How an axis falls into the blocks of texels that are averaged.
 struct Scale {
     /// The blocks.
     blocks: i64,
-    /// The determinant times the span.
-    divisor: i128,
+    /// The end of the texels, each the determinant long.
+    end: i128,
+    /// Where block 0 starts, not past the first texel.
+    origin: i128,
+    /// The length of a block.
+    pitch: i128,
     /// The texels.
     size: i128,
-    /// The texels of a block.
-    span: u32,
     /// The change per pixel of a walk.
     step: Place,
+    /// The weight of a whole texel.
+    unit: u64,
+    /// The determinant.
+    whole: i128,
 }
 
 impl Scale {
@@ -255,42 +279,147 @@ impl Scale {
         place.index.min(self.blocks.saturating_sub(1)).max(0)
     }
 
-    /// How `size` texels fall on `axis`, over `whole`, stepping by `direction`.
-    fn new(axis: Axis, whole: i128, size: u32, direction: i32) -> Self {
-        let texels = i128::from(size);
-        // Averaged by the whole texels of a pixel's footprint: never past it, so upright rows
-        // land in blocks of their own.
+    /// The block and the rest at `scaled` from the start of block 0.
+    fn divided(&self, scaled: i128) -> Place {
+        let index = scaled.checked_div_euclid(self.pitch).unwrap_or(0);
+        Place {
+            index: fixed::saturated(index),
+            part: scaled.checked_rem_euclid(self.pitch).unwrap_or(0),
+        }
+    }
+
+    /// The texels of a block, rounded down, and one.
+    fn length(&self) -> u64 {
+        let texels = self.pitch.checked_div(self.whole).unwrap_or(0);
+        u64::try_from(texels).unwrap_or(u64::MAX).saturating_add(1)
+    }
+
+    /// How `size` texels fall on `axis`, one of `placed`, stepping by `direction`.
+    fn new(placed: &Placed, axis: Axis, size: u32, direction: i32) -> Self {
+        let (whole, texels) = (placed.whole, i128::from(size));
         let reach = axis.across.saturating_abs().max(axis.down.saturating_abs());
-        let footprint = reach.saturating_mul(texels).checked_div(whole).unwrap_or(1);
-        let span = u32::try_from(footprint.clamp(1, texels.max(1))).unwrap_or(1);
-        let divisor = whole.saturating_mul(i128::from(span));
-        let mut scale = Self {
-            blocks: i64::from(size.div_ceil(span)),
-            divisor,
-            size: texels,
-            span,
-            step: Place { index: 0, part: 0 },
+        let footprint = reach.saturating_mul(texels);
+        let end = whole.saturating_mul(texels);
+        let upright = placed.upright();
+        // The whole texels of a footprint, upright the nearest.
+        let rounding = if upright { whole >> 1_u32 } else { 0 };
+        let span = footprint
+            .saturating_add(rounding)
+            .checked_div(whole)
+            .unwrap_or(1)
+            .clamp(1, texels.max(1));
+        let blocked = whole.saturating_mul(span);
+        let uneven = footprint.saturating_sub(blocked).saturating_abs() > reach >> NOMINAL;
+        let (pitch, origin) = if upright && footprint > whole && uneven {
+            // Each pixel's footprint: they abut, so rows still rise from block to block.
+            let before = (reach >> 1_u32).saturating_sub(axis.start);
+            let past = before.checked_rem_euclid(reach).unwrap_or(0);
+            (footprint, past.saturating_mul(texels).saturating_neg())
+        } else {
+            (blocked, 0)
         };
-        scale.step = scale.place(axis.across.saturating_mul(i128::from(direction)));
+        let last = end.saturating_sub(origin).saturating_sub(1);
+        let mut scale = Self {
+            blocks: 0,
+            end,
+            origin,
+            pitch,
+            size: texels,
+            step: Place { index: 0, part: 0 },
+            unit: 1,
+            whole,
+        };
+        scale.blocks = scale.divided(last).index.saturating_add(1);
+        let step = axis.across.saturating_mul(i128::from(direction));
+        scale.step = scale.divided(step.saturating_mul(texels));
         scale
     }
 
     /// Where the coordinate `value` falls.
     fn place(&self, value: i128) -> Place {
-        let scaled = value.saturating_mul(self.size);
-        let index = scaled.checked_div_euclid(self.divisor).unwrap_or(0);
-        Place {
-            index: fixed::saturated(index),
-            part: scaled.checked_rem_euclid(self.divisor).unwrap_or(0),
-        }
+        self.divided(value.saturating_mul(self.size).saturating_sub(self.origin))
+    }
+
+    /// The first and the last block that pixels of `area` fall in on `axis`: it is linear, so the
+    /// corners reach furthest.
+    fn reached(&self, axis: Axis, area: Area) -> (i64, i64) {
+        let (end, last) = (area.right.saturating_sub(1), area.bottom.saturating_sub(1));
+        let corners = [
+            axis.at(area.left, area.top),
+            axis.at(end, area.top),
+            axis.at(area.left, last),
+            axis.at(end, last),
+        ];
+        let block = |value: i128| self.block(self.place(value));
+        (
+            block(corners.into_iter().fold(i128::MAX, i128::min)),
+            block(corners.into_iter().fold(i128::MIN, i128::max)),
+        )
+    }
+
+    /// Whether a block is one texel.
+    const fn single(&self) -> bool {
+        self.pitch == self.whole
     }
 
     /// The texels of block `block`.
-    fn texels(&self, block: i64) -> (u32, u32) {
-        let span = i64::from(self.span);
-        let from = block.saturating_mul(span);
-        let held = |at: i64| u32::try_from(i128::from(at).min(self.size)).unwrap_or(0);
-        (held(from), held(from.saturating_add(span)))
+    fn texels(&self, block: i64) -> Span {
+        let edge = |number: i64| {
+            let from_origin = self.pitch.saturating_mul(i128::from(number));
+            from_origin.saturating_add(self.origin).clamp(0, self.end)
+        };
+        let (start, stop) = (edge(block), edge(block.saturating_add(1)));
+        let floor = |at: i128| at.checked_div_euclid(self.whole).unwrap_or(0);
+        let from = floor(start.saturating_add(self.whole).saturating_sub(1));
+        let to = floor(stop);
+        let weight = |covered: i128| {
+            let parts = covered.saturating_mul(i128::from(self.unit));
+            u64::try_from(floor(parts.saturating_add(self.whole >> 1_u32))).unwrap_or(0)
+        };
+        let held = |at: i128| u32::try_from(at).unwrap_or(0);
+        Span {
+            after: weight(stop.saturating_sub(to.saturating_mul(self.whole))),
+            before: weight(from.saturating_mul(self.whole).saturating_sub(start)),
+            from: held(from),
+            to: held(to),
+            unit: self.unit,
+        }
+    }
+}
+
+/// The texels of a block along an axis.
+#[derive(Clone, Copy)]
+struct Span {
+    /// The weight of the part covered of the texel after the whole ones.
+    after: u64,
+    /// The weight of the part covered of the texel before the whole ones.
+    before: u64,
+    /// The first texel covered whole.
+    from: u32,
+    /// The texel after the last covered whole.
+    to: u32,
+    /// The weight of a texel covered whole.
+    unit: u64,
+}
+
+impl Span {
+    /// The texels it covers any of, the last excluded.
+    fn all(&self) -> (u32, u32) {
+        (
+            self.from.saturating_sub(u32::from(self.before > 0)),
+            self.to.saturating_add(u32::from(self.after > 0)),
+        )
+    }
+
+    /// The weight of `texel`, one of its own.
+    const fn weight(&self, texel: u32) -> u64 {
+        if texel < self.from {
+            self.before
+        } else if texel < self.to {
+            self.unit
+        } else {
+            self.after
+        }
     }
 }
 
@@ -299,7 +428,7 @@ impl Scale {
 struct Sum {
     /// The colour times the weight.
     color: [u64; 3],
-    /// The texels there.
+    /// The weights of the texels there.
     count: u64,
     /// The shape.
     shape: u64,
@@ -384,12 +513,16 @@ struct Walk {
 
 /// The pixels of an image of one size, taken in the order of its rows.
 pub(super) struct Walks {
+    /// The blocks across that its pixels fall in.
+    columns: Vec<Span>,
     /// Columns per step.
     direction: i32,
     /// The blocks across.
     horizontal: Scale,
     /// The rows.
     lines: Vec<Walk>,
+    /// The first of `columns`.
+    low: i64,
     /// The blocks down.
     vertical: Scale,
     /// The block each row waits for, and the row's walk.
@@ -440,7 +573,7 @@ impl Walks {
     pub(super) fn first(&self) -> u32 {
         self.waiting
             .first()
-            .map_or(0, |waits| self.vertical.texels(waits.0).0)
+            .map_or(0, |waits| self.vertical.texels(waits.0).all().0)
     }
 
     /// Fills `marks` with the blocks `low` to `high` across of block `block` down.
@@ -456,21 +589,27 @@ impl Walks {
         (marks, sums): (&mut Vec<Mark>, &mut Vec<Sum>),
         alpha_is_shape: bool,
     ) -> Result<(), PdfError> {
-        let count = usize::try_from(high.saturating_sub(low)).map_err(|_error| job.limit())?;
+        let index = |at: i64| usize::try_from(at.saturating_sub(self.low)).unwrap_or(0);
+        let within = index(low)..index(high);
+        let columns = self.columns.get(within).unwrap_or_default();
+        let count = columns.len();
         marks.clear();
         if count > marks.capacity() {
             *marks = allocate::room(count, OPERATION)?;
         }
-        let (top, bottom) = self.vertical.texels(block);
-        let (left, _) = self.horizontal.texels(low);
-        let (_, right) = self.horizontal.texels(high.saturating_sub(1));
-        let read = u64::from(right.saturating_sub(left)).saturating_add(1);
-        if self.horizontal.span == 1 && self.vertical.span == 1 {
+        let rows = self.vertical.texels(block);
+        let (top, bottom) = rows.all();
+        // Two blocks may share a texel, which each reads.
+        let read = columns.iter().fold(1, |total: u64, span| {
+            let (left, right) = span.all();
+            total.saturating_add(u64::from(right.saturating_sub(left)))
+        });
+        if self.horizontal.single() && self.vertical.single() {
             job.spend(read.saturating_mul(texels.work()))?;
             texels.read(job, top)?;
-            for column in left..right {
+            for span in columns {
                 let mark = texels
-                    .cell(job, column)?
+                    .cell(job, span.from)?
                     .map(|cell| Mark::of(cell, alpha_is_shape));
                 marks.push(mark.unwrap_or_default());
             }
@@ -481,33 +620,39 @@ impl Walks {
             *sums = allocate::room(count, OPERATION)?;
         }
         sums.resize(count, Sum::default());
+        // Beside the texels, each block's sum, which only narrow blocks do not cover.
+        let wide = self
+            .horizontal
+            .whole
+            .saturating_mul(i128::from(BITS_AT_ONCE));
+        let sums_work = u64::try_from(count)
+            .unwrap_or(u64::MAX)
+            .saturating_mul(SUM_WORK)
+            .saturating_mul(u64::from(self.horizontal.pitch < wide));
+        // An eighth more for walking each texel into its block's sum.
+        let walked = read
+            .saturating_mul(texels.work())
+            .saturating_add(read >> 3_u32);
         for row in top..bottom {
-            // Beside the texels, each block's sum, which only narrow blocks do not cover.
-            let narrow = self.horizontal.span < BITS_AT_ONCE;
-            let sums_work = u64::try_from(count)
-                .unwrap_or(u64::MAX)
-                .saturating_mul(SUM_WORK)
-                .saturating_mul(u64::from(narrow));
-            // An eighth more for walking each texel into its block's sum.
-            let walked = read
-                .saturating_mul(texels.work())
-                .saturating_add(read >> 3_u32);
             job.spend(walked.saturating_add(sums_work))?;
             texels.read(job, row)?;
-            for (sum, across) in sums.iter_mut().zip(low..high) {
-                let (from, to) = self.horizontal.texels(across);
+            let down = rows.weight(row);
+            for (sum, span) in sums.iter_mut().zip(columns) {
+                let (left, right) = span.all();
                 // Counted by bytes only where that saves more than it costs.
-                if to.saturating_sub(from) >= BITS_AT_ONCE
-                    && let Some(counted) = texels.bits(job, (from, to))?
+                let counted = if span.to.saturating_sub(span.from) >= BITS_AT_ONCE
+                    && let Some(cells) = texels.bits(job, (span.from, span.to))?
                 {
-                    for (cell, times) in counted {
-                        sum.add(cell, times);
+                    for (cell, times) in cells {
+                        sum.add(cell, times.saturating_mul(span.unit).saturating_mul(down));
                     }
-                    continue;
-                }
-                for column in from..to {
+                    span.from..span.to
+                } else {
+                    left..left
+                };
+                for column in (left..counted.start).chain(counted.end..right) {
                     if let Some(cell) = texels.cell(job, column)? {
-                        sum.add(cell, 1);
+                        sum.add(cell, span.weight(column).saturating_mul(down));
                     }
                 }
             }
@@ -529,11 +674,24 @@ impl Walks {
     ) -> Result<Option<Self>, PdfError> {
         let ([first, second], [width, height]) = (placed.axes, size);
         let direction = if second.across < 0 { -1_i32 } else { 1_i32 };
+        let mut horizontal = Scale::new(placed, first, width, direction);
+        let mut vertical = Scale::new(placed, second, height, direction);
+        let (wide, high) = (horizontal.length(), vertical.length());
+        horizontal.unit = whole_weight(wide, high);
+        vertical.unit = whole_weight(high, wide);
+        let (low, last) = horizontal.reached(first, area);
+        let count = last.saturating_sub(low).saturating_add(1);
+        job.spend(u64::try_from(count).unwrap_or(u64::MAX))?;
+        let room = usize::try_from(count).map_err(|_error| job.limit())?;
+        let mut columns = allocate::room(room, OPERATION)?;
+        columns.extend((low..=last).map(|block| horizontal.texels(block)));
         let mut found = Self {
+            columns,
             direction,
-            horizontal: Scale::new(first, placed.whole, width, direction),
+            horizontal,
             lines: allocate::room(area.height(), OPERATION)?,
-            vertical: Scale::new(second, placed.whole, height, direction),
+            low,
+            vertical,
             waiting: BTreeSet::new(),
         };
         for row in area.top..area.bottom {
@@ -572,7 +730,7 @@ impl Walks {
         (start.min(end), start.max(end).saturating_add(1))
     }
 
-    /// Writes every pixel to `target` from `texels`, whose rows it reads once, in order.
+    /// Writes every pixel to `target` from `texels`, whose rows it reads in order.
     ///
     /// # Errors
     ///
@@ -622,26 +780,15 @@ impl Walks {
     const fn step(&self, walk: &mut Walk) {
         walk.left = walk.left.saturating_sub(1);
         walk.x_at = walk.x_at.saturating_add(self.direction);
-        walk.over = walk
-            .over
-            .plus(self.horizontal.step, self.horizontal.divisor);
-        walk.rank = walk.rank.plus(self.vertical.step, self.vertical.divisor);
+        walk.over = walk.over.plus(self.horizontal.step, self.horizontal.pitch);
+        walk.rank = walk.rank.plus(self.vertical.step, self.vertical.pitch);
     }
 
-    /// The texels, as columns and rows, that no pixel of `area` reaches past: the map is linear,
-    /// so its corners reach furthest.
+    /// The texels, as columns and rows, that no pixel of `area` reaches past.
     pub(super) fn window(&self, placed: &Placed, area: Area) -> Area {
-        let (end, last) = (area.right.saturating_sub(1), area.bottom.saturating_sub(1));
         let range = |axis: Axis, scale: &Scale| {
-            let corners = [
-                axis.at(area.left, area.top),
-                axis.at(end, area.top),
-                axis.at(area.left, last),
-                axis.at(end, last),
-            ];
-            let block = |value: i128| scale.texels(scale.block(scale.place(value)));
-            let (from, _) = block(corners.into_iter().fold(i128::MAX, i128::min));
-            let (_, to) = block(corners.into_iter().fold(i128::MIN, i128::max));
+            let (low, last) = scale.reached(axis, area);
+            let ((from, _), (_, to)) = (scale.texels(low).all(), scale.texels(last).all());
             [from, to].map(|texel| i32::try_from(texel).unwrap_or(i32::MAX))
         };
         let [first, second] = placed.axes;
@@ -693,6 +840,15 @@ fn pixel_wide(side: Fixed, start: Fixed) -> (Fixed, Fixed) {
 fn product(left: u8, right: u8) -> u8 {
     let wide = |share: u8| u16::from(share).wrapping_mul(0x0101);
     fixed::byte(fixed::unit(wide(left), wide(right)))
+}
+
+/// The weight of a whole texel along an axis with `own` texels a block, `other` along the other axis.
+fn whole_weight(own: u64, other: u64) -> u64 {
+    let most = BLOCK_WEIGHT
+        .checked_div(other)
+        .unwrap_or(0)
+        .min(AXIS_WEIGHT);
+    most.checked_div(own).unwrap_or(0).max(1)
 }
 
 /// `terms`, an upright side thinner than a pixel made one.

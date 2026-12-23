@@ -7,7 +7,8 @@ use core::iter::repeat_n;
 
 use crate::font_program::encoding::{self, Label, Names};
 use crate::font_program::{
-    Fault, GLYPH_WORK, ONE, Outline, Span, Table, coordinate, field, short, size, times,
+    Fault, GLYPH_WORK, ONE, Outline, Span, Table, coordinate, field, is_collection, short, size,
+    times,
 };
 use crate::render::fixed::{quotient, saturated};
 
@@ -17,8 +18,14 @@ const COMPONENTS: u32 = 256;
 /// Composites inside each other.
 const DEPTH: u32 = 8;
 
+/// Fonts of a collection whose names are read.
+const MEMBERS: usize = 64;
+
 /// Points, and contours, of one glyph.
 const POINTS: usize = 0x1_0000;
+
+/// Records of a `name` table read.
+const RECORDS: usize = 256;
 
 /// An sfnt's tables.
 pub(crate) struct Font {
@@ -26,6 +33,8 @@ pub(crate) struct Font {
     compact: Option<Span>,
     /// The number of glyphs.
     count: u16,
+    /// Where its table directory lies.
+    directory: usize,
     /// The `glyf` table.
     glyf: Option<Span>,
     /// The `hmtx` table and its count of advances, `hhea`'s `numberOfHMetrics`.
@@ -109,6 +118,18 @@ impl Font {
 
     /// The glyph's bytes; empty for a blank one.
     fn data<'font>(&self, bytes: &'font [u8], glyph: u32) -> Option<&'font [u8]> {
+        let (data, flawed) = self.found(bytes, glyph)?;
+        (!flawed).then_some(data)
+    }
+
+    /// Where its table directory lies.
+    pub(crate) const fn directory(&self) -> usize {
+        self.directory
+    }
+
+    /// The glyph's bytes and whether its `loca` offset is above the next, when they run from
+    /// it to the end of `glyf` (ISO/IEC 14496-22, 5.3.3); empty for a blank one.
+    fn found<'font>(&self, bytes: &'font [u8], glyph: u32) -> Option<(&'font [u8], bool)> {
         if glyph >= u32::from(self.count) {
             return None;
         }
@@ -120,11 +141,14 @@ impl Font {
         let next = at.checked_add(width)?;
         let end = size(field(loca, next, width)?).checked_mul(scale)?;
         if first == end {
-            return Some(&[]);
+            return Some((&[], false));
         }
         let glyf = self.glyf?.of(bytes)?;
+        if first > end && first < glyf.len() {
+            return Some((glyf.get(first..)?, true));
+        }
         // The last glyph may lack its padding.
-        glyf.get(first..end.min(glyf.len()))
+        Some((glyf.get(first..end.min(glyf.len()))?, false))
     }
 
     /// How many glyphs it has.
@@ -183,7 +207,8 @@ impl Font {
             .or_else(|| self.names.find(bytes, name))
     }
 
-    /// Passes the outline of `glyph` to `out`.
+    /// Passes the outline of `glyph` to `out`; returns the steps it took and whether a glyph's
+    /// `loca` offset was above the next.
     ///
     /// # Errors
     ///
@@ -193,12 +218,13 @@ impl Font {
         bytes: &[u8],
         glyph: u32,
         out: &mut dyn Outline,
-    ) -> Result<u64, (Fault, u64)> {
+    ) -> Result<(u64, bool), (Fault, u64)> {
         let mut walk = Walk {
             bytes,
             components: 0,
             contours: 0,
             ends: Vec::new(),
+            flawed: false,
             font: self,
             moved: 0,
             points: Vec::new(),
@@ -218,17 +244,26 @@ impl Font {
             trace(points, out);
             first = *end;
         }
-        Ok(steps)
+        Ok((steps, walk.flawed))
     }
 
-    /// The sfnt in `bytes`; adds the work reading it took past its bytes to `spent`: 16 a glyph
-    /// of `glyf` and sorting names.
+    /// The sfnt in `bytes`, of a collection the font named `wanted`; adds the work reading it
+    /// took past its bytes to `spent`: 16 a glyph of `glyf`, sorting names and finding the font.
     ///
     /// # Errors
     ///
     /// [`Fault::Broken`] for a damaged sfnt or one without glyphs.
-    pub(crate) fn parse(bytes: &[u8], spent: &mut u64) -> Result<Self, Fault> {
-        let tables = Tables::read(bytes).ok_or(Fault::Broken)?;
+    pub(crate) fn parse(
+        bytes: &[u8],
+        wanted: Option<&[u8]>,
+        spent: &mut u64,
+    ) -> Result<Self, Fault> {
+        let directory = if is_collection(bytes) {
+            member(bytes, wanted, spent).ok_or(Fault::Broken)?
+        } else {
+            0
+        };
+        let tables = Tables::read(bytes, directory).ok_or(Fault::Broken)?;
         let head = tables.head.and_then(|span| span.of(bytes));
         let units = head
             .and_then(|data| short(data, 18))
@@ -244,6 +279,7 @@ impl Font {
         let mut font = Self {
             compact: tables.compact,
             count: declared.unwrap_or(0),
+            directory,
             glyf: tables.glyf,
             hmtx: tables.hmtx.zip(metrics),
             loca: tables.loca.unwrap_or_default(),
@@ -387,16 +423,21 @@ struct Tables {
     loca: Option<Span>,
     /// `maxp`.
     maxp: Option<Span>,
+    /// `name`.
+    name: Option<Span>,
     /// `post`.
     post: Option<Span>,
 }
 
 impl Tables {
-    /// The table directory.
-    fn read(bytes: &[u8]) -> Option<Self> {
+    /// The table directory at `directory`.
+    fn read(bytes: &[u8], directory: usize) -> Option<Self> {
         let mut tables = Self::default();
-        for index in 0..usize::from(short(bytes, 4)?) {
-            let at = index.checked_mul(16)?.checked_add(12)?;
+        for index in 0..usize::from(short(bytes, directory.checked_add(4)?)?) {
+            let at = index
+                .checked_mul(16)?
+                .checked_add(12)?
+                .checked_add(directory)?;
             let Some(tag) = bytes.get(at..at.checked_add(4)?) else {
                 break;
             };
@@ -409,6 +450,7 @@ impl Tables {
                 b"hmtx" => &mut tables.hmtx,
                 b"loca" => &mut tables.loca,
                 b"maxp" => &mut tables.maxp,
+                b"name" => &mut tables.name,
                 b"post" => &mut tables.post,
                 _ => continue,
             };
@@ -430,6 +472,8 @@ struct Walk<'font> {
     contours: usize,
     /// The position past each contour.
     ends: Vec<usize>,
+    /// Whether a glyph's `loca` offset was above the next.
+    flawed: bool,
     /// The font.
     font: &'font Font,
     /// The points each component's placing moved, counted once per level.
@@ -498,7 +542,8 @@ impl<'font> Walk<'font> {
         if depth > DEPTH {
             return Err(Fault::Limit);
         }
-        let data = self.font.data(self.bytes, glyph).ok_or(Fault::Broken)?;
+        let (data, flawed) = self.font.found(self.bytes, glyph).ok_or(Fault::Broken)?;
+        self.flawed |= flawed;
         if data.is_empty() {
             return Ok(());
         }
@@ -728,14 +773,93 @@ fn lookup(table: &[u8], character: u32) -> Option<u32> {
     }
 }
 
-/// Whether `bytes` open as an sfnt does.
+/// Whether `bytes` open as an sfnt or a collection does.
 pub(crate) fn matches(bytes: &[u8]) -> bool {
-    matches!(bytes.get(..4), Some([0, 1, 0, 0] | b"true" | b"OTTO"))
+    matches!(
+        bytes.get(..4),
+        Some([0, 1, 0, 0] | b"true" | b"OTTO" | b"ttcf")
+    )
+}
+
+/// The table directory of the font of the collection in `bytes` whose `name` table gives
+/// `wanted`, not empty, as its PostScript name, else of the first (ISO/IEC 14496-22, 5.1);
+/// adds the records read to `spent`.
+fn member(bytes: &[u8], wanted: Option<&[u8]>, spent: &mut u64) -> Option<usize> {
+    let count = size(field(bytes, 8, 4)?).min(MEMBERS);
+    let directories: Vec<usize> = (0..count)
+        .map_while(|index| field(bytes, index.checked_mul(4)?.checked_add(12)?, 4).map(size))
+        .collect();
+    let first = *directories.first()?;
+    let Some(name) = wanted.filter(|given| !given.is_empty()) else {
+        return Some(first);
+    };
+    let found = directories.into_iter().find(|directory| {
+        let records = directory
+            .checked_add(4)
+            .and_then(|at| short(bytes, at))
+            .unwrap_or(0);
+        *spent = spent.saturating_add(u64::from(records));
+        let table = Tables::read(bytes, *directory).and_then(|tables| tables.name);
+        table.is_some_and(|span| names(bytes, span, name, spent))
+    });
+    Some(found.unwrap_or(first))
 }
 
 /// The middle of two values.
 fn middle(first: i64, second: i64) -> i64 {
     quotient(i128::from(first.saturating_add(second)), 2).map_or(0, saturated)
+}
+
+/// Whether the `name` table `span` gives `wanted` as the PostScript name, name ID 6 (ISO/IEC
+/// 14496-22, 5.2.6).
+///
+/// Bytes on the Macintosh platform, UTF-16BE on Unicode and Windows; adds the records read and
+/// the bytes compared to `spent`.
+fn names(bytes: &[u8], span: Span, wanted: &[u8], spent: &mut u64) -> bool {
+    let Some(data) = span.of(bytes) else {
+        return false;
+    };
+    let (Some(count), Some(storage)) = (short(data, 2), short(data, 4)) else {
+        return false;
+    };
+    for index in 0..usize::from(count).min(RECORDS) {
+        let at = index.saturating_mul(12).saturating_add(6);
+        let value = |offset: usize| short(data, at.saturating_add(offset));
+        let (Some(platform), Some(id), Some(length), Some(offset)) =
+            (value(0), value(6), value(8), value(10))
+        else {
+            break;
+        };
+        *spent = spent.saturating_add(1);
+        let wide = match platform {
+            1 => false,
+            0 | 3 => true,
+            _ => continue,
+        };
+        let width = if wide { 2 } else { 1 };
+        if id != 6 || usize::from(length) != wanted.len().saturating_mul(width) {
+            continue;
+        }
+        *spent = spent.saturating_add(u64::from(length));
+        let start = usize::from(storage).saturating_add(usize::from(offset));
+        let Some(given) = data.get(start..start.saturating_add(usize::from(length))) else {
+            continue;
+        };
+        let same = if wide {
+            given
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .zip(wanted)
+                .all(|(pair, byte)| *pair == [0, *byte])
+        } else {
+            given == wanted
+        };
+        if same {
+            return true;
+        }
+    }
+    false
 }
 
 /// The names in `post` of the first `glyphs`: the names of others are never asked for.

@@ -27,7 +27,7 @@ use crate::render::text::type3::Procedures;
 use crate::{ErrorCode, PdfError};
 use cache::Embedded;
 use composite::{Composite, descendant};
-use simple::{holder, missing, named, simple, stand_in, widths};
+use simple::{holder, missing, named, simple, stand_in, untagged, widths};
 
 /// The bytes a font's dictionary gives at least.
 const TABLE_SIZE: u64 = 0x1100;
@@ -537,6 +537,9 @@ struct Tables {
     lent: Vec<Option<Face>>,
     /// `Widths` or a standard font's fallback face give its advances.
     measured: bool,
+    /// The `BaseFont`, the `CIDFont`'s for Type 0, without its subset tag, of a font with a
+    /// program; empty when it is no name: it picks a collection's font.
+    named: Vec<u8>,
     /// Its part as a Type 3 font.
     procedures: Option<Procedures>,
     /// What draws it as a composite font without a program, once read; none: nothing does.
@@ -593,6 +596,7 @@ impl Tables {
                 .saturating_add(u64::try_from(map).unwrap_or(u64::MAX))
         });
         let procedures = self.procedures.as_ref().map_or(0, Procedures::bytes);
+        let named = u64::try_from(self.named.capacity()).unwrap_or(u64::MAX);
         let lent = self
             .lent
             .capacity()
@@ -601,6 +605,7 @@ impl Tables {
             .saturating_add(u64::try_from(lent).unwrap_or(u64::MAX))
             .saturating_add(composite)
             .saturating_add(procedures)
+            .saturating_add(named)
             .saturating_add(self.descriptor.as_ref().map_or(0, data::size))
             .saturating_add(self.encoding.as_ref().map_or(0, Encoding::bytes))
     }
@@ -869,7 +874,18 @@ fn made(
     let mut program = if let Some(found) = listed.as_ref() {
         let stream = &found.0;
         tables.file = stream.id();
-        run.caches.fonts.loaded.program(job, stream)?
+        // A simple font's is read again in `simple`; a CIDFont's that cannot be read is none.
+        let base = if composed.is_some() {
+            data::entry(job, described, b"BaseFont").ok()
+        } else {
+            Some(data::entry(job, described, b"BaseFont")?)
+        };
+        let given = base.as_ref().and_then(|entry| data::name(entry.value()));
+        tables.named = untagged(given.unwrap_or_default()).to_vec();
+        run.caches
+            .fonts
+            .loaded
+            .program(job, stream, &tables.named)?
     } else {
         None
     };

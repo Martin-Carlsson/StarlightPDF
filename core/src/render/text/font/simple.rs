@@ -541,6 +541,8 @@ pub(super) fn simple(
     let descriptor = data::entry(job, owner, b"FontDescriptor")?;
     let given = widths(job, owner, missing(job, owner)?)?;
     tables.measured = given.is_some();
+    // A program that cannot be used draws as none embedded, at `Widths` (9.8.2).
+    tables.embedded &= embedded.is_some() || given.is_none();
     tables.advances(&given.unwrap_or_else(|| vec![None; 256]));
     let encoding = Encoding::read(job, owner)?;
     looked_up(job)?;
@@ -777,7 +779,7 @@ fn substituted(
 }
 
 /// `name` without a subset tag (9.9.2).
-fn untagged(name: &[u8]) -> &[u8] {
+pub(super) fn untagged(name: &[u8]) -> &[u8] {
     let tagged = name
         .get(..7)
         .is_some_and(|tag| tag.iter().take(6).all(u8::is_ascii_uppercase) && tag.ends_with(b"+"));

@@ -49,15 +49,16 @@ struct Dict {
 }
 
 impl Dict {
-    /// The DICT in `data` (TN 5176, 4), taken from what is `left` of the limit.
+    /// The DICT in `data` (TN 5176, 4), taken from what is `left` of the limit; sets `damaged`
+    /// when [`walk`] passes over a flaw.
     ///
     /// # Errors
     ///
-    /// [`Fault::Limit`] past the bytes `left`, [`Fault::Broken`] for a damaged DICT.
-    fn read(data: &[u8], left: &mut usize) -> Result<Self, Fault> {
+    /// [`Fault::Limit`] past the bytes `left`, [`Fault::Broken`] for a cut operator.
+    fn read(data: &[u8], left: &mut usize, damaged: &mut bool) -> Result<Self, Fault> {
         *left = left.checked_sub(data.len()).ok_or(Fault::Limit)?;
         let mut dict = Self::default();
-        walk(data, |operator, _written, operands| {
+        *damaged |= walk(data, |operator, _written, operands| {
             dict.set(operator, operands);
         })?;
         Ok(dict)
@@ -103,6 +104,8 @@ pub(crate) struct Font {
     charset: Vec<[u16; 2]>,
     /// The glyph of each code.
     codes: Vec<u16>,
+    /// Whether a DICT read had a flaw [`walk`] passed over.
+    damaged: bool,
     /// The global subroutines.
     globals: Index,
     /// The charstrings.
@@ -223,6 +226,11 @@ impl Font {
             .saturating_add(self.names.held())
     }
 
+    /// Whether a DICT read had a flaw passed over.
+    pub(crate) const fn is_damaged(&self) -> bool {
+        self.damaged
+    }
+
     /// Whether CID-keyed.
     pub(crate) const fn is_keyed(&self) -> bool {
         self.keyed
@@ -299,7 +307,12 @@ impl Font {
         let (tops, after_tops) = Index::read(data, after_names)?;
         let (strings, after_strings) = Index::read(data, after_tops)?;
         let (globals, _) = Index::read(data, after_strings)?;
-        let top = Dict::read(tops.object(data, 0).ok_or(Fault::Broken)?, left)?;
+        let mut damaged = false;
+        let top = Dict::read(
+            tops.object(data, 0).ok_or(Fault::Broken)?,
+            left,
+            &mut damaged,
+        )?;
         if top.kind.is_some_and(|kind| kind != 2) {
             return Err(Fault::Broken);
         }
@@ -315,7 +328,7 @@ impl Font {
             .map(|(id, glyph)| [*id, glyph])
             .collect();
         sorted.sort_unstable();
-        let groups = groups(data, &top, left)?;
+        let groups = groups(data, &top, left, &mut damaged)?;
         let (codes, names) = if top.keyed {
             (Vec::new(), Names::default())
         } else {
@@ -326,6 +339,7 @@ impl Font {
         Ok(Self {
             charset: sorted,
             codes,
+            damaged,
             globals,
             glyphs,
             groups,
@@ -558,14 +572,19 @@ fn find(charset: &[[u16; 2]], id: u16) -> Option<u16> {
     (found == id).then_some(glyph)
 }
 
-/// What each font DICT gives its glyphs.
+/// What each font DICT gives its glyphs; sets `damaged` as [`Dict::read`].
 ///
 /// # Errors
 ///
 /// [`Fault::Broken`] for a damaged DICT or INDEX, [`Fault::Limit`] past the DICT bytes `left`.
-fn groups(data: &[u8], top: &Dict, left: &mut usize) -> Result<Vec<Group>, Fault> {
+fn groups(
+    data: &[u8],
+    top: &Dict,
+    left: &mut usize,
+    damaged: &mut bool,
+) -> Result<Vec<Group>, Fault> {
     let Some(at) = top.fonts.filter(|_at| top.keyed) else {
-        let (routines, subrs, widths) = settings(data, top, left)?;
+        let (routines, subrs, widths) = settings(data, top, left, damaged)?;
         return Ok(vec![Group {
             matrix: top.matrix,
             private: private(top),
@@ -580,7 +599,11 @@ fn groups(data: &[u8], top: &Dict, left: &mut usize) -> Result<Vec<Group>, Fault
     // FDSelect counts in a byte.
     (0..usize::from(fonts.count).min(256))
         .map(|index| {
-            let dict = Dict::read(fonts.object(data, index).ok_or(Fault::Broken)?, left)?;
+            let dict = Dict::read(
+                fonts.object(data, index).ok_or(Fault::Broken)?,
+                left,
+                damaged,
+            )?;
             let matrix = match (dict.matrix, top.matrix) {
                 (Some(own), Some(outer)) => Some(product(own, outer)),
                 (own, outer) => own.or(outer),
@@ -593,7 +616,7 @@ fn groups(data: &[u8], top: &Dict, left: &mut usize) -> Result<Vec<Group>, Fault
             let (routines, subrs, widths) = if let Some(known) = found {
                 known
             } else {
-                let made = settings(data, &dict, left)?;
+                let made = settings(data, &dict, left, damaged)?;
                 read.push((key, made));
                 made
             };
@@ -639,8 +662,9 @@ fn natural(value: i64) -> Option<usize> {
     usize::try_from(value >> 32_u32).ok()
 }
 
-/// The DICT operand that starts with `first`, with 32 fraction bits, and the bytes after it.
-fn operand(first: u8, rest: &[u8]) -> Option<(i64, &[u8])> {
+/// The DICT operand that starts with `first`, with 32 fraction bits, none when malformed, and the
+/// bytes after it; none when the DICT ends within it.
+fn operand(first: u8, rest: &[u8]) -> Option<(Option<i64>, &[u8])> {
     let (value, after) = match first {
         29 => {
             let (read, after) = rest.split_at_checked(4)?;
@@ -649,26 +673,29 @@ fn operand(first: u8, rest: &[u8]) -> Option<(i64, &[u8])> {
         30 => return packed(rest),
         _ => encoded(first, rest)?,
     };
-    Some((value.saturating_mul(1_i64 << 32_u32), after))
+    Some((Some(value.saturating_mul(1_i64 << 32_u32)), after))
 }
 
-/// A real number in nibbles.
-fn packed(rest: &[u8]) -> Option<(i64, &[u8])> {
-    let mut text = Vec::new();
+/// A real number in nibbles, none when malformed, and the bytes after it; none when it has no
+/// end (TN 5176, Table 5).
+fn packed(rest: &[u8]) -> Option<(Option<i64>, &[u8])> {
+    let (mut text, mut reserved) = (Vec::new(), false);
     for (index, byte) in rest.iter().enumerate() {
         for nibble in [*byte >> 4_u32, *byte & 0xF] {
-            // No honest number is longer.
-            if text.len() > 64 {
-                return None;
-            }
             match nibble {
-                0..=9 => text.push(b'0'.saturating_add(nibble)),
+                0xD => reserved = true,
+                0xF => {
+                    // No honest number is longer.
+                    let number = decimal(&text).filter(|_| !reserved && text.len() <= 64);
+                    return Some((number, rest.get(index.checked_add(1)?..)?));
+                }
+                // Past that only its end is sought.
+                _ if text.len() > 64 => {}
                 0xA => text.push(b'.'),
                 0xB => text.push(b'E'),
                 0xC => text.extend_from_slice(b"E-"),
                 0xE => text.push(b'-'),
-                0xF => return Some((decimal(&text)?, rest.get(index.checked_add(1)?..)?)),
-                _ => return None,
+                digit => text.push(b'0'.saturating_add(digit)),
             }
         }
     }
@@ -737,12 +764,17 @@ fn selected(data: &[u8], at: usize, glyph: u32) -> Option<usize> {
     }
 }
 
-/// What the Private DICT of `dict` gives.
+/// What the Private DICT of `dict` gives; sets `damaged` as [`Dict::read`].
 ///
 /// # Errors
 ///
 /// [`Fault::Broken`] for a damaged Private DICT or INDEX, [`Fault::Limit`] past the DICT bytes `left`.
-fn settings(data: &[u8], dict: &Dict, left: &mut usize) -> Result<Settings, Fault> {
+fn settings(
+    data: &[u8],
+    dict: &Dict,
+    left: &mut usize,
+    damaged: &mut bool,
+) -> Result<Settings, Fault> {
     let Some([length, at]) = private(dict) else {
         return Ok((Index::default(), None, [0; 2]));
     };
@@ -750,7 +782,7 @@ fn settings(data: &[u8], dict: &Dict, left: &mut usize) -> Result<Settings, Faul
         .checked_add(length)
         .and_then(|end| data.get(at..end))
         .ok_or(Fault::Broken)?;
-    let read = Dict::read(private, left)?;
+    let read = Dict::read(private, left, damaged)?;
     let widths = read.widths.map(|width| width >> 16_u32);
     let Some(offset) = read.routines else {
         return Ok((Index::default(), None, widths));
@@ -762,15 +794,20 @@ fn settings(data: &[u8], dict: &Dict, left: &mut usize) -> Result<Settings, Faul
 /// Passes `each` every entry of the DICT `data`: its operator, an escaped one from `0x0C00`, its
 /// operands as written and the values of the first [`OPERANDS`] (TN 5176, 4).
 ///
+/// Returns whether it passed over a flaw: an entry with a malformed operand, dropped, or an end
+/// within an operand, where it stops.
+///
 /// # Errors
 ///
-/// [`Fault::Broken`] for a cut operator or a damaged operand.
-fn walk<'data, F>(data: &'data [u8], mut each: F) -> Result<(), Fault>
+/// [`Fault::Broken`] for a cut operator.
+fn walk<'data, F>(data: &'data [u8], mut each: F) -> Result<bool, Fault>
 where
     F: FnMut(u16, &'data [u8], &[i64]),
 {
     let mut operands = Vec::with_capacity(OPERANDS);
     let (mut rest, mut begun) = (data, data);
+    // Whether a flaw was passed over, and whether in this entry.
+    let (mut damaged, mut dropped) = (false, false);
     while let Some((first, tail)) = rest.split_first() {
         let (operator, after) = match *first {
             12 => {
@@ -780,22 +817,29 @@ where
             // Reserved ones too (TN 5176, Table 3), which are then ignored.
             plain @ (0..=27 | 31 | 255) => (u16::from(plain), tail),
             lead => {
-                let (value, after) = operand(lead, tail).ok_or(Fault::Broken)?;
+                let Some((value, after)) = operand(lead, tail) else {
+                    return Ok(true);
+                };
                 rest = after;
-                if operands.len() < OPERANDS {
-                    operands.push(value);
+                match value {
+                    Some(read) if operands.len() < OPERANDS => operands.push(read),
+                    Some(_) => {}
+                    None => (damaged, dropped) = (true, true),
                 }
                 continue;
             }
         };
-        let written = begun.len().saturating_sub(rest.len());
-        each(
-            operator,
-            begun.get(..written).unwrap_or_default(),
-            &operands,
-        );
+        if !dropped {
+            let written = begun.len().saturating_sub(rest.len());
+            each(
+                operator,
+                begun.get(..written).unwrap_or_default(),
+                &operands,
+            );
+        }
         operands.clear();
+        dropped = false;
         (rest, begun) = (after, after);
     }
-    Ok(())
+    Ok(damaged)
 }

@@ -1,4 +1,4 @@
-// Installs the packed package into a temporary directory and serves it to headless Chrome.
+// Installs the packed package into a temporary directory and serves it to a browser.
 import { spawn } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -8,7 +8,7 @@ import { delimiter, dirname, extname, join, relative, resolve, sep } from "node:
 import { after } from "node:test";
 import { pathToFileURL } from "node:url";
 import type { Api } from "./api.mts";
-import { chrome, SWITCHES } from "./chrome.mts";
+import { BROWSER, launch, named } from "./browsers.mts";
 
 /** The repository root. */
 export const ROOT = resolve(import.meta.dirname, "..", "..", "..");
@@ -17,7 +17,7 @@ export const ROOT = resolve(import.meta.dirname, "..", "..", "..");
 export const NESTED = "tests/corpus/page-count/nested-tree.pdf";
 
 /** The longest a browser page may take to report. */
-const TIMEOUT = 300_000;
+const TIMEOUT = 400_000;
 
 /** These tests' directory as the test server serves it. */
 const HERE = `/repo/${relative(ROOT, import.meta.dirname)
@@ -178,7 +178,7 @@ async function respond(
   request: IncomingMessage,
   response: ServerResponse,
   requests: string[],
-  report: (body: unknown) => void,
+  report: (body: unknown, agent: string) => void,
   isolated: boolean,
 ): Promise<void> {
   const path = decodeURIComponent(new URL(request.url ?? "/", "http://localhost").pathname);
@@ -193,7 +193,7 @@ async function respond(
     }
     body += decoder.decode();
     if (path === "/result") {
-      report(JSON.parse(body));
+      report(JSON.parse(body), request.headers["user-agent"] ?? "");
     } else if (path === "/case") {
       console.error(body);
     }
@@ -213,40 +213,35 @@ async function respond(
   response.writeHead(200, { "cache-control": "no-store", "content-type": type, ...isolation }).end(body);
 }
 
-/** Opens `html` in a fresh headless Chrome, served cross-origin `isolated`; its report `{ ok }`, or a rejection. */
+/** Opens `html` in a fresh {@link BROWSER}, served cross-origin `isolated`; its report `{ ok }`, or a rejection. */
 export async function browse(installed: Installed, html: string, isolated = true): Promise<Browsed> {
   pages += 1;
   const name = `page-${pages}.html`;
   await writeFile(join(installed.dir, name), html);
   const requests: string[] = [];
   const reported = Promise.withResolvers<unknown>();
+  const report = (body: unknown, agent: string): void => {
+    if (named(agent) === BROWSER) {
+      reported.resolve(body);
+    } else {
+      reported.reject(new Error(`not ${BROWSER} but ${agent} reported`));
+    }
+  };
   const server = createServer((request, response) => {
-    respond(installed.dir, request, response, requests, reported.resolve, isolated).catch(reported.reject);
+    respond(installed.dir, request, response, requests, report, isolated).catch(reported.reject);
   });
   await new Promise<void>((done) => {
     server.listen(0, "127.0.0.1", done);
   });
   const address = server.address();
   const port = typeof address === "object" && address !== null ? address.port : 0;
-  const profile = await mkdtemp(join(tmpdir(), "starlightpdf-chrome-"));
-  const browser = spawn(chrome(), [...SWITCHES, `--user-data-dir=${profile}`, `http://127.0.0.1:${port}/${name}`], {
-    stdio: "ignore",
-  });
-  const exited = new Promise<void>((done) => {
-    browser.once("exit", () => {
-      done();
-    });
-    browser.once("error", () => {
-      done();
-    });
-  });
+  const profile = await mkdtemp(join(tmpdir(), "starlightpdf-browser-"));
+  const browser = launch(`http://127.0.0.1:${port}/${name}`, profile);
   let timer = 0;
   try {
     const result = await Promise.race([
       reported.promise,
-      exited.then(() => {
-        throw new Error("Chrome exited");
-      }),
+      browser.failed,
       new Promise((_, fail) => {
         timer = setTimeout(() => {
           fail(new Error(`no report in ${TIMEOUT} ms`));
@@ -261,10 +256,7 @@ export async function browse(installed: Installed, html: string, isolated = true
     throw new Error(`${String(error)}\nrequested:\n${requests.join("\n")}`);
   } finally {
     clearTimeout(timer);
-    if (browser.exitCode === null && browser.signalCode === null) {
-      browser.kill();
-    }
-    await exited;
+    await browser.stop();
     server.closeAllConnections();
     await new Promise<void>((done) => {
       server.close(done);
