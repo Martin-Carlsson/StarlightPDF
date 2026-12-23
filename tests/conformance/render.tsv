@@ -423,6 +423,33 @@ render_bytes	tests/corpus/render/image-inline-dictionary-counted.pdf	decoded_lim
 # ISO 32000-2:2020, 8.9.5: a 1-bit image of 800 x 800 on 100 x 100 pixels, one in four samples set on the left and three
 #   in four on the right, gives the grey of its share of set samples.
 render_bytes	tests/corpus/render/image-1bit-shrunk.pdf	100x100 25,50=404040~1 75,50=bfbfbf~1
+# ISO 32000-2:2020, 8.9.5, leaves reducing an image open: a pixel is the mean of the samples it covers, each by the share
+#   covered. 60 x 60 samples, every third column black from the second, on 40 x 40 pixels: 170 each.
+render_bytes	tests/corpus/render/image-reduce-thirds.pdf	40x40 0,0=aaaaaa~1 1,0=aaaaaa~1 2,0=aaaaaa~1 19,20=aaaaaa~1 20,20=aaaaaa~1 38,39=aaaaaa~1 39,39=aaaaaa~1
+# From the first column: 85 and 255 in turn; on 24 pixels 153 four times, then 204 twice.
+render_bytes	tests/corpus/render/image-reduce-shifted.pdf	40x40 0,0=555555~1 1,0=ffffff~1 2,0=555555~1 3,0=ffffff~1 20,20=555555~1 21,20=ffffff~1 38,39=555555~1 39,39=ffffff~1
+render_bytes	tests/corpus/render/image-reduce-shifted.pdf	fit=24	24x24 0,0=999999~1 1,0=999999~1 2,0=999999~1 3,0=999999~1 4,0=cccccc~1 5,0=cccccc~1 6,0=999999~1 18,23=999999~1 19,23=999999~1 20,23=999999~1 21,23=999999~1 22,23=cccccc~1 23,23=cccccc~1
+# Whole reductions, here by 2, and a sample a pixel.
+render_bytes	tests/corpus/render/image-reduce-shifted-30.pdf	30x30 0,0=808080~1 1,0=808080~1 2,0=ffffff~1 3,0=808080~1 15,15=808080~1 16,15=808080~1 17,15=ffffff~1 27,29=808080~1 28,29=808080~1 29,29=ffffff~1
+render_bytes	tests/corpus/render/image-reduce-shifted.pdf	fit=60	60x60 0,0=000000 1,0=ffffff 2,0=ffffff 3,0=000000 57,59=000000 58,59=ffffff 59,59=ffffff
+# The same at 150 pixels an inch, the image 5/12 of a pixel in, so pixel n has its centre in sample or pair n: a
+#   chequerboard as it is, and the pairs 255, 153 and 0, 102 as 204 and 51.
+render_bytes	tests/corpus/render/image-reduce-nominal-1.pdf	resolution=150	100x100 0,60=ffffff 1,60=000000 2,60=ffffff 3,60=000000 0,61=000000 1,61=ffffff 48,98=ffffff 49,98=000000
+render_bytes	tests/corpus/render/image-reduce-nominal-2.pdf	resolution=150	100x100 0,60=cccccc 1,60=333333 2,60=cccccc 3,60=333333 48,98=cccccc 49,98=333333
+# 3508 samples, the first 1403 black, on 2.5 pixels, 0.4 in: 1403.2 a pixel is not whole. Pixel 1 covers 841.92 to
+#   2245.12, black for 561.08: 153.
+render_bytes	tests/corpus/render/image-reduce-long.pdf	6x1 0,0=000000~1 1,0=999999~1 2,0=ffffff~1 3,0=ffffff
+# Black rows from the first, and 7.7.3.3: the columns from the second on a page with Rotate 90.
+render_bytes	tests/corpus/render/image-reduce-rows.pdf	40x40 0,0=555555~1 0,1=ffffff~1 0,2=555555~1 0,3=ffffff~1 20,20=555555~1 20,21=ffffff~1 39,38=555555~1 39,39=ffffff~1
+render_bytes	tests/corpus/render/image-reduce-rotated.pdf	40x40 0,0=aaaaaa~1 0,1=aaaaaa~1 0,2=aaaaaa~1 20,19=aaaaaa~1 20,20=aaaaaa~1 39,38=aaaaaa~1 39,39=aaaaaa~1
+# ISO 32000-2:2020, 8.9.6.2: as a stencil of a third painting black, 170; 11.6.5.3: as the soft mask of a black image,
+#   opaque for two thirds, 85.
+render_bytes	tests/corpus/render/image-reduce-stencil.pdf	40x40 0,0=aaaaaa~1 1,0=aaaaaa~1 2,0=aaaaaa~1 19,20=aaaaaa~1 20,20=aaaaaa~1 38,39=aaaaaa~1 39,39=aaaaaa~1
+render_bytes	tests/corpus/render/image-reduce-soft-mask.pdf	40x40 0,0=555555~1 1,0=555555~1 2,0=555555~1 19,20=555555~1 20,20=555555~1 38,39=555555~1 39,39=555555~1
+# ISO 32000-2:2020, 10.7.4: black images meeting inside pixel 40 leave none lighter.
+render_bytes	tests/corpus/render/image-seam.pdf	80x40 38,20=000000 39,20=000000 40,20=000000 41,20=000000 42,20=000000
+# A page of 2480 x 3508 grey samples, 300 an inch, renders at 200 within the default work limit.
+render_bytes	tests/corpus/render/image-scan-200dpi.pdf	resolution=200	1653x2339 400,20=404040 1250,20=c0c0c0 400,2318=404040 1250,2318=c0c0c0
 # ISO 32000-2:2020, 8.4.3.4: a 40 wide stroke with round joins, one join on the page and one past its top: the join on
 #   the page is a disc of radius 20, not a square corner.
 render_bytes	tests/corpus/render/path-round-join-outside.pdf	100x100 80,60=ff0000 88,68=ffffff 70,10=ff0000 30,50=ff0000 30,25=ffffff
@@ -1044,10 +1071,10 @@ render_file	tests/corpus/optimize/subset-many-fonts.pdf	saved	optimizations=Subs
 render_bytes	tests/corpus/optimize/duplicates.pdf	saved	resolution=288	optimizations=CompressStreams,Deduplicate,ObjectStreams,SubsetFonts	same
 render_file	tests/corpus/optimize/duplicates.pdf	saved	resolution=288	optimizations=CompressStreams,Deduplicate,ObjectStreams,SubsetFonts	same
 # Downsampled by 2 in each axis, each image a gradient of at most 2 levels a sample; the stencil mask kept.
-#   At 144 dpi no image has 2 samples a pixel before or after, so a pixel takes one sample, and the pair averaged into
-#   it covers that sample: within 1 level an axis; composited over its soft mask, within 1.75 before rounding
-render_bytes	tests/corpus/optimize/images-resolution.pdf	saved	resolution=144	image_resolution=64	same~2
-render_file	tests/corpus/optimize/images-resolution.pdf	saved	resolution=144	image_resolution=64	same~2
+#   At 144 dpi page 1 shows one on 36 x 36 pixels: before, a pixel is the mean of 16/9 samples an axis, after, one pair's,
+#   centred up to a sample away; a channel composited over the soft mask changes by up to 3.5 there, before rounding
+render_bytes	tests/corpus/optimize/images-resolution.pdf	saved	resolution=144	image_resolution=64	same~4
+render_file	tests/corpus/optimize/images-resolution.pdf	saved	resolution=144	image_resolution=64	same~4
 # ITU-T T.81 at quality 75 on gradients of at most 2 levels a sample
 render_bytes	tests/corpus/optimize/images-quality.pdf	saved	image_quality=75	same~8
 render_file	tests/corpus/optimize/images-quality.pdf	saved	image_quality=75	same~8
