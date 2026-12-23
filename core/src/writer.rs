@@ -551,11 +551,10 @@ pub(crate) fn check(
     let (Some(_), catalog) = overlay.catalog(objects)? else {
         return Err(objects.malformed());
     };
-    // Counted, so that the save knows the kids skipped, but a part's positive Count, as a part has
-    // only pages its source read and reads each again to count it, unless strict (7.7.3.2).
     let tree = overlay.entry(objects, &catalog, b"Pages")?;
+    // A positive Count is taken unless strict, as counting reads every page; otherwise Kids decide
+    // (7.7.3.2).
     if (objects.strict()
-        || !overlay.viewed()
         || !matches!(overlay.entry(objects, &tree, b"Count")?, Object::Integer(count) if count > 0))
         && page::tree::pages(objects, overlay)? == 0
     {

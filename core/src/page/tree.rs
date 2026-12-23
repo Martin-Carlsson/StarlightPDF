@@ -658,27 +658,46 @@ fn read(
 /// The page tree nodes through `overlay` with a kid skipped under them, and the pages under each
 /// (ISO 32000-2:2020, 7.7.3.2).
 ///
-/// By number, ascending, charged to `charge`: what a save writes, those kids left out. Walked only
-/// where a walk found the tree wrong.
+/// By number, ascending, charged to `charge`: what a save writes, those kids left out. None under
+/// strict, which skips none, for a part, whose kids are pages its source read, after a count that
+/// found the tree right, or for a tree a walk rejects, which a save copies as it is.
 ///
 /// # Errors
 ///
-/// [`ErrorCode::BudgetExceeded`] where they do not fit; as [`count`].
+/// [`ErrorCode::BudgetExceeded`] where they do not fit; as [`count`] but for a tree it rejects.
 pub(crate) fn skipped(
     objects: Objects<'_>,
     overlay: &Overlay,
     charge: &mut Charge<'_>,
 ) -> Result<Vec<(u32, u64)>, PdfError> {
     let mut found = Vec::new();
-    if wrong(objects, overlay)?.is_some() {
-        drop(walk(
+    let rebuilt = objects.rebuilt();
+    if objects.strict()
+        || overlay.viewed()
+        || (overlay.counted(rebuilt).is_some() && overlay.wrong(rebuilt).is_none())
+    {
+        return Ok(found);
+    }
+    let walked = Walk::root(objects, overlay).and_then(|start| {
+        walk(
             objects,
             overlay,
-            Walk::root(objects, overlay)?,
+            start,
             (None, &mut []),
             Some((&mut found, charge)),
-        )?);
-        found.sort_unstable();
+        )
+    });
+    match walked {
+        Ok(_) => found.sort_unstable(),
+        Err(error)
+            if matches!(
+                error.code(),
+                ErrorCode::Malformed | ErrorCode::LimitExceeded | ErrorCode::Unsupported
+            ) =>
+        {
+            found.clear();
+        }
+        Err(error) => return Err(error),
     }
     Ok(found)
 }
@@ -812,7 +831,7 @@ pub(crate) fn under(
 /// A kid [`kid`] skips takes no index and leaves the `Count`s above it unchecked. Another `Count`
 /// other than the pages under its node's `Kids` records a deviation, and the overlay keeps that it
 /// found one until a walk of the whole tree finds every `Count` right; a node within
-/// itself, or more kids reached than the document has objects, is malformed, as to
+/// itself, or more kids not skipped than the document has objects, is malformed, as to
 /// [`crate::part::Leaves`]; deeper than the depth limit is [`ErrorCode::LimitExceeded`]
 /// (ISO 32000-2:2020, 7.7.3.2).
 ///
@@ -838,10 +857,6 @@ fn walk<'store>(
         };
         if let Some(id) = frame.kids.next(objects, overlay).map_err(numbered)? {
             objects.within_walk(limit)?;
-            walk.left = walk
-                .left
-                .checked_sub(1)
-                .ok_or_else(|| objects.malformed())?;
             let in_kid = |error: PdfError| error.in_object(id.number);
             let Some(found) = kid(objects, overlay, id, &[b"Kids", b"Count"]).map_err(in_kid)?
             else {
@@ -849,6 +864,10 @@ fn walk<'store>(
                 walk.whole = None;
                 continue;
             };
+            walk.left = walk
+                .left
+                .checked_sub(1)
+                .ok_or_else(|| objects.malformed())?;
             let Some(child) = Frame::opened(objects, overlay, id, found).map_err(in_kid)? else {
                 frame.pages = frame.pages.saturating_add(1);
                 if index == Some(walk.seen) {

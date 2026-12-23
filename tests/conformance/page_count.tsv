@@ -694,6 +694,11 @@ page_count_bytes	tests/corpus/repair/cut-in-page.pdf	2
 page_count_file	tests/corpus/repair/cut-in-page.pdf	2
 page_count_bytes	tests/corpus/repair/cut-in-page.pdf	strict	Malformed
 page_count_file	tests/corpus/repair/cut-in-page.pdf	strict	Malformed
+# 7.5.5, 7.7.3.2: so does one whose root has ten kids, more than the objects before the cut
+page_count_bytes	tests/corpus/repair/cut-in-page-ten-kids.pdf	2
+page_count_file	tests/corpus/repair/cut-in-page-ten-kids.pdf	2
+page_count_bytes	tests/corpus/repair/cut-in-page-ten-kids.pdf	strict	Malformed
+page_count_file	tests/corpus/repair/cut-in-page-ten-kids.pdf	strict	Malformed
 # 7.7.2: the catalog's Pages names a page; the tree is the one its Parent leads up to
 page_count_bytes	tests/corpus/repair/pages-names-page.pdf	2
 page_count_file	tests/corpus/repair/pages-names-page.pdf	2

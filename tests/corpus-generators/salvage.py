@@ -68,9 +68,10 @@ def kid_unparsable() -> bytes:
     return write(bodies)
 
 
-def cut_in_page() -> bytes:
-    """Return THREE, objects in order, cut 30 bytes into object 6, the third page."""
-    data = write(THREE)
+def cut_in_page(pages: int = 3) -> bytes:
+    """Return THREE of `pages` kids, objects in order, cut 30 bytes into object 6."""
+    kids = " ".join(f"{number} 0 R" for number in range(4, 4 + pages))
+    data = write([*THREE[:1], root(kids, pages), THREE[2], *[page(3)] * pages])
     return data[: data.index(b"\n6 0 obj\n") + 1 + 30]
 
 
@@ -188,6 +189,8 @@ def files() -> dict[str, bytes]:
         "repair/kid-free.pdf": kid_free(),
         "repair/kid-unparsable.pdf": kid_unparsable(),
         "repair/cut-in-page.pdf": cut_in_page(),
+        # More kids than the objects before the cut.
+        "repair/cut-in-page-ten-kids.pdf": cut_in_page(10),
         # Catalog 1's Pages is page 3 of root 2 (7.7.2).
         "repair/pages-names-page.pdf": write(
             [

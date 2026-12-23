@@ -160,12 +160,15 @@ fn a_damaged_trailer_hiding_prev_saves() {
 /// A file cut 30 bytes into its third page has the two before it and saves: the saved file opens
 /// strict without warnings, of 2 pages (ISO 32000-2:2020, 7.5.5, 7.7.3.2).
 ///
+/// So does one whose root has more kids than objects are left.
+///
 /// # Panics
 ///
 /// If a call fails, a page count differs or the saved file warns.
 #[test]
 fn a_file_cut_within_a_page_saves() {
     saves("cut-in-page.pdf", 2);
+    saves("cut-in-page-ten-kids.pdf", 2);
 }
 
 /// A header followed by 1,100 spaces reads the same starting early in a read as near its end

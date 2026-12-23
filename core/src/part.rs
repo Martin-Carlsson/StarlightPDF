@@ -166,13 +166,13 @@ impl Leaves {
                 continue;
             };
             objects.within_walk(self.limit)?;
+            let Some((node, _)) = kind(objects, overlay, id)? else {
+                continue;
+            };
             self.left = self
                 .left
                 .checked_sub(1)
                 .ok_or_else(|| objects.malformed())?;
-            let Some((node, _)) = kind(objects, overlay, id)? else {
-                continue;
-            };
             if !node {
                 self.paused = input::served();
                 return Ok(Some(id));
@@ -196,7 +196,7 @@ struct Level {
     at: Option<At>,
     /// Kids read and not taken.
     batch: VecDeque<ObjectId>,
-    /// The most kids a node can have: the document's objects.
+    /// The most kids a node in an object stream can have: the document's objects.
     room: usize,
 }
 
@@ -206,21 +206,22 @@ impl Level {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::Malformed`] for a kid no reference or more kids than objects, [`ErrorCode::BudgetExceeded`] when memory runs out; reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
+    /// [`ErrorCode::Malformed`] for a kid no reference or more kids in an object stream than objects, [`ErrorCode::BudgetExceeded`] when memory runs out; reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn fill(&mut self, objects: Objects<'_>) -> Result<(), PdfError> {
         let Some(at) = self.at.filter(|_| self.batch.is_empty()) else {
             return Ok(());
         };
         let mut reader = objects.reader(at)?;
         self.at = None;
-        let size = if at.packed().is_some() {
-            usize::MAX
+        // Kids skipped may outnumber the objects, so only all of them held is bounded so.
+        let (size, room) = if at.packed().is_some() {
+            (usize::MAX, self.room)
         } else {
-            BATCH
+            (BATCH, usize::MAX)
         };
         while self.batch.len() < size {
             match reader.item()? {
-                Token::Reference(_) if self.batch.len() >= self.room => {
+                Token::Reference(_) if self.batch.len() >= room => {
                     return Err(objects.malformed());
                 }
                 Token::Reference(id) => {

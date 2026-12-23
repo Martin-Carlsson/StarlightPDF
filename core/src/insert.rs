@@ -90,7 +90,7 @@ impl Import {
     }
 
     /// `object` of it as numbered here: its links rewritten, then each reference moved by the
-    /// base, one past its numbers to its free object 0, a stream's stored data read from it.
+    /// base, one past its numbers null but a kid, a stream's stored data read from it.
     ///
     /// # Errors
     ///
@@ -128,9 +128,8 @@ impl Import {
         Ok(Some((generation, self.moved(from, object)?)))
     }
 
-    /// `object` with each reference moved by the base, one past its numbers to its free object 0,
-    /// so that a kid stays one to skip, one to a group of `groups` kept, a stream's stored data read
-    /// from it (ISO 32000-2:2020, 7.3.10, 7.7.3.2).
+    /// `object` with each reference moved by the base, one past its numbers null, one to a group
+    /// of `groups` kept, a stream's stored data read from it (ISO 32000-2:2020, 7.3.10).
     ///
     /// # Errors
     ///
@@ -138,10 +137,7 @@ impl Import {
     fn shift(&self, from: Objects<'_>, object: Object) -> Result<Object, PdfError> {
         let size = self.end.saturating_sub(self.base);
         Ok(match object {
-            Object::Reference(id) if id.number >= size => Object::Reference(ObjectId {
-                generation: id.generation,
-                number: self.base,
-            }),
+            Object::Reference(id) if id.number == 0 || id.number >= size => Object::Null,
             Object::Reference(id) if self.groups.0.binary_search(&id.number).is_ok() => {
                 Object::Reference(id)
             }
@@ -176,7 +172,8 @@ impl Import {
         })
     }
 
-    /// [`Self::shift`] of each value of `entries`.
+    /// [`Self::shift`] of each value of `entries`, but a kid one past its numbers to its free object
+    /// 0, so that it is skipped (ISO 32000-2:2020, 7.7.3.2).
     ///
     /// # Errors
     ///
@@ -186,9 +183,30 @@ impl Import {
         from: Objects<'_>,
         entries: Dictionary,
     ) -> Result<Dictionary, PdfError> {
+        let size = self.end.saturating_sub(self.base);
+        let kid = |kid: Object| {
+            if let Object::Reference(id) = kid
+                && (id.number == 0 || id.number >= size)
+            {
+                return Ok(Object::Reference(ObjectId {
+                    generation: id.generation,
+                    number: self.base,
+                }));
+            }
+            self.shift(from, kid)
+        };
         entries
             .into_iter()
-            .map(|(key, value)| Ok((key, self.shift(from, value)?)))
+            .map(|(key, value)| {
+                let moved = if key == b"Kids"
+                    && let Object::Array(kids) = value
+                {
+                    Object::Array(kids.into_iter().map(kid).collect::<Result<_, _>>()?)
+                } else {
+                    self.shift(from, value)?
+                };
+                Ok((key, moved))
+            })
             .collect()
     }
 }

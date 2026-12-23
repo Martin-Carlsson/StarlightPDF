@@ -171,3 +171,7 @@ split_bytes	tests/corpus/repair/kid-absent.pdf	by=Pages	count=1	1 1
 split_file	tests/corpus/repair/kid-absent.pdf	by=Pages	count=1	1 1
 split_bytes	tests/corpus/repair/kid-unparsable.pdf	by=Pages	count=1	1 1
 split_file	tests/corpus/repair/kid-unparsable.pdf	by=Pages	count=1	1 1
+# 7.5.5, 7.7.3.2: a file cut within its third page, of ten kids, more than the objects before the cut, has the two
+#   before it
+split_bytes	tests/corpus/repair/cut-in-page-ten-kids.pdf	by=Pages	count=1	1 1
+split_file	tests/corpus/repair/cut-in-page-ten-kids.pdf	by=Pages	count=1	1 1

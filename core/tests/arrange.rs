@@ -714,6 +714,33 @@ fn a_parts_pages_are_its_own_before_saving() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// An inserted page's reference past the source's objects, or to its object 0, is null
+/// (ISO 32000-2:2020, 7.3.10).
+///
+/// # Errors
+///
+/// If a call fails or the inserted page gives other than null for `X` and `Y`.
+#[test]
+fn a_reference_past_the_sources_objects_is_inserted_as_null() -> Result<(), Box<dyn Error>> {
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /X 9 0 R /Y 0 0 R >>",
+    ];
+    let target = corpus("insert/target.pdf")?;
+    target.insert_pages(
+        &opened(pdf::file("2.0", "\r\n", &objects))?,
+        &InsertPagesOptions::default(),
+    )?;
+    let mut last = PageOptions::default();
+    last.index = target.page_count()?.saturating_sub(1);
+    let page = text(&target, target.page(&last)?.id()?)?;
+    if !page.contains("/X null") || !page.contains("/Y null") {
+        return Err(format!("inserted page {page}").into());
+    }
+    Ok(())
+}
+
 /// A part refused for a link that would be lost is refused again, not skipped (ISO 32000-2:2020,
 /// 12.3.2.2).
 ///
