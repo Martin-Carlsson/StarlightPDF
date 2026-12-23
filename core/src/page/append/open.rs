@@ -15,89 +15,85 @@ use crate::store::Objects;
 use crate::stream::Feeder;
 use crate::syntax::{Keyword, Reader, Token};
 use crate::used::{ENTRY_TOKENS, entries, opened, spend};
+use crate::writer::size;
 use crate::{ErrorCode, PdfError};
 
 /// The most operators that close content, which bounds what is written.
 const CLOSING: usize = 4096;
 
+/// Work of each earlier place a match is sought at.
+const TRY: u64 = 3;
+
 /// By their place, copies in `FlateDecode` of the content streams with a `Q` without its `q`, that
 /// `Q` blank; and the operators that close what the content leaves open.
 pub(super) type Closed = (BTreeMap<usize, Arc<[u8]>>, String);
 
-/// A content stream being copied, deflated as it is read.
-struct Copying<'run> {
-    /// Its data not yet copied.
-    data: Joined<'run, Listed<'run, 'run>>,
-    /// The bytes copied.
-    done: usize,
-    /// The deflater.
-    flate: Deflate,
-    /// The operation errors name.
-    operation: &'static str,
-    /// The copy so far.
-    packed: Vec<u8>,
-    /// Its place.
+/// The copies made of a page's content streams.
+struct Copies<'run> {
+    /// The memory they and `strays` take.
+    charge: Charge<'run>,
+    /// By number and generation of its stream and its `strays`, each once.
+    known: BTreeMap<(u32, u16, Vec<u8>), Arc<[u8]>>,
+    /// The offset of the last stray `Q`.
+    last: usize,
+    /// By their place.
+    made: BTreeMap<usize, Arc<[u8]>>,
+    /// The place of the stream being read.
     place: usize,
+    /// The stray `Q`s of that stream, each as far past the one before as its bytes add up to, all
+    /// 255 but the last.
+    strays: Vec<u8>,
 }
 
-impl Copying<'_> {
-    /// Copies the data up to `offset`, and a space for the byte there.
+impl Copies<'_> {
+    /// Copies the stream read, one of `items`, where it has stray `Q`s, unless copied alike.
     ///
     /// # Errors
     ///
-    /// As [`Self::through`].
-    fn blank(&mut self, offset: usize, charge: &mut Charge<'_>) -> Result<(), PdfError> {
-        self.through(offset, charge)?;
-        self.done = self.done.saturating_add(self.data.pull(&mut [0])?);
-        let mut out = Vec::new();
-        self.flate.write(b" ", &mut out);
-        self.keep(&out, charge)
+    /// As [`blanked`].
+    fn finish(
+        &mut self,
+        (objects, overlay): (Objects<'_>, &Overlay),
+        items: &[Object],
+    ) -> Result<(), PdfError> {
+        self.last = 0;
+        let strays = mem::take(&mut self.strays);
+        let Some(item @ &Object::Reference(id)) =
+            items.get(self.place).filter(|_| !strays.is_empty())
+        else {
+            return Ok(());
+        };
+        let key = (id.number, id.generation, strays);
+        let copy = if let Some(known) = self.known.get(&key) {
+            // Used again, as charged.
+            self.strays = key.2;
+            self.strays.clear();
+            Arc::clone(known)
+        } else {
+            let made = blanked(objects, overlay, item, &key.2, &mut self.charge)?;
+            let _none = self.known.insert(key, Arc::clone(&made));
+            made
+        };
+        let _none = self.made.insert(self.place, copy);
+        Ok(())
     }
 
-    /// Its place and copy, the data left copied as it is.
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::through`].
-    fn finish(mut self, charge: &mut Charge<'_>) -> Result<(usize, Arc<[u8]>), PdfError> {
-        self.through(usize::MAX, charge)?;
-        let mut out = Vec::new();
-        self.flate.finish(&mut out);
-        self.keep(&out, charge)?;
-        Ok((self.place, self.packed.into()))
-    }
-
-    /// Adds `out` to the copy, its memory taken by `charge`.
+    /// Notes a stray `Q` at `offset` of the stream being read.
     ///
     /// # Errors
     ///
     /// [`ErrorCode::BudgetExceeded`] out of memory.
-    fn keep(&mut self, out: &[u8], charge: &mut Charge<'_>) -> Result<(), PdfError> {
-        charge.reserve(&mut self.packed, out.len(), self.operation)?;
-        self.packed.extend_from_slice(out);
+    fn note(&mut self, offset: usize, operation: &'static str) -> Result<(), PdfError> {
+        let gap = offset.saturating_sub(self.last);
+        self.last = offset;
+        let full = gap.checked_div(255).unwrap_or_default();
+        let rest = gap.checked_rem(255).unwrap_or_default();
+        let strays = &mut self.strays;
+        self.charge
+            .reserve(strays, full.saturating_add(1), operation)?;
+        strays.resize(strays.len().saturating_add(full), u8::MAX);
+        strays.push(u8::try_from(rest).unwrap_or_default());
         Ok(())
-    }
-
-    /// Copies the data up to `offset`.
-    ///
-    /// # Errors
-    ///
-    /// Reading, [`ErrorCode::Malformed`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Unsupported`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
-    fn through(&mut self, offset: usize, charge: &mut Charge<'_>) -> Result<(), PdfError> {
-        let (mut buffer, mut out) = ([0; 4096], Vec::new());
-        loop {
-            let wanted = offset.saturating_sub(self.done).min(buffer.len());
-            let part = buffer.get_mut(..wanted).unwrap_or_default();
-            let count = self.data.pull(part)?;
-            if count == 0 {
-                return Ok(());
-            }
-            self.done = self.done.saturating_add(count);
-            self.flate
-                .write(part.get(..count).unwrap_or_default(), &mut out);
-            self.keep(&out, charge)?;
-            out.clear();
-        }
     }
 }
 
@@ -200,6 +196,65 @@ impl Open {
     }
 }
 
+/// A copy in `FlateDecode` of the content stream `item` blank where `strays` says, its memory
+/// taken by `charge`.
+///
+/// # Errors
+///
+/// [`ErrorCode::BudgetExceeded`] out of memory, else as reading it: [`ErrorCode::Malformed`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Io`], [`ErrorCode::Unsupported`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
+fn blanked(
+    objects: Objects<'_>,
+    overlay: &Overlay,
+    item: &Object,
+    strays: &[u8],
+    charge: &mut Charge<'_>,
+) -> Result<Arc<[u8]>, PdfError> {
+    let starts = RefCell::default();
+    let mut data = joined(objects, overlay, slice::from_ref(item), &starts);
+    let (mut packed, mut out) = (Vec::new(), Vec::new());
+    let mut flate = Deflate::new(&mut out);
+    let mut keep = |more: &mut Vec<u8>| {
+        charge.reserve(&mut packed, more.len(), objects.operation())?;
+        packed.append(more);
+        Ok::<(), PdfError>(())
+    };
+    let mut places = strays
+        .iter()
+        .scan(0_usize, |at, &step| {
+            *at = at.saturating_add(usize::from(step));
+            Some((*at, step))
+        })
+        .filter(|place| place.1 < u8::MAX)
+        .map(|place| place.0)
+        .peekable();
+    let (mut buffer, mut start) = ([0; 4096], 0_usize);
+    loop {
+        let count = data.pull(&mut buffer)?;
+        let part = buffer.get_mut(..count).unwrap_or_default();
+        if part.is_empty() {
+            break;
+        }
+        let end = start.saturating_add(count);
+        while let Some(at) = places.next_if(|at| *at < end) {
+            if let Some(byte) = part.get_mut(at.saturating_sub(start)) {
+                *byte = b' ';
+            }
+        }
+        start = end;
+        let before = flate.tries();
+        flate.write(part, &mut out);
+        let tries = flate.tries().saturating_sub(before);
+        spend(
+            objects,
+            size(count).saturating_add(tries.saturating_mul(TRY)),
+        )?;
+        keep(&mut out)?;
+    }
+    flate.finish(&mut out);
+    keep(&mut out)?;
+    Ok(packed.into())
+}
+
 /// [`Closed`] of a page's content streams `items`.
 ///
 /// # Errors
@@ -210,35 +265,25 @@ pub(super) fn closed(
     overlay: &Overlay,
     items: &[Object],
 ) -> Result<Closed, PdfError> {
-    let (mut copies, starts) = (BTreeMap::new(), RefCell::default());
-    let mut charge = objects.memory();
-    let mut copying: Option<Copying<'_>> = None;
+    let mut copies = Copies {
+        charge: objects.memory(),
+        known: BTreeMap::new(),
+        last: 0,
+        made: BTreeMap::new(),
+        place: 0,
+        strays: Vec::new(),
+    };
     let left = scan(objects, overlay, items, &mut |place, offset| {
-        if copying.as_ref().is_none_or(|copy| copy.place != place) {
-            let item = items.get(place).map_or_default(slice::from_ref);
-            let mut packed = Vec::new();
-            let next = Copying {
-                data: joined(objects, overlay, item, &starts),
-                done: 0,
-                flate: Deflate::new(&mut packed),
-                operation: objects.operation(),
-                packed,
-                place,
-            };
-            if let Some(copy) = copying.replace(next) {
-                copies.extend([copy.finish(&mut charge)?]);
-            }
+        if place != copies.place {
+            copies.finish((objects, overlay), items)?;
+            copies.place = place;
         }
-        copying
-            .as_mut()
-            .map_or(Ok(()), |copy| copy.blank(offset, &mut charge))
+        copies.note(offset, objects.operation())
     })?;
     if left.marked.saturating_add(left.saved) > CLOSING {
         return Err(PdfError::new(ErrorCode::LimitExceeded, objects.operation()));
     }
-    if let Some(copy) = copying {
-        copies.extend([copy.finish(&mut charge)?]);
-    }
+    copies.finish((objects, overlay), items)?;
     let mut closing = String::new();
     if left.damaged {
         // One the damaged token takes, one the operation.
@@ -252,7 +297,7 @@ pub(super) fn closed(
     }
     closing.push_str(&"EMC\n".repeat(left.marked));
     closing.push_str(&"Q\n".repeat(left.saved));
-    Ok((copies, closing))
+    Ok((copies.made, closing))
 }
 
 /// Passes over the inline image after `BI` in `reader`, `skipped` where its operation is damaged

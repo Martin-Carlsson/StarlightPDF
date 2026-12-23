@@ -219,6 +219,8 @@ pub(crate) struct Deflate {
     /// The block's symbols: each literal's byte; each match's length less 3 and distance less 1,
     /// highest byte first; or for a match repeated, how often, low byte first around 0x80.
     symbols: Vec<u8>,
+    /// How many earlier places matches were sought at.
+    tries: i64,
     /// Where the start of `held` falls in `links`.
     turn: usize,
 }
@@ -248,6 +250,7 @@ impl Deflate {
             literals: ended(),
             recent: vec![0; 1_usize << HASH],
             symbols: Vec::with_capacity(SPACE),
+            tries: 0,
             turn: 0,
         }
     }
@@ -499,6 +502,7 @@ impl Deflate {
         }
         let link = at.wrapping_add(self.turn) & LINKS.wrapping_sub(1);
         let mut after = usize::from(*self.links.get(link)?);
+        let had = self.credit;
         for _ in 0..budget {
             if best.0 >= enough {
                 break;
@@ -523,6 +527,7 @@ impl Deflate {
                 break;
             }
         }
+        self.tries = self.tries.saturating_add(had.saturating_sub(self.credit));
         let (length, distance) = best;
         (length > SHORTEST || (length == SHORTEST && distance <= TOO_FAR)).then_some(best)
     }
@@ -565,6 +570,12 @@ impl Deflate {
     #[cfg(feature = "rendering")]
     pub(crate) fn thorough(out: &mut Vec<u8>) -> Self {
         Self::begin(THOROUGH, out)
+    }
+
+    /// How many earlier places it sought matches at so far, about 12 ns each and most of its time
+    /// but some 1 ns a byte.
+    pub(crate) fn tries(&self) -> u64 {
+        u64::try_from(self.tries).unwrap_or_default()
     }
 
     /// Takes `data`, compressing all but the bytes a match may still need.

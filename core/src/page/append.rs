@@ -10,7 +10,7 @@ use super::Page;
 use super::display::{decimal, display, inherited, streams};
 use crate::drawing::BlendMode;
 use crate::overlay::{Data, Dictionary, Object, Overlay};
-use crate::store::{Bounds, Objects, work_limit};
+use crate::store::{Bounds, Objects, allowed, work_limit};
 use crate::{ErrorCode, PdfError};
 
 /// The start of a content stream made here, which leaves the graphics state as the page began it.
@@ -205,7 +205,12 @@ fn left(
         return Ok(None);
     }
     let bounds = Bounds::default();
-    bounds.work.set(work_limit(objects, 0));
+    // Content may be read twice: scanned, then copied.
+    let decoded = objects.decoded_limit();
+    bounds.work.set(allowed(
+        objects,
+        work_limit(objects, 0).saturating_add(decoded.saturating_mul(2)),
+    ));
     let (copies, mut closing) = open::closed(objects.within(&bounds), overlay, existing)?;
     closing.push_str("Q\n");
     Ok(Some((copies, closing)))
