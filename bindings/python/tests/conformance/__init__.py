@@ -33,9 +33,6 @@ if TYPE_CHECKING:
         _ColorSpace as ColorSpace,
     )
     from starlightpdf import (
-        _ImageFormat as ImageFormat,
-    )
-    from starlightpdf import (
         _Optimization as Optimization,
     )
     from starlightpdf import (
@@ -85,7 +82,6 @@ UNITS = {"Character", "Column", "Line", "Paragraph", "Word"}
 SPLITS = {"Bookmarks", "Pages", "Ranges", "Size"}
 CIPHERS = {"Aes128", "Aes256", "Rc4", "Unencrypted"}
 COLOR_SPACES = {"Cmyk", "Gray", "Rgb"}
-FORMATS = {"Gif", "Jpeg", "Png"}  # Of draw_image.
 MODES = {"InPlace", "Incremental", "Rewrite"}
 OPTIMIZATIONS = {
     "CompressStreams",
@@ -130,25 +126,6 @@ SAVE = {
 }
 SPLIT = {"allow_loss", "by", "count", "starts"}
 TURNS = {"rotate_by", "set_rotation"}  # Page edits, `I@D`.
-DRAW = {
-    "decoded_limit",
-    "draws",
-    "format",
-    "frame",
-    "height",
-    "ignore_orientation",
-    "index",
-    "mask",
-    "on",
-    "opacity",
-    "page_height",
-    "page_width",
-    "read",
-    "strict",
-    "width",
-    "x",
-    "y",
-}
 WHITE = "\0\t\n\f\r "
 DELIMITERS = "()<>[]{}/%"
 
@@ -631,6 +608,12 @@ def real_number(text: str) -> float:
     return value
 
 
+def any_real(text: str) -> float:
+    """Read the case value `text`, as `real_number` or one that is not finite."""
+    named = text in {"-Infinity", "Infinity", "NaN"}
+    return float(text) if named else real_number(text)
+
+
 def pieces(text: str, separator: str, *, empty: bool) -> list[str]:
     """Split `text` into items, none empty; none for empty `text` when `empty`."""
     if empty and not text:
@@ -756,9 +739,10 @@ VALUES: dict[str, Callable[[str], object]] = {
         functools.partial(integer, most=U32),
     ),
     **dict.fromkeys(
-        ("height", "opacity", "page_height", "page_width", "width", "x", "y"),
+        ("height", "page_height", "page_width", "width", "x", "y"),
         real_number,
     ),
+    "opacity": any_real,
 }
 
 
@@ -1422,61 +1406,6 @@ IMAGE_READS = {
     "samples_sha256",
     "size",
 }
-
-
-class DrawOptions(TypedDict, total=False):
-    """The draw options a case gives; the others keep the binding's defaults."""
-
-    x: float
-    y: float
-    width: float
-    height: float
-    ignore_orientation: bool
-    format: ImageFormat
-    frame: int
-    opacity: float
-
-
-# Each draw option's value from its case value.
-DRAW_VALUES: dict[str, Callable[[str], object]] = {
-    "x": real_number,
-    "y": real_number,
-    "width": real_number,
-    "height": real_number,
-    "ignore_orientation": flag,
-    "format": str,
-    "frame": integer,
-    "opacity": real_number,
-}
-
-
-def drawn(args: list[str]) -> str:
-    """Draw the image first in `args` `draws=` times on a page; save, reopen, read."""
-    path, *options = args
-    values = {"format": one_of(FORMATS), "read": one_of(IMAGE_READS)}
-    given = parse(options, DRAW, {"read"}, values)
-    index = integer(given.get("index", "0"))
-    if "on" in given:
-        document = open_document(source("bytes", given["on"]), given)
-        new = document.page(index=index)
-    else:
-        document = starlightpdf.Document.create(policy_of(given))
-        size = {"page_width": real_number, "page_height": real_number}
-        found = chosen(given, size)
-        new = document.insert_blank_page(
-            **cast(
-                "Sheet",
-                {key.removeprefix("page_"): value for key, value in found.items()},
-            )
-        )
-    image = source("bytes", path)
-    drawing = cast("DrawOptions", chosen(given, DRAW_VALUES))
-    for _ in range(max(integer(given.get("draws", "1")), 1)):
-        if "mask" in given:
-            new.draw_image(image, source("bytes", given["mask"]), **drawing)
-        else:
-            new.draw_image(image, **drawing)
-    return image_read(reopen(twice(document, {}), given), index, given["read"])
 
 
 PLACE = 4  # Numbers of x,y,w,h.

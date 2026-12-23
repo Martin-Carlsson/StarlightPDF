@@ -190,6 +190,21 @@ def render(kind: str, args: list[str], expected: str) -> str:
     return " ".join([size, *(matched(image, token) for token in tokens)])
 
 
+def shown_at(
+    document: starlightpdf.Document, index: int, options: RenderOptions, expected: str
+) -> str:
+    """Render page `index` with `options`; its size and the pixels `expected` names."""
+    if not re.fullmatch(PIXELS, expected):
+        msg = f"bad expected value {expected!r}"
+        raise ValueError(msg)
+    sink = starlightpdf.Sink.in_memory()
+    document.page(index=index).render(sink, None, **options)
+    image = decode.read(sink.take_bytes())
+    size = f"{image.width}x{image.height}"
+    tokens = expected.split(" ")[1:]
+    return " ".join([size, *(matched(image, token) for token in tokens)])
+
+
 def compared(made: starlightpdf.Source, options: list[str], expected: str) -> str:
     """Render every page before and after a save, compared as `expected` says.
 
