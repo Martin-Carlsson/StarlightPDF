@@ -216,19 +216,26 @@ impl Program {
             .flat_map(|font| font.names(&self.bytes))
     }
 
-    /// Passes the outline of `glyph` to `out`; returns the steps it took, after an error beside it.
-    /// After an error, what came is to be dropped.
+    /// Passes the outline of `glyph` to `out`; returns the steps it took, after an error beside it,
+    /// and whether the outline was kept from a damaged glyph. After an error, what came is to be
+    /// dropped.
     ///
     /// # Errors
     ///
     /// [`Fault::Broken`] for a missing or damaged glyph or [`Fault::Limit`] past a limit, with the steps taken.
-    pub(crate) fn outline(&self, glyph: u32, out: &mut dyn Outline) -> Result<u64, (Fault, u64)> {
+    pub(crate) fn outline(
+        &self,
+        glyph: u32,
+        out: &mut dyn Outline,
+    ) -> Result<(u64, bool), (Fault, u64)> {
         match self.kind {
-            Kind::Cff(ref font) | Kind::Sfnt(_, Some(ref font)) => {
-                font.outline(&self.bytes, glyph, out)
-            }
+            Kind::Cff(ref font) | Kind::Sfnt(_, Some(ref font)) => font
+                .outline(&self.bytes, glyph, out)
+                .map(|steps| (steps, false)),
             Kind::Sfnt(ref font, None) => font.outline(&self.bytes, glyph, out),
-            Kind::Type1(ref font) => font.outline(&self.bytes, glyph, out),
+            Kind::Type1(ref font) => font
+                .outline(&self.bytes, glyph, out)
+                .map(|steps| (steps, false)),
         }
     }
 

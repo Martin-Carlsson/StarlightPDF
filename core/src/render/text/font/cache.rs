@@ -118,15 +118,21 @@ impl Cache {
             return Ok(Rc::clone(&found.0));
         }
         let mut traced = Traced::default();
-        match embedded.program.outline(glyph, &mut traced) {
-            Ok(steps) => job.spend(steps)?,
+        let broken = match embedded.program.outline(glyph, &mut traced) {
+            Ok((steps, flawed)) => {
+                job.spend(steps)?;
+                flawed
+            }
             Err((Fault::Limit, _steps)) if job.objects.strict() => return Err(job.limit()),
             Err((Fault::Broken | Fault::Limit, steps)) => {
                 job.spend(steps)?;
-                job.warn("9.9", "a glyph is broken")?;
                 // What came before the damage is dropped.
                 traced = Traced::default();
+                true
             }
+        };
+        if broken {
+            job.warn("9.9", "a glyph is broken")?;
         }
         traced.points.shrink_to_fit();
         traced.verbs.shrink_to_fit();

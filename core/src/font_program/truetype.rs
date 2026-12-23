@@ -108,6 +108,13 @@ impl Font {
 
     /// The glyph's bytes; empty for a blank one.
     fn data<'font>(&self, bytes: &'font [u8], glyph: u32) -> Option<&'font [u8]> {
+        let (data, flawed) = self.found(bytes, glyph)?;
+        (!flawed).then_some(data)
+    }
+
+    /// The glyph's bytes and whether its `loca` offset is above the next, when they run from
+    /// it to the end of `glyf` (ISO/IEC 14496-22, 5.3.3); empty for a blank one.
+    fn found<'font>(&self, bytes: &'font [u8], glyph: u32) -> Option<(&'font [u8], bool)> {
         if glyph >= u32::from(self.count) {
             return None;
         }
@@ -119,11 +126,14 @@ impl Font {
         let next = at.checked_add(width)?;
         let end = size(field(loca, next, width)?).checked_mul(scale)?;
         if first == end {
-            return Some(&[]);
+            return Some((&[], false));
         }
         let glyf = self.glyf?.of(bytes)?;
+        if first > end && first < glyf.len() {
+            return Some((glyf.get(first..)?, true));
+        }
         // The last glyph may lack its padding.
-        glyf.get(first..end.min(glyf.len()))
+        Some((glyf.get(first..end.min(glyf.len()))?, false))
     }
 
     /// How many glyphs it has.
@@ -182,7 +192,8 @@ impl Font {
             .or_else(|| self.names.find(bytes, name))
     }
 
-    /// Passes the outline of `glyph` to `out`.
+    /// Passes the outline of `glyph` to `out`; returns the steps it took and whether a glyph's
+    /// `loca` offset was above the next.
     ///
     /// # Errors
     ///
@@ -192,12 +203,13 @@ impl Font {
         bytes: &[u8],
         glyph: u32,
         out: &mut dyn Outline,
-    ) -> Result<u64, (Fault, u64)> {
+    ) -> Result<(u64, bool), (Fault, u64)> {
         let mut walk = Walk {
             bytes,
             components: 0,
             contours: 0,
             ends: Vec::new(),
+            flawed: false,
             font: self,
             moved: 0,
             points: Vec::new(),
@@ -217,7 +229,7 @@ impl Font {
             trace(points, out);
             first = *end;
         }
-        Ok(steps)
+        Ok((steps, walk.flawed))
     }
 
     /// The sfnt in `bytes`; adds the work reading it took past its bytes to `spent`: 16 a glyph
@@ -405,6 +417,8 @@ struct Walk<'font> {
     contours: usize,
     /// The position past each contour.
     ends: Vec<usize>,
+    /// Whether a glyph's `loca` offset was above the next.
+    flawed: bool,
     /// The font.
     font: &'font Font,
     /// The points each component's placing moved, counted once per level.
@@ -473,7 +487,8 @@ impl<'font> Walk<'font> {
         if depth > DEPTH {
             return Err(Fault::Limit);
         }
-        let data = self.font.data(self.bytes, glyph).ok_or(Fault::Broken)?;
+        let (data, flawed) = self.font.found(self.bytes, glyph).ok_or(Fault::Broken)?;
+        self.flawed |= flawed;
         if data.is_empty() {
             return Ok(());
         }
