@@ -1,6 +1,6 @@
 # Combine and split
 
-Merge documents, copy, reorder or duplicate pages, and split a document into parts.
+Merge documents, copy, reorder or duplicate pages, split a document into parts, and put several pages on each sheet.
 
 ```rust
 use starlightpdf::arrange::InsertPagesOptions;
@@ -175,6 +175,29 @@ for part in second.split(by="Ranges", starts=[0, 3]):
     sys.stdout.write(f"{part.page_count} pages\n")  # 3, then 2
 ```
 
+### Put several pages on each sheet
+
+Two pages side by side on A4 landscape, unless you give `columns`, `rows`, a sheet size or a margin.
+
+```rust
+use std::io::{self, Write as _};
+
+use starlightpdf::arrange::ImposeOptions;
+
+let sheets = second.impose(None, &ImposeOptions::default())?;
+writeln!(io::stdout(), "{} sheets", sheets.page_count()?)?; // 3
+```
+```ts
+await using sheets = await second.impose();
+console.log(`${await sheets.pageCount()} sheets`); // 3
+```
+```python
+import sys
+
+sheets = second.impose()
+sys.stdout.write(f"{sheets.page_count} sheets\n")  # 3
+```
+
 ### Accept losses
 
 Content the target cannot keep, such as bookmarks or form fields, fails `LossRefused`. Set `allow_loss` to leave it
@@ -291,10 +314,54 @@ class Documents:
 Each part is made when you ask for the next one. After the split document's next edit, the cursor and every part
 fail with `StaleHandle`. In JavaScript, each `for await` over the same result starts the split again.
 
+### `Document.impose`
+
+Puts the pages on sheets, several to a sheet, in a new document.
+
+```rust
+pub fn impose(&self, progress: Option<&dyn Progress>, options: &ImposeOptions) -> Result<Document, PdfError>
+```
+```ts
+impose(progress?: Progress | null, options?: ImposeOptions): Promise<Document>
+```
+```python
+def impose(
+    self,
+    progress: Callable[[int, int], bool] | None = None,
+    *,
+    columns: int | None = None,
+    rows: int | None = None,
+    margin: float = 0.0,
+    sheet_width: float | None = None,
+    sheet_height: float | None = None,
+    kind: Imposition = "NUp",
+    allow_loss: bool = False,
+) -> Document
+```
+
+| Option         | Type                                             | Default                | Description                                               |
+| -------------- | ------------------------------------------------ | ---------------------- | --------------------------------------------------------- |
+| `kind`         | [`Imposition`](/docs/reference/types#imposition) | `NUp`                  | How pages go onto sheets.                                 |
+| `columns`      | integer                                          | 2                      | Cells across a sheet.                                     |
+| `rows`         | integer                                          | 1                      | Cells down a sheet.                                       |
+| `sheet_width`  | number                                           | 841.8898, A4 landscape | Points.                                                   |
+| `sheet_height` | number                                           | 595.2756, A4 landscape | Points.                                                   |
+| `margin`       | number                                           | 0                      | Points around the sheet and between cells.                |
+| `allow_loss`   | boolean                                          | `false`                | Leave out what the sheets cannot keep instead of failing. |
+
+Pages fill each sheet left to right, then top to bottom, in equal cells. Each shows as displayed, with its rotation
+and user unit, cut to its crop box, scaled by one factor to fit its cell and centred there. Layers keep their default
+visibility. `progress` is told each sheet done. The result reads this document as a part does: after this document's
+next edit, it fails with `StaleHandle`.
+
+Fails with `InvalidArgument` for 0 `columns` or `rows`, a number negative or not finite, or a sheet and margin that
+leave a cell no room. Fails with `LossRefused`, unless `allow_loss`, for annotations, form fields and page actions,
+and for what `split` refuses to lose. `Booklet`, `Poster` and `Tile` fail `NotImplemented`.
+
 ## Limits
 
 - Splitting `by` `Bookmarks` or `Size` fails `NotImplemented`. Rust's `level` and `max_bytes` options serve only
   those.
 - Pages cannot be deleted or moved in place. Copy the ones you want into a new document, as above.
-- `Document.impose` and `Document.insert_toc` exist in Rust only and fail `NotImplemented`. See
-  [Not yet implemented](/docs/reference/unimplemented).
+- Imposing as a `Booklet`, `Poster` or `Tile` fails `NotImplemented`. `Document.insert_toc` exists in Rust only and
+  fails `NotImplemented`. See [Not yet implemented](/docs/reference/unimplemented).

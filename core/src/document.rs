@@ -9,8 +9,8 @@ use std::sync::{Mutex, PoisonError};
 use crate::analysis::{CompareOptions, Differences};
 use crate::annotations::GenerateAppearancesOptions;
 use crate::arrange::{
-    ImposeOptions, InsertBlankPageOptions, InsertPagesOptions, InsertTocOptions, SplitBy,
-    SplitOptions,
+    ImposeOptions, Imposition, InsertBlankPageOptions, InsertPagesOptions, InsertTocOptions,
+    SplitBy, SplitOptions,
 };
 use crate::attachments::{
     AddAttachmentOptions, Attachment, Attachments, Collection, SetCollectionOptions,
@@ -23,6 +23,7 @@ use crate::edit::{ApplyRedactionsOptions, FlattenOptions, ReplaceTextOptions, St
 use crate::extract::{ConvertToOptions, Hits, RecognizeOptions, SearchOptions};
 use crate::fonts::{AddFontOptions, Font, Fonts};
 use crate::forms::{ExportDataOptions, Fields, ImportDataOptions, SetXfaOptions, XfaOptions};
+use crate::impose::{self, Grid};
 use crate::input::Source;
 use crate::insert;
 use crate::layers::{AddLayerOptions, Layer, Layers};
@@ -680,21 +681,53 @@ impl Document {
         ))
     }
 
-    /// A new document with these pages imposed on sheets.
-    ///
-    /// Not implemented: fails with [`ErrorCode::NotImplemented`].
+    /// A new document whose sheets hold the pages in order, `columns` × `rows` a sheet, left to
+    /// right, then top to bottom, in equal cells with `margin` around the sheet and between them.
+    /// Each page shows as displayed, cut to its crop box, scaled by one factor to fit its cell and
+    /// centred there; layers keep their default visibility (ISO 32000-2:2020, 7.7.3.3, 8.10,
+    /// 8.11.4.3). Its annotations, form fields and page actions, and whatever a split part leaves
+    /// out, fail with [`ErrorCode::LossRefused`] unless `allow_loss`, which leaves them out.
+    /// `progress` is told each sheet. No cell, 0 `columns` or `rows`, or a number negative or not
+    /// finite fail with [`ErrorCode::InvalidArgument`]; [`Imposition::Booklet`],
+    /// [`Imposition::Poster`] and [`Imposition::Tile`] with [`ErrorCode::NotImplemented`]. The
+    /// result reads this document: after its next edit, it fails with
+    /// [`ErrorCode::StaleHandle`]. Its save fails with [`ErrorCode::LimitExceeded`] once decoding
+    /// the pages' content takes more work than this file's size gives.
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::NotImplemented`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`], [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::LossRefused`], [`ErrorCode::Malformed`].
+    /// [`ErrorCode::NotImplemented`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`], [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::LossRefused`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     pub fn impose(
         &self,
         progress: Option<&dyn Progress>,
         options: &ImposeOptions,
     ) -> Result<Self, PdfError> {
-        let _: Option<&dyn Progress> = progress;
-        let _: &ImposeOptions = options;
-        Err(PdfError::new(ErrorCode::NotImplemented, "Document::impose"))
+        /// The operation.
+        const IMPOSE: &str = "Document::impose";
+        self.overlay.ensure_open(IMPOSE)?;
+        if options.kind != Imposition::NUp {
+            return Err(PdfError::new(ErrorCode::NotImplemented, IMPOSE));
+        }
+        let [width, height] = A4;
+        let grid = Grid::new(options, [height, width])
+            .ok_or_else(|| PdfError::new(ErrorCode::InvalidArgument, IMPOSE))?;
+        let objects = self.store.objects(IMPOSE);
+        let reading = Reading::new(&self.overlay);
+        if !options.allow_loss {
+            part::refuse(objects, &self.overlay, (self.part, false))?;
+        }
+        let pages = Arc::new(Pages::read(objects, &self.overlay, &self.store)?);
+        reading.fresh(IMPOSE)?;
+        if pages.annotated() && !options.allow_loss {
+            return Err(PdfError::new(ErrorCode::LossRefused, IMPOSE));
+        }
+        let overlay = impose::impose((&self.store, &reading), &pages, &grid, progress)?;
+        Ok(Self {
+            overlay: Arc::new(overlay),
+            part: true,
+            sparse: false,
+            store: Arc::clone(&self.store),
+        })
     }
 
     /// The trailer, the information dictionary's id when indirect, and the dictionary, empty

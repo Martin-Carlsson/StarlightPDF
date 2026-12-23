@@ -315,9 +315,13 @@ impl Overlay {
         Ok((id, catalog))
     }
 
-    /// The changes made, which [`Self::keep_descent`] takes.
+    /// The changes made here and to the viewed document, which [`Self::keep_descent`] takes, so
+    /// that what is kept of a walk lapses with either.
     pub(crate) fn changes(&self) -> u64 {
-        self.edits().changes
+        let own = self.edits().changes;
+        self.view
+            .as_deref()
+            .map_or(own, |view| own.wrapping_add(view.changes()))
     }
 
     /// Marks the document closed, for [`Self::ensure_open`].
@@ -1107,12 +1111,22 @@ impl Overlay {
 
 /// Stream data written at save time.
 pub(crate) trait Produce: Debug + Send + Sync {
+    /// Whether a save's reads of it take from its work for such data, [`Bounds::produced`]: data
+    /// that decodes what other data may decode too.
+    ///
+    /// [`Bounds::produced`]: crate::store::Bounds::produced
+    fn charged(&self) -> bool;
+
     /// Bytes a reader holds whole while it is alive.
     #[cfg(feature = "rendering")]
     fn held(&self) -> u64;
 
-    /// Bytes [`Produce::write`] writes.
-    fn length(&self) -> u64;
+    /// Bytes [`Produce::write`] writes, read as `asking` reads.
+    ///
+    /// # Errors
+    ///
+    /// Whatever reading the data fails with.
+    fn length(&self, asking: Objects<'_>) -> Result<u64, PdfError>;
 
     /// The data read in order, as `asking` reads.
     ///
@@ -1263,6 +1277,9 @@ impl Deref for Reading {
 
 /// Objects computed or rewritten on read.
 pub(crate) trait View: Debug + Send + Sync {
+    /// The changes made to the viewed document, as [`Overlay::changes`] counts them.
+    fn changes(&self) -> u64;
+
     /// The generation of object `number` when not changed; `None` when free or missing.
     ///
     /// # Errors
