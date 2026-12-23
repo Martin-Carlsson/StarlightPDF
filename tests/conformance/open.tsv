@@ -157,3 +157,8 @@ open_file	tests/corpus/streams/predictor-empty.pdf	decoded_limit=2	ok
 # Repair, ISO 32000-2:2020, 7.5.6: 101 distinct objects exceed an object limit of 100
 open_bytes	tests/corpus/repair/objects-101.pdf	object_limit=100	LimitExceeded
 open_file	tests/corpus/repair/objects-101.pdf	object_limit=100	LimitExceeded
+# Salvage, ISO 32000-2:2020, 7.5.5, 7.6.1: a damaged trailer holding Encrypt before the damage, Encrypt or the first ID string unreadable
+open_bytes	tests/corpus/repair/trailer-damaged-encrypt-unreadable.pdf	Malformed
+open_file	tests/corpus/repair/trailer-damaged-encrypt-unreadable.pdf	Malformed
+open_bytes	tests/corpus/repair/trailer-damaged-encrypt-id-unreadable.pdf	Malformed
+open_file	tests/corpus/repair/trailer-damaged-encrypt-id-unreadable.pdf	Malformed

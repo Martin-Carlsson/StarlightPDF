@@ -166,3 +166,8 @@ object_bytes	tests/corpus/split/info-intents-layers.pdf	by=Pages	count=1	part=1	
 object_file	tests/corpus/split/info-intents-layers.pdf	by=Pages	count=1	part=1	path=OutputIntents/0/DestOutputProfile	<< /N 3 /Length 132 >>
 object_bytes	tests/corpus/split/info-intents-layers.pdf	by=Pages	count=1	part=1	path=OCProperties/D/OFF/0	<< /Type /OCG /Name (Hidden) >>
 object_file	tests/corpus/split/info-intents-layers.pdf	by=Pages	count=1	part=1	path=OCProperties/D/OFF/0	<< /Type /OCG /Name (Hidden) >>
+# Salvage, ISO 32000-2:2020, 7.7.3.2: a skipped kid is in no part
+split_bytes	tests/corpus/repair/kid-absent.pdf	by=Pages	count=1	1 1
+split_file	tests/corpus/repair/kid-absent.pdf	by=Pages	count=1	1 1
+split_bytes	tests/corpus/repair/kid-unparsable.pdf	by=Pages	count=1	1 1
+split_file	tests/corpus/repair/kid-unparsable.pdf	by=Pages	count=1	1 1

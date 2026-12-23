@@ -112,3 +112,12 @@ insert_pages_file	tests/corpus/split/document-parts.pdf	from=itself	LossRefused
 insert_pages_bytes	-	from=tests/corpus/redact/resources-many-pages.pdf	memory_budget=4096	BudgetExceeded
 insert_pages_bytes	-	from=tests/corpus/insert/inherited.pdf	memory_budget=0	InvalidArgument
 insert_pages_bytes	-	from=tests/corpus/insert/inherited.pdf	memory_budget=4096	200x300 0 /X_Do>0.1_g;180x260 90 1_w_/X_Do>0.2_g;180x260 180 2_w_/X_Do>0.3_g
+# Salvage, ISO 32000-2:2020, 7.7.3.2: a skipped kid is not inserted, nor indexed
+insert_pages_bytes	-	from=tests/corpus/repair/kid-absent.pdf	200x100 0 0_g_20_20_50_50_re_f;200x100 0 0_g_20_20_50_50_re_f
+insert_pages_file	-	from=tests/corpus/repair/kid-absent.pdf	200x100 0 0_g_20_20_50_50_re_f;200x100 0 0_g_20_20_50_50_re_f
+insert_pages_bytes	-	from=tests/corpus/repair/kid-absent.pdf	pages=2	InvalidArgument
+insert_pages_file	-	from=tests/corpus/repair/kid-absent.pdf	pages=2	InvalidArgument
+insert_pages_bytes	-	from=tests/corpus/repair/kid-unparsable.pdf	200x100 0 0_g_20_20_50_50_re_f;200x100 0 0_g_20_20_50_50_re_f
+insert_pages_file	-	from=tests/corpus/repair/kid-unparsable.pdf	200x100 0 0_g_20_20_50_50_re_f;200x100 0 0_g_20_20_50_50_re_f
+insert_pages_bytes	-	from=tests/corpus/repair/kid-unparsable.pdf	pages=2	InvalidArgument
+insert_pages_file	-	from=tests/corpus/repair/kid-unparsable.pdf	pages=2	InvalidArgument

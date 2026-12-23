@@ -213,21 +213,22 @@ fn a_document_with_inserted_pages_inserts_into_itself() -> Result<(), Box<dyn Er
     Ok(())
 }
 
-/// A page tree kid that is a free object, so null, is malformed after an edit as before it
-/// (ISO 32000-2:2020, 7.3.10, 7.7.3.2).
+/// A page tree kid that is a free object, so null, is skipped after an edit as before it: the
+/// page and the blank page inserted, and no page 2 (ISO 32000-2:2020, 7.3.10, 7.7.3.2).
 ///
 /// # Errors
 ///
-/// If a call fails or the page is not `Malformed`.
+/// If a call fails, the count is not 2 or page 2 is not `InvalidArgument`.
 #[test]
-fn a_free_kid_is_malformed_after_an_edit() -> Result<(), Box<dyn Error>> {
+fn a_free_kid_is_skipped_after_an_edit() -> Result<(), Box<dyn Error>> {
     let document = corpus("pages/kid-missing.pdf")?;
     drop(document.insert_blank_page(&InsertBlankPageOptions::default())?);
+    let count = document.page_count()?;
     let mut options = PageOptions::default();
-    options.index = 1;
+    options.index = 2;
     let code = document.page(&options).err().map(|error| error.code());
-    if code != Some(ErrorCode::Malformed) {
-        return Err(format!("{code:?}, not Malformed").into());
+    if (count, code) != (2, Some(ErrorCode::InvalidArgument)) {
+        return Err(format!("{count} pages, page 2 {code:?}").into());
     }
     Ok(())
 }

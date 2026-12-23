@@ -474,3 +474,6 @@ object_file	tests/corpus/repair/object-redefined-200-times.pdf	object_limit=100	
 # 7.5.7: object stream 10, before object 5's 200 definitions, gives its member under an object limit of 100
 object_bytes	tests/corpus/repair/object-stream-before-redefinitions.pdf	object_limit=100	id=11 0	(eleven)
 object_file	tests/corpus/repair/object-stream-before-redefinitions.pdf	object_limit=100	id=11 0	(eleven)
+# Salvage, ISO 32000-2:2020, 7.3.7: object 5, no dictionary, is still malformed
+object_bytes	tests/corpus/repair/object-unparsable.pdf	id=5 0	Malformed
+object_file	tests/corpus/repair/object-unparsable.pdf	id=5 0	Malformed

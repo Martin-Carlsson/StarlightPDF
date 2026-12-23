@@ -29,6 +29,7 @@ import parse
 import png
 import redact
 import repair
+import salvage
 import save
 import security
 import seeds
@@ -67,6 +68,7 @@ def main() -> None:
         png.files(),
         redact.files(),
         repair.files(),
+        salvage.files(),
         save.files(),
         security.files(),
         seeds.files(),
