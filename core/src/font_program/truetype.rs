@@ -718,15 +718,15 @@ pub(crate) fn matches(bytes: &[u8]) -> bool {
 }
 
 /// The table directory of the font of the collection in `bytes` whose `name` table gives
-/// `wanted` as its PostScript name, else of the first (ISO/IEC 14496-22, 5.1); adds the records
-/// read to `spent`.
+/// `wanted`, not empty, as its PostScript name, else of the first (ISO/IEC 14496-22, 5.1);
+/// adds the records read to `spent`.
 fn member(bytes: &[u8], wanted: Option<&[u8]>, spent: &mut u64) -> Option<usize> {
     let count = size(field(bytes, 8, 4)?).min(MEMBERS);
     let directories: Vec<usize> = (0..count)
         .map_while(|index| field(bytes, index.checked_mul(4)?.checked_add(12)?, 4).map(size))
         .collect();
     let first = *directories.first()?;
-    let Some(name) = wanted else {
+    let Some(name) = wanted.filter(|given| !given.is_empty()) else {
         return Some(first);
     };
     let found = directories.into_iter().find(|directory| {

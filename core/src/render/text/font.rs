@@ -449,8 +449,8 @@ struct Tables {
     lent: Vec<Option<Face>>,
     /// `Widths` or a standard font's fallback face give its advances.
     measured: bool,
-    /// The `BaseFont` as given, the `CIDFont`'s for Type 0, without its subset tag, of a font with
-    /// a program; empty when it is no name: it picks a collection's font.
+    /// The `BaseFont`, the `CIDFont`'s for Type 0, without its subset tag, of a font with a
+    /// program; empty when it is no name: it picks a collection's font.
     named: Vec<u8>,
     /// Its part as a Type 3 font.
     procedures: Option<Procedures>,
@@ -761,9 +761,14 @@ fn made(
     let mut program = if let Some(found) = listed.as_ref() {
         let stream = &found.0;
         tables.file = stream.id();
-        // Read as given, so that it fails nothing: none when it is not a name.
-        let base = described.get(b"BaseFont").unwrap_or(Object::Null);
-        tables.named = untagged(data::name(&base).unwrap_or_default()).to_vec();
+        // A simple font's is read again in `simple`; a CIDFont's that cannot be read is none.
+        let base = if composed.is_some() {
+            data::entry(job, described, b"BaseFont").ok()
+        } else {
+            Some(data::entry(job, described, b"BaseFont")?)
+        };
+        let given = base.as_ref().and_then(|entry| data::name(entry.value()));
+        tables.named = untagged(given.unwrap_or_default()).to_vec();
         run.caches
             .fonts
             .loaded
