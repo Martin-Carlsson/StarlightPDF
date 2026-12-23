@@ -27,6 +27,7 @@ TYPED = {
     "ErrorCode",
     "FillRule",
     "ImageFormat",
+    "Imposition",
     "Optimization",
     "Permission",
     "RasterFormat",

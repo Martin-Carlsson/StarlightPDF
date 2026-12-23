@@ -546,11 +546,11 @@ fn image_filter(
 ///
 /// # Errors
 ///
-/// For stored data, [`ErrorCode::Malformed`] for a damaged object, one no stream, a key the cipher does not take, stored data shorter than declared or, when strict, a crypt filter missing from `CF`, [`ErrorCode::Unsupported`] for an object stream in an unknown filter or a crypt filter it cannot use, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
+/// For stored or produced data, [`ErrorCode::Malformed`] for a damaged object, one no stream, a key the cipher does not take, stored data shorter than declared or, when strict, a crypt filter missing from `CF`, [`ErrorCode::Unsupported`] for an object stream in an unknown filter or a crypt filter it cannot use, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
 pub(crate) fn length(store: Objects<'_>, data: Data) -> Result<u64, PdfError> {
     match data {
         Data::Bytes(bytes) => u64::try_from(bytes.len()).map_err(|_error| store.malformed()),
-        Data::Produced(producer) => Ok(producer.length()),
+        Data::Produced(producer) => producer.length(store),
         Data::Stored(id) => {
             let (mut stored, known, _) =
                 stored_data(store, id)?.ok_or_else(|| store.malformed())?;

@@ -2,6 +2,7 @@
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use core::mem;
+use core::ops::Deref;
 
 use crate::inline::{Data, End, begin, ending, expanded};
 use crate::joined::{Joined, Streams};
@@ -36,16 +37,16 @@ pub(crate) const ENTRY_TOKENS: usize = 1024;
 const RUNNING: [&[u8]; 4] = [b"ExtGState", b"Font", b"Pattern", b"XObject"];
 
 /// A page's content streams, read joined as a render reads them (ISO 32000-2:2020, 7.8.2).
-struct Listed<'doc, 'overlay> {
+pub(crate) struct Listed<'doc, O> {
     /// The streams.
-    items: Vec<Object>,
+    pub items: Vec<Object>,
     /// The objects.
-    objects: Objects<'doc>,
+    pub objects: Objects<'doc>,
     /// The changes.
-    overlay: &'overlay Overlay,
+    pub overlay: O,
 }
 
-impl<'doc> Streams<'doc> for Listed<'doc, '_> {
+impl<'doc, O: Deref<Target = Overlay>> Streams<'doc> for Listed<'doc, O> {
     fn begun(&self, _at: u64, _opened: bool) {}
 
     fn ended(&self, _at: u64) {}
@@ -56,7 +57,7 @@ impl<'doc> Streams<'doc> for Listed<'doc, '_> {
 
     fn open(&self, item: Object) -> Result<Option<Box<dyn Pull + 'doc>>, PdfError> {
         let (found, _id) = self.overlay.ended(self.objects, item)?;
-        opened((self.objects, self.overlay), &found)
+        opened((self.objects, &*self.overlay), &found)
     }
 
     fn read(&self, read: Result<usize, PdfError>) -> Result<Option<usize>, PdfError> {

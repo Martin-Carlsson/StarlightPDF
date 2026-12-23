@@ -152,6 +152,7 @@ _ImageFormat: TypeAlias = Literal[
     "Xbm",
     "Xpm",
 ]
+_Imposition: TypeAlias = Literal["Booklet", "NUp", "Poster", "Tile"]
 _Optimization: TypeAlias = Literal[
     "CompressStreams", "Deduplicate", "Linearize", "ObjectStreams", "SubsetFonts"
 ]
@@ -577,6 +578,18 @@ class Document:
         subject: str | None = None,
         title: str | None = None,
     ) -> None: ...
+    def impose(
+        self,
+        progress: Callable[[int, int], bool] | None = None,
+        *,
+        columns: int | None = None,
+        rows: int | None = None,
+        margin: float = 0.0,
+        sheet_width: float | None = None,
+        sheet_height: float | None = None,
+        kind: _Imposition = "NUp",
+        allow_loss: bool = False,
+    ) -> Document: ...
     def insert_blank_page(
         self,
         *,

@@ -33,6 +33,9 @@ if TYPE_CHECKING:
         _ColorSpace as ColorSpace,
     )
     from starlightpdf import (
+        _Imposition as Imposition,
+    )
+    from starlightpdf import (
         _Optimization as Optimization,
     )
     from starlightpdf import (
@@ -69,6 +72,7 @@ FLAGS = {
     "details",
     "filter",
     "ignore_orientation",
+    "imposed",
     "inflate",
     "saved",
     "sfnt_checksums",
@@ -82,6 +86,7 @@ UNITS = {"Character", "Column", "Line", "Paragraph", "Word"}
 SPLITS = {"Bookmarks", "Pages", "Ranges", "Size"}
 CIPHERS = {"Aes128", "Aes256", "Rc4", "Unencrypted"}
 COLOR_SPACES = {"Cmyk", "Gray", "Rgb"}
+IMPOSITIONS = {"Booklet", "NUp", "Poster", "Tile"}
 MODES = {"InPlace", "Incremental", "Rewrite"}
 OPTIMIZATIONS = {
     "CompressStreams",
@@ -125,6 +130,16 @@ SAVE = {
     "version",
 }
 SPLIT = {"allow_loss", "by", "count", "starts"}
+IMPOSE = {
+    "allow_loss",
+    "columns",
+    "kind",
+    "margin",
+    "rows",
+    "sheet_height",
+    "sheet_width",
+}
+IMPOSED = IMPOSE | {"imposed"}  # The keys reading an imposed result.
 TURNS = {"rotate_by", "set_rotation"}  # Page edits, `I@D`.
 WHITE = "\0\t\n\f\r "
 DELIMITERS = "()<>[]{}/%"
@@ -614,6 +629,17 @@ def any_real(text: str) -> float:
     return float(text) if named else real_number(text)
 
 
+def extended(text: str) -> float:
+    """Read the case value `text`: a `REAL`, `inf`, `-inf` or `nan`."""
+    special = {"inf": math.inf, "-inf": -math.inf, "nan": math.nan}
+    if text in special:
+        return special[text]
+    if not REAL.fullmatch(text):
+        msg = f"bad number {text!r}"
+        raise ValueError(msg)
+    return float(text)
+
+
 def pieces(text: str, separator: str, *, empty: bool) -> list[str]:
     """Split `text` into items, none empty; none for empty `text` when `empty`."""
     if empty and not text:
@@ -725,6 +751,7 @@ VALUES: dict[str, Callable[[str], object]] = {
     **dict.fromkeys(("image_quality", "quality"), functools.partial(integer, most=U8)),
     **dict.fromkeys(
         (
+            "columns",
             "count",
             "depth_limit",
             "draws",
@@ -734,6 +761,7 @@ VALUES: dict[str, Callable[[str], object]] = {
             "index",
             "part",
             "resolution",
+            "rows",
             "warning_limit",
         ),
         functools.partial(integer, most=U32),
@@ -743,7 +771,12 @@ VALUES: dict[str, Callable[[str], object]] = {
         real_number,
     ),
     "opacity": any_real,
+    **dict.fromkeys(("margin", "sheet_height", "sheet_width"), extended),
 }
+
+
+# `kind=` where the impose options are taken; an annotation's is its own.
+IMPOSE_KIND = {"kind": one_of(IMPOSITIONS)}
 
 
 def parse(
@@ -781,20 +814,28 @@ def parse(
 
 
 def combine(given: dict[str, str]) -> None:
-    """Fail unless save options have `saved` or `part=`, split ones `part=`."""
+    """Fail unless save options have `saved` or `part=`, split ones `part=`.
+
+    Impose options need `imposed`; at most one of `saved`, `part=` and `imposed`.
+    """
     saved = "saved" in given
     part = "part" in given
+    imposed = "imposed" in given
 
     def lone(keys: set[str]) -> bool:
         return any(key in given for key in keys - {"allow_loss"})
 
     if (
-        (saved and part)
+        saved + part + imposed > 1
         or (lone(SAVE) and not saved and not part)
         or (lone(SPLIT) and not part)
-        or ("allow_loss" in given and not saved and not part)
+        or (lone(IMPOSE) and not imposed)
+        or ("allow_loss" in given and not saved and not part and not imposed)
     ):
-        msg = "save options need saved or part=, split options part=, and not both"
+        msg = (
+            "save options need saved or part=, split options part=, impose options "
+            "imposed, and one of them at most"
+        )
         raise ValueError(msg)
 
 
@@ -1007,6 +1048,77 @@ def picked(
     return part
 
 
+class ImposeOptions(TypedDict, total=False):
+    """The impose options a case gives; the others keep the binding's defaults."""
+
+    allow_loss: bool
+    columns: int
+    kind: Imposition
+    margin: float
+    rows: int
+    sheet_height: float
+    sheet_width: float
+
+
+# Each impose option's value from its case value.
+IMPOSE_VALUES: dict[str, Callable[[str], object]] = {
+    "allow_loss": flag,
+    "columns": integer,
+    "kind": str,
+    "margin": extended,
+    "rows": integer,
+    "sheet_height": extended,
+    "sheet_width": extended,
+}
+
+
+def imposed(
+    document: starlightpdf.Document,
+    given: dict[str, str],
+    progress: Callable[[int, int], bool] | None = None,
+) -> starlightpdf.Document:
+    """Return `document` imposed as `given` says, saved twice and reopened strict.
+
+    Fail if imposing changed `document` or the result warns.
+    """
+
+    def state() -> tuple[bool, int]:
+        return document.has_changes, document.page_count
+
+    def unchanged() -> None:
+        if state() != before:
+            msg = "imposing changed the source"
+            raise ValueError(msg)
+
+    before = state()
+    try:
+        result = document.impose(
+            progress, **cast("ImposeOptions", chosen(given, IMPOSE_VALUES))
+        )
+    except starlightpdf.PdfError:
+        unchanged()
+        raise
+    unchanged()
+    found = open_document(
+        starlightpdf.Source.from_bytes(bytes=twice(result, {}, given)),
+        {**given, "strict": ""},
+    )
+    boxes(found)
+    deviation = next(iter(found.warnings), None)
+    if deviation is not None:
+        msg = f"the imposed document warns: {deviation.clause}"
+        raise ValueError(msg)
+    return found
+
+
+def boxes(document: starlightpdf.Document) -> str:
+    """Each page's `MediaBox` of `document`, `;`-separated."""
+    return ";".join(
+        rect(document.page(index=index).boundary(kind="Media"))
+        for index in range(document.page_count)
+    )
+
+
 def set_info(document: starlightpdf.Document, given: dict[str, str]) -> None:
     """Set the document information the `set_<key>` options give, if any."""
     if any(f"set_{key}" in given for key in INFO):
@@ -1063,11 +1175,7 @@ def inserted(args: list[str]) -> str:
     document = starlightpdf.Document.create()
     for options in found:
         document.insert_blank_page(**options)
-    saved = reopen(twice(document, {}), {})
-    return ";".join(
-        rect(saved.page(index=index).boundary(kind="Media"))
-        for index in range(saved.page_count)
-    )
+    return boxes(reopen(twice(document, {}), {}))
 
 
 def created(args: list[str]) -> str:

@@ -6,7 +6,8 @@ use crate::names::names;
 #[derive(Clone, Copy, Debug, Default)]
 #[non_exhaustive]
 pub struct ImposeOptions {
-    /// Let annotations and fields drop.
+    /// Leaves out annotations, form fields, page actions and what a split part cannot keep
+    /// instead of failing with `LossRefused`.
     pub allow_loss: bool,
     /// `None`: 2.
     pub columns: Option<u32>,

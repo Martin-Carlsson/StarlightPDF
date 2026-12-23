@@ -181,6 +181,10 @@ An image file format for [`Page.draw_image`](/docs/features/images)'s `format` o
 
 Only `Jpeg` and `Png` work; the others fail `Unsupported`.
 
+## Imposition
+
+How [`Document.impose`](/docs/features/arrange) puts pages on sheets: `NUp` (default, `columns` × `rows` pages a sheet), `Booklet`, `Poster`, `Tile`. Only `NUp` works; the others fail `NotImplemented`.
+
 ## InfoDictionary
 
 The document information dictionary, from [`Document.info_dictionary`](/docs/features/metadata) (ISO 32000-2:2020, 14.3.3). Every field is a string; an absent entry is empty. Dates are ISO 8601, such as `2026-11-17T10:15:00Z`.

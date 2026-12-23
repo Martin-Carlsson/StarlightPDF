@@ -20,6 +20,7 @@ import flate
 import fn
 import gray
 import images
+import impose
 import insert
 import jpeg
 import kids
@@ -61,6 +62,7 @@ def main() -> None:
         fn.files(),
         gray.files(),
         images.files(),
+        impose.files(),
         insert.files(),
         jpeg.files(),
         kids.files(),

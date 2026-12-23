@@ -154,6 +154,7 @@ mod font_program;
 pub mod fonts;
 pub mod forms;
 pub mod images;
+mod impose;
 mod inflate;
 mod inline;
 pub mod input;

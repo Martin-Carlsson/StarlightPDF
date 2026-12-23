@@ -11,7 +11,7 @@ use crate::overlay::{Data, Object};
 use crate::pull::fill;
 use crate::store::Objects;
 use crate::stream::as_stored;
-use crate::writer::{CHUNK, OPERATION, Rewrite, Written};
+use crate::writer::{CHUNK, OPERATION, Rewrite, Written, asking};
 use crate::{ErrorCode, PdfError};
 
 /// The colour space families arrays name (8.6).
@@ -312,7 +312,7 @@ impl Reader<'_, '_> {
     ///
     /// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for a filter it cannot use.
     fn digest(&self, data: &Data) -> Result<[u8; HASH], PdfError> {
-        let mut stored = as_stored(self.run.objects, data)?;
+        let mut stored = as_stored(asking(self.run, data)?, data)?;
         let mut buffer = vec![0; HASH.saturating_add(CHUNK)];
         let mut state = [0; HASH];
         loop {
@@ -371,9 +371,10 @@ impl Reader<'_, '_> {
         let Object::Stream(_, ref other) = *object else {
             return Ok(true);
         };
-        let objects = self.run.objects;
-        let (mut one_data, mut other_data) =
-            (as_stored(objects, kept)?, as_stored(objects, other)?);
+        let (mut one_data, mut other_data) = (
+            as_stored(asking(self.run, kept)?, kept)?,
+            as_stored(asking(self.run, other)?, other)?,
+        );
         let (mut left_bytes, mut right_bytes) = (vec![0; CHUNK], vec![0; CHUNK]);
         loop {
             let got = fill(&mut *one_data, &mut left_bytes)?;

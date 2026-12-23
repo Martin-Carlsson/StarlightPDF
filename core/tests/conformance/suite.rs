@@ -40,6 +40,7 @@ suites!(
     has_changes_tsv,
     header_version_tsv,
     image_tsv,
+    impose_tsv,
     info_tsv,
     insert_blank_page_tsv,
     insert_pages_tsv,

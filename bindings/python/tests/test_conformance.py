@@ -14,15 +14,22 @@ from typing import TYPE_CHECKING
 import starlightpdf
 from conformance import (
     IMAGE_READS,
+    IMPOSE,
+    IMPOSE_KIND,
+    IMPOSED,
     OPEN,
     READS,
     SAVE,
     SPLIT,
     SUITE_DIR,
+    after,
+    boxes,
     combine,
     created,
     header_version,
+    imposed,
     inserted,
+    integer,
     one_of,
     open_document,
     parse,
@@ -55,10 +62,15 @@ def family_given(family: str, options: list[str]) -> dict[str, str]:
         return parse(options, OPEN | SAVE | {"closed", "read"}, set(), reads)
     if family == "split":
         return parse(options, OPEN | SPLIT | {"closed"}, set())
+    if family == "impose":
+        return parse(options, OPEN | IMPOSE | {"cancel"}, set(), IMPOSE_KIND)
     takes, needs, _ = READS[family]
-    reads = {"read": one_of(IMAGE_READS)}
+    reads = {"read": one_of(IMAGE_READS)} | IMPOSE_KIND
     given = parse(
-        options, OPEN | takes | {"saved", "part"} | SAVE | SPLIT, needs, reads
+        options,
+        OPEN | takes | {"saved", "part"} | SAVE | SPLIT | IMPOSED,
+        needs,
+        reads,
     )
     combine(given)
     return given
@@ -85,19 +97,31 @@ def perform(family: str, kind: str, args: list[str], expected: str = "") -> str:
     if family == "split":
         counts = [str(part.page_count) for part in split(document, given)]
         return " ".join(counts) or "none"
-    if "saved" in given:
-        document = reopen(twice(document, given), given)
-    elif "part" in given:
-        # There allow_loss is the split's.
-        saving = {key: value for key, value in given.items() if key != "allow_loss"}
-        document = reopen(twice(picked(document, given), saving), given)
-    read = document
+    if family == "impose":
+        progress = after(integer(given["cancel"] or "0")) if "cancel" in given else None
+        return boxes(imposed(document, given, progress))
+    read = derived(document, given)
 
     def close() -> None:
         if "closed" in given:
             read.close()
 
     return READS[family][2](read, given, close)
+
+
+def derived(
+    document: starlightpdf.Document, given: dict[str, str]
+) -> starlightpdf.Document:
+    """`document` as `saved`, `part=` or `imposed` says, saved and reopened."""
+    if "saved" in given:
+        return reopen(twice(document, given), given)
+    if "part" in given:
+        # There allow_loss is the split's.
+        saving = {key: value for key, value in given.items() if key != "allow_loss"}
+        return reopen(twice(picked(document, given), saving), given)
+    if "imposed" in given:
+        return imposed(document, given)
+    return document
 
 
 def save_read(
@@ -135,7 +159,7 @@ OPERATIONS: dict[str, Callable[[list[str]], str]] = {
     },
     **{
         f"{family}_{kind}": functools.partial(perform, family, kind)
-        for family in (*READS, "save", "split")
+        for family in (*READS, "save", "split", "impose")
         for kind in ("bytes", "file")
     },
 }
