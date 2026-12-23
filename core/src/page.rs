@@ -6,6 +6,7 @@
 //! [`Page::user_space_matrix`] maps them to user space. Page boundaries are in default user space
 //! (ISO 32000-2:2020, 14.11.2).
 
+mod boundary;
 pub(crate) mod display;
 mod image;
 pub(crate) mod tree;
@@ -754,19 +755,17 @@ impl Page {
         Err(PdfError::new(ErrorCode::NotImplemented, "Page::scale_by"))
     }
 
-    /// Sets a page boundary (crop, resize), in default user space.
-    ///
-    /// Not implemented: fails with [`ErrorCode::NotImplemented`].
+    /// Sets a page boundary (crop, resize), in default user space, as the page's own. Another box
+    /// is stored clipped to the media box; a media box set keeps the page's other boxes within it,
+    /// removing one wholly outside, and a crop box inherited wholly outside gives way to it
+    /// (ISO 32000-2:2020, 7.7.3.4, 14.11.2).
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::NotImplemented`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`] for a width or height not above 0, a number not finite or out of range, or a box other than the media box sharing no area with it, [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     pub fn set_boundary(&self, options: &SetBoundaryOptions) -> Result<(), PdfError> {
-        let _: &SetBoundaryOptions = options;
-        Err(PdfError::new(
-            ErrorCode::NotImplemented,
-            "Page::set_boundary",
-        ))
+        self.overlay.ensure_open("Page::set_boundary")?;
+        boundary::set(self, options)
     }
 
     /// Moves the page to `index`.
@@ -888,18 +887,35 @@ impl Page {
         Ok(degrees)
     }
 
-    /// Maps displayed coordinates to user space, with rotation, crop offset and `UserUnit`.
-    ///
-    /// Not implemented: fails with [`ErrorCode::NotImplemented`].
+    /// Maps displayed coordinates to default user space, with rotation, crop offset and
+    /// `UserUnit`; a `Rotate` not a multiple of 90 counts as 0 and a `UserUnit` not positive as 1
+    /// (ISO 32000-2:2020, 7.7.3.3, 8.3.2.3, 14.11.2).
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::NotImplemented`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     pub fn user_space_matrix(&self) -> Result<Matrix, PdfError> {
-        Err(PdfError::new(
-            ErrorCode::NotImplemented,
-            "Page::user_space_matrix",
-        ))
+        /// The operation.
+        const USER_SPACE_MATRIX: &str = "Page::user_space_matrix";
+        self.overlay.ensure_open(USER_SPACE_MATRIX)?;
+        let objects = self.store.objects(USER_SPACE_MATRIX);
+        let numbered = |error: PdfError| error.in_object(self.id.number);
+        let dictionary = self.overlay.resolve(objects, self.id).map_err(numbered)?;
+        if !matches!(dictionary, Object::Dictionary(_)) {
+            return Err(numbered(objects.malformed()));
+        }
+        let [m11, m12, m21, m22, dx, dy] = display::display(objects, &self.overlay, &dictionary)
+            .map_err(numbered)?
+            .matrix
+            .map(|units| display::decimal(units).parse().unwrap_or_default());
+        Ok(Matrix {
+            dx,
+            dy,
+            m11,
+            m12,
+            m21,
+            m22,
+        })
     }
 
     /// Sets the page's own `Rotate` to `degrees`, even 0, so none is inherited.
