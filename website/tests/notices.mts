@@ -126,7 +126,6 @@ export async function servedCrates(): Promise<string[]> {
       "starlightpdf-javascript",
       "--target",
       "wasm32-unknown-unknown",
-      "--no-default-features",
     ]),
     run("rustc", ["--version"]),
   ]);

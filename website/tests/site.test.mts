@@ -4,11 +4,14 @@ import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { it } from "node:test";
 import { browse, NOT_FOUND, OK, serve } from "./browser.mts";
+import { render, SAVED, save } from "./library.mts";
 import { absent, bannered, components, noticesAt, npmPackages, servedCrates } from "./notices.mts";
 
 const CARGO = resolve(import.meta.dirname, "..", "..", "Cargo.toml");
 const LICENSE = resolve(import.meta.dirname, "..", "..", "LICENSE");
 const STD = /^Rust standard library /mu;
+/** ISO/IEC 15948, 5.2. */
+const PNG_SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10];
 const LIMIT = 60_000;
 const VERSION = /^\[workspace\.package\]\n(?:[^[\n][^\n]*\n)*?version\s*=\s*"(?<version>[^"]+)"/mu;
 
@@ -105,6 +108,42 @@ it("the site serves StarlightPDF's licence and the third-party notices", { timeo
   }
 });
 
+it("the root page renders page 1 of a document to PNG", { timeout: LIMIT }, async () => {
+  const site = await serve("");
+  try {
+    // Its CropBox, 100 by 50, turned by its Rotate, 270 (ISO 32000-2, 7.7.3.3), at the default 72 pixels per inch.
+    assert.deepEqual(await render(`${site.origin}/`), { height: 100, signature: PNG_SIGNATURE, width: 50 });
+  } finally {
+    await site.close();
+  }
+});
+
+it("the root page shows a blob image without a CSP violation", { timeout: LIMIT }, async () => {
+  const { report } = await browse(`const frame = await open("/");
+const canvas = new OffscreenCanvas(3, 2);
+canvas.getContext("2d");
+const image = frame.contentDocument.createElement("img");
+const settled = new Promise((done) => {
+  image.addEventListener("load", () => done("load"));
+  image.addEventListener("error", () => done("error"));
+});
+image.src = frame.contentWindow.URL.createObjectURL(await canvas.convertToBlob());
+frame.contentDocument.body.append(image);
+const event = await settled;
+const { violations } = await inspect(frame);
+return { event, violations, width: image.naturalWidth };`);
+  assert.deepEqual(report, { ok: true, text: { event: "load", violations: [], width: 3 } });
+});
+
+it("the root page saves with a progress callback on the main thread", { timeout: LIMIT }, async () => {
+  const site = await serve("");
+  try {
+    assert.deepEqual(await save(`${site.origin}/`), SAVED);
+  } finally {
+    await site.close();
+  }
+});
+
 /** The served /THIRD-PARTY-NOTICES.txt, normalised. */
 async function servedNotices(): Promise<string> {
   const site = await serve("");
@@ -142,11 +181,15 @@ it("site notices give the version, licence text and NOTICE of each served npm pa
   }
 });
 
-it("site notices name the standard library and nothing of the rendering feature", { timeout: LIMIT }, async () => {
+it("the notices list the rendering decoders and the Foxit fonts", { timeout: LIMIT }, async () => {
   const notices = await servedNotices();
   assert.ok(STD.test(notices), "the notices have no line starting `Rust standard library `");
-  for (const left of ["hayro-ccitt", "hayro-jbig2", "hayro-jpeg2000", "Foxit"]) {
-    assert.ok(!notices.includes(left), `the notices name ${left}`);
+  const lines = notices.split("\n");
+  for (const start of ["hayro-ccitt ", "hayro-jbig2 ", "hayro-jpeg2000 ", "Foxit fonts, "]) {
+    assert.ok(
+      lines.some((line) => line.startsWith(start)),
+      `the notices have no line starting "${start}"`,
+    );
   }
 });
 
