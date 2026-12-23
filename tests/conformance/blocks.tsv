@@ -1,7 +1,7 @@
 # operation	arguments	expected
 # Each block as TEXT X Y WIDTH HEIGHT, `;`-separated, `none` for no block: TEXT its code points as U+XXXX joined by +;
 #   x, y its left and top edge in displayed points, origin top-left, y down; each number rounded to 4 fraction digits;
-#   ` heading=N` after a block whose heading is not 0. Without rendering a Character case fails CapabilityMissing.
+#   ` heading=N` after a block whose heading is not 0. Without rendering every case fails CapabilityMissing.
 # Unless noted, a 200 by 200 page shows text at 20, 100 in 10 points, codes 500 wide in a font of Ascent 800 and Descent
 #   -200: each character 5 wide, 10 high, its top 100 + 8 up, at y 200 - 108 = 92.
 # ISO 32000-2:2020, 9.2.4, 9.8: on a 612 by 792 page AB at 72, 720 in 12 points, widths 600, Ascent 800, Descent -200;
@@ -67,64 +67,168 @@ blocks_bytes	tests/corpus/render/fallback-missing-glyph.pdf	index=0	unit=Charact
 blocks_file	tests/corpus/render/fallback-missing-glyph.pdf	index=0	unit=Character	U+FFFD 10 32.2 0 46.8
 blocks_bytes	tests/corpus/render/fallback-missing-glyph.pdf	strict	index=0	unit=Character	Unsupported
 blocks_file	tests/corpus/render/fallback-missing-glyph.pdf	strict	index=0	unit=Character	Unsupported
+blocks_bytes	tests/corpus/render/fallback-missing-glyph.pdf	strict	index=0	unit=Column	Unsupported
+blocks_file	tests/corpus/render/fallback-missing-glyph.pdf	strict	index=0	unit=Column	Unsupported
+blocks_bytes	tests/corpus/render/fallback-missing-glyph.pdf	strict	index=0	unit=Line	Unsupported
+blocks_file	tests/corpus/render/fallback-missing-glyph.pdf	strict	index=0	unit=Line	Unsupported
+blocks_bytes	tests/corpus/render/fallback-missing-glyph.pdf	strict	index=0	unit=Paragraph	Unsupported
+blocks_file	tests/corpus/render/fallback-missing-glyph.pdf	strict	index=0	unit=Paragraph	Unsupported
+blocks_bytes	tests/corpus/render/fallback-missing-glyph.pdf	strict	index=0	unit=Word	Unsupported
+blocks_file	tests/corpus/render/fallback-missing-glyph.pdf	strict	index=0	unit=Word	Unsupported
 blocks_bytes	tests/corpus/render/widths-standard-tab.pdf	index=0	unit=Character	U+0041 10 31.1 13.34 23.4;U+FFFD 23.34 31.1 0 23.4;U+0042 23.34 31.1 13.34 23.4
 blocks_file	tests/corpus/render/widths-standard-tab.pdf	index=0	unit=Character	U+0041 10 31.1 13.34 23.4;U+FFFD 23.34 31.1 0 23.4;U+0042 23.34 31.1 13.34 23.4
 blocks_bytes	tests/corpus/render/widths-standard-tab.pdf	strict	index=0	unit=Character	Unsupported
 blocks_file	tests/corpus/render/widths-standard-tab.pdf	strict	index=0	unit=Character	Unsupported
+blocks_bytes	tests/corpus/render/widths-standard-tab.pdf	strict	index=0	unit=Column	Unsupported
+blocks_file	tests/corpus/render/widths-standard-tab.pdf	strict	index=0	unit=Column	Unsupported
+blocks_bytes	tests/corpus/render/widths-standard-tab.pdf	strict	index=0	unit=Line	Unsupported
+blocks_file	tests/corpus/render/widths-standard-tab.pdf	strict	index=0	unit=Line	Unsupported
+blocks_bytes	tests/corpus/render/widths-standard-tab.pdf	strict	index=0	unit=Paragraph	Unsupported
+blocks_file	tests/corpus/render/widths-standard-tab.pdf	strict	index=0	unit=Paragraph	Unsupported
+blocks_bytes	tests/corpus/render/widths-standard-tab.pdf	strict	index=0	unit=Word	Unsupported
+blocks_file	tests/corpus/render/widths-standard-tab.pdf	strict	index=0	unit=Word	Unsupported
 # ISO 32000-2:2020, 9.6.2.1: a font not standard, not embedded and without Widths advances by the bundled face's: A and B,
 #   667 wide. No descriptor gives it a height.
 blocks_bytes	tests/corpus/render/widths-absent-calibri.pdf	index=0	unit=Character	U+0041 10 50 13.34 0;U+0042 23.34 50 13.34 0
 blocks_file	tests/corpus/render/widths-absent-calibri.pdf	index=0	unit=Character	U+0041 10 50 13.34 0;U+0042 23.34 50 13.34 0
 blocks_bytes	tests/corpus/render/widths-absent-calibri.pdf	strict	index=0	unit=Character	Unsupported
 blocks_file	tests/corpus/render/widths-absent-calibri.pdf	strict	index=0	unit=Character	Unsupported
+blocks_bytes	tests/corpus/render/widths-absent-calibri.pdf	strict	index=0	unit=Column	Unsupported
+blocks_file	tests/corpus/render/widths-absent-calibri.pdf	strict	index=0	unit=Column	Unsupported
+blocks_bytes	tests/corpus/render/widths-absent-calibri.pdf	strict	index=0	unit=Line	Unsupported
+blocks_file	tests/corpus/render/widths-absent-calibri.pdf	strict	index=0	unit=Line	Unsupported
+blocks_bytes	tests/corpus/render/widths-absent-calibri.pdf	strict	index=0	unit=Paragraph	Unsupported
+blocks_file	tests/corpus/render/widths-absent-calibri.pdf	strict	index=0	unit=Paragraph	Unsupported
+blocks_bytes	tests/corpus/render/widths-absent-calibri.pdf	strict	index=0	unit=Word	Unsupported
+blocks_file	tests/corpus/render/widths-absent-calibri.pdf	strict	index=0	unit=Word	Unsupported
 blocks_bytes	tests/corpus/render/widths-absent-arialmt.pdf	index=0	unit=Character	U+0041 10 50 13.34 0;U+0042 23.34 50 13.34 0
 blocks_file	tests/corpus/render/widths-absent-arialmt.pdf	index=0	unit=Character	U+0041 10 50 13.34 0;U+0042 23.34 50 13.34 0
 blocks_bytes	tests/corpus/render/widths-absent-arialmt.pdf	strict	index=0	unit=Character	Unsupported
 blocks_file	tests/corpus/render/widths-absent-arialmt.pdf	strict	index=0	unit=Character	Unsupported
+blocks_bytes	tests/corpus/render/widths-absent-arialmt.pdf	strict	index=0	unit=Column	Unsupported
+blocks_file	tests/corpus/render/widths-absent-arialmt.pdf	strict	index=0	unit=Column	Unsupported
+blocks_bytes	tests/corpus/render/widths-absent-arialmt.pdf	strict	index=0	unit=Line	Unsupported
+blocks_file	tests/corpus/render/widths-absent-arialmt.pdf	strict	index=0	unit=Line	Unsupported
+blocks_bytes	tests/corpus/render/widths-absent-arialmt.pdf	strict	index=0	unit=Paragraph	Unsupported
+blocks_file	tests/corpus/render/widths-absent-arialmt.pdf	strict	index=0	unit=Paragraph	Unsupported
+blocks_bytes	tests/corpus/render/widths-absent-arialmt.pdf	strict	index=0	unit=Word	Unsupported
+blocks_file	tests/corpus/render/widths-absent-arialmt.pdf	strict	index=0	unit=Word	Unsupported
 #   Symbol's alpha 631 wide, Ccaron, which no face holds, 0, and I 278.
 blocks_bytes	tests/corpus/render/widths-absent-lent.pdf	index=0	unit=Character	U+03B1 10 50 12.62 0;U+FFFD 22.62 50 0 0;U+0049 22.62 50 5.56 0
 blocks_file	tests/corpus/render/widths-absent-lent.pdf	index=0	unit=Character	U+03B1 10 50 12.62 0;U+FFFD 22.62 50 0 0;U+0049 22.62 50 5.56 0
 blocks_bytes	tests/corpus/render/widths-absent-lent.pdf	strict	index=0	unit=Character	Unsupported
 blocks_file	tests/corpus/render/widths-absent-lent.pdf	strict	index=0	unit=Character	Unsupported
+blocks_bytes	tests/corpus/render/widths-absent-lent.pdf	strict	index=0	unit=Column	Unsupported
+blocks_file	tests/corpus/render/widths-absent-lent.pdf	strict	index=0	unit=Column	Unsupported
+blocks_bytes	tests/corpus/render/widths-absent-lent.pdf	strict	index=0	unit=Line	Unsupported
+blocks_file	tests/corpus/render/widths-absent-lent.pdf	strict	index=0	unit=Line	Unsupported
+blocks_bytes	tests/corpus/render/widths-absent-lent.pdf	strict	index=0	unit=Paragraph	Unsupported
+blocks_file	tests/corpus/render/widths-absent-lent.pdf	strict	index=0	unit=Paragraph	Unsupported
+blocks_bytes	tests/corpus/render/widths-absent-lent.pdf	strict	index=0	unit=Word	Unsupported
+blocks_file	tests/corpus/render/widths-absent-lent.pdf	strict	index=0	unit=Word	Unsupported
 #   A at size 40 from 10, 30, Ascent 800 and Descent 0; then Helvetica's I, 278 wide, by its FontBBox.
 blocks_bytes	tests/corpus/render/fallback-unknown-advance.pdf	index=0	unit=Character	U+0041 10 38 26.68 32;U+0049 36.68 32.2 11.12 46.8
 blocks_file	tests/corpus/render/fallback-unknown-advance.pdf	index=0	unit=Character	U+0041 10 38 26.68 32;U+0049 36.68 32.2 11.12 46.8
 blocks_bytes	tests/corpus/render/fallback-unknown-advance.pdf	strict	index=0	unit=Character	Unsupported
 blocks_file	tests/corpus/render/fallback-unknown-advance.pdf	strict	index=0	unit=Character	Unsupported
+blocks_bytes	tests/corpus/render/fallback-unknown-advance.pdf	strict	index=0	unit=Column	Unsupported
+blocks_file	tests/corpus/render/fallback-unknown-advance.pdf	strict	index=0	unit=Column	Unsupported
+blocks_bytes	tests/corpus/render/fallback-unknown-advance.pdf	strict	index=0	unit=Line	Unsupported
+blocks_file	tests/corpus/render/fallback-unknown-advance.pdf	strict	index=0	unit=Line	Unsupported
+blocks_bytes	tests/corpus/render/fallback-unknown-advance.pdf	strict	index=0	unit=Paragraph	Unsupported
+blocks_file	tests/corpus/render/fallback-unknown-advance.pdf	strict	index=0	unit=Paragraph	Unsupported
+blocks_bytes	tests/corpus/render/fallback-unknown-advance.pdf	strict	index=0	unit=Word	Unsupported
+blocks_file	tests/corpus/render/fallback-unknown-advance.pdf	strict	index=0	unit=Word	Unsupported
 # ISO 32000-2:2020, 9.6.2.1: an embedded font without Widths advances by its program's: ten of 1000 at size 10; A 600,
 #   ! by .notdef 1000 and B 600 at size 20. Strict fails.
 blocks_bytes	tests/corpus/redact/text-widths-absent.pdf	index=0	unit=Character	U+0041 20 92 10 8;U+0041 30 92 10 8;U+0041 40 92 10 8;U+0041 50 92 10 8;U+0041 60 92 10 8;U+0041 70 92 10 8;U+0041 80 92 10 8;U+0041 90 92 10 8;U+0041 100 92 10 8;U+0041 110 92 10 8
 blocks_file	tests/corpus/redact/text-widths-absent.pdf	index=0	unit=Character	U+0041 20 92 10 8;U+0041 30 92 10 8;U+0041 40 92 10 8;U+0041 50 92 10 8;U+0041 60 92 10 8;U+0041 70 92 10 8;U+0041 80 92 10 8;U+0041 90 92 10 8;U+0041 100 92 10 8;U+0041 110 92 10 8
 blocks_bytes	tests/corpus/redact/text-widths-absent.pdf	strict	index=0	unit=Character	Malformed
 blocks_file	tests/corpus/redact/text-widths-absent.pdf	strict	index=0	unit=Character	Malformed
+blocks_bytes	tests/corpus/redact/text-widths-absent.pdf	strict	index=0	unit=Column	Malformed
+blocks_file	tests/corpus/redact/text-widths-absent.pdf	strict	index=0	unit=Column	Malformed
+blocks_bytes	tests/corpus/redact/text-widths-absent.pdf	strict	index=0	unit=Line	Malformed
+blocks_file	tests/corpus/redact/text-widths-absent.pdf	strict	index=0	unit=Line	Malformed
+blocks_bytes	tests/corpus/redact/text-widths-absent.pdf	strict	index=0	unit=Paragraph	Malformed
+blocks_file	tests/corpus/redact/text-widths-absent.pdf	strict	index=0	unit=Paragraph	Malformed
+blocks_bytes	tests/corpus/redact/text-widths-absent.pdf	strict	index=0	unit=Word	Malformed
+blocks_file	tests/corpus/redact/text-widths-absent.pdf	strict	index=0	unit=Word	Malformed
 blocks_bytes	tests/corpus/render/widths-absent-embedded.pdf	index=0	unit=Character	U+0041 10 34 12 16;U+0021 22 34 20 16;U+0042 42 34 12 16
 blocks_file	tests/corpus/render/widths-absent-embedded.pdf	index=0	unit=Character	U+0041 10 34 12 16;U+0021 22 34 20 16;U+0042 42 34 12 16
 blocks_bytes	tests/corpus/render/widths-absent-embedded.pdf	strict	index=0	unit=Character	Malformed
 blocks_file	tests/corpus/render/widths-absent-embedded.pdf	strict	index=0	unit=Character	Malformed
+blocks_bytes	tests/corpus/render/widths-absent-embedded.pdf	strict	index=0	unit=Column	Malformed
+blocks_file	tests/corpus/render/widths-absent-embedded.pdf	strict	index=0	unit=Column	Malformed
+blocks_bytes	tests/corpus/render/widths-absent-embedded.pdf	strict	index=0	unit=Line	Malformed
+blocks_file	tests/corpus/render/widths-absent-embedded.pdf	strict	index=0	unit=Line	Malformed
+blocks_bytes	tests/corpus/render/widths-absent-embedded.pdf	strict	index=0	unit=Paragraph	Malformed
+blocks_file	tests/corpus/render/widths-absent-embedded.pdf	strict	index=0	unit=Paragraph	Malformed
+blocks_bytes	tests/corpus/render/widths-absent-embedded.pdf	strict	index=0	unit=Word	Malformed
+blocks_file	tests/corpus/render/widths-absent-embedded.pdf	strict	index=0	unit=Word	Malformed
 # ISO 32000-2:2020, 9.7.4, 9.10.3: a composite font not embedded, or whose program cannot be used (9.9), by ToUnicode and
 #   W, 700; then a code ToUnicode lacks, W 300, one of two characters, W 400, one of U+0414, DW 1000, and A. Strict fails.
 blocks_bytes	tests/corpus/render/composite-to-unicode.pdf	index=0	unit=Character	U+0041 10 34 14 16;U+0041 24 34 14 16;U+0041 10 64 14 16
 blocks_file	tests/corpus/render/composite-to-unicode.pdf	index=0	unit=Character	U+0041 10 34 14 16;U+0041 24 34 14 16;U+0041 10 64 14 16
 blocks_bytes	tests/corpus/render/composite-to-unicode.pdf	strict	index=0	unit=Character	Unsupported
 blocks_file	tests/corpus/render/composite-to-unicode.pdf	strict	index=0	unit=Character	Unsupported
+blocks_bytes	tests/corpus/render/composite-to-unicode.pdf	strict	index=0	unit=Column	Unsupported
+blocks_file	tests/corpus/render/composite-to-unicode.pdf	strict	index=0	unit=Column	Unsupported
+blocks_bytes	tests/corpus/render/composite-to-unicode.pdf	strict	index=0	unit=Line	Unsupported
+blocks_file	tests/corpus/render/composite-to-unicode.pdf	strict	index=0	unit=Line	Unsupported
+blocks_bytes	tests/corpus/render/composite-to-unicode.pdf	strict	index=0	unit=Paragraph	Unsupported
+blocks_file	tests/corpus/render/composite-to-unicode.pdf	strict	index=0	unit=Paragraph	Unsupported
+blocks_bytes	tests/corpus/render/composite-to-unicode.pdf	strict	index=0	unit=Word	Unsupported
+blocks_file	tests/corpus/render/composite-to-unicode.pdf	strict	index=0	unit=Word	Unsupported
 blocks_bytes	tests/corpus/render/composite-to-unicode-unusable.pdf	index=0	unit=Character	U+0041 10 34 14 16;U+0041 24 34 14 16;U+0041 10 64 14 16
 blocks_file	tests/corpus/render/composite-to-unicode-unusable.pdf	index=0	unit=Character	U+0041 10 34 14 16;U+0041 24 34 14 16;U+0041 10 64 14 16
 blocks_bytes	tests/corpus/render/composite-to-unicode-unusable.pdf	strict	index=0	unit=Character	Malformed
 blocks_file	tests/corpus/render/composite-to-unicode-unusable.pdf	strict	index=0	unit=Character	Malformed
+blocks_bytes	tests/corpus/render/composite-to-unicode-unusable.pdf	strict	index=0	unit=Column	Malformed
+blocks_file	tests/corpus/render/composite-to-unicode-unusable.pdf	strict	index=0	unit=Column	Malformed
+blocks_bytes	tests/corpus/render/composite-to-unicode-unusable.pdf	strict	index=0	unit=Line	Malformed
+blocks_file	tests/corpus/render/composite-to-unicode-unusable.pdf	strict	index=0	unit=Line	Malformed
+blocks_bytes	tests/corpus/render/composite-to-unicode-unusable.pdf	strict	index=0	unit=Paragraph	Malformed
+blocks_file	tests/corpus/render/composite-to-unicode-unusable.pdf	strict	index=0	unit=Paragraph	Malformed
+blocks_bytes	tests/corpus/render/composite-to-unicode-unusable.pdf	strict	index=0	unit=Word	Malformed
+blocks_file	tests/corpus/render/composite-to-unicode-unusable.pdf	strict	index=0	unit=Word	Malformed
 blocks_bytes	tests/corpus/render/composite-to-unicode-undrawn.pdf	index=0	unit=Character	U+FFFD 10 34 6 16;U+0041+U+0041 16 34 8 16;U+0414 24 34 20 16;U+0041 44 34 14 16
 blocks_file	tests/corpus/render/composite-to-unicode-undrawn.pdf	index=0	unit=Character	U+FFFD 10 34 6 16;U+0041+U+0041 16 34 8 16;U+0414 24 34 20 16;U+0041 44 34 14 16
 blocks_bytes	tests/corpus/render/composite-to-unicode-undrawn.pdf	strict	index=0	unit=Character	Unsupported
 blocks_file	tests/corpus/render/composite-to-unicode-undrawn.pdf	strict	index=0	unit=Character	Unsupported
+blocks_bytes	tests/corpus/render/composite-to-unicode-undrawn.pdf	strict	index=0	unit=Column	Unsupported
+blocks_file	tests/corpus/render/composite-to-unicode-undrawn.pdf	strict	index=0	unit=Column	Unsupported
+blocks_bytes	tests/corpus/render/composite-to-unicode-undrawn.pdf	strict	index=0	unit=Line	Unsupported
+blocks_file	tests/corpus/render/composite-to-unicode-undrawn.pdf	strict	index=0	unit=Line	Unsupported
+blocks_bytes	tests/corpus/render/composite-to-unicode-undrawn.pdf	strict	index=0	unit=Paragraph	Unsupported
+blocks_file	tests/corpus/render/composite-to-unicode-undrawn.pdf	strict	index=0	unit=Paragraph	Unsupported
+blocks_bytes	tests/corpus/render/composite-to-unicode-undrawn.pdf	strict	index=0	unit=Word	Unsupported
+blocks_file	tests/corpus/render/composite-to-unicode-undrawn.pdf	strict	index=0	unit=Word	Unsupported
 # ISO 32000-2:2020, 9.7.5.2, 9.4.2: text in a predefined CMap other than Identity gives no block, nor does text after it up
 #   to the next operator that sets the position from the line, Td or a new text object. Strict fails.
 blocks_bytes	tests/corpus/render/predefined-cmap.pdf	index=0	unit=Character	none
 blocks_file	tests/corpus/render/predefined-cmap.pdf	index=0	unit=Character	none
 blocks_bytes	tests/corpus/render/predefined-cmap.pdf	strict	index=0	unit=Character	Unsupported
 blocks_file	tests/corpus/render/predefined-cmap.pdf	strict	index=0	unit=Character	Unsupported
+blocks_bytes	tests/corpus/render/predefined-cmap.pdf	strict	index=0	unit=Column	Unsupported
+blocks_file	tests/corpus/render/predefined-cmap.pdf	strict	index=0	unit=Column	Unsupported
+blocks_bytes	tests/corpus/render/predefined-cmap.pdf	strict	index=0	unit=Line	Unsupported
+blocks_file	tests/corpus/render/predefined-cmap.pdf	strict	index=0	unit=Line	Unsupported
+blocks_bytes	tests/corpus/render/predefined-cmap.pdf	strict	index=0	unit=Paragraph	Unsupported
+blocks_file	tests/corpus/render/predefined-cmap.pdf	strict	index=0	unit=Paragraph	Unsupported
+blocks_bytes	tests/corpus/render/predefined-cmap.pdf	strict	index=0	unit=Word	Unsupported
+blocks_file	tests/corpus/render/predefined-cmap.pdf	strict	index=0	unit=Word	Unsupported
 blocks_bytes	tests/corpus/render/predefined-cmap-lost.pdf	index=0	unit=Character	U+0041 10 14 20 16;U+0041 10 44 20 16;U+0041 10 74 20 16
 blocks_file	tests/corpus/render/predefined-cmap-lost.pdf	index=0	unit=Character	U+0041 10 14 20 16;U+0041 10 44 20 16;U+0041 10 74 20 16
 blocks_bytes	tests/corpus/render/predefined-cmap-lost.pdf	strict	index=0	unit=Character	Unsupported
 blocks_file	tests/corpus/render/predefined-cmap-lost.pdf	strict	index=0	unit=Character	Unsupported
+blocks_bytes	tests/corpus/render/predefined-cmap-lost.pdf	strict	index=0	unit=Column	Unsupported
+blocks_file	tests/corpus/render/predefined-cmap-lost.pdf	strict	index=0	unit=Column	Unsupported
+blocks_bytes	tests/corpus/render/predefined-cmap-lost.pdf	strict	index=0	unit=Line	Unsupported
+blocks_file	tests/corpus/render/predefined-cmap-lost.pdf	strict	index=0	unit=Line	Unsupported
+blocks_bytes	tests/corpus/render/predefined-cmap-lost.pdf	strict	index=0	unit=Paragraph	Unsupported
+blocks_file	tests/corpus/render/predefined-cmap-lost.pdf	strict	index=0	unit=Paragraph	Unsupported
+blocks_bytes	tests/corpus/render/predefined-cmap-lost.pdf	strict	index=0	unit=Word	Unsupported
+blocks_file	tests/corpus/render/predefined-cmap-lost.pdf	strict	index=0	unit=Word	Unsupported
 # ISO 32000-2:2020, 9.6.5.1, 9.10.2: without Encoding, a code is named by its Type 1 program's own encoding: 1 A, 65 eacute
 #   and 2 nothing; so is one ToUnicode lacks, which gives 1 as X; 27 in StandardEncoding is quoteright.
 blocks_bytes	tests/corpus/render/text-own-encoding-type1.pdf	index=0	unit=Character	U+0041 10 34 20 16;U+00E9 30 34 20 16;U+FFFD 50 34 20 16;U+0058 10 64 20 16;U+00E9 30 64 20 16;U+2019 50 64 20 16
@@ -159,19 +263,133 @@ blocks_bytes	tests/corpus/render/text-truetype-nonsymbolic-unusable.pdf	index=0	
 blocks_file	tests/corpus/render/text-truetype-nonsymbolic-unusable.pdf	index=0	unit=Character	U+0041 10 34 20 16;U+2019 30 34 20 16
 blocks_bytes	tests/corpus/render/text-truetype-nonsymbolic-unusable.pdf	strict	index=0	unit=Character	Malformed
 blocks_file	tests/corpus/render/text-truetype-nonsymbolic-unusable.pdf	strict	index=0	unit=Character	Malformed
+blocks_bytes	tests/corpus/render/text-truetype-nonsymbolic-unusable.pdf	strict	index=0	unit=Column	Malformed
+blocks_file	tests/corpus/render/text-truetype-nonsymbolic-unusable.pdf	strict	index=0	unit=Column	Malformed
+blocks_bytes	tests/corpus/render/text-truetype-nonsymbolic-unusable.pdf	strict	index=0	unit=Line	Malformed
+blocks_file	tests/corpus/render/text-truetype-nonsymbolic-unusable.pdf	strict	index=0	unit=Line	Malformed
+blocks_bytes	tests/corpus/render/text-truetype-nonsymbolic-unusable.pdf	strict	index=0	unit=Paragraph	Malformed
+blocks_file	tests/corpus/render/text-truetype-nonsymbolic-unusable.pdf	strict	index=0	unit=Paragraph	Malformed
+blocks_bytes	tests/corpus/render/text-truetype-nonsymbolic-unusable.pdf	strict	index=0	unit=Word	Malformed
+blocks_file	tests/corpus/render/text-truetype-nonsymbolic-unusable.pdf	strict	index=0	unit=Word	Malformed
 # ISO 32000-2:2020, 9.3.6: invisible text fails as visible text would: under strict, a glyph named zzzz that no bundled
 #   face holds, though its font has Widths.
 blocks_bytes	tests/corpus/blocks/unheld-invisible.pdf	strict	index=0	unit=Character	Unsupported
 blocks_file	tests/corpus/blocks/unheld-invisible.pdf	strict	index=0	unit=Character	Unsupported
+blocks_bytes	tests/corpus/blocks/unheld-invisible.pdf	strict	index=0	unit=Column	Unsupported
+blocks_file	tests/corpus/blocks/unheld-invisible.pdf	strict	index=0	unit=Column	Unsupported
+blocks_bytes	tests/corpus/blocks/unheld-invisible.pdf	strict	index=0	unit=Line	Unsupported
+blocks_file	tests/corpus/blocks/unheld-invisible.pdf	strict	index=0	unit=Line	Unsupported
+blocks_bytes	tests/corpus/blocks/unheld-invisible.pdf	strict	index=0	unit=Paragraph	Unsupported
+blocks_file	tests/corpus/blocks/unheld-invisible.pdf	strict	index=0	unit=Paragraph	Unsupported
+blocks_bytes	tests/corpus/blocks/unheld-invisible.pdf	strict	index=0	unit=Word	Unsupported
+blocks_file	tests/corpus/blocks/unheld-invisible.pdf	strict	index=0	unit=Word	Unsupported
 # ISO 32000-2:2020, 9.7.4.3: vertical writing is out of scope, so Identity-V text fails, though it renders.
 blocks_bytes	tests/corpus/render/text-type0-identity-vertical.pdf	index=0	unit=Character	Unsupported
 blocks_file	tests/corpus/render/text-type0-identity-vertical.pdf	index=0	unit=Character	Unsupported
-# Units other than Character are not implemented, with or without rendering.
-blocks_bytes	tests/corpus/blocks/ab.pdf	index=0	unit=Column	NotImplemented
-blocks_file	tests/corpus/blocks/ab.pdf	index=0	unit=Column	NotImplemented
-blocks_bytes	tests/corpus/blocks/ab.pdf	index=0	unit=Line	NotImplemented
-blocks_file	tests/corpus/blocks/ab.pdf	index=0	unit=Line	NotImplemented
-blocks_bytes	tests/corpus/blocks/ab.pdf	index=0	unit=Paragraph	NotImplemented
-blocks_file	tests/corpus/blocks/ab.pdf	index=0	unit=Paragraph	NotImplemented
-blocks_bytes	tests/corpus/blocks/ab.pdf	index=0	unit=Word	NotImplemented
-blocks_file	tests/corpus/blocks/ab.pdf	index=0	unit=Word	NotImplemented
+blocks_bytes	tests/corpus/render/text-type0-identity-vertical.pdf	index=0	unit=Column	Unsupported
+blocks_file	tests/corpus/render/text-type0-identity-vertical.pdf	index=0	unit=Column	Unsupported
+blocks_bytes	tests/corpus/render/text-type0-identity-vertical.pdf	index=0	unit=Line	Unsupported
+blocks_file	tests/corpus/render/text-type0-identity-vertical.pdf	index=0	unit=Line	Unsupported
+blocks_bytes	tests/corpus/render/text-type0-identity-vertical.pdf	index=0	unit=Paragraph	Unsupported
+blocks_file	tests/corpus/render/text-type0-identity-vertical.pdf	index=0	unit=Paragraph	Unsupported
+blocks_bytes	tests/corpus/render/text-type0-identity-vertical.pdf	index=0	unit=Word	Unsupported
+blocks_file	tests/corpus/render/text-type0-identity-vertical.pdf	index=0	unit=Word	Unsupported
+# Every unit groups ab.pdf's A and B: one block around both, 7.2 + 7.2 wide.
+blocks_bytes	tests/corpus/blocks/ab.pdf	index=0	unit=Column	U+0041+U+0042 72 62.4 14.4 12
+blocks_file	tests/corpus/blocks/ab.pdf	index=0	unit=Column	U+0041+U+0042 72 62.4 14.4 12
+blocks_bytes	tests/corpus/blocks/ab.pdf	index=0	unit=Line	U+0041+U+0042 72 62.4 14.4 12
+blocks_file	tests/corpus/blocks/ab.pdf	index=0	unit=Line	U+0041+U+0042 72 62.4 14.4 12
+blocks_bytes	tests/corpus/blocks/ab.pdf	index=0	unit=Paragraph	U+0041+U+0042 72 62.4 14.4 12
+blocks_file	tests/corpus/blocks/ab.pdf	index=0	unit=Paragraph	U+0041+U+0042 72 62.4 14.4 12
+blocks_bytes	tests/corpus/blocks/ab.pdf	index=0	unit=Word	U+0041+U+0042 72 62.4 14.4 12
+blocks_file	tests/corpus/blocks/ab.pdf	index=0	unit=Word	U+0041+U+0042 72 62.4 14.4 12
+# Without a unit, paragraphs: heading-columns.pdf's, as below.
+blocks_bytes	tests/corpus/blocks/heading-columns.pdf	index=0	U+0045+U+0045+U+0045+U+0045+U+0045+U+0045+U+0045+U+0045+U+0045+U+0045 10 14 100 20 heading=1;U+0041+U+0041+U+0041+U+0041 10 52 20 10;U+0042+U+0042+U+0042+U+0042 10 82 20 10;U+0043+U+0043+U+0043+U+0043 90 52 20 10;U+0044+U+0044+U+0044+U+0044 90 82 20 10
+blocks_file	tests/corpus/blocks/heading-columns.pdf	index=0	U+0045+U+0045+U+0045+U+0045+U+0045+U+0045+U+0045+U+0045+U+0045+U+0045 10 14 100 20 heading=1;U+0041+U+0041+U+0041+U+0041 10 52 20 10;U+0042+U+0042+U+0042+U+0042 10 82 20 10;U+0043+U+0043+U+0043+U+0043 90 52 20 10;U+0044+U+0044+U+0044+U+0044 90 82 20 10
+# line.pdf, 10 points, 5 wide, 10 high: B 2.5 after A and 4 up overlaps it by 6 of 10, more than half: one line, and
+#   2.5 is no gap wider than 0.25 x 10, so one word, 10 to 22.5, 4 + 8 above 100 to 2 below; D 6 up overlaps C by 4,
+#   two lines, C left of D first. E, F 3 apart, more than 2.5, two words; A 20 = 2 x 10 after F, one line E F A of
+#   three words, text joined by U+0020; C 21 after B, past 2 x 10, two lines.
+blocks_bytes	tests/corpus/blocks/line.pdf	index=0	unit=Line	U+0041+U+0042 10 88 12.5 14;U+0043 50 92 5 10;U+0044 56 86 5 10;U+0045+U+0020+U+0046+U+0020+U+0041 90 92 38 10;U+0042 156 92 5 10;U+0043 182 92 5 10
+blocks_file	tests/corpus/blocks/line.pdf	index=0	unit=Line	U+0041+U+0042 10 88 12.5 14;U+0043 50 92 5 10;U+0044 56 86 5 10;U+0045+U+0020+U+0046+U+0020+U+0041 90 92 38 10;U+0042 156 92 5 10;U+0043 182 92 5 10
+blocks_bytes	tests/corpus/blocks/line.pdf	index=0	unit=Word	U+0041+U+0042 10 88 12.5 14;U+0043 50 92 5 10;U+0044 56 86 5 10;U+0045 90 92 5 10;U+0046 98 92 5 10;U+0041 123 92 5 10;U+0042 156 92 5 10;U+0043 182 92 5 10
+blocks_file	tests/corpus/blocks/line.pdf	index=0	unit=Word	U+0041+U+0042 10 88 12.5 14;U+0043 50 92 5 10;U+0044 56 86 5 10;U+0045 90 92 5 10;U+0046 98 92 5 10;U+0041 123 92 5 10;U+0042 156 92 5 10;U+0043 182 92 5 10
+# ISO 32000-2:2020, 9.3.3: A A in 20 points at 5, 40, widths 1000, Ascent 800, Descent 0, on a 100 by 100 page: each A
+#   20 wide and 16 high, top 100 - 56 = 44; Tw 30 moves the second A to 5 + 20 + 20 + 30 = 75. The space cuts two
+#   words, and its box, 25 to 45, leaves 30 to the second A, within 2 x 20: one line A A.
+blocks_bytes	tests/corpus/render/text-word-spacing.pdf	index=0	unit=Word	U+0041 5 44 20 16;U+0041 75 44 20 16
+blocks_file	tests/corpus/render/text-word-spacing.pdf	index=0	unit=Word	U+0041 5 44 20 16;U+0041 75 44 20 16
+blocks_bytes	tests/corpus/render/text-word-spacing.pdf	index=0	unit=Line	U+0041+U+0020+U+0041 5 44 90 16
+blocks_file	tests/corpus/render/text-word-spacing.pdf	index=0	unit=Line	U+0041+U+0020+U+0041 5 44 90 16
+# order.pdf's characters as above: AA; D, 5 high, overlapping no other across; B, C 11 apart, past 2.5 but within 20,
+#   one line of two words. AA is left of D, which overlaps B C horizontally, 40 to 41, and is above it.
+blocks_bytes	tests/corpus/blocks/order.pdf	index=0	unit=Line	U+0041+U+0041 20 92 10 10;U+0044 40 146 2.5 5;U+0042+U+0020+U+0043 20 172 21 10
+blocks_file	tests/corpus/blocks/order.pdf	index=0	unit=Line	U+0041+U+0041 20 92 10 10;U+0044 40 146 2.5 5;U+0042+U+0020+U+0043 20 172 21 10
+blocks_bytes	tests/corpus/blocks/order.pdf	index=0	unit=Word	U+0041+U+0041 20 92 10 10;U+0044 40 146 2.5 5;U+0042 20 172 5 10;U+0043 36 172 5 10
+blocks_file	tests/corpus/blocks/order.pdf	index=0	unit=Word	U+0041+U+0041 20 92 10 10;U+0044 40 146 2.5 5;U+0042 20 172 5 10;U+0043 36 172 5 10
+# lower-first.pdf draws CD at 20, 50 before AB at 20, 150: AB, top 200 - 158 = 42, comes first; CD's top is 142.
+blocks_bytes	tests/corpus/blocks/lower-first.pdf	index=0	unit=Line	U+0041+U+0042 20 42 10 10;U+0043+U+0044 20 142 10 10
+blocks_file	tests/corpus/blocks/lower-first.pdf	index=0	unit=Line	U+0041+U+0042 20 42 10 10;U+0043+U+0044 20 142 10 10
+# ab-rotate-90.pdf's A and B run down the turned page, one line and word around both.
+blocks_bytes	tests/corpus/blocks/ab-rotate-90.pdf	index=0	unit=Line	U+0041+U+0042 717.6 72 12 14.4
+blocks_file	tests/corpus/blocks/ab-rotate-90.pdf	index=0	unit=Line	U+0041+U+0042 717.6 72 12 14.4
+blocks_bytes	tests/corpus/blocks/ab-rotate-90.pdf	index=0	unit=Word	U+0041+U+0042 717.6 72 12 14.4
+blocks_file	tests/corpus/blocks/ab-rotate-90.pdf	index=0	unit=Word	U+0041+U+0042 717.6 72 12 14.4
+# ISO 32000-2:2020, 9.4.2: Tm [0.8660254 0.5 -0.5 0.8660254 50 100] turns AB 30 degrees: its box [0 10] by [-2 8] has
+#   corners at (51 98.26795) (59.660254 103.26795) (46 106.9282) (54.660254 111.9282): x 46 to 59.660254, top
+#   200 - 111.9282 = 88.0718, 13.660254 high.
+blocks_bytes	tests/corpus/blocks/ab-turned-30.pdf	index=0	unit=Line	U+0041+U+0042 46 88.0718 13.6603 13.6603
+blocks_file	tests/corpus/blocks/ab-turned-30.pdf	index=0	unit=Line	U+0041+U+0042 46 88.0718 13.6603 13.6603
+blocks_bytes	tests/corpus/blocks/ab-turned-30.pdf	index=0	unit=Word	U+0041+U+0042 46 88.0718 13.6603 13.6603
+blocks_file	tests/corpus/blocks/ab-turned-30.pdf	index=0	unit=Word	U+0041+U+0042 46 88.0718 13.6603 13.6603
+# paragraph.pdf, 10 points: below AB at 150, CD 15 = 1.5 x 10 lower, one paragraph joined by U+0020, 10 to 20 and 42
+#   to 200 - 133 = 67; 16 lower, two; in 8 points 12 lower, two, CD 8 wide and high, top 200 - 144.4 = 55.6; 10
+#   lower beside it, 141 to 151, two, the left first.
+blocks_bytes	tests/corpus/blocks/paragraph.pdf	index=0	unit=Paragraph	U+0041+U+0042+U+0020+U+0043+U+0044 10 42 10 25;U+0041+U+0042 50 42 10 10;U+0043+U+0044 50 58 10 10;U+0041+U+0042 90 42 10 10;U+0043+U+0044 90 55.6 8 8;U+0041+U+0042 130 42 10 10;U+0043+U+0044 141 52 10 10
+blocks_file	tests/corpus/blocks/paragraph.pdf	index=0	unit=Paragraph	U+0041+U+0042+U+0020+U+0043+U+0044 10 42 10 25;U+0041+U+0042 50 42 10 10;U+0043+U+0044 50 58 10 10;U+0041+U+0042 90 42 10 10;U+0043+U+0044 90 55.6 8 8;U+0041+U+0042 130 42 10 10;U+0043+U+0044 141 52 10 10
+# columns.pdf, 30 apart, so paragraphs of their own: ABCD, 10 to 30, over CDE, 19 to 34, overlapping by 11, more than
+#   half of 20: one column 10 to 34, 42 to 82; ABCD, 70 to 90, over EF, 82 to 92, by 8, more than half of 10 but not
+#   of 20: two.
+blocks_bytes	tests/corpus/blocks/columns.pdf	index=0	unit=Column	U+0041+U+0042+U+0043+U+0044+U+0020+U+0043+U+0044+U+0045 10 42 24 40;U+0041+U+0042+U+0043+U+0044 70 42 20 10;U+0045+U+0046 82 72 10 10
+blocks_file	tests/corpus/blocks/columns.pdf	index=0	unit=Column	U+0041+U+0042+U+0043+U+0044+U+0020+U+0043+U+0044+U+0045 10 42 24 40;U+0041+U+0042+U+0043+U+0044 70 42 20 10;U+0045+U+0046 82 72 10 10
+# heading-columns.pdf: ten E in 20 points, 10 to 110, top 200 - 186 = 14, over AAAA and BBBB at 10 and CCCC and DDDD at
+#   90, 30 apart, tops 52 and 82. The heading overlaps each by 20 of 100, so three columns. The page's most common size
+#   is 10, so 20 ranks first.
+blocks_bytes	tests/corpus/blocks/heading-columns.pdf	index=0	unit=Paragraph	U+0045+U+0045+U+0045+U+0045+U+0045+U+0045+U+0045+U+0045+U+0045+U+0045 10 14 100 20 heading=1;U+0041+U+0041+U+0041+U+0041 10 52 20 10;U+0042+U+0042+U+0042+U+0042 10 82 20 10;U+0043+U+0043+U+0043+U+0043 90 52 20 10;U+0044+U+0044+U+0044+U+0044 90 82 20 10
+blocks_file	tests/corpus/blocks/heading-columns.pdf	index=0	unit=Paragraph	U+0045+U+0045+U+0045+U+0045+U+0045+U+0045+U+0045+U+0045+U+0045+U+0045 10 14 100 20 heading=1;U+0041+U+0041+U+0041+U+0041 10 52 20 10;U+0042+U+0042+U+0042+U+0042 10 82 20 10;U+0043+U+0043+U+0043+U+0043 90 52 20 10;U+0044+U+0044+U+0044+U+0044 90 82 20 10
+blocks_bytes	tests/corpus/blocks/heading-columns.pdf	index=0	unit=Column	U+0045+U+0045+U+0045+U+0045+U+0045+U+0045+U+0045+U+0045+U+0045+U+0045 10 14 100 20;U+0041+U+0041+U+0041+U+0041+U+0020+U+0042+U+0042+U+0042+U+0042 10 52 20 40;U+0043+U+0043+U+0043+U+0043+U+0020+U+0044+U+0044+U+0044+U+0044 90 52 20 40
+blocks_file	tests/corpus/blocks/heading-columns.pdf	index=0	unit=Column	U+0045+U+0045+U+0045+U+0045+U+0045+U+0045+U+0045+U+0045+U+0045+U+0045 10 14 100 20;U+0041+U+0041+U+0041+U+0041+U+0020+U+0042+U+0042+U+0042+U+0042 10 52 20 40;U+0043+U+0043+U+0043+U+0043+U+0020+U+0044+U+0044+U+0044+U+0044 90 52 20 40
+# headings.pdf: A in 17 down to 11 points, baselines 180 down by 25, over BBB in 10 points at 10: each A 0.5 x s wide, s
+#   high, top 200 - (y + 0.8 s). 10 is the most common size; 17 to 12 rank 1 to 6, 11 too 6.
+blocks_bytes	tests/corpus/blocks/headings.pdf	index=0	unit=Paragraph	U+0041 10 6.4 8.5 17 heading=1;U+0041 10 32.2 8 16 heading=2;U+0041 10 58 7.5 15 heading=3;U+0041 10 83.8 7 14 heading=4;U+0041 10 109.6 6.5 13 heading=5;U+0041 10 135.4 6 12 heading=6;U+0041 10 161.2 5.5 11 heading=6;U+0042+U+0042+U+0042 10 182 15 10
+blocks_file	tests/corpus/blocks/headings.pdf	index=0	unit=Paragraph	U+0041 10 6.4 8.5 17 heading=1;U+0041 10 32.2 8 16 heading=2;U+0041 10 58 7.5 15 heading=3;U+0041 10 83.8 7 14 heading=4;U+0041 10 109.6 6.5 13 heading=5;U+0041 10 135.4 6 12 heading=6;U+0041 10 161.2 5.5 11 heading=6;U+0042+U+0042+U+0042 10 182 15 10
+blocks_bytes	tests/corpus/blocks/headings.pdf	index=0	unit=Line	U+0041 10 6.4 8.5 17 heading=1;U+0041 10 32.2 8 16 heading=2;U+0041 10 58 7.5 15 heading=3;U+0041 10 83.8 7 14 heading=4;U+0041 10 109.6 6.5 13 heading=5;U+0041 10 135.4 6 12 heading=6;U+0041 10 161.2 5.5 11 heading=6;U+0042+U+0042+U+0042 10 182 15 10
+blocks_file	tests/corpus/blocks/headings.pdf	index=0	unit=Line	U+0041 10 6.4 8.5 17 heading=1;U+0041 10 32.2 8 16 heading=2;U+0041 10 58 7.5 15 heading=3;U+0041 10 83.8 7 14 heading=4;U+0041 10 109.6 6.5 13 heading=5;U+0041 10 135.4 6 12 heading=6;U+0041 10 161.2 5.5 11 heading=6;U+0042+U+0042+U+0042 10 182 15 10
+blocks_bytes	tests/corpus/blocks/headings.pdf	index=0	unit=Word	U+0041 10 6.4 8.5 17;U+0041 10 32.2 8 16;U+0041 10 58 7.5 15;U+0041 10 83.8 7 14;U+0041 10 109.6 6.5 13;U+0041 10 135.4 6 12;U+0041 10 161.2 5.5 11;U+0042+U+0042+U+0042 10 182 15 10
+blocks_file	tests/corpus/blocks/headings.pdf	index=0	unit=Word	U+0041 10 6.4 8.5 17;U+0041 10 32.2 8 16;U+0041 10 58 7.5 15;U+0041 10 83.8 7 14;U+0041 10 109.6 6.5 13;U+0041 10 135.4 6 12;U+0041 10 161.2 5.5 11;U+0042+U+0042+U+0042 10 182 15 10
+# Every unit is charged the page's work and memory: 900,000 stray ] under a decoded limit of 1,000,000, as in
+#   render.tsv; many.pdf's 4,096 characters under a budget of 64 KiB, which opening it fits.
+blocks_bytes	tests/corpus/render/render-stray-brackets.pdf	decoded_limit=1000000	index=0	unit=Character	LimitExceeded
+blocks_file	tests/corpus/render/render-stray-brackets.pdf	decoded_limit=1000000	index=0	unit=Character	LimitExceeded
+blocks_bytes	tests/corpus/render/render-stray-brackets.pdf	decoded_limit=1000000	index=0	unit=Column	LimitExceeded
+blocks_file	tests/corpus/render/render-stray-brackets.pdf	decoded_limit=1000000	index=0	unit=Column	LimitExceeded
+blocks_bytes	tests/corpus/render/render-stray-brackets.pdf	decoded_limit=1000000	index=0	unit=Line	LimitExceeded
+blocks_file	tests/corpus/render/render-stray-brackets.pdf	decoded_limit=1000000	index=0	unit=Line	LimitExceeded
+blocks_bytes	tests/corpus/render/render-stray-brackets.pdf	decoded_limit=1000000	index=0	unit=Paragraph	LimitExceeded
+blocks_file	tests/corpus/render/render-stray-brackets.pdf	decoded_limit=1000000	index=0	unit=Paragraph	LimitExceeded
+blocks_bytes	tests/corpus/render/render-stray-brackets.pdf	decoded_limit=1000000	index=0	unit=Word	LimitExceeded
+blocks_file	tests/corpus/render/render-stray-brackets.pdf	decoded_limit=1000000	index=0	unit=Word	LimitExceeded
+blocks_bytes	tests/corpus/render/render-stray-brackets.pdf	decoded_limit=1000000	index=0	LimitExceeded
+blocks_file	tests/corpus/render/render-stray-brackets.pdf	decoded_limit=1000000	index=0	LimitExceeded
+blocks_bytes	tests/corpus/blocks/many.pdf	memory_budget=65536	index=0	unit=Character	BudgetExceeded
+blocks_file	tests/corpus/blocks/many.pdf	memory_budget=65536	index=0	unit=Character	BudgetExceeded
+blocks_bytes	tests/corpus/blocks/many.pdf	memory_budget=65536	index=0	unit=Column	BudgetExceeded
+blocks_file	tests/corpus/blocks/many.pdf	memory_budget=65536	index=0	unit=Column	BudgetExceeded
+blocks_bytes	tests/corpus/blocks/many.pdf	memory_budget=65536	index=0	unit=Line	BudgetExceeded
+blocks_file	tests/corpus/blocks/many.pdf	memory_budget=65536	index=0	unit=Line	BudgetExceeded
+blocks_bytes	tests/corpus/blocks/many.pdf	memory_budget=65536	index=0	unit=Paragraph	BudgetExceeded
+blocks_file	tests/corpus/blocks/many.pdf	memory_budget=65536	index=0	unit=Paragraph	BudgetExceeded
+blocks_bytes	tests/corpus/blocks/many.pdf	memory_budget=65536	index=0	unit=Word	BudgetExceeded
+blocks_file	tests/corpus/blocks/many.pdf	memory_budget=65536	index=0	unit=Word	BudgetExceeded
+blocks_bytes	tests/corpus/blocks/many.pdf	memory_budget=65536	index=0	BudgetExceeded
+blocks_file	tests/corpus/blocks/many.pdf	memory_budget=65536	index=0	BudgetExceeded
