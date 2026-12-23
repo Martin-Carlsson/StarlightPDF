@@ -47,8 +47,12 @@ JAVASCRIPT = {
     "javascript",
     "javascript-join",
     "javascript-main-thread",
+    "javascript-main-thread-firefox",
+    "javascript-main-thread-safari",
     "javascript-node",
     "javascript-worker",
+    "javascript-worker-firefox",
+    "javascript-worker-safari",
 }
 
 
@@ -197,11 +201,7 @@ class AreasTest(unittest.TestCase):
             "bindings/javascript/.prettierrc.json": {
                 "core",
                 "docs-javascript",
-                "javascript",
-                "javascript-join",
-                "javascript-main-thread",
-                "javascript-node",
-                "javascript-worker",
+                *JAVASCRIPT,
                 "licenses",
             },
             "ci/release.py": {"ci-release", "licenses", "ruff"},

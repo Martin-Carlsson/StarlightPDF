@@ -6,11 +6,11 @@ Build StarlightPDF from source for Rust, JavaScript or Python.
 
 ## Requirements
 
-| Language   | Needs                                                       |
-| ---------- | ----------------------------------------------------------- |
-| Rust       | Rust 1.100.1 or newer                                       |
-| JavaScript | Node.js 24 or newer, or a current browser (CI tests Chrome) |
-| Python     | CPython 3.11 or newer                                       |
+| Language   | Needs                                                                           |
+| ---------- | ------------------------------------------------------------------------------- |
+| Rust       | Rust 1.100.1 or newer                                                           |
+| JavaScript | Node.js 24 or newer, or a current browser (CI tests Chrome, Firefox and Safari) |
+| Python     | CPython 3.11 or newer                                                           |
 
 Building the JavaScript or Python package also needs the Rust toolchain. CI builds and tests on Linux x86_64, macOS arm64 and Windows x64.
 
