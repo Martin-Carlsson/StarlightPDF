@@ -573,6 +573,7 @@ render/fallback-flags.pdf
 render/fallback-missing-glyph-clip.pdf
 render/fallback-missing-glyph.pdf
 render/font-cff-accented.cff
+render/font-cff-encoded.cff
 render/font-cff-keyed.cff
 render/font-cff-product.cff
 render/font-cff.cff

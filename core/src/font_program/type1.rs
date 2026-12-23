@@ -26,8 +26,8 @@ pub(crate) struct Font {
     codes: Vec<Option<u32>>,
     /// The decrypted charstrings; the first is `.notdef`'s.
     glyphs: Vec<Span>,
-    /// The `FontMatrix`.
-    matrix: [i64; 6],
+    /// What the part before eexec gives.
+    header: Header,
     /// The glyphs by name.
     names: Names,
     /// The decrypted subroutines, by index.
@@ -54,6 +54,12 @@ impl Font {
         self.codes.get(usize::from(code)).copied().flatten()
     }
 
+    /// The name of `code` in its encoding; none over 255 bytes, which no name has.
+    pub(crate) fn code_name<'font>(&self, bytes: &'font [u8], code: u8) -> Option<&'font [u8]> {
+        let name = self.header.name(bytes, code);
+        name.filter(|text| u8::try_from(text.len()).is_ok())
+    }
+
     /// How many glyphs it has.
     pub(crate) fn glyphs(&self) -> u32 {
         u32::try_from(self.glyphs.len()).unwrap_or(0)
@@ -66,8 +72,16 @@ impl Font {
             .capacity()
             .saturating_mul(size_of::<Option<u32>>());
         let glyphs = self.glyphs.capacity().saturating_mul(size_of::<Span>());
+        let named = self
+            .header
+            .codes
+            .capacity()
+            .saturating_mul(size_of::<Option<Span>>());
         let routines = self.routines.len().saturating_mul(ENTRY);
-        let total = codes.saturating_add(glyphs).saturating_add(routines);
+        let total = codes
+            .saturating_add(glyphs)
+            .saturating_add(named)
+            .saturating_add(routines);
         u64::try_from(total)
             .unwrap_or(u64::MAX)
             .saturating_add(self.names.held())
@@ -75,7 +89,7 @@ impl Font {
 
     /// The `FontMatrix`.
     pub(crate) const fn matrix(&self) -> [i64; 6] {
-        self.matrix
+        self.header.matrix
     }
 
     /// The glyph called `name`.
@@ -135,19 +149,14 @@ impl Font {
         *spent = spent.saturating_add(names.work());
         let codes = (0..=u8::MAX)
             .map(|code| {
-                let own = header.codes.get(usize::from(code)).copied().flatten();
-                let name = match own {
-                    Some(span) => span.of(bytes),
-                    None if header.listed => None,
-                    None => header.base.glyph_name(code),
-                };
-                names.find(bytes, name?).filter(|glyph| *glyph != 0)
+                let name = header.name(bytes, code)?;
+                names.find(bytes, name).filter(|glyph| *glyph != 0)
             })
             .collect();
         Ok(Self {
             codes,
             glyphs: private.glyphs.iter().map(|entry| entry.1).collect(),
-            matrix: header.matrix,
+            header,
             names,
             routines: private.routines,
         })
@@ -167,6 +176,15 @@ struct Header {
 }
 
 impl Header {
+    /// The name of `code`.
+    fn name<'font>(&self, bytes: &'font [u8], code: u8) -> Option<&'font [u8]> {
+        match self.codes.get(usize::from(code)).copied().flatten() {
+            Some(span) => span.of(bytes),
+            None if self.listed => None,
+            None => self.base.glyph_name(code),
+        }
+    }
+
     /// Reads up to eexec; `None` without one.
     fn read(bytes: &[u8], scanner: &mut Scanner) -> Option<Self> {
         let mut header = Self {

@@ -1,4 +1,4 @@
-//! A file around a target's data, rendered small and across three bands.
+//! A file around a target's data, rendered small and across three bands, its characters listed.
 
 #[path = "file.rs"]
 mod file;
@@ -8,6 +8,7 @@ mod policy;
 use alloc::sync::Arc;
 
 use starlightpdf::document::{Document, OpenOptions, PageOptions};
+use starlightpdf::extract::{BlockUnit, BlocksOptions};
 use starlightpdf::input::{BytesSourceOptions, Source};
 use starlightpdf::limits::ResourcePolicy;
 use starlightpdf::output::{MemorySinkOptions, Sink};
@@ -16,10 +17,23 @@ use starlightpdf::rendering::RenderOptions;
 use file::file;
 pub(crate) use file::stream;
 
+/// Lists the characters of the first page of `document`.
+fn list(document: &Document) {
+    let mut options = BlocksOptions::default();
+    options.unit = BlockUnit::Character;
+    if let Ok(blocks) = document
+        .page(&PageOptions::default())
+        .and_then(|page| page.blocks(&options))
+    {
+        while let Ok(Some(_block)) = blocks.next() {}
+    }
+}
+
 /// Renders a page of `content` with `resources` at 32 pixels, and for one input in 16 also a strip of it a pixel
 /// wide and 2100 tall, which takes three bands; `objects` are numbered from 5.
 ///
-/// One input in five also opens strictly and renders again. Returns the clauses each render warned of.
+/// Lists the first page's characters too. One input in five also opens strictly and does both again. Returns the
+/// clauses each render warned of.
 pub(crate) fn render(content: &[u8], resources: &str, objects: Vec<Vec<u8>>) -> Vec<Vec<String>> {
     rendered(content, resources, objects, &OpenOptions::default())
 }
@@ -65,6 +79,7 @@ pub(crate) fn rendered(
             .and_then(|made| Document::open(&made, Some(&ResourcePolicy::new(&limits)?), &opening))
         {
             rendered.extend(shown(&document, pages));
+            list(&document);
         }
     }
     rendered

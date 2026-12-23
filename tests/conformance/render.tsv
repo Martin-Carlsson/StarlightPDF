@@ -359,16 +359,20 @@ render_bytes	tests/corpus/render/text-type3-glyph-missing.pdf	read=warnings	ISO 
 # Adobe TN 5176, 4, Table 3: a reserved Top DICT operator, 22, is ignored with its operand.
 render_bytes	tests/corpus/render/text-cff-reserved-operator.pdf	100x100 50,50=ff0000 13,50=ff0000 86,50=ff0000 4,50=ffffff 50,4=ffffff 50,96=ffffff
 # A font entry of the wrong type warns and its default is used: DW (9.7.4.3), Flags (9.8.2); FirstChar's, or none, leaves
-#   Widths unusable and warns, so its text fails where it paints (9.6.2.1). Widths that give a code no number fail only
-#   text that shows it.
+#   Widths unusable and warns, so its text advances by its program's widths (9.6.2.1): a square A, 100 to 900 of 1000. So
+#   does a code Widths give no number, the Z of KEEPZTEXT, all squares 1000 wide, at size 10 from 20. Strict fails.
 render_bytes	tests/corpus/render/text-dw-wrong-type.pdf	100x100 50,50=ff0000 13,50=ff0000 86,50=ff0000 4,50=ffffff 50,4=ffffff 50,96=ffffff
 render_bytes	tests/corpus/render/text-dw-wrong-type.pdf	read=warnings	ISO 32000-2:2020, 9.7.4.3
-render_bytes	tests/corpus/render/text-first-char-wrong-type.pdf	Unsupported
+render_bytes	tests/corpus/render/text-first-char-wrong-type.pdf	100x100 50,50=ff0000 13,50=ff0000 86,50=ff0000 4,50=ffffff 50,4=ffffff 50,96=ffffff
+render_bytes	tests/corpus/render/text-first-char-wrong-type.pdf	read=warnings	ISO 32000-2:2020, 9.6.2.1;ISO 32000-2:2020, 9.6.2.1
+render_bytes	tests/corpus/render/text-first-char-wrong-type.pdf	strict	Malformed
 render_bytes	tests/corpus/redact/text-widths-first.pdf	index=2	read=warnings	ISO 32000-2:2020, 9.6.2.1;ISO 32000-2:2020, 9.6.2.1
 render_bytes	tests/corpus/render/text-flags-wrong-type.pdf	100x100 50,50=ff0000 13,50=ff0000 86,50=ff0000 4,50=ffffff 50,4=ffffff 50,96=ffffff
 render_bytes	tests/corpus/render/text-flags-wrong-type.pdf	read=warnings	ISO 32000-2:2020, 9.8.2
 render_bytes	tests/corpus/redact/text-widths-null.pdf	200x200 25,96=000000 65,96=000000
-render_bytes	tests/corpus/redact/text-widths-null.pdf	index=1	Unsupported
+render_bytes	tests/corpus/redact/text-widths-null.pdf	index=1	200x200 55,96=000000 65,96=000000 70,96=ffffff 75,96=000000 105,96=000000 115,96=ffffff
+render_bytes	tests/corpus/redact/text-widths-null.pdf	index=1	read=warnings	ISO 32000-2:2020, 9.6.2.1
+render_bytes	tests/corpus/redact/text-widths-null.pdf	strict	index=1	Malformed
 # An RGB image of 1,500,000 x 1 samples, rows of 4.5 MB, past the implementation's 4 MiB a row: it warns and is not
 #   drawn, the rest of the page is; strict fails LimitExceeded.
 render_bytes	tests/corpus/render/image-row-over-cap.pdf	100x100 25,50=0000ff 75,50=0000ff
@@ -863,14 +867,43 @@ render_bytes	tests/corpus/render/bundled-faces.pdf	980x530 44,59=ffffff 137,149=
 #   or one whose Flags say no style and whose name, FontWeight (600 or more) or ItalicAngle (not 0) says bold or italic:
 #   in bundled-faces.pdf's places, the same pixels.
 render_bytes	tests/corpus/render/bundled-styles.pdf	980x530 44,59=ffffff 137,149=0000ff 383,137=0000ff 500,167=ffffff 632,77=0000ff 872,95=0000ff 38,199=ffffff 50,199=0000ff 278,199=0000ff 518,337=ffffff 587,202=0000ff 818,199=0000ff 20,504=ffffff 26,507=0000ff 41,381=0000ff 260,378=0000ff 260,504=0000ff 500,507=0000ff 563,402=ffffff 725,504=0000ff
-# ISO 32000-2:2020, 9.3.6: a glyph the bundled face lacks, Ccaron, fails where it would paint or clip; without Widths it
-#   has no width either, so it fails in mode 3 too, where it would move what follows (9.6.2.2).
-render_bytes	tests/corpus/render/fallback-missing-glyph.pdf	Unsupported
-render_bytes	tests/corpus/render/fallback-missing-glyph-clip.pdf	Unsupported
-render_bytes	tests/corpus/render/standard-missing-glyph-mode-3.pdf	Unsupported
-# ISO 32000-2:2020, 9.6.2.2, 9.8: so does alpha in Helvetica without Widths, though the bundled Symbol face holds it:
-#   no width is known for a glyph Helvetica lacks.
-render_bytes	tests/corpus/render/standard-borrowed-glyph.pdf	Unsupported
+# ISO 32000-2:2020, 9.6.2.2: a glyph a standard font without Widths lacks, Ccaron, draws nothing and advances 0, with a
+#   warning, in any mode; as a clip (9.3.6) it adds nothing, so the fill after it paints nothing. Strict fails.
+render_bytes	tests/corpus/render/fallback-missing-glyph.pdf	100x100 25,55=ffffff
+render_bytes	tests/corpus/render/fallback-missing-glyph.pdf	read=warnings	ISO 32000-2:2020, 9.6.2.2
+render_bytes	tests/corpus/render/fallback-missing-glyph.pdf	strict	Unsupported
+render_bytes	tests/corpus/render/fallback-missing-glyph-clip.pdf	100x100 25,55=ffffff 90,10=ffffff
+render_bytes	tests/corpus/render/fallback-missing-glyph-clip.pdf	read=warnings	ISO 32000-2:2020, 9.6.2.2
+render_bytes	tests/corpus/render/fallback-missing-glyph-clip.pdf	strict	Unsupported
+render_bytes	tests/corpus/render/standard-missing-glyph-mode-3.pdf	100x100 25,55=ffffff
+render_bytes	tests/corpus/render/standard-missing-glyph-mode-3.pdf	read=warnings	ISO 32000-2:2020, 9.6.2.2
+render_bytes	tests/corpus/render/standard-missing-glyph-mode-3.pdf	strict	Unsupported
+#   So does alpha, though the bundled Symbol face holds it: at size 40 from 10,30 its bowl, read apart from the library,
+#   would hold 13,59.
+render_bytes	tests/corpus/render/standard-borrowed-glyph.pdf	100x100 13,59=ffffff
+render_bytes	tests/corpus/render/standard-borrowed-glyph.pdf	read=warnings	ISO 32000-2:2020, 9.6.2.2
+render_bytes	tests/corpus/render/standard-borrowed-glyph.pdf	strict	Unsupported
+#   So does a tab, which WinAnsiEncoding does not name, between A and B at size 20 from 10,50. Outlines read apart from the
+#   library: A, 667 wide, holds 16,36 and 13,43; B, from 23.34, holds 25,45 and 34,45, not 29,45.
+render_bytes	tests/corpus/render/widths-standard-tab.pdf	100x100 16,36=0000ff 13,43=0000ff 25,45=0000ff 34,45=0000ff 29,45=ffffff
+render_bytes	tests/corpus/render/widths-standard-tab.pdf	read=warnings	ISO 32000-2:2020, 9.6.2.2
+render_bytes	tests/corpus/render/widths-standard-tab.pdf	strict	Unsupported
+# ISO 32000-2:2020, 9.6.2.1: a font not standard and not embedded, without Widths, advances by the bundled face's, with a
+#   warning; strict fails. AB in Calibri and ArialMT, without a descriptor: the same A and B, both 667 wide.
+render_bytes	tests/corpus/render/widths-absent-calibri.pdf	100x100 16,36=0000ff 13,43=0000ff 25,45=0000ff 34,45=0000ff 29,45=ffffff
+render_bytes	tests/corpus/render/widths-absent-calibri.pdf	read=warnings	ISO 32000-2:2020, 9.6.2.1
+render_bytes	tests/corpus/render/widths-absent-calibri.pdf	strict	Unsupported
+render_bytes	tests/corpus/render/widths-absent-arialmt.pdf	100x100 16,36=0000ff 13,43=0000ff 25,45=0000ff 34,45=0000ff 29,45=ffffff
+render_bytes	tests/corpus/render/widths-absent-arialmt.pdf	read=warnings	ISO 32000-2:2020, 9.6.2.1
+render_bytes	tests/corpus/render/widths-absent-arialmt.pdf	strict	Unsupported
+#   A glyph another face lends advances by that face's width, one none holds by 0: Symbol's alpha, 631 wide, holds 11,44;
+#   Ccaron; the stem of I, from 22.62, holds 25,45.
+render_bytes	tests/corpus/render/widths-absent-lent.pdf	100x100 11,44=0000ff 25,45=0000ff
+render_bytes	tests/corpus/render/widths-absent-lent.pdf	strict	Unsupported
+#   Invisible A, 667 wide, at size 40 from 10,30, then Helvetica's I from 36.68: its stem holds 42,55; from 10, 15,55.
+render_bytes	tests/corpus/render/fallback-unknown-advance.pdf	100x100 42,55=000000 15,55=ffffff
+render_bytes	tests/corpus/render/fallback-unknown-advance.pdf	read=warnings	ISO 32000-2:2020, 9.6.2.1
+render_bytes	tests/corpus/render/fallback-unknown-advance.pdf	strict	Unsupported
 # ISO 32000-2:2020, 9.3.6, 9.6.2.2: in a font not standard, a code Widths gives no number, of a glyph the face lacks,
 #   paints nothing in mode 3, so it does not fail.
 render_bytes	tests/corpus/render/fallback-missing-glyph-mode-3.pdf	100x100 90,10=ff0000 20,80=ffffff
@@ -902,11 +935,25 @@ render_bytes	tests/corpus/render/bundled-symbolic.pdf	read=warnings	ISO 32000-2:
 render_bytes	tests/corpus/render/bundled-symbolic.pdf	strict	Unsupported
 # ISO 32000-2:2020, 9.7.5.2, 9.7.5.3: an embedded Type 0 font whose CMap is predefined, but not Identity-H or Identity-V,
 #   maps codes by a table no standard prints: unless the caller supplies it, named, or under an embedded CMap's UseCMap
-#   or usecmap, it fails where it would paint or clip.
-render_bytes	tests/corpus/render/predefined-cmap.pdf	Unsupported
-render_bytes	tests/corpus/render/predefined-usecmap.pdf	Unsupported
-render_bytes	tests/corpus/render/bundled-notdef.pdf	Unsupported
-render_bytes	tests/corpus/render/predefined-cmap-clip.pdf	Unsupported
+#   or usecmap, its text draws nothing, with a warning, and adds nothing to a clip; strict fails.
+render_bytes	tests/corpus/render/predefined-cmap.pdf	100x100 25,50=ffffff 50,50=ffffff 75,50=ffffff
+render_bytes	tests/corpus/render/predefined-cmap.pdf	read=warnings	ISO 32000-2:2020, 9.7.5.2
+render_bytes	tests/corpus/render/predefined-cmap.pdf	strict	Unsupported
+render_bytes	tests/corpus/render/predefined-usecmap.pdf	100x100 25,50=ffffff 50,50=ffffff 75,50=ffffff
+render_bytes	tests/corpus/render/predefined-usecmap.pdf	read=warnings	ISO 32000-2:2020, 9.7.5.2
+render_bytes	tests/corpus/render/predefined-usecmap.pdf	strict	Unsupported
+render_bytes	tests/corpus/render/bundled-notdef.pdf	100x100 50,40=ffffff 50,60=ffffff
+render_bytes	tests/corpus/render/bundled-notdef.pdf	read=warnings	ISO 32000-2:2020, 9.7.5.2
+render_bytes	tests/corpus/render/bundled-notdef.pdf	strict	Unsupported
+render_bytes	tests/corpus/render/predefined-cmap-clip.pdf	100x100 50,50=ffffff 90,10=ffffff
+render_bytes	tests/corpus/render/predefined-cmap-clip.pdf	read=warnings	ISO 32000-2:2020, 9.7.5.2
+render_bytes	tests/corpus/render/predefined-cmap-clip.pdf	strict	Unsupported
+#   Nor does text after it, up to the next operator that sets the position from the line (9.4.2). At size 20 squares, 2 to
+#   18 across and 0 to 16 up: one from 10,70; the lost one, 30 or on, and the next; after Td one from 10,40; then a fill
+#   and, in a text object of its own, one from 10,10.
+render_bytes	tests/corpus/render/predefined-cmap-lost.pdf	100x100 20,20=0000ff 40,20=ffffff 60,20=ffffff 20,50=0000ff 90,10=ff0000 20,80=0000ff
+render_bytes	tests/corpus/render/predefined-cmap-lost.pdf	read=warnings	ISO 32000-2:2020, 9.7.5.2
+render_bytes	tests/corpus/render/predefined-cmap-lost.pdf	strict	Unsupported
 # Supplied by name (cmaps=), this project's file maps <41> to CID 790 and <8260> to 264 (9.7.6.2, 9.7.6.3). Both CIDs
 #   are glyph 1, the square 100..900 by 0..800, W 1250; every other CID is the empty glyph 0, DW 1000. At 40 pt from
 #   5,30 the squares hold 25,50 and 75,50 and 50,50 stays white; a first code drawing nothing (notdef, identity) leaves
@@ -918,9 +965,10 @@ render_file	tests/corpus/render/predefined-cmap.pdf	cmaps=90ms-RKSJ-H@tests/corp
 #   through usecmap: the same squares.
 render_bytes	tests/corpus/render/predefined-usecmap.pdf	cmaps=90ms-RKSJ-H@tests/corpus/render/cmap-supplied.txt	100x100 25,50=ff0000 75,50=ff0000 50,50=ffffff
 #   9.7.5.3: a supplied file using another, SL-Base, which holds the codespace and <41>: the same squares; without
-#   SL-Base it fails as any unknown predefined CMap.
+#   SL-Base it is as any unknown predefined CMap.
 render_bytes	tests/corpus/render/predefined-cmap.pdf	cmaps=90ms-RKSJ-H@tests/corpus/render/cmap-supplied-use.txt;SL-Base@tests/corpus/render/cmap-supplied-base.txt	100x100 25,50=ff0000 75,50=ff0000 50,50=ffffff
-render_bytes	tests/corpus/render/predefined-cmap.pdf	cmaps=90ms-RKSJ-H@tests/corpus/render/cmap-supplied-use.txt	Unsupported
+render_bytes	tests/corpus/render/predefined-cmap.pdf	cmaps=90ms-RKSJ-H@tests/corpus/render/cmap-supplied-use.txt	100x100 25,50=ffffff 50,50=ffffff 75,50=ffffff
+render_bytes	tests/corpus/render/predefined-cmap.pdf	cmaps=90ms-RKSJ-H@tests/corpus/render/cmap-supplied-use.txt	strict	Unsupported
 #   A supplied file that is not a CMap fails, strict or not.
 render_bytes	tests/corpus/render/predefined-cmap.pdf	cmaps=90ms-RKSJ-H@tests/corpus/render/cmap-supplied-not.txt	Malformed
 render_bytes	tests/corpus/render/predefined-cmap.pdf	cmaps=90ms-RKSJ-H@tests/corpus/render/cmap-supplied-not.txt	strict	Malformed
@@ -946,12 +994,48 @@ render_bytes	tests/corpus/render/composite-not-embedded-clip.pdf	strict	Unsuppor
 render_bytes	tests/corpus/render/composite-not-embedded-widths.pdf	100x100 15,43=ffffff 37,43=ffffff 47,43=0000ff 57,43=ffffff
 render_bytes	tests/corpus/render/composite-not-embedded-widths.pdf	read=warnings	ISO 32000-2:2020, 9.7.4
 render_bytes	tests/corpus/render/composite-not-embedded-widths.pdf	strict	Unsupported
-# ISO 32000-2:2020, 9.7.5.2: one of 90ms-RKSJ-H fails, as no table says where its codes go.
-render_bytes	tests/corpus/render/composite-not-embedded-cmap.pdf	Unsupported
-# ISO 32000-2:2020, 9.6.2.1: an embedded simple font without Widths, whose glyphs' places are not known, fails.
-render_bytes	tests/corpus/redact/text-widths-absent.pdf	Unsupported
-# ISO 32000-2:2020, 9.6.2.1: so does Helvetica's I after invisible text in a font not embedded without Widths.
-render_bytes	tests/corpus/render/fallback-unknown-advance.pdf	Unsupported
+# ISO 32000-2:2020, 9.7.5.2: of one of 90ms-RKSJ-H no table says how far its codes go, so the a73 after it is lost too.
+render_bytes	tests/corpus/render/composite-not-embedded-cmap.pdf	100x100 15,43=ffffff 37,43=ffffff 47,43=ffffff 57,43=ffffff
+render_bytes	tests/corpus/render/composite-not-embedded-cmap.pdf	read=warnings	ISO 32000-2:2020, 9.7.5.2
+render_bytes	tests/corpus/render/composite-not-embedded-cmap.pdf	strict	Unsupported
+# ISO 32000-2:2020, 9.7.4, 9.10.3: a composite font not embedded draws the character its ToUnicode gives a code, in the
+#   bundled face its descriptor picks: serif, whose A, read apart from the library, holds 20,45 and 21,48 at size 20 from
+#   10,50, not 14,40, where the sans-serif one is. Twice, W 700, then once from 10,20.
+render_bytes	tests/corpus/render/composite-to-unicode.pdf	100x100 20,45=0000ff 21,48=0000ff 14,40=ffffff 16,47=ffffff 34,45=0000ff 35,48=0000ff 28,40=ffffff 30,47=ffffff 20,75=0000ff 21,78=0000ff 14,70=ffffff
+render_bytes	tests/corpus/render/composite-to-unicode.pdf	read=warnings	ISO 32000-2:2020, 9.7.4
+render_bytes	tests/corpus/render/composite-to-unicode.pdf	strict	Unsupported
+#   The same pixels in a simple font of that descriptor and width.
+render_bytes	tests/corpus/render/composite-to-unicode-simple.pdf	100x100 20,45=0000ff 21,48=0000ff 14,40=ffffff 16,47=ffffff 34,45=0000ff 35,48=0000ff 28,40=ffffff 30,47=ffffff 20,75=0000ff 21,78=0000ff 14,70=ffffff
+render_bytes	tests/corpus/render/composite-to-unicode-simple.pdf	read=warnings	none
+#   And where the font is embedded, but as a program that cannot be used (9.9).
+render_bytes	tests/corpus/render/composite-to-unicode-unusable.pdf	100x100 20,45=0000ff 21,48=0000ff 14,40=ffffff 16,47=ffffff 34,45=0000ff 35,48=0000ff 28,40=ffffff 30,47=ffffff 20,75=0000ff 21,78=0000ff 14,70=ffffff
+render_bytes	tests/corpus/render/composite-to-unicode-unusable.pdf	read=warnings	ISO 32000-2:2020, 9.9
+render_bytes	tests/corpus/render/composite-to-unicode-unusable.pdf	strict	Malformed
+#   A code without ToUnicode, W 300, one of two characters, W 400, and one of U+0414, which no bundled face holds, DW 1000,
+#   draw nothing: the A after them is from 44, and none is from 10, 16 or 24.
+render_bytes	tests/corpus/render/composite-to-unicode-undrawn.pdf	100x100 54,45=0000ff 55,48=0000ff 48,40=ffffff 20,45=ffffff 21,48=ffffff 26,45=ffffff 27,48=ffffff 34,45=ffffff 35,48=ffffff
+render_bytes	tests/corpus/render/composite-to-unicode-undrawn.pdf	read=warnings	ISO 32000-2:2020, 9.7.4
+render_bytes	tests/corpus/render/composite-to-unicode-undrawn.pdf	strict	Unsupported
+#   The nine glyphs only the fixed-pitch faces hold, by their characters, 1000 wide, in the bold one, read apart from the
+#   library: U+015E, U+015F, U+0130, U+01E6 from 10,50, U+01E7, U+0132, U+0133, U+20A4 from 10,80, U+211E from 10,20.
+render_bytes	tests/corpus/render/composite-to-unicode-fixed.pdf	100x100 15,39=0000ff 15,50=0000ff 15,46=ffffff 35,45=0000ff 35,43=ffffff 56,36=0000ff 56,40=0000ff 78,35=0000ff 71,44=0000ff 14,8=0000ff 11,15=0000ff 31,9=0000ff 36,16=0000ff 52,7=0000ff 60,7=0000ff 73,11=0000ff 75,13=0000ff 14,69=0000ff 18,77=0000ff
+render_bytes	tests/corpus/render/composite-to-unicode-fixed.pdf	strict	Unsupported
+#   The same pixels in a simple font of that descriptor and width, whose Differences name them.
+render_bytes	tests/corpus/render/composite-to-unicode-fixed-simple.pdf	100x100 15,39=0000ff 15,50=0000ff 15,46=ffffff 35,45=0000ff 35,43=ffffff 56,36=0000ff 56,40=0000ff 78,35=0000ff 71,44=0000ff 14,8=0000ff 11,15=0000ff 31,9=0000ff 36,16=0000ff 52,7=0000ff 60,7=0000ff 73,11=0000ff 75,13=0000ff 14,69=0000ff 18,77=0000ff
+# ISO 32000-2:2020, 9.6.2.1: an embedded simple font without Widths advances by its program's, with a warning; strict
+#   fails. Ten squares, 100 to 900 of 1000, at size 10 from 20.
+render_bytes	tests/corpus/redact/text-widths-absent.pdf	200x200 25,96=000000 30,96=ffffff 35,96=000000 115,96=000000 125,96=ffffff
+render_bytes	tests/corpus/redact/text-widths-absent.pdf	read=warnings	ISO 32000-2:2020, 9.6.2.1
+render_bytes	tests/corpus/redact/text-widths-absent.pdf	strict	Malformed
+#   At size 20 from 10, a square A, 600 wide, ! by .notdef, 1000 wide, and a square B: 12 to 28 and 44 to 60.
+render_bytes	tests/corpus/render/widths-absent-embedded.pdf	100x100 20,42=0000ff 36,42=ffffff 46,42=0000ff 58,42=0000ff 62,42=ffffff
+render_bytes	tests/corpus/render/widths-absent-embedded.pdf	read=warnings	ISO 32000-2:2020, 9.6.2.1
+render_bytes	tests/corpus/render/widths-absent-embedded.pdf	strict	Malformed
+#   Flags in an object stream of an unknown filter (7.5.7) do not fail text in a font whose program cannot be used (9.9),
+#   nor in one not embedded: nothing draws it.
+render_bytes	tests/corpus/render/widths-absent-flags-unreadable.pdf	100x100 14,42=ffffff 17,45=ffffff
+render_bytes	tests/corpus/render/widths-absent-flags-unreadable.pdf	read=warnings	ISO 32000-2:2020, 9.9;ISO 32000-2:2020, 9.6.2.1;ISO 32000-2:2020, 9.8.1;ISO 32000-2:2020, 9.8
+render_bytes	tests/corpus/render/widths-absent-flags-unreadable.pdf	strict	Malformed
 # ISO 32000-2:2020, 9.3.6 and 8.11.3: invisible or hidden text paints nothing, so its font is not needed.
 render_bytes	tests/corpus/render/text-mode-3-not-embedded.pdf	100x100 90,10=ff0000 20,20=ffffff 20,80=ffffff
 # ISO 32000-2:2020, 9.3.6 and Annex D: space and nonbreakingspace paint nothing, so their font need not be embedded.
