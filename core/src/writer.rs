@@ -560,8 +560,7 @@ fn added(out: &mut Out<'_>, run: &Rewrite<'_>, numbers: &mut Numbers<'_>) -> Res
 /// The objects a save reads `data` with.
 ///
 /// A producer's that is [charged](crate::overlay::Produce::charged) are unbounded, taking work
-/// from [`Bounds::produced`]: the decoded limit and [`RATIO`], the most deflate decodes a byte to,
-/// per byte of the files read.
+/// from what [`produced`] gives.
 ///
 /// # Errors
 ///
@@ -570,18 +569,7 @@ pub(crate) fn asking<'run>(run: &Rewrite<'run>, data: &Data) -> Result<Objects<'
     if !matches!(*data, Data::Produced(ref producer) if producer.charged()) {
         return Ok(run.objects);
     }
-    let left = if let Some(found) = run.bounds.produced.get() {
-        found
-    } else {
-        let given = run
-            .objects
-            .file_length()?
-            .saturating_add(run.overlay.imported())
-            .saturating_mul(RATIO)
-            .saturating_add(run.objects.decoded_limit());
-        run.bounds.produced.get_or_init(|| Cell::new(given))
-    };
-    Ok(run.objects.worked(left))
+    Ok(run.objects.worked(produced(run)?))
 }
 
 /// What bounds a save's reads beside the writer's: object streams kept decoded as far as read,
@@ -909,9 +897,12 @@ pub(crate) fn identifier(run: &Rewrite<'_>) -> Result<Vec<u8>, PdfError> {
         protection: None,
         ..*run
     };
+    // The save has the same work left as one without a new protection.
+    let left = produced(run)?;
+    let given = left.get();
     match rewrite(&plain, &Sink::from_append(&append, &AppendSinkOptions)?) {
         Err(error) if !doubtful(&error) => return Err(error),
-        Ok(_) | Err(_) => {}
+        Ok(_) | Err(_) => left.set(given),
     }
     let hash = hashed.0.lock().unwrap_or_else(PoisonError::into_inner);
     Ok(hash.clone().finish().to_vec())
@@ -1012,6 +1003,26 @@ fn olds(merged: &Merged, old: u32, charge: &mut Charge<'_>) -> Result<Vec<u32>, 
 fn pack(value: u64) -> [u8; 5] {
     [32_u32, 24, 16, 8, 0]
         .map(|shift| u8::try_from(value.wrapping_shr(shift) & 0xFF).unwrap_or_default())
+}
+
+/// The work reads of data a producer [charges](crate::overlay::Produce::charged) have left in
+/// [`Bounds::produced`], at first the decoded limit and [`RATIO`], the most deflate decodes a byte
+/// to, per byte of the files read.
+///
+/// # Errors
+///
+/// [`ErrorCode::Io`] if a source fails.
+fn produced<'run>(run: &Rewrite<'run>) -> Result<&'run Cell<u64>, PdfError> {
+    if let Some(found) = run.bounds.produced.get() {
+        return Ok(found);
+    }
+    let given = run
+        .objects
+        .file_length()?
+        .saturating_add(run.overlay.imported())
+        .saturating_mul(RATIO)
+        .saturating_add(run.objects.decoded_limit());
+    Ok(run.bounds.produced.get_or_init(|| Cell::new(given)))
 }
 
 /// Tells `progress` of `done`, at most `total`, of `total`, which object streams, the
@@ -1740,9 +1751,7 @@ fn write(
     // The source's data, read once, and the crypt filter it names.
     let (mut stored, mut crypt) = (None, None);
     let length = match body {
-        Body::Kept(Data::Bytes(ref bytes)) => {
-            u64::try_from(bytes.len()).map_err(|_error| malformed())?
-        }
+        Body::Kept(Data::Bytes(ref bytes)) => size(bytes.len()),
         Body::Kept(ref produced @ Data::Produced(ref producer)) => {
             producer.length(asking(run, produced)?)?
         }

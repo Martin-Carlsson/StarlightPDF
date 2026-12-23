@@ -31,6 +31,7 @@ use starlightpdf::page::{Boundary, BoundaryOptions, Page, SetRotationOptions};
 use starlightpdf::progress::Progress;
 #[cfg(feature = "rendering")]
 use starlightpdf::rendering::RenderOptions;
+use starlightpdf::security::Cipher;
 use starlightpdf::{ErrorCode, PdfError};
 
 /// The corpus directory.
@@ -1442,6 +1443,47 @@ fn imposed_pages_deduplicated_save_within_work_the_file_gives() -> Result<(), Bo
         if found != expected {
             return Err(format!("shared {shared}: {found:?}, not {expected:?}").into());
         }
+    }
+    Ok(())
+}
+
+/// Protecting imposed pages takes none of the work their save has: up to 16 [`runs`] pages sharing
+/// a content stream end alike saved plain and with RC4 (ISO 32000-2:2020, 7.6.4).
+///
+/// # Errors
+///
+/// If a call fails, the saves end otherwise, or all or none succeed.
+#[test]
+fn imposed_pages_save_alike_when_protected() -> Result<(), Box<dyn Error>> {
+    let mut limits = ResourcePolicyOptions::default();
+    limits.decoded_limit = Some(0x4_0000);
+    let policy = ResourcePolicy::new(&limits)?;
+    let mut protect = SaveOptions::default();
+    protect.cipher = Some(Cipher::Rc4);
+    protect.user_password = String::from("secret");
+    let mut saved = 0_usize;
+    for pages in 1..=16 {
+        let mut options = BytesSourceOptions::default();
+        options.bytes = Arc::new(runs(pages, true));
+        let document = Document::open(
+            &Source::from_bytes(&options)?,
+            Some(&policy),
+            &OpenOptions::default(),
+        )?;
+        let imposed = document.impose(None, &ImposeOptions::default())?;
+        let plain = bytes(&imposed).map(drop).map_err(|error| error.code());
+        let sink = Sink::in_memory(&MemorySinkOptions::default())?;
+        let protected = imposed
+            .save(&sink, None, &protect)
+            .map(drop)
+            .map_err(|error| error.code());
+        if protected != plain {
+            return Err(format!("{pages} pages: {protected:?}, not {plain:?}").into());
+        }
+        saved = saved.saturating_add(usize::from(plain.is_ok()));
+    }
+    if saved == 0 || saved == 16 {
+        return Err(format!("{saved} of 16 saved").into());
     }
     Ok(())
 }
