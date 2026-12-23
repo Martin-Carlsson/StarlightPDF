@@ -16,6 +16,7 @@ import type {
   InfoDictionary,
   InsertBlankPageOptions,
   InsertPagesOptions,
+  Matrix,
   ObjectId,
   OpenOptions,
   Rect,
@@ -23,6 +24,7 @@ import type {
   ResourcePolicyOptions,
   SaveOptions,
   SaveReport,
+  SetBoundaryOptions,
   SplitOptions,
 } from "./index.js";
 import init, {
@@ -98,6 +100,8 @@ export interface Signatures {
     { document: number; options: SaveOptions; progress: Callback<[number, number]> | null; sink: number },
     SaveReport,
   ];
+  scaleBy: [{ options: { readonly scale: number }; page: number }, undefined];
+  setBoundary: [{ options: SetBoundaryOptions; page: number }, undefined];
   setInfoDictionary: [{ document: number; options: { readonly [K in keyof InfoDictionary]?: string } }, undefined];
   setRotation: [{ options: { readonly degrees: number }; page: number }, undefined];
   sink: [undefined, number];
@@ -106,6 +110,7 @@ export interface Signatures {
   streamData: [{ decode: boolean; document: number; id: ObjectId; sink: number }, undefined];
   takeBytes: [number, Uint8Array];
   unsupported: [{ message: string; operation: string }, never];
+  userSpaceMatrix: [number, Matrix];
   version: [number, [number, number]];
   warnings: [number, number];
 }
@@ -326,6 +331,12 @@ const operations: { [K in Name]: (arg: Signatures[K][0]) => Signatures[K][1] } =
     const report = saved.save(into, progress === null ? undefined : add(updates, progress), options);
     return { brokenSignatures: report.brokenSignatures, length: Number(report.length) };
   },
+  scaleBy({ options, page }) {
+    get(pages, page).scaleBy(options);
+  },
+  setBoundary({ options, page }) {
+    get(pages, page).setBoundary(options);
+  },
   setInfoDictionary({ document, options }) {
     get(documents, document).setInfoDictionary(options);
   },
@@ -350,6 +361,9 @@ const operations: { [K in Name]: (arg: Signatures[K][0]) => Signatures[K][1] } =
   },
   unsupported({ message, operation }) {
     throw unsupported(operation, message);
+  },
+  userSpaceMatrix(page) {
+    return get(pages, page).userSpaceMatrix();
   },
   version(document) {
     const [major = 0, minor = 0] = get(documents, document).version();

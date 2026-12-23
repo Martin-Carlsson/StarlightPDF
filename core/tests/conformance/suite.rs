@@ -50,8 +50,11 @@ suites!(
     render_tsv,
     rotation_tsv,
     save_tsv,
+    scale_by_tsv,
+    set_boundary_tsv,
     split_tsv,
     stream_data_tsv,
+    user_space_matrix_tsv,
     version_tsv,
     warnings_tsv,
 );
