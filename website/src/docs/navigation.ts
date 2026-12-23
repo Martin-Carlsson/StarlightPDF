@@ -48,6 +48,7 @@ export const navigation: readonly NavGroup[] = [
       { slug: "features/metadata", title: "Metadata" },
       { slug: "features/bookmarks", title: "Bookmarks" },
       { slug: "features/encryption", title: "Encryption" },
+      { slug: "features/signatures", title: "Signatures" },
       { slug: "features/objects", title: "Objects" },
       { slug: "features/library", title: "Library information" },
     ],

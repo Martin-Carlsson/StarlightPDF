@@ -89,7 +89,6 @@ To move or delete pages today, build a new document with `Document.insert_pages`
 | ----------------------------------------------------------------------- | ------------------------- |
 | `Document.sanitize`                                                     | Removing hidden data      |
 | `Document.prepare_signature` and `PendingSignature.to_sign`, `finalize` | Signing                   |
-| `Document.signatures` and `Signature.info`, `verify`                    | Verifying signatures      |
 | `Document.add_verification_data`, `Document.verification_data`          | Long-term validation data |
 
 ### Compliance

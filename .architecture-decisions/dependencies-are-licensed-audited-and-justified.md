@@ -14,7 +14,7 @@ Text in a font a PDF does not embed renders from PDFium's Foxit fonts in `core/d
 
 ## Cryptography is written in the core
 
-Decrypting PDFs, and encrypting them again when saved, needs AES, SHA-2, MD5 and RC4. They are written in the core crate, not taken from RustCrypto. They are small and fully specified with published test vectors, and constant time matters little for decrypting, nor for encrypting with the key decrypting uses.
+Decrypting PDFs, and encrypting them again when saved, needs AES, SHA-2, MD5 and RC4; verifying signatures needs DER, X.509 and CMS reading, SHA-1, RSA and ECDSA. They are written in the core crate, not taken from RustCrypto. They are fully specified with published test vectors. Constant time matters little for decrypting, nor for encrypting with the key decrypting uses, and not at all for verifying, which uses public keys only. RustCrypto would add 47 crates, most to audit by hand, some only as release candidates.
 
 ## Passwords are prepared by stringprep
 
