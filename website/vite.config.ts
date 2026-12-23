@@ -25,6 +25,18 @@ const reloadDocs: Plugin = {
   },
 };
 
+// Sends every page and script the headers static/_headers gives / and its worker.
+const isolate: Plugin = {
+  name: "isolate",
+  configureServer({ middlewares }) {
+    middlewares.use((_, response, next) => {
+      response.setHeader("Cross-Origin-Opener-Policy", "same-origin");
+      response.setHeader("Cross-Origin-Embedder-Policy", "require-corp");
+      next();
+    });
+  },
+};
+
 export default defineConfig({
   // A warning fails the build.
   customLogger: {
@@ -38,6 +50,7 @@ export default defineConfig({
   },
   plugins: [
     reloadDocs,
+    isolate,
     npm.client,
     tailwindcss(),
     sveltekit({
@@ -51,7 +64,7 @@ export default defineConfig({
           "base-uri": ["none"],
           "connect-src": ["self"],
           "form-action": ["none"],
-          "img-src": ["self"],
+          "img-src": ["self", "blob:"],
           // The inline script of app.html, which puts the saved colour scheme on <html> before the first paint.
           "script-src": ["self", "wasm-unsafe-eval", "sha256-Hw3wXuvvib2FxGi09t4yw/tFqDkd/nxR97Le5LzK+eg="],
           "style-src": ["self"],
