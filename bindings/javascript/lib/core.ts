@@ -25,7 +25,10 @@ import type {
   SaveOptions,
   SaveReport,
   SetBoundaryOptions,
+  SignatureInfo,
   SplitOptions,
+  Verification,
+  VerifyOptions,
 } from "./index.js";
 import init, {
   Annotation,
@@ -38,6 +41,8 @@ import init, {
   Documents,
   Page,
   ResourcePolicy,
+  Signature,
+  Signatures as SignatureList,
   Sink,
   Source,
   capabilities,
@@ -83,6 +88,7 @@ export interface Signatures {
   nextBlock: [number, Block | null];
   nextBookmark: [number, number | null];
   nextPart: [number, number | null];
+  nextSignature: [number, number | null];
   nextWarning: [number, Deviation | null];
   object: [{ document: number; id: ObjectId }, string];
   open: [{ cmaps: number[]; options: Omit<OpenOptions, "cmaps">; policy: number | null; source: number }, number];
@@ -104,6 +110,8 @@ export interface Signatures {
   setBoundary: [{ options: SetBoundaryOptions; page: number }, undefined];
   setInfoDictionary: [{ document: number; options: { readonly [K in keyof InfoDictionary]?: string } }, undefined];
   setRotation: [{ options: { readonly degrees: number }; page: number }, undefined];
+  signatureInfo: [number, SignatureInfo];
+  signatures: [number, number];
   sink: [undefined, number];
   source: [Blob | Uint8Array, number];
   split: [{ document: number; options: SplitOptions }, number];
@@ -111,6 +119,7 @@ export interface Signatures {
   takeBytes: [number, Uint8Array];
   unsupported: [{ message: string; operation: string }, never];
   userSpaceMatrix: [number, Matrix];
+  verify: [{ options: VerifyOptions; signature: number }, Verification];
   version: [number, [number, number]];
   warnings: [number, number];
 }
@@ -136,6 +145,8 @@ const listings = new Map<number, Annotations>();
 const bookmarks = new Map<number, Bookmark>();
 const levels = new Map<number, Bookmarks>();
 const blocks = new Map<number, Blocks>();
+const signatures = new Map<number, Signature>();
+const signatureLists = new Map<number, SignatureList>();
 const held: Map<number, { free(): void }>[] = [
   sources,
   documents,
@@ -149,6 +160,8 @@ const held: Map<number, { free(): void }>[] = [
   bookmarks,
   levels,
   blocks,
+  signatures,
+  signatureLists,
 ];
 let last = 0;
 
@@ -278,6 +291,10 @@ const operations: { [K in Name]: (arg: Signatures[K][0]) => Signatures[K][1] } =
     const part = get(parts, cursor).next();
     return part === undefined ? null : hold(documents, part);
   },
+  nextSignature(cursor) {
+    const signature = get(signatureLists, cursor).next();
+    return signature === undefined ? null : hold(signatures, signature);
+  },
   nextWarning(cursor) {
     const deviation = get(cursors, cursor).next();
     return deviation === undefined
@@ -343,6 +360,12 @@ const operations: { [K in Name]: (arg: Signatures[K][0]) => Signatures[K][1] } =
   setRotation({ options, page }) {
     get(pages, page).setRotation(options);
   },
+  signatureInfo(signature) {
+    return get(signatures, signature).info();
+  },
+  signatures(document) {
+    return hold(signatureLists, get(documents, document).signatures());
+  },
   sink() {
     return hold(sinks, Sink.inMemory());
   },
@@ -364,6 +387,9 @@ const operations: { [K in Name]: (arg: Signatures[K][0]) => Signatures[K][1] } =
   },
   userSpaceMatrix(page) {
     return get(pages, page).userSpaceMatrix();
+  },
+  verify({ options, signature }) {
+    return get(signatures, signature).verify(options);
   },
   version(document) {
     const [major = 0, minor = 0] = get(documents, document).version();
