@@ -730,3 +730,11 @@ save_bytes	tests/corpus/pages/count-inner-under.pdf	strict	Malformed object=3
 save_file	tests/corpus/pages/count-inner-under.pdf	strict	Malformed object=3
 save_bytes	tests/corpus/pages/count-siblings-swapped.pdf	strict	Malformed object=3
 save_file	tests/corpus/pages/count-siblings-swapped.pdf	strict	Malformed object=3
+# 7.7.3.2: a lenient save takes the root's positive Count, so copies a page tree a count rejects: whose root is
+#   within itself, deeper than the depth limit, or whose only kid, in an object stream it cannot decode, is skipped
+save_bytes	tests/corpus/pages/kids-cycle.pdf	ok
+save_file	tests/corpus/pages/kids-cycle.pdf	ok
+save_bytes	tests/corpus/pages/tree-faults.pdf	ok
+save_file	tests/corpus/pages/tree-faults.pdf	ok
+save_bytes	tests/corpus/repair/object-stream-not-flate.pdf	ok
+save_file	tests/corpus/repair/object-stream-not-flate.pdf	ok

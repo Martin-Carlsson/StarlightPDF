@@ -351,8 +351,8 @@ impl Document {
         navigation::bookmarks(&self.store, &self.overlay)
     }
 
-    /// The document catalog's object: the trailer's `Root`, or without a trailer the catalog last in
-    /// the file (ISO 32000-2:2020, 7.5.5, 7.7.2).
+    /// The document catalog's object: the trailer's `Root`, or without a trailer, or a damaged one
+    /// without it before the damage, the catalog last in the file (ISO 32000-2:2020, 7.5.5, 7.7.2).
     ///
     /// # Errors
     ///
@@ -808,9 +808,10 @@ impl Document {
         }
         let objects = self.store.objects(INSERT);
         let overlay = &*self.overlay;
-        let Some(Object::Reference(top)) = overlay.catalog(objects)?.1.take(b"Pages") else {
+        let Some(Object::Reference(named)) = overlay.catalog(objects)?.1.take(b"Pages") else {
             return Err(objects.malformed());
         };
+        let top = page::tree::top(objects, overlay, named)?;
         let node = overlay.resolve(objects, top)?;
         let rebuilt = objects.rebuilt();
         // The pages, where a walk found every Count right, which this insert keeps so (7.7.3.2).
@@ -1012,8 +1013,8 @@ impl Document {
     }
 
     /// Opens `source`, reading its header and cross-reference data (ISO 32000-2:2020, 7.5); a
-    /// damaged table is rebuilt, bytes before the header tolerated, each with a warning, unless
-    /// `strict`. An encrypted file opens with its user or owner password, or none when the user
+    /// damaged table is rebuilt, a damaged trailer read up to the damage, bytes before the header
+    /// tolerated, each with a warning, unless `strict`. An encrypted file opens with its user or owner password, or none when the user
     /// password is empty (ISO 32000-2:2020, 7.6.4); the private key is not used yet.
     ///
     /// A forward-only source fails with [`ErrorCode::NotSeekable`].
@@ -1070,8 +1071,9 @@ impl Document {
         page::find(&self.store, &self.overlay, options.index)
     }
 
-    /// The number of pages: those the page tree's `Kids` reach; a node's `Count` other than its
-    /// pages is a warning, unless strict (ISO 32000-2:2020, 7.7.3.2).
+    /// The number of pages: those the page tree's `Kids` reach, a kid missing, free or no
+    /// dictionary skipped; that, or a node's `Count` other than its pages, is a warning, unless
+    /// strict (ISO 32000-2:2020, 7.7.3.2).
     ///
     /// # Errors
     ///
@@ -2253,10 +2255,14 @@ fn last(
         let Object::Reference(id) = kid else {
             return Err(objects.malformed());
         };
-        let child = overlay.resolve(objects, id)?;
-        if child.get(b"Kids").is_none() {
+        // After a kid skipped as after a page.
+        if !matches!(
+            page::tree::kid(objects, overlay, id, &[b"Kids"])?,
+            Some((_, true))
+        ) {
             return Ok((path, length));
         }
+        let child = overlay.resolve(objects, id)?;
         if path.iter().any(|entry| entry.0 == id) {
             return Err(objects.malformed());
         }
