@@ -73,6 +73,7 @@ test("each string-literal union the package declares lists its core kind's names
     "ColorSpace",
     "ErrorCode",
     "ImageFormat",
+    "Imposition",
     "Optimization",
     "Permission",
     "RasterFormat",

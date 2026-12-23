@@ -43,7 +43,9 @@ use std::sync::{Mutex, PoisonError};
 use getrandom as _;
 use js_sys::{Array, BigInt, Error, Number, Object, Reflect, TypeError, Uint8Array};
 use starlightpdf::annotations::{AddAnnotationOptions, DeleteAnnotationOptions};
-use starlightpdf::arrange::{InsertBlankPageOptions, InsertPagesOptions, SplitOptions};
+use starlightpdf::arrange::{
+    ImposeOptions, InsertBlankPageOptions, InsertPagesOptions, SplitOptions,
+};
 use starlightpdf::document::{CloseOptions, CreateOptions, OpenOptions, PageOptions, SaveOptions};
 use starlightpdf::drawing::DrawImageOptions;
 use starlightpdf::edit::ApplyRedactionsOptions;
@@ -479,6 +481,35 @@ impl Document {
     #[wasm_bindgen(js_name = hasChanges)]
     pub fn has_changes(&self) -> Result<bool, JsValue> {
         self.0.has_changes().map_err(|error| to_js(&error))
+    }
+
+    /// A new document of the pages on sheets, reporting to callback `progress` of the JavaScript table: `allowLoss`,
+    /// `columns`, `kind`, `margin`, `rows`, `sheetHeight`, `sheetWidth`.
+    ///
+    /// # Errors
+    ///
+    /// The core's, as details; `InvalidArgument` for an integer out of range; a `TypeError` for a wrong option.
+    pub fn impose(&self, progress: Option<u32>, options: &JsValue) -> Result<Self, JsValue> {
+        /// The operation, as JavaScript names it.
+        const IMPOSE: &str = "Document.impose";
+        // First, so the table forgets the callback whatever fails.
+        let callback = progress.map(|id| Callback { id });
+        let made = options!(|key| ImposeOptions {
+            allow_loss: flag(options, key, false)?,
+            columns: whole(options, key, IMPOSE)?,
+            kind: choice(options, key)?.unwrap_or_default(),
+            margin: real(options, key)?.unwrap_or_default(),
+            rows: whole(options, key, IMPOSE)?,
+            sheet_height: real(options, key)?,
+            sheet_width: real(options, key)?,
+        });
+        self.0
+            .impose(
+                callback.as_ref().map::<&dyn Progress, _>(|held| held),
+                &made,
+            )
+            .map(Self)
+            .map_err(|error| to_js(&error))
     }
 
     /// The document information dictionary; an absent entry empty.

@@ -4,6 +4,8 @@ import { needsRendering, withoutRendering } from "./optimize.mjs";
 import {
   EDITS,
   FAMILIES,
+  IMPOSE,
+  IMPOSING,
   OPEN,
   SAVE,
   SPLIT,
@@ -11,6 +13,7 @@ import {
   digest,
   hex,
   image,
+  imposed,
   integer,
   oneOf,
   open,
@@ -128,12 +131,20 @@ export async function rendered(api, environment, file, args, expected) {
   const named = options.map((arg) => (arg.startsWith("cancel=") ? "cancel" : arg));
   const given = parse(
     named,
-    new Set([...OPEN, ...RENDER, "details", "part", ...SPLIT, ...EDITS]),
+    new Set([...OPEN, ...RENDER, "details", "part", ...SPLIT, "imposed", ...IMPOSE, ...EDITS]),
     [],
-    [["format", oneOf(RASTERS)]],
+    [["format", oneOf(RASTERS)], ...IMPOSING],
   );
-  if (!given.has("part") && SPLIT.some((key) => given.has(key))) {
-    throw new Error("split options need part=");
+  const [part, imposing] = [given.has("part"), given.has("imposed")];
+  /** @type {(keys: string[]) => boolean} */
+  const lone = (keys) => keys.some((key) => key !== "allow_loss" && given.has(key));
+  if (
+    (part && imposing) ||
+    (lone(SPLIT) && !part) ||
+    (lone(IMPOSE) && !imposing) ||
+    (given.has("allow_loss") && !part && !imposing)
+  ) {
+    throw new Error("split options need part=, impose options imposed, and not both");
   }
   const reads = given.get("read");
   if (reads !== undefined && reads !== "warnings") {
@@ -170,7 +181,11 @@ export async function rendered(api, environment, file, args, expected) {
     }
     const opened = await open(api, made, given);
     await turned(api, opened, given);
-    document = given.has("part") ? await picked(opened, given) : opened;
+    if (part) {
+      document = await picked(opened, given);
+    } else {
+      document = imposing ? await imposed(api, opened, given) : opened;
+    }
     if (given.has("counted")) {
       await document.pageCount();
     }

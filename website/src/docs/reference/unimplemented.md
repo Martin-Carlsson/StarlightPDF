@@ -29,7 +29,7 @@ Each table lists methods that always fail. A cursor or item type you can only ge
 | `Page.label`                             | The page label                       |
 | `Page.superimpose`                       | Drawing another page onto this one   |
 | `Page.transition`, `Page.set_transition` | Presentation transitions             |
-| `Document.impose`                        | Booklets, n-up, posters, tiles       |
+| `Document.impose`                        | Booklets, posters, tiles             |
 | `Document.insert_toc`                    | A generated table of contents        |
 
 To move or delete pages today, build a new document with `Document.insert_pages`: see [Combine and split](/docs/features/arrange).
