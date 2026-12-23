@@ -1,9 +1,7 @@
 import { toast } from "@ui-sdk/svelte/toast";
 import type { PdfInput } from "../../inputs.svelte.ts";
-import { displayedSize, openInput, renderPage, type Size } from "../../library.ts";
+import { displayedSize, openInput, type Size } from "../../library.ts";
 
-/** A thumbnail's longer side in pixels. */
-const FIT = 320;
 const FULL_TURN = 4;
 /** ISO 216 A4 in points. */
 const A4: Size = { height: 842, width: 595 };
@@ -20,11 +18,7 @@ export interface Sheet extends Size {
   readonly turns: number;
 }
 
-function thumbnailKey(input: PdfInput, index: number): string {
-  return `${input.id} ${index}`;
-}
-
-/** The pages laid out, which of them are selected and their thumbnails. */
+/** The pages laid out, and which of them are selected. */
 export class Sheets {
   all: readonly Sheet[] = $state.raw([]);
   selected: readonly string[] = $state.raw([]);
@@ -33,17 +27,10 @@ export class Sheets {
   #inputs: readonly PdfInput[] = [];
   #laying = Promise.resolve();
   #made = 0;
-  #rendering = Promise.resolve();
-  #thumbnails: ReadonlyMap<string, string> = $state.raw(new Map());
 
   #id(): string {
     this.#made += 1;
     return String(this.#made);
-  }
-
-  /** The blob URL of the sheet's page, unturned, once rendered. */
-  thumbnail({ index, input }: Sheet): string | undefined {
-    return input === null ? undefined : this.#thumbnails.get(thumbnailKey(input, index));
   }
 
   /** Lays out the pages of new `inputs`, after the others, and takes away those of inputs gone. */
@@ -53,9 +40,6 @@ export class Sheets {
     this.#inputs = inputs;
     if (gone.length > 0) {
       this.#keep(({ input }) => input === null || !gone.includes(input));
-      for (const input of gone) {
-        this.#revoke(input);
-      }
     }
     for (const input of added) {
       this.#laying = this.#laying.then(async () => this.#layOut(input));
@@ -79,7 +63,6 @@ export class Sheets {
         );
         if (this.#inputs.includes(input)) {
           this.all = [...this.all, ...sheets];
-          this.#rendering = this.#rendering.then(async () => this.#render(input, sheets.length));
         }
       } finally {
         await pdf.close();
@@ -89,37 +72,7 @@ export class Sheets {
     }
   }
 
-  /** Renders the thumbnails; a page that fails keeps an empty sheet. */
-  async #render(input: PdfInput, count: number): Promise<void> {
-    const pdf = await openInput(input);
-    try {
-      for (let index = 0; index < count && this.#inputs.includes(input); index += 1) {
-        try {
-          const image = await renderPage(await pdf.page({ index }), { fit: FIT });
-          if (this.#inputs.includes(input)) {
-            this.#thumbnails = new Map(this.#thumbnails).set(thumbnailKey(input, index), URL.createObjectURL(image));
-          }
-        } catch {
-          // The page still moves and merges.
-        }
-      }
-    } finally {
-      await pdf.close();
-    }
-  }
-
-  #revoke(input: PdfInput): void {
-    const kept = new Map(this.#thumbnails);
-    for (const [key, url] of this.#thumbnails) {
-      if (key.startsWith(input.id)) {
-        URL.revokeObjectURL(url);
-        kept.delete(key);
-      }
-    }
-    this.#thumbnails = kept;
-  }
-
-  /** Takes every sheet and thumbnail away. */
+  /** Takes every sheet away. */
   clear(): void {
     this.follow([]);
   }

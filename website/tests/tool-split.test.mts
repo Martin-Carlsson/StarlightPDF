@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
-import { corpus, LIMIT, onTool, type PdfPage } from "./tool.mts";
+import { corpus, LIMIT, onTool, type PdfPage, type ToolPage } from "./tool.mts";
 
 const PAGES = corpus("split", "pages.pdf");
 const FORM = corpus("split", "form-fields.pdf");
@@ -13,6 +13,7 @@ const SECOND: PdfPage = { content: "q 100 0 0 100 50 50 cm /Im1 Do Q", rotation:
 const THIRD: PdfPage = { content: "BT /F1 12 Tf 30 30 Td (aa) Tj ET", rotation: 270, size: [280, 380] };
 const FOURTH: PdfPage = { content: "", rotation: 0, size: [420, 595] };
 const FIFTH: PdfPage = { content: "BT /F1 12 Tf 60 60 Td (aaaa) Tj ET", rotation: 90, size: [450, 650] };
+const SOURCES = [FIRST, SECOND, THIRD, FOURTH, FIFTH];
 
 const QUESTION = 'document.querySelector("[role=alertdialog]") !== null';
 /** Whether the page refuses what the focused input holds, and the split. */
@@ -20,6 +21,51 @@ const REFUSED = `[
   document.activeElement.getAttribute("aria-invalid") === "true",
   [...document.querySelectorAll("button:not([role])")].find((key) => nameOf(key) === "Split").matches("[aria-disabled=true]"),
 ]`;
+
+/** Per page of the strip: the numbers of the files that start there, and whether any file has it. */
+const MARKS = `[...document.querySelectorAll(".strip-page")].map((page) => [
+  [...page.querySelector(".strip-start").textContent.matchAll(/\\d+/gu)].map(Number),
+  page.matches("[data-picked]"),
+])`;
+
+/** What `MARKS` gives if the strip tells what the results `names` hold. */
+async function marksOf(page: ToolPage, names: readonly string[]): Promise<unknown> {
+  const files: number[][] = [];
+  for (const name of names) {
+    const found = (await page.pages(name)).map((made) => JSON.stringify(made));
+    files.push(found.map((made) => SOURCES.findIndex((source) => JSON.stringify(source) === made)));
+  }
+  return SOURCES.map((_, index) => [
+    files.flatMap(([start], file) => (start === index ? [file + 1] : [])),
+    files.flat().includes(index),
+  ]);
+}
+
+it("the strip marks where each file made starts and what is left out", { timeout: LIMIT }, async () => {
+  await onTool("#split", async (page) => {
+    await page.choose(PAGES);
+    await page.fill("Pages per file", "2");
+    await page.click("Split");
+    const names = ["pages-1.pdf", "pages-2.pdf", "pages-3.pdf"];
+    assert.deepEqual(await page.tray("output", names), names);
+    const every = await marksOf(page, names);
+    assert.deepEqual(await page.settled(MARKS, every), every);
+
+    await page.check("Ranges");
+    await page.fill("Page ranges", "3-2, 5, 3,");
+    assert.deepEqual(await page.settled(REFUSED, [true, true]), [true, true]);
+    const top = "Math.round(document.activeElement.getBoundingClientRect().top)";
+    const place = await page.run(`return ${top};`);
+    await page.fill("Page ranges", "3-2, 5, 3");
+    assert.deepEqual(await page.settled(REFUSED, [false, false]), [false, false]);
+    assert.equal(await page.run(`return ${top};`), place);
+    await page.click("Split");
+    const more = names.map((name) => name.replace(".pdf", " (2).pdf"));
+    assert.deepEqual(await page.tray("output", [...names, ...more]), [...names, ...more]);
+    const ranges = await marksOf(page, more);
+    assert.deepEqual(await page.settled(MARKS, ranges), ranges);
+  });
+});
 
 it("splitting every 2 pages leaves the rest in the last part", { timeout: LIMIT }, async () => {
   await onTool("#split", async (page) => {

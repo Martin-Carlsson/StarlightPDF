@@ -4,7 +4,7 @@ import { SegmentedControl, SegmentedControlIndicator, SegmentedControlItem } fro
 import { Slider, SliderControl, SliderIndicator, SliderThumb, SliderTrack, SliderValue } from "@ui-sdk/svelte/slider";
 import type { Job } from "../../job.svelte.ts";
 import ActionKey from "../../parts/ActionKey.svelte";
-import InputPicker from "../../parts/InputPicker.svelte";
+import InputPages from "../../parts/InputPages.svelte";
 import NumberField from "../../parts/NumberField.svelte";
 import RangeField from "../../parts/RangeField.svelte";
 import { workspace } from "../../workspace.svelte.ts";
@@ -30,7 +30,7 @@ async function run(job: Job): Promise<void> {
 }
 </script>
 
-<InputPicker />
+<InputPages picked={chosen?.pages ? new Set(chosen.pages) : undefined} />
 <Field>
   <FieldLabel>Format</FieldLabel>
   <SegmentedControl
@@ -103,10 +103,5 @@ async function run(job: Job): Promise<void> {
   flex-wrap: wrap;
   gap: 1rem;
   align-items: flex-end;
-
-  /* As high as the keys' faces, above their walls. */
-  & > :global([data-slot="segmented-control"]) {
-    margin-bottom: 3px;
-  }
 }
 </style>

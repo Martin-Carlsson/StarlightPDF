@@ -39,6 +39,9 @@ it("the pages chosen become JPEGs, smaller at a lower quality", { timeout: LIMIT
     await page.check("JPEG");
     await page.check("300");
     await page.fill("Pages", "3, 1-1, 3");
+    const picked =
+      '[...document.querySelectorAll("[data-picked]")].map((page) => page.querySelector("button + *").textContent)';
+    assert.deepEqual(await page.settled(picked, ["1", "3"]), ["1", "3"]);
     await page.click("Make images");
     assert.deepEqual(await page.tray("output", ["pages-3.jpg", "pages-1.jpg"]), ["pages-3.jpg", "pages-1.jpg"]);
     const fine = await page.download("Download pages-1.jpg");

@@ -3,7 +3,7 @@ import { Button } from "@ui-sdk/svelte/button";
 import type { PdfInput } from "../../inputs.svelte.ts";
 import { outcomeOf } from "../../library.ts";
 import Icon from "../../parts/Icon.svelte";
-import InputPicker from "../../parts/InputPicker.svelte";
+import InputPages from "../../parts/InputPages.svelte";
 import { workspace } from "../../workspace.svelte.ts";
 import { type Draft, readDraft } from "./draft.svelte.ts";
 import Editor from "./Editor.svelte";
@@ -18,19 +18,18 @@ async function draftOf(file: PdfInput): Promise<Draft> {
   return await draft;
 }
 
-/** Unlocked, `file` has no Unlock button: the file picker takes the focus. */
+/** Unlocked, `file` has no Unlock button: the tool's heading takes the focus. */
 async function unlock(file: PdfInput, button: HTMLElement): Promise<void> {
-  const picker = button.closest("[role=tabpanel]")?.querySelector<HTMLElement>("[data-slot=select-trigger]");
+  const heading = button.closest("[role=tabpanel]")?.querySelector("h2");
   await workspace.unlock(file);
   if (!file.locked) {
-    picker?.focus();
+    heading?.focus();
   }
 }
 </script>
 
-<InputPicker />
+<InputPages />
 {#if input?.locked}
-  <p>This file is locked.</p>
   <Button onclick={async (event) => unlock(input, event.currentTarget as HTMLElement)}
     ><Icon name="unlock" /> Unlock</Button
   >

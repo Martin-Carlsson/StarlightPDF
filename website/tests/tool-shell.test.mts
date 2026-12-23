@@ -1,4 +1,4 @@
-// The root page around its tools: header, keypad, trays and password prompt.
+// The root page around its tools: header, navbar, trays and password prompt.
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { it } from "node:test";
@@ -113,7 +113,7 @@ return { headers, themes: { onDocs: onDocs !== system && onDocs, onTool: onTool 
   });
 });
 
-it("the keypad shows every tool, and a disabled key says why on hover and on focus", { timeout: LIMIT }, async () => {
+it("the navbar shows every tool, and a disabled key says why on hover and on focus", { timeout: LIMIT }, async () => {
   await onTool("", async (page) => {
     const keys = await page.run(`const found = { false: [], true: [] };
 for (const key of document.querySelectorAll("[role=tab]")) {
@@ -122,14 +122,78 @@ for (const key of document.querySelectorAll("[role=tab]")) {
 return found;`);
     assert.deepEqual(keys, { false: WORKING, true: PLANNED });
     await page.hover('[...document.querySelectorAll("[role=tab]")].find((key) => nameOf(key) === "Convert")');
-    assert.equal(await page.settled(TOOLTIP, "Not implemented yet"), "Not implemented yet");
+    assert.equal(await page.settled(TOOLTIP, "Convert: not implemented yet"), "Convert: not implemented yet");
     await page.hover("document.querySelector('h1')");
     assert.equal(await page.settled(TOOLTIP, null), null);
     await page.reach("Organize");
-    await page.reach("Add password", "down");
-    assert.equal(await page.settled(TOOLTIP, "Not implemented yet"), "Not implemented yet");
+    await page.reach("Add password", "right");
+    const why = "Add password: not implemented yet";
+    assert.equal(await page.settled(TOOLTIP, why), why);
     await page.press("enter");
     assert.equal(await page.settled(SHOWN, "Organize"), "Organize");
+  });
+});
+
+it("disabled keys without room for their names still have them", { timeout: LIMIT }, async () => {
+  await onTool("", async (page) => {
+    // What is shown or only read out, and whether it is as wide as its icon.
+    const keys = `[...document.querySelectorAll("[role=tab][aria-disabled=true]")].map((key) =>
+  [key.innerText.trim(), key.offsetWidth < 48])`;
+    const row = 'new Set([...document.querySelectorAll("[role=tab]")].map((key) => key.offsetTop)).size';
+    for (const [width, narrow] of [
+      [2560, false],
+      [1024, true],
+      // Without a tooltip by touch.
+      [390, false],
+    ] as const) {
+      await page.resize(width);
+      const expected = PLANNED.map((name) => [name, narrow]);
+      assert.deepEqual(await page.settled(keys, expected), expected);
+      assert.equal(await page.run(`return ${row};`), 1);
+    }
+    await page.reach("Organize");
+    await page.reach("Crop, resize, N-up", "right");
+    const told = `(${TOOLTIP})?.includes("Crop, resize, N-up") ?? false`;
+    assert.equal(await page.settled(told, true), true);
+  });
+});
+
+it("a tool reached by arrow key shows whole on a phone", { timeout: LIMIT }, async () => {
+  await onTool("", async (page) => {
+    await page.resize(390);
+    await page.reach("Organize");
+    const whole = `[document.activeElement].map((key) => {
+  const inner = key.getBoundingClientRect();
+  const outer = key.parentElement.getBoundingClientRect();
+  return inner.left >= outer.left && inner.right <= outer.right && scrollY === 0;
+})[0]`;
+    for (const name of WORKING) {
+      await page.reach(name, "right");
+      assert.equal(await page.settled(whole, true), true, name);
+    }
+  });
+});
+
+it("without files the page is where to add them, then a sidebar has them", { timeout: LIMIT }, async () => {
+  await onTool("", async (page) => {
+    // How many keys add files, whether one of them has the focus, and the trays shown.
+    const shown = `[
+  [...document.querySelectorAll("button")].filter((key) => nameOf(key) === "Add files" && key.checkVisibility()).length,
+  ${FOCUSED} === "Add files",
+  [...document.querySelectorAll("main section h2")].map((title) => title.textContent),
+]`;
+    await page.reach("Add files");
+    assert.deepEqual(await page.settled(shown, [1, true, []]), [1, true, []]);
+    await page.drop(TARGET);
+    assert.deepEqual(await page.tray("input", ["target.pdf"]), ["target.pdf"]);
+    assert.deepEqual(await page.settled(shown, [1, true, ["Input"]]), [1, true, ["Input"]]);
+    await page.click("Merge");
+    assert.deepEqual(await page.settled(shown, [1, true, ["Input", "Output"]]), [1, true, ["Input", "Output"]]);
+    for (const key of ["Remove target.pdf", "Discard merged.pdf"]) {
+      await page.reach(key);
+      await page.press("enter");
+    }
+    assert.deepEqual(await page.settled(shown, [1, true, []]), [1, true, []]);
   });
 });
 
@@ -165,6 +229,42 @@ it("a tool that fails to load can be tried again, and the files stay", { timeout
   });
 });
 
+it("no tool is wider than a phone 320 pixels wide", { timeout: LIMIT }, async () => {
+  await onTool("", async (page) => {
+    await page.choose(TARGET);
+    await page.resize(320);
+    for (const tool of WORKING) {
+      await page.click(tool, "tab");
+      assert.equal(await page.settled(SHOWN, tool), tool);
+      const fits = "document.documentElement.scrollWidth <= document.documentElement.clientWidth";
+      assert.equal(await page.settled(fits, true), true, tool);
+    }
+  });
+});
+
+it("a file shows while it opens", { timeout: LIMIT }, async () => {
+  await onTool("", async (page) => {
+    // Holds the file until released.
+    await page.run(`const held = Promise.withResolvers();
+globalThis.release = held.resolve;
+const { Source } = globalThis.starlightpdf;
+const { fromBytes } = Source;
+Source.fromBytes = async (...given) => {
+  await held.promise;
+  return fromBytes.apply(Source, given);
+};`);
+    await page.choose(TARGET);
+    const opening = `[...document.querySelectorAll("[aria-labelledby=input-tray] li")].map((item) =>
+  [item.textContent.includes("target.pdf"), item.querySelector("[role=progressbar]:not([aria-valuenow])") !== null])`;
+    assert.deepEqual(await page.settled(opening, [[true, true]]), [[true, true]]);
+    const told = `(${ANNOUNCED})?.includes("target.pdf") ?? false`;
+    assert.equal(await page.settled(told, true), true);
+    await page.run("release();");
+    assert.deepEqual(await page.settled(opening, [[true, false]]), [[true, false]]);
+    assert.deepEqual(await page.tray("input", ["target.pdf"]), ["target.pdf"]);
+  });
+});
+
 it("files open by picker and by drop, and can be removed", { timeout: LIMIT }, async () => {
   await onTool("", async (page) => {
     await page.choose(TARGET);
@@ -183,6 +283,9 @@ it("an encrypted PDF asks for its password until it is right, once for all tools
     assert.equal(await page.settled(DIALOG, true), true);
     await page.click("Cancel");
     // It stays, locked.
+    const lock = `[...document.querySelectorAll("[aria-labelledby=input-tray] li")].map((item) =>
+  [item.querySelector("[data-locked] svg") !== null, item.querySelector("img")?.naturalWidth > 0])`;
+    assert.deepEqual(await page.settled(lock, [[true, false]]), [[true, false]]);
     await page.click("Unlock r4-aes-128.pdf");
     assert.equal(await page.settled(DIALOG, true), true);
     await page.type("wrong");
@@ -193,6 +296,7 @@ it("an encrypted PDF asks for its password until it is right, once for all tools
     await page.press("enter");
     assert.equal(await page.settled(DIALOG, false), false);
     assert.equal(await page.settled(FOCUSED, "Remove r4-aes-128.pdf"), "Remove r4-aes-128.pdf");
+    assert.deepEqual(await page.settled(lock, [[false, true]]), [[false, true]]);
     await page.run('await until("its page", () => document.querySelector("[role=option] img")?.naturalWidth > 0);');
     assert.equal(await page.settled(DIALOG, false), false);
   });
@@ -251,7 +355,7 @@ it("nothing moves for those who prefer reduced motion", { timeout: LIMIT }, asyn
     await page.emulate("prefers-reduced-motion", "reduce");
     await page.choose(TARGET);
     await page.run('await until("a sheet", () => document.querySelector("[role=option]"));');
-    const durations = await page.run(`const found = [...document.querySelectorAll(".device *")]
+    const durations = await page.run(`const found = [...document.querySelectorAll(".tool *")]
   .flatMap((element) => getComputedStyle(element).transitionDuration.split(", "));
 return [...new Set(found)];`);
     assert.deepEqual(durations, ["0s"]);

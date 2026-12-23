@@ -1,7 +1,7 @@
 <script lang="ts">
 import { SvelteMap } from "svelte/reactivity";
 import type { PdfInput } from "../../inputs.svelte.ts";
-import InputPicker from "../../parts/InputPicker.svelte";
+import InputPages from "../../parts/InputPages.svelte";
 import { workspace } from "../../workspace.svelte.ts";
 import Checker from "./Checker.svelte";
 import type { Report } from "./report.ts";
@@ -20,7 +20,7 @@ $effect(() => {
 });
 </script>
 
-<InputPicker />
+<InputPages />
 {#if input}
   {#key input}
     <Checker {input} {saved} />

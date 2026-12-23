@@ -24,6 +24,17 @@ export function partsOf({ every, mode, ranges }: Cut, pages: number): Ranges {
   return { error: null, parts };
 }
 
+/** Which of `parts` start at each page. */
+export function startsOf(parts: readonly (readonly number[])[]): ReadonlyMap<number, string> {
+  const starts = Map.groupBy(parts.keys(), (part) => parts[part]?.[0] ?? 0);
+  return new Map(
+    [...starts].map(([page, found]) => [
+      page,
+      `${found.length === 1 ? "File" : "Files"} ${found.map((part) => part + 1).join(", ")}`,
+    ]),
+  );
+}
+
 /** A PDF of each part of `input`. */
 export async function split(job: Job, input: PdfInput, cut: Cut): Promise<Blob[]> {
   const { Document } = await loadLibrary();

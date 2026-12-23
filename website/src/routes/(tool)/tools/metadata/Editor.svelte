@@ -87,7 +87,12 @@ function undo(): void {
   icon="metadata"
   label="Save"
   primary
-  task={async (job) => workspace.addResult(`${baseName(input.name)}-edited.pdf`, await apply(job, input, draft))}
+  task={async (job) => {
+    // The prop follows the file picker.
+    const file = input;
+    const blob = await apply(job, file, draft);
+    workspace.addResult(`${baseName(file.name)}-edited.pdf`, blob, { password: file.password });
+  }}
 />
 
 <style>
@@ -95,7 +100,7 @@ function undo(): void {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
   gap: 1rem;
-  width: 100%;
+  width: min(100%, 44rem);
 }
 
 .row {

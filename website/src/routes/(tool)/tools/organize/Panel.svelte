@@ -1,9 +1,11 @@
 <script lang="ts">
-import { Toolbar, ToolbarGroup, ToolbarSeparator } from "@ui-sdk/svelte/toolbar";
+import { Toolbar, ToolbarGroup } from "@ui-sdk/svelte/toolbar";
 import { onDestroy, untrack } from "svelte";
 import ActionKey from "../../parts/ActionKey.svelte";
 import { Arranger, ArrangerItem, shifted } from "../../parts/arranger.ts";
+import PageImage from "../../parts/PageImage.svelte";
 import ToolbarKey from "../../parts/ToolbarKey.svelte";
+import { view } from "../../viewer.svelte.ts";
 import { workspace } from "../../workspace.svelte.ts";
 import { assemble } from "./assemble.ts";
 import { type Sheet, Sheets } from "./sheets.svelte.ts";
@@ -33,28 +35,45 @@ function nameOf({ name, turns }: Sheet): string {
 function shift(by: -1 | 1): void {
   sheets.order(shifted(sheets.ids, new Set(sheets.selected), by));
 }
+/** Opens the viewer on a sheet, among all as they are arranged. */
+function show(id: string): void {
+  view(
+    () => sheets.all.map(({ index, input, name, turns, ...size }) => ({ file: input, name, page: index, size, turns })),
+    sheets.ids.indexOf(id),
+  );
+}
 </script>
 
 <Toolbar aria-label="Pages">
-  <ToolbarKey
-    icon="select"
-    label={sheets.chosen.length === sheets.all.length && !none ? "Select none" : "Select all"}
-    disabled={sheets.all.length === 0}
-    onclick={() => {
-      sheets.selected = sheets.chosen.length === sheets.all.length ? [] : sheets.ids;
-    }}
-  />
-  <ToolbarSeparator />
+  <ToolbarGroup>
+    <ToolbarKey
+      icon="select"
+      label={sheets.chosen.length === sheets.all.length && !none ? "Select none" : "Select all"}
+      disabled={sheets.all.length === 0}
+      onclick={() => {
+        sheets.selected = sheets.chosen.length === sheets.all.length ? [] : sheets.ids;
+      }}
+    />
+    <ToolbarKey
+      icon="eye"
+      label="View"
+      disabled={none}
+      onclick={() => {
+        const [first] = sheets.chosen;
+        if (first) {
+          show(first.id);
+        }
+      }}
+    />
+  </ToolbarGroup>
   <ToolbarGroup>
     <ToolbarKey icon="previous" label="Move earlier" disabled={none} onclick={() => shift(-1)} />
     <ToolbarKey icon="later" label="Move later" disabled={none} onclick={() => shift(1)} />
   </ToolbarGroup>
-  <ToolbarSeparator />
   <ToolbarGroup>
     <ToolbarKey icon="rotate-left" label="Rotate left" disabled={none} onclick={() => sheets.turn(-1)} />
     <ToolbarKey icon="rotate-right" label="Rotate right" disabled={none} onclick={() => sheets.turn(1)} />
   </ToolbarGroup>
-  <ToolbarSeparator />
   <ToolbarGroup>
     <ToolbarKey icon="duplicate" label="Duplicate" disabled={none} onclick={() => sheets.duplicate()} />
     <ToolbarKey icon="blank" label="Add blank page" onclick={() => sheets.addBlank()} />
@@ -64,8 +83,9 @@ function shift(by: -1 | 1): void {
 <Arranger
   aria-describedby={keys}
   aria-label="Pages"
-  class="well sheets"
+  class="sheets"
   label={(id: string) => byId.get(id)?.name ?? ""}
+  onOpen={show}
   onRemove={(ids: string[]) => sheets.remove(ids)}
   onSelectedChange={(ids: string[]) => {
     sheets.selected = ids;
@@ -86,8 +106,8 @@ function shift(by: -1 | 1): void {
               data-wide={sheet.width > sheet.height || undefined}
               style:aspect-ratio={`${sheet.width} / ${sheet.height}`}
             >
-              {#if sheets.thumbnail(sheet)}
-                <img src={sheets.thumbnail(sheet)} alt="" draggable="false">
+              {#if sheet.input}
+                <PageImage file={sheet.input} page={sheet.index} />
               {/if}
             </span>
           </span>
@@ -97,7 +117,9 @@ function shift(by: -1 | 1): void {
     {/each}
   {/snippet}
 </Arranger>
-<p class="hint" id={keys}>Drag to reorder. On the keyboard, Space selects, Enter picks up and drops, Delete removes.</p>
+<p class="hint" id={keys}>
+  Drag to reorder, double-click to view. On the keyboard, Space selects, Enter picks up and drops, Delete removes.
+</p>
 <div class="actions">
   <ActionKey
     icon="extract"

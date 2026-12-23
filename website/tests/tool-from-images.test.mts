@@ -22,7 +22,7 @@ function millimetres(points: number): number {
 async function images(page: ToolPage, names: readonly string[]): Promise<unknown> {
   return await page.settled(
     `[...document.querySelectorAll("[role=option]")].map((image) =>
-  image.querySelector("img").naturalWidth > 0 ? nameOf(image) : null)`,
+  image.querySelector("img")?.naturalWidth > 0 ? nameOf(image) : null)`,
     names,
   );
 }

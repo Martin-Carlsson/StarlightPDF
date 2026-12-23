@@ -2,14 +2,26 @@
 import { Button } from "@ui-sdk/svelte/button";
 import { formatFileSize } from "@ui-sdk/svelte/file-input";
 import { Meter, MeterIndicator, MeterTrack } from "@ui-sdk/svelte/meter";
-import { type Result, workspace } from "../workspace.svelte.ts";
+import type { Result } from "../result.svelte.ts";
+import { workspace } from "../workspace.svelte.ts";
 import { zip } from "../zip.ts";
 import { focusNext } from "./focus.ts";
 import Icon from "./Icon.svelte";
+import { picker } from "./picker.ts";
+import Thumbnail from "./Thumbnail.svelte";
+
+let list: HTMLElement | undefined = $state();
+let count = workspace.results.length;
+// Shows a new result, which many pages or files may have pushed off the screen.
+$effect(() => {
+  const now = workspace.results.length;
+  if (now > count) {
+    list?.lastElementChild?.scrollIntoView({ block: "nearest" });
+  }
+  count = now;
+});
 
 const PERCENT = new Intl.NumberFormat("en", { style: "percent" });
-
-let heading: HTMLElement;
 
 function download(name: string, blob: Blob): void {
   const link = document.createElement("a");
@@ -25,26 +37,22 @@ function reuse({ blob, name }: Result): void {
 
 function remove(result: Result, button: HTMLElement): void {
   focusNext(button, () => {
-    heading.focus();
+    picker.focus();
   });
   workspace.removeResult(result);
 }
 </script>
 
-<section class="tray" aria-labelledby="output-tray">
-  <header>
-    <h2 bind:this={heading} class="legend" id="output-tray" tabindex="-1">Output</h2>
-    <span class="led" data-on={workspace.results.length > 0 || undefined}></span>
-  </header>
-  <div class="well">
-    {#if workspace.results.length === 0}
-      <p class="empty">Results land here.</p>
-    {:else}
-      <ul class="chips">
-        {#each workspace.results as result (result.id)}
-          <li class="chip result">
-            <span class="chip-name" title={result.name}>{result.name}</span>
-            <span class="chip-note">
+{#if workspace.results.length > 0}
+  <section class="tray" aria-labelledby="output-tray">
+    <h2 class="legend" id="output-tray">Output</h2>
+    <ul bind:this={list} class="entries">
+      {#each workspace.results as result (result.id)}
+        <li class="entry result">
+          <Thumbnail file={result} />
+          <span class="entry-text">
+            <span class="entry-name" title={result.name}>{result.name}</span>
+            <span class="entry-note">
               {formatFileSize(result.blob.size)}
               {#if result.before !== undefined}
                 of {formatFileSize(result.before)}
@@ -60,37 +68,37 @@ function remove(result: Result, button: HTMLElement): void {
                 <MeterTrack><MeterIndicator /></MeterTrack>
               </Meter>
             {/if}
-            <span class="actions">
-              <Button aria-label={`Download ${result.name}`} onclick={() => download(result.name, result.blob)}>
-                <Icon name="download" />
+          </span>
+          <span class="entry-keys">
+            <Button aria-label={`Download ${result.name}`} onclick={() => download(result.name, result.blob)}>
+              <Icon name="download" />
+            </Button>
+            {#if result.blob.type === "application/pdf"}
+              <Button aria-label={`Use ${result.name} as input`} onclick={() => reuse(result)}>
+                <Icon name="use" />
               </Button>
-              {#if result.blob.type === "application/pdf"}
-                <Button aria-label={`Use ${result.name} as input`} onclick={() => reuse(result)}>
-                  <Icon name="use" />
-                </Button>
-              {/if}
-              <Button
-                aria-label={`Discard ${result.name}`}
-                onclick={(event) => remove(result, event.currentTarget as HTMLElement)}
-              >
-                <Icon name="close" />
-              </Button>
-            </span>
-          </li>
-        {/each}
-      </ul>
+            {/if}
+            <Button
+              aria-label={`Discard ${result.name}`}
+              onclick={(event) => remove(result, event.currentTarget as HTMLElement)}
+            >
+              <Icon name="close" />
+            </Button>
+          </span>
+        </li>
+      {/each}
+    </ul>
+    {#if workspace.results.length > 1}
+      <Button
+        data-variant="solid"
+        disabled={workspace.job !== null}
+        focusableWhenDisabled
+        onclick={async () =>
+          workspace.run("Download all", async (job) => download("starlightpdf.zip", await zip(workspace.results, job)))}
+      >
+        <Icon name="download" />
+        Download all
+      </Button>
     {/if}
-  </div>
-  {#if workspace.results.length > 1}
-    <Button
-      data-variant="solid"
-      disabled={workspace.job !== null}
-      focusableWhenDisabled
-      onclick={async () =>
-        workspace.run("Download all", async (job) => download("starlightpdf.zip", await zip(workspace.results, job)))}
-    >
-      <Icon name="download" />
-      Download all
-    </Button>
-  {/if}
-</section>
+  </section>
+{/if}

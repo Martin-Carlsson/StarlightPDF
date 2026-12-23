@@ -7,7 +7,10 @@ const scheme = createColorScheme({ global: true, storage: createLocalStorage("st
 </script>
 
 <script lang="ts">
+import moon from "@phosphor-icons/core/regular/moon.svg?raw";
+import sun from "@phosphor-icons/core/regular/sun.svg?raw";
 import { onMount } from "svelte";
+import { icon } from "./icon.ts";
 
 function show(): void {
   document.documentElement.setAttribute(scheme.attribute, scheme.get().value);
@@ -28,13 +31,6 @@ function toggle(): void {
 
 <!-- Both icons render; CSS shows the scheme a click switches to. -->
 <button type="button" class="theme-toggle" aria-label="Toggle theme" onclick={toggle}>
-  <svg class="moon" viewBox="0 0 16 16" aria-hidden="true">
-    <path d="M13.5 9.5A5.5 5.5 0 0 1 6.5 2.5a5.5 5.5 0 1 0 7 7Z" />
-  </svg>
-  <svg class="sun" viewBox="0 0 16 16" aria-hidden="true">
-    <circle cx="8" cy="8" r="2.75" />
-    <path
-      d="M8 1.5v1.25M8 13.25v1.25M1.5 8h1.25M13.25 8h1.25M3.4 3.4l.9.9M11.7 11.7l.9.9M3.4 12.6l.9-.9M11.7 4.3l.9-.9"
-    />
-  </svg>
+  {@html icon(moon, "moon")}
+  {@html icon(sun, "sun")}
 </button>

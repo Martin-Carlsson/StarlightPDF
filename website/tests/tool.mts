@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { serve, UNTIL } from "./browser.mts";
-import { evaluate, type Send, withPage } from "./library.mts";
+import { type Event, evaluate, type Send, withPage } from "./library.mts";
 
 const CORPUS = resolve(import.meta.dirname, "..", "..", "tests", "corpus");
 /** For one test, which starts Chrome once or twice. */
@@ -13,8 +13,10 @@ const WINDOW = { deviceScaleFactor: 1, height: 1000, mobile: false, width: 1360 
 
 const KEYS = {
   delete: { code: "Delete", key: "Delete", windowsVirtualKeyCode: 46 },
+  end: { code: "End", key: "End", windowsVirtualKeyCode: 35 },
   down: { code: "ArrowDown", key: "ArrowDown", windowsVirtualKeyCode: 40 },
   enter: { code: "Enter", key: "Enter", text: "\r", windowsVirtualKeyCode: 13 },
+  escape: { code: "Escape", key: "Escape", windowsVirtualKeyCode: 27 },
   left: { code: "ArrowLeft", key: "ArrowLeft", windowsVirtualKeyCode: 37 },
   right: { code: "ArrowRight", key: "ArrowRight", windowsVirtualKeyCode: 39 },
   space: { code: "Space", key: " ", text: " ", windowsVirtualKeyCode: 32 },
@@ -107,8 +109,8 @@ return found;`);
 return { x: box.x + box.width / 2, y: box.y + box.height / 2 };`)) as Point;
   }
 
-  async #mouse(type: string, at: Point): Promise<void> {
-    await this.#send("Input.dispatchMouseEvent", { ...at, button: "left", clickCount: 1, type });
+  async #mouse(type: string, at: Point, clickCount = 1): Promise<void> {
+    await this.#send("Input.dispatchMouseEvent", { ...at, button: "left", clickCount, type });
   }
 
   /** Moves the mouse to the middle of what page expression `element` gives. */
@@ -133,6 +135,20 @@ return { x: box.x + box.width / 2, y: box.y + box.height / 2 };`)) as Point;
   /** Clicks the button, option or tab `name`, once enabled. */
   async click(name: string, role: "button" | "option" | "tab" = "button"): Promise<void> {
     await this.run(`(await named(${JSON.stringify(role)}, ${JSON.stringify(name)})).click();`);
+  }
+
+  /** Double-clicks the option `name` with the mouse. */
+  async doubleClick(name: string): Promise<void> {
+    const at = await this.#middle(`await named("option", ${JSON.stringify(name)})`);
+    for (const count of [1, 2]) {
+      await this.#mouse("mousePressed", at, count);
+      await this.#mouse("mouseReleased", at, count);
+    }
+  }
+
+  /** Makes the window `width` pixels wide. */
+  async resize(width: number): Promise<void> {
+    await this.#send("Emulation.setDeviceMetricsOverride", { ...WINDOW, width });
   }
 
   /** Drags the mouse over what page expression `element` gives; `from` and `to` are fractions of its size. */
@@ -222,7 +238,7 @@ await until("a scroll", () => scrollY === before + ${by});`);
   /** The names in the tray, once they are `expected` or time runs out. */
   async tray(tray: "input" | "output", expected: readonly string[]): Promise<unknown> {
     return await this.settled(
-      `[...document.querySelectorAll("[aria-labelledby=${tray}-tray] li .chip-name")].map((name) => name.textContent)`,
+      `[...document.querySelectorAll("[aria-labelledby=${tray}-tray] li .entry-name")].map((name) => name.textContent)`,
       expected,
     );
   }
@@ -283,15 +299,33 @@ return bytes.length;`)) as number;
   }
 }
 
-/** Runs `use` on the root page at `hash`, hydrated and its library loaded. */
-async function onTool(hash: string, use: (page: ToolPage) => Promise<void>): Promise<void> {
-  const site = await serve("");
+interface Told {
+  readonly args?: readonly { readonly description?: string; readonly value?: unknown }[];
+  readonly exceptionDetails?: { readonly exception?: { readonly description?: string }; readonly text: string };
+  readonly type?: string;
+}
+
+/** The text of a DevTools event if it is a console warning or error, or an uncaught exception. */
+function problemOf({ method, params }: Event): string | null {
+  const { args = [], exceptionDetails: thrown, type = "" }: Told = params ?? {};
+  if (method === "Runtime.exceptionThrown") {
+    return thrown?.exception?.description ?? String(thrown?.text);
+  }
+  if (method === "Runtime.consoleAPICalled" && ["assert", "error", "warning"].includes(type)) {
+    return args.map(({ description, value }) => description ?? String(value)).join(" ");
+  }
+  return null;
+}
+
+/** Runs `use` on the page at `url`, hydrated and its library loaded; gives what `problemOf` finds meanwhile. */
+async function onToolAt(url: string, use: (page: ToolPage) => Promise<void>): Promise<string[]> {
   const directory = await mkdtemp(join(tmpdir(), "starlightpdf-downloads-"));
   const { readable, writable } = new TransformStream<string, string>(undefined, undefined, { highWaterMark: 9 });
   const writer = writable.getWriter();
+  const problems: string[] = [];
   try {
     await withPage(
-      `${site.origin}/${hash}`,
+      url,
       async (send, browser) => {
         // Names each download by its guid.
         await browser("Browser.setDownloadBehavior", {
@@ -299,23 +333,38 @@ async function onTool(hash: string, use: (page: ToolPage) => Promise<void>): Pro
           downloadPath: directory,
           eventsEnabled: true,
         });
+        await send("Runtime.enable", {});
         await send("Emulation.setDeviceMetricsOverride", WINDOW);
         const page = new ToolPage(send, directory, readable.values());
         await page.run(`await started({ contentWindow: window });
 await until("globalThis.starlightpdf", () => globalThis.starlightpdf);`);
         await use(page);
       },
-      ({ method, params }) => {
-        const { guid, state } = params ?? {};
-        if (method === "Browser.downloadProgress" && state === "completed") {
+      (event) => {
+        const { guid, state } = event.params ?? {};
+        if (event.method === "Browser.downloadProgress" && state === "completed") {
           writer.write(String(guid)).catch(() => undefined);
+        }
+        const problem = problemOf(event);
+        if (problem !== null) {
+          problems.push(problem);
         }
       },
     );
   } finally {
-    await site.close();
     await rm(directory, { force: true, maxRetries: 10, recursive: true });
+  }
+  return problems;
+}
+
+/** Runs `use` on the built root page at `hash`. */
+async function onTool(hash: string, use: (page: ToolPage) => Promise<void>): Promise<void> {
+  const site = await serve("");
+  try {
+    await onToolAt(`${site.origin}/${hash}`, use);
+  } finally {
+    await site.close();
   }
 }
 
-export { corpus, LIMIT, onTool, type PdfPage, type Point, type ToolPage };
+export { corpus, LIMIT, onTool, onToolAt, type PdfPage, type Point, type ToolPage };

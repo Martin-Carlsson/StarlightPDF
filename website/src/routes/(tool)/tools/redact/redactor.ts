@@ -135,8 +135,8 @@ const redactor = definePrimitive({
           context.store.set({ scale: size().width / width });
         }
       },
-      select(selected: string | null, event: Event): void {
-        change("selected", selected, { event, reason: "item-press" });
+      select(selected: string | null, event: Event, reason: "focus-in" | "item-press" = "item-press"): void {
+        change("selected", selected, { event, reason });
       },
     };
   },
@@ -161,7 +161,7 @@ const redactor = definePrimitive({
       focus: "tab-stop",
       on: {
         focus: (event, { api, key }) => {
-          api.select(key, event);
+          api.select(key, event, "focus-in");
         },
         keydown: (event, { api, key }) => {
           api.keydown(event, key);
@@ -172,7 +172,7 @@ const redactor = definePrimitive({
           }
         },
       },
-      press: ({ api, key }, event = new Event("click")) => {
+      press: ({ api, key }, event = new MouseEvent("click")) => {
         api.select(key, event);
       },
       props: { value: "string" },

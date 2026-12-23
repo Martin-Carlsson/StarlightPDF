@@ -21,6 +21,8 @@ interface ArrangerOptions {
   label?: (key: string) => string;
   /** Delete or Backspace was pressed on an item; gets the selection if it holds the item, else the item. */
   onRemove?: (keys: string[]) => void;
+  /** An item was double-clicked. */
+  onOpen?: (key: string) => void;
   onSelectedChange?: (selected: string[], details: ChangeDetails) => void;
   onValueChange?: (value: string[], details: ChangeDetails) => void;
   /** Unset: `grid`. */
@@ -125,8 +127,11 @@ const arranger = definePrimitive({
           }
         }
       },
+      open(key: string): void {
+        context.options().onOpen?.(key);
+      },
       /** A click takes the item alone, with Shift a range; with Ctrl or Command, or by touch, it adds or removes it. */
-      pick(key: string, event = new Event("click")): void {
+      pick(key: string, event: Event = new MouseEvent("click")): void {
         const details = { event, reason: "item-press" } as const;
         const { ctrlKey, metaKey, shiftKey } = event instanceof MouseEvent ? event : new MouseEvent("click");
         if (shiftKey) {
@@ -151,6 +156,7 @@ const arranger = definePrimitive({
   name: "arranger",
   options: {
     label: "action",
+    onOpen: "callback",
     onRemove: "callback",
     onSelectedChange: "callback",
     onValueChange: "callback",
@@ -180,6 +186,9 @@ const arranger = definePrimitive({
       },
       focus: "roving",
       on: {
+        dblclick: (_, { api, key }) => {
+          api.open(key);
+        },
         keydown: (event, { api, el, key }) => {
           if (el) {
             api.keydown(event, key, el);

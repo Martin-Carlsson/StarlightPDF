@@ -9,7 +9,7 @@ import type { Job } from "../../job.svelte.ts";
 import { baseName, openInput, saveDocument } from "../../library.ts";
 import ActionKey from "../../parts/ActionKey.svelte";
 import Icon from "../../parts/Icon.svelte";
-import InputPicker from "../../parts/InputPicker.svelte";
+import InputPages from "../../parts/InputPages.svelte";
 import NumberField from "../../parts/NumberField.svelte";
 import { workspace } from "../../workspace.svelte.ts";
 
@@ -42,14 +42,17 @@ async function compress(job: Job): Promise<void> {
   const pdf = await openInput(input);
   try {
     const blob = await saveDocument(job, pdf, options);
-    workspace.addResult(`${baseName(input.name)}-compressed.pdf`, blob, { before: input.file.size });
+    workspace.addResult(`${baseName(input.name)}-compressed.pdf`, blob, {
+      before: input.file.size,
+      password: input.password,
+    });
   } finally {
     await pdf.close();
   }
 }
 </script>
 
-<InputPicker />
+<InputPages />
 <div class="stack settings">
   <Field>
     <Slider bind:value={quality} min={1} max={100}>

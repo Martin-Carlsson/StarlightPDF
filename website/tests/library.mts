@@ -96,7 +96,7 @@ async function evaluate(send: Send, expression: string): Promise<unknown> {
   }
 }
 
-/** What `use` gives, given the DevTools of the page at `url` and of its browser, whose events `heard` gets. */
+/** What `use` gives, given the DevTools of the page at `url` and of its browser; `heard` gets the events of both. */
 async function withPage<T>(
   url: string,
   use: (page: Send, browser: Send) => Promise<T>,
@@ -109,7 +109,7 @@ async function withPage<T>(
       async (browser) => {
         const { targetId } = await browser("Target.createTarget", { url });
         const page = new URL(`/devtools/page/${targetId}`, address).href;
-        return connected(page, (send) => use(send, browser));
+        return connected(page, (send) => use(send, browser), heard);
       },
       heard,
     );

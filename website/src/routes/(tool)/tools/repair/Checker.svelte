@@ -19,7 +19,7 @@ interface Props {
 type Outcome = Awaited<ReturnType<typeof outcomeOf<Report>>>;
 
 const { input, saved }: Props = $props();
-let well: HTMLElement | undefined = $state();
+let list: HTMLElement | undefined = $state();
 /** Of a save before the file was picked again. */
 const before = untrack(() => saved.get(input));
 
@@ -27,7 +27,7 @@ const before = untrack(() => saved.get(input));
 async function examine(file: PdfInput): Promise<Outcome> {
   const outcome = await outcomeOf(before ? Promise.resolve(before) : check(file));
   await tick();
-  if (well?.checkVisibility()) {
+  if (untrack(() => list)?.checkVisibility()) {
     announce(`${file.name}: ${"why" in outcome ? outcome.why : summaryOf(outcome.value)}`);
   }
   return outcome;
@@ -46,7 +46,7 @@ async function save(job: Job): Promise<void> {
   const file = input;
   const { blob, found: all } = await repair(job, file);
   saved.set(file, all);
-  workspace.addResult(`${baseName(file.name)}-repaired.pdf`, blob);
+  workspace.addResult(`${baseName(file.name)}-repaired.pdf`, blob, { password: file.password });
   // Replaces the announcement of the result, so it tells of both.
   announce(`Clean copy added, ${summaryOf(all)}`);
 }
@@ -62,12 +62,11 @@ async function unlock(file: PdfInput, button: HTMLElement): Promise<void> {
 </script>
 
 {#if input.locked}
-  <p>This file is locked.</p>
   <Button onclick={async (event) => unlock(input, event.currentTarget as HTMLElement)}
     ><Icon name="unlock" /> Unlock</Button
   >
 {:else}
-  <div bind:this={well} class="well">
+  <div bind:this={list}>
     <svelte:boundary>
       {const checked = $derived(await found)}
       {#if checked && "why" in checked}

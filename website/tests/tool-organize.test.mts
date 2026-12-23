@@ -138,6 +138,29 @@ it("a page between pages that link each other loses nothing", { timeout: LIMIT }
   });
 });
 
+it("a result shows on the screen though many pages are above or below it", { timeout: LIMIT }, async () => {
+  await onTool("", async (page) => {
+    await page.give(
+      "long.pdf",
+      `const pdf = await Document.create();
+for (let index = 0; index < 300; index += 1) {
+  await pdf.insertBlankPage({ height: 100, width: 100 });
+}`,
+    );
+    for (const [index, width] of [1280, 390].entries()) {
+      await page.resize(width);
+      await page.run(`await until("the pages", () => document.querySelectorAll("[role=option]").length === 300);
+(await named("button", "Merge")).scrollIntoView({ behavior: "instant", block: "end" });`);
+      await page.click("Merge");
+      const shown = `[[...document.querySelectorAll(".result")][${index}]].map((result) => {
+  const { bottom, top } = result?.getBoundingClientRect() ?? {};
+  return top >= 0 && bottom <= innerHeight;
+})[0]`;
+      assert.equal(await page.settled(shown, true), true, String(width));
+    }
+  });
+});
+
 it("a failed merge shows an error and no result", { timeout: LIMIT }, async () => {
   await onTool("", async (page) => {
     const names = [...BOTH, "page-stream.pdf page 1"];

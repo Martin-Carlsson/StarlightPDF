@@ -1,13 +1,14 @@
 <script lang="ts">
 import { Field, FieldLabel } from "@ui-sdk/svelte/field";
 import { SegmentedControl, SegmentedControlIndicator, SegmentedControlItem } from "@ui-sdk/svelte/segmented-control";
-import { Toolbar } from "@ui-sdk/svelte/toolbar";
-import type { Attachment } from "svelte/attachments";
+import { Toolbar, ToolbarGroup } from "@ui-sdk/svelte/toolbar";
 import type { ImageInput } from "../../inputs.svelte.ts";
 import ActionKey from "../../parts/ActionKey.svelte";
 import { Arranger, ArrangerItem, shifted } from "../../parts/arranger.ts";
 import NumberField from "../../parts/NumberField.svelte";
+import PageImage from "../../parts/PageImage.svelte";
 import ToolbarKey from "../../parts/ToolbarKey.svelte";
+import { view } from "../../viewer.svelte.ts";
 import { workspace } from "../../workspace.svelte.ts";
 import { assemble, type Layout } from "./assemble.ts";
 
@@ -33,27 +34,25 @@ function shift(by: -1 | 1): void {
   arranged = shifted(order, new Set(chosen), by);
 }
 
-function preview(file: File): Attachment<HTMLImageElement> {
-  return (image) => {
-    const url = URL.createObjectURL(file);
-    image.src = url;
-    return () => {
-      URL.revokeObjectURL(url);
-    };
-  };
+/** Opens the viewer on an image, among all as they are arranged. */
+function show(id: string): void {
+  view(() => images.map((file) => ({ file, name: file.name, page: 0 })), order.indexOf(id));
 }
 </script>
 
 <Toolbar aria-label="Images">
-  <ToolbarKey icon="up" label="Move up" disabled={chosen.length === 0} onclick={() => shift(-1)} />
-  <ToolbarKey icon="down" label="Move down" disabled={chosen.length === 0} onclick={() => shift(1)} />
+  <ToolbarGroup>
+    <ToolbarKey icon="up" label="Move up" disabled={chosen.length === 0} onclick={() => shift(-1)} />
+    <ToolbarKey icon="down" label="Move down" disabled={chosen.length === 0} onclick={() => shift(1)} />
+  </ToolbarGroup>
+  <ToolbarKey icon="eye" label="View" disabled={chosen.length === 0} onclick={() => show(chosen[0] ?? "")} />
 </Toolbar>
 <div class="images">
   <Arranger
     aria-describedby={keys}
     aria-label="Images"
-    class="well"
     label={(id: string) => byId.get(id)?.name ?? ""}
+    onOpen={show}
     onSelectedChange={(ids: string[]) => {
       selected = ids;
     }}
@@ -68,16 +67,18 @@ function preview(file: File): Attachment<HTMLImageElement> {
       {#each shown as id, index (id)}
         {const image = $derived(byId.get(id))}
         {#if image}
-          <ArrangerItem class="chip select-none" {index} value={id} aria-label={image.name}>
-            <span class="preview"><img {@attach preview(image.file)} alt="" draggable="false"></span>
-            <span class="chip-name">{image.name}</span>
+          <ArrangerItem class="entry select-none" {index} value={id} aria-label={image.name}>
+            <span class="preview"><PageImage file={image} /></span>
+            <span class="entry-name">{image.name}</span>
           </ArrangerItem>
         {/if}
       {/each}
     {/snippet}
   </Arranger>
 </div>
-<p class="hint" id={keys}>Drag to reorder. On the keyboard, Space selects, Enter picks up and drops.</p>
+<p class="hint" id={keys}>
+  Drag to reorder, double-click to view. On the keyboard, Space selects, Enter picks up and drops.
+</p>
 <Field>
   <FieldLabel>Page size</FieldLabel>
   <SegmentedControl
@@ -111,7 +112,7 @@ function preview(file: File): Attachment<HTMLImageElement> {
 
 <style>
 .images {
-  width: 100%;
+  width: min(100%, 40rem);
 
   & :global([data-slot="arranger"]) {
     display: grid;
@@ -119,14 +120,9 @@ function preview(file: File): Attachment<HTMLImageElement> {
   }
 
   & :global([data-slot="arranger-item"]) {
-    grid-template-columns: 2.5rem minmax(0, 1fr);
     cursor: grab;
     /* A finger scrolls on the row and drags on its preview. */
     touch-action: pan-y;
-  }
-
-  & :global(.chip-name) {
-    grid-column: 2;
   }
 
   & :global([data-slot="arranger-item"][data-selected]) {
@@ -139,13 +135,8 @@ function preview(file: File): Attachment<HTMLImageElement> {
 }
 
 .preview {
-  height: 2.5rem;
+  width: 3rem;
+  height: 3rem;
   touch-action: none;
-
-  & img {
-    width: 100%;
-    height: 100%;
-    object-fit: contain;
-  }
 }
 </style>

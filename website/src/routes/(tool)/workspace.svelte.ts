@@ -3,17 +3,10 @@ import { toast } from "@ui-sdk/svelte/toast";
 import { ImageInput, type Input, PdfInput } from "./inputs.svelte.ts";
 import { Cancelled, Job } from "./job.svelte.ts";
 import { baseName, failedWith, loadLibrary, messageOf, openInput } from "./library.ts";
+import { previews } from "./previews.ts";
+import { type Made, Result } from "./result.svelte.ts";
 
 const IMAGE = /\.(?:jpe?g|png)$/iu;
-
-/** A file a tool made. */
-export interface Result {
-  /** The size in bytes of what it was made from, for tools that shrink it. */
-  readonly before: number | undefined;
-  readonly blob: Blob;
-  readonly id: string;
-  readonly name: string;
-}
 
 /** `name`, numbered if `taken` has it. */
 function unique(name: string, taken: ReadonlySet<string>): string {
@@ -42,8 +35,8 @@ function announceAdded(name: string, count: number, noun: string): void {
 class Workspace {
   inputs: readonly Input[] = $state.raw([]);
   job: Job | null = $state.raw(null);
-  /** How many files are still to open. */
-  opening = $state(0);
+  /** The files still to open, in order. */
+  opening: readonly { readonly name: string }[] = $state.raw([]);
   results: readonly Result[] = $state.raw([]);
   readonly images = $derived(this.inputs.filter((input) => input.kind === "image"));
   readonly pdfs = $derived(this.inputs.filter((input) => input.kind === "pdf"));
@@ -62,10 +55,11 @@ class Workspace {
   /** Opens `files` one at a time, so they keep their order. */
   add(files: Iterable<File>): void {
     for (const file of files) {
-      this.opening += 1;
+      const waiting = { name: file.name };
+      this.opening = [...this.opening, waiting];
       this.#queue = this.#queue.then(async () => {
         await this.#open(file);
-        this.opening -= 1;
+        this.opening = this.opening.filter((other) => other !== waiting);
       });
     }
   }
@@ -75,6 +69,7 @@ class Workspace {
       this.#addInput(new ImageInput(file));
       return;
     }
+    announce(`Opening ${file.name}`);
     try {
       const { Source } = await loadLibrary();
       const input = new PdfInput(file, await Source.fromBytes(new Uint8Array(await file.arrayBuffer())));
@@ -114,6 +109,7 @@ class Workspace {
 
   remove(input: Input): void {
     this.inputs = this.inputs.filter((other) => other !== input);
+    previews.forget(input);
   }
 
   /** Runs `task`, one at a time; shows its progress and its error. */
@@ -134,16 +130,17 @@ class Workspace {
     }
   }
 
-  /** Puts a file in the output tray; with `before`, its tray shows how much smaller it is. */
-  addResult(name: string, blob: Blob, { before }: { readonly before?: number } = {}): void {
-    const taken = new Set(this.results.map((made) => made.name));
-    const result = { before, blob, id: crypto.randomUUID(), name: unique(name, taken) };
+  /** Puts a file in the output tray, which with `before` shows how much smaller it is and opens it with `password`. */
+  addResult(name: string, blob: Blob, made: Made = {}): void {
+    const taken = new Set(this.results.map((other) => other.name));
+    const result = new Result(unique(name, taken), blob, made);
     this.results = [...this.results, result];
     announceAdded(result.name, this.results.length, "result");
   }
 
   removeResult(result: Result): void {
     this.results = this.results.filter((other) => other !== result);
+    previews.forget(result);
   }
 }
 

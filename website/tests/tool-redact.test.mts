@@ -87,14 +87,48 @@ it("a box removes what is under it on a turned page with a crop box", { timeout:
   });
 });
 
-it("a box removes what is under it on a page with a crop box", { timeout: LIMIT }, async () => {
+for (const width of [1360, 390]) {
+  it(`a box removes what is under it on a page with a crop box, in a window ${width} pixels wide`, {
+    timeout: LIMIT,
+  }, async () => {
+    await onTool("#redact", async (page) => {
+      await page.resize(width);
+      // CropBox [10 20 600 780]; A and B, 7.2 wide, start at 72, 720 and rise 9.6: at 62 and 69.2, 50.4.
+      await page.choose(corpus("blocks", "ab-crop.pdf"));
+      await shown(page);
+      await drag(page, [590, 760], [55, 44], [67, 68]);
+      await apply(page, 1);
+      assert.deepEqual(await left(page, "ab-crop-redacted.pdf"), [{ annotations: 0, characters: [[69, 50]] }]);
+    });
+  });
+}
+
+it("the page fits beside or above its boxes", { timeout: LIMIT }, async () => {
   await onTool("#redact", async (page) => {
-    // CropBox [10 20 600 780]; A and B, 7.2 wide, start at 72, 720 and rise 9.6: at 62 and 69.2, 50.4.
-    await page.choose(corpus("blocks", "ab-crop.pdf"));
-    await shown(page);
-    await drag(page, [590, 760], [55, 44], [67, 68]);
-    await apply(page, 1);
-    assert.deepEqual(await left(page, "ab-crop-redacted.pdf"), [{ annotations: 0, characters: [[69, 50]] }]);
+    // US Letter, upright and lying.
+    for (const [width, height] of [
+      [612, 792],
+      [792, 612],
+    ]) {
+      await page.give(
+        `${width}.pdf`,
+        `const pdf = await Document.create();
+await pdf.insertBlankPage({ height: ${height}, width: ${width} });`,
+      );
+      await shown(page);
+      const fits = `[document.querySelector("main h3")].map((boxes) => {
+  const board = ${BOARD}.getBoundingClientRect();
+  const { left, top } = boxes.getBoundingClientRect();
+  const { clientWidth, scrollWidth } = document.documentElement;
+  return [scrollWidth <= clientWidth, board.right <= Math.min(left, clientWidth) || board.bottom <= top];
+})[0]`;
+      for (const window of [390, 768, 1280]) {
+        await page.resize(window);
+        assert.deepEqual(await page.settled(fits, [true, true]), [true, true], `${width} at ${window}`);
+      }
+      await page.click(`Remove ${width}.pdf`);
+      await page.tray("input", []);
+    }
   });
 });
 
@@ -201,7 +235,7 @@ it("marks the file already has show, locked, and are applied without a box", { t
     assert.deepEqual(await page.settled(marks, expected), expected);
     const listed = `[...document.querySelectorAll("main li")]
   .filter((item) => item.textContent.includes("Already in file"))
-  .map((item) => [item.querySelector(".chip-name").textContent, item.querySelectorAll("[aria-label^=Remove]").length])`;
+  .map((item) => [item.querySelector(".entry-name").textContent, item.querySelectorAll("[aria-label^=Remove]").length])`;
     assert.deepEqual(await page.settled(listed, [["Page 1, mark 1", 0]]), [["Page 1, mark 1", 0]]);
     await page.click("Show mark 1 on page 1");
     assert.equal(await page.settled(ANNOUNCED, "Page 1, mark 1"), "Page 1, mark 1");

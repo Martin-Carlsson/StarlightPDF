@@ -50,7 +50,7 @@ function focus(element: SVGElement): void {
 }
 </script>
 
-<div style:--ratio={size.width / size.height}>
+<div class="page" style:--ratio={size.width / size.height}>
   <Redactor
     aria-describedby={describedby}
     aria-label={`Page ${redaction.page + 1}`}
@@ -103,13 +103,17 @@ function focus(element: SVGElement): void {
 </div>
 
 <style>
+.page {
+  /* As large as fits with what is above and the page keys below, never letterboxed. */
+  width: calc(max(24rem, 100dvh - 15rem) * var(--ratio));
+  max-width: 100%;
+}
+
 /* The theme has no page to draw on; its parts are UI SDK's, so global. */
 :global {
   .board {
     display: block;
-    /* As large as fits, never letterboxed. */
-    width: min(100%, 85dvh * var(--ratio));
-    margin-inline: auto;
+    width: 100%;
     background: #ffffff;
     box-shadow:
       0 0 0 1px rgb(0 0 0 / 0.12),
@@ -153,7 +157,7 @@ function focus(element: SVGElement): void {
 
     & .knob {
       pointer-events: none;
-      fill: var(--knob-top);
+      fill: var(--knob);
       stroke: var(--ui-primary);
       stroke-width: 2;
       vector-effect: non-scaling-stroke;

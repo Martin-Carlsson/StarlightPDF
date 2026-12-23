@@ -1,41 +1,78 @@
-/** The paths of parts/Icon.svelte, each drawn on a 16 by 16 grid. */
+import arrowClockwise from "@phosphor-icons/core/regular/arrow-clockwise.svg?raw";
+import arrowCounterClockwise from "@phosphor-icons/core/regular/arrow-counter-clockwise.svg?raw";
+import arrowDown from "@phosphor-icons/core/regular/arrow-down.svg?raw";
+import arrowLeft from "@phosphor-icons/core/regular/arrow-left.svg?raw";
+import arrowLineUp from "@phosphor-icons/core/regular/arrow-line-up.svg?raw";
+import arrowRight from "@phosphor-icons/core/regular/arrow-right.svg?raw";
+import arrowUp from "@phosphor-icons/core/regular/arrow-up.svg?raw";
+import arrowsInLineVertical from "@phosphor-icons/core/regular/arrows-in-line-vertical.svg?raw";
+import arrowsLeftRight from "@phosphor-icons/core/regular/arrows-left-right.svg?raw";
+import arrowsMerge from "@phosphor-icons/core/regular/arrows-merge.svg?raw";
+import caretDown from "@phosphor-icons/core/regular/caret-down.svg?raw";
+import chatText from "@phosphor-icons/core/regular/chat-text.svg?raw";
+import check from "@phosphor-icons/core/regular/check.svg?raw";
+import checkSquare from "@phosphor-icons/core/regular/check-square.svg?raw";
+import copy from "@phosphor-icons/core/regular/copy.svg?raw";
+import crop from "@phosphor-icons/core/regular/crop.svg?raw";
+import downloadSimple from "@phosphor-icons/core/regular/download-simple.svg?raw";
+import eraser from "@phosphor-icons/core/regular/eraser.svg?raw";
+import exportIcon from "@phosphor-icons/core/regular/export.svg?raw";
+import eye from "@phosphor-icons/core/regular/eye.svg?raw";
+import fileImage from "@phosphor-icons/core/regular/file-image.svg?raw";
+import filePlus from "@phosphor-icons/core/regular/file-plus.svg?raw";
+import images from "@phosphor-icons/core/regular/images.svg?raw";
+import lock from "@phosphor-icons/core/regular/lock.svg?raw";
+import lockOpen from "@phosphor-icons/core/regular/lock-open.svg?raw";
+import minus from "@phosphor-icons/core/regular/minus.svg?raw";
+import plus from "@phosphor-icons/core/regular/plus.svg?raw";
+import scissors from "@phosphor-icons/core/regular/scissors.svg?raw";
+import signature from "@phosphor-icons/core/regular/signature.svg?raw";
+import squaresFour from "@phosphor-icons/core/regular/squares-four.svg?raw";
+import stamp from "@phosphor-icons/core/regular/stamp.svg?raw";
+import tag from "@phosphor-icons/core/regular/tag.svg?raw";
+import textT from "@phosphor-icons/core/regular/text-t.svg?raw";
+import trash from "@phosphor-icons/core/regular/trash.svg?raw";
+import wrench from "@phosphor-icons/core/regular/wrench.svg?raw";
+import x from "@phosphor-icons/core/regular/x.svg?raw";
+
+/** The icons of parts/Icon.svelte, from Phosphor, regular weight. */
 export const ICONS = {
-  add: "M8 3v10M3 8h10",
-  annotations: "M2.5 3h11v7.5H8L5 13v-2.5H2.5ZM5.5 6h5M5.5 8h3",
-  blank: "M4 2h5.5L12 4.5V14H4ZM8 6.5v4M6 8.5h4",
-  check: "M3 8.5l3.5 3.5L13 4.5",
-  chevron: "M4 6l4 4 4-4",
-  close: "M4 4l8 8M12 4l-8 8",
-  compress: "M8 1.5v4.5M5.5 4L8 6.5 10.5 4M8 14.5V10M5.5 12L8 9.5l2.5 2.5M2.5 8h11",
-  convert: "M3 5.5h9.5L10 3M13 10.5H3.5L6 13",
-  crop: "M4.5 1.5v10h10M1.5 4.5h10v10",
-  delete: "M3 4.5h10M6.5 4.5v-2h3v2M4.5 4.5l.5 9h6l.5-9M7 7v4M9 7v4",
-  down: "M8 3v10M4 9l4 4 4-4",
-  download: "M8 2v8M4.5 6.5L8 10l3.5-3.5M3 13.5h10",
-  duplicate: "M5.5 5.5h8v8h-8ZM10.5 5.5v-3h-8v8h3",
-  eye: "M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8ZM8 6a2 2 0 1 0 0 4 2 2 0 0 0 0-4Z",
-  extract: "M9 2H3.5v12h9V9M8 8l5.5-5.5M9.5 2.5h4v4",
-  forms: "M2 11.5c2-5 3.5-7 4.5-6s-2 5-.5 5.5S8.5 8 9.5 8s0 2.5 1 2.5S12.5 9.5 14 9M2 14h12",
-  "from-images": "M2 3h7v7H2ZM2 8.5l2.5-2.5L9 10M11 6h3v8H6v-2",
-  "to-images": "M7 6h7v7H7ZM7 11.5l2-2 4.5 3.5M5 10H2V2h8v2",
-  later: "M3 8h10M9 4l4 4-4 4",
-  lock: "M3.5 7.5h9v6h-9ZM5.5 7.5V5a2.5 2.5 0 0 1 5 0v2.5",
-  merge: "M3 2.5v3L8 9.5V14M13 2.5v3L8 9.5M5.5 11.5L8 14l2.5-2.5",
-  metadata: "M2.5 2.5h5.5L14 8.5 8.5 14l-6-6ZM5.5 5.5h.01",
-  minus: "M3 8h10",
-  organize: "M2.5 2.5h4v5h-4ZM9.5 2.5h4v5h-4ZM2.5 10h4v3.5h-4ZM9.5 10h4v3.5h-4Z",
-  previous: "M13 8H3M7 4L3 8l4 4",
-  redact: "M2.5 3.5h11M2.5 12.5h7M2.5 6.5h11v3h-11ZM4.5 8h7",
-  repair: "M13.5 4.5a3.5 3.5 0 0 1-4.7 4.2L5 12.5a1.4 1.4 0 0 1-2-2l3.8-3.8A3.5 3.5 0 0 1 11 2L9 4.2l.5 2 2 .5Z",
-  "rotate-left": "M3 3v3.5h3.5M3.5 6.5A5 5 0 1 1 3 9",
-  "rotate-right": "M13 3v3.5H9.5M12.5 6.5A5 5 0 1 0 13 9",
-  select: "M2.5 2.5h11v11h-11ZM5 8l2 2 4-4",
-  split: "M4 2h8v4H4ZM4 10h8v4H4ZM1.5 8h2M5.5 8h2M9 8h2M12.5 8h2",
-  text: "M3 4.5V3h10v1.5M8 3v10M6 13h4",
-  unlock: "M3.5 7.5h9v6h-9ZM5.5 7.5V5a2.5 2.5 0 0 1 4.9-.7",
-  up: "M8 13V3M4 7l4-4 4 4",
-  use: "M8 14V6M4.5 9.5L8 6l3.5 3.5M3 2.5h10",
-  watermark: "M8 2s4 4.5 4 7.5a4 4 0 0 1-8 0C4 6.5 8 2 8 2ZM6 10a2 2 0 0 0 2 2",
+  add: plus,
+  annotations: chatText,
+  blank: filePlus,
+  check,
+  chevron: caretDown,
+  close: x,
+  compress: arrowsInLineVertical,
+  convert: arrowsLeftRight,
+  crop,
+  delete: trash,
+  down: arrowDown,
+  download: downloadSimple,
+  duplicate: copy,
+  extract: exportIcon,
+  eye,
+  forms: signature,
+  "from-images": images,
+  later: arrowRight,
+  lock,
+  merge: arrowsMerge,
+  metadata: tag,
+  minus,
+  organize: squaresFour,
+  previous: arrowLeft,
+  redact: eraser,
+  repair: wrench,
+  "rotate-left": arrowCounterClockwise,
+  "rotate-right": arrowClockwise,
+  select: checkSquare,
+  split: scissors,
+  text: textT,
+  "to-images": fileImage,
+  unlock: lockOpen,
+  up: arrowUp,
+  use: arrowLineUp,
+  watermark: stamp,
 } as const;
 
 export type IconName = keyof typeof ICONS;

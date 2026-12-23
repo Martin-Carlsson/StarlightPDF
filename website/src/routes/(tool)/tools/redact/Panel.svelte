@@ -1,21 +1,13 @@
 <script lang="ts">
 import { announce } from "@ui-sdk/core";
 import { Button } from "@ui-sdk/svelte/button";
-import {
-  Pagination,
-  PaginationEllipsis,
-  PaginationItem,
-  PaginationLink,
-  PaginationList,
-  PaginationNext,
-  PaginationPrevious,
-} from "@ui-sdk/svelte/pagination";
 import type { PdfInput } from "../../inputs.svelte.ts";
 import { baseName, outcomeOf, type Size } from "../../library.ts";
 import ActionKey from "../../parts/ActionKey.svelte";
 import { focusNext } from "../../parts/focus.ts";
 import Icon from "../../parts/Icon.svelte";
 import InputPicker from "../../parts/InputPicker.svelte";
+import Pager from "../../parts/Pager.svelte";
 import { workspace } from "../../workspace.svelte.ts";
 import Board from "./Board.svelte";
 import { readSheet, redact, type Sheet } from "./pdf.ts";
@@ -88,7 +80,7 @@ function placeOf({ box }: Placed): string {
 <InputPicker />
 {#if input && redaction}
   <div class="desk">
-    <div class="well">
+    <div class="stack">
       {#if sheet}
         {#key sheet}
           <svelte:boundary>
@@ -106,43 +98,52 @@ function placeOf({ box }: Placed): string {
       {:else}
         <Button onclick={async () => workspace.unlock(input)}><Icon name="unlock" /> Unlock</Button>
       {/if}
+      <Pager count={input.pages ?? 1} page={redaction.page} onTurn={(index) => redaction.turnTo(index)} />
     </div>
     <div class="stack">
       <h3 class="legend">Boxes</h3>
       {#if redaction.all.length + redaction.marks.length === 0}
         <p class="empty">None yet.</p>
       {:else}
-        <ul class="chips">
+        <ul class="entries">
           {#each redaction.marks as mark (mark.id)}
-            <li class="chip">
-              <span class="chip-name">Page {mark.page + 1}, mark {mark.number}</span>
-              <span class="chip-note">Already in file</span>
-              <Button
-                aria-label={`Show mark ${mark.number} on page ${mark.page + 1}`}
-                onclick={() => {
-                  redaction.turnTo(mark.page);
-                  announce(`Page ${mark.page + 1}, mark ${mark.number}`);
-                }}
-              >
-                <Icon name="eye" />
-              </Button>
+            <li class="entry">
+              <span class="entry-text">
+                <span class="entry-name">Page {mark.page + 1}, mark {mark.number}</span>
+                <span class="entry-note">Already in file</span>
+              </span>
+              <span class="entry-keys">
+                <Button
+                  aria-label={`Show mark ${mark.number} on page ${mark.page + 1}`}
+                  onclick={() => {
+                    redaction.turnTo(mark.page);
+                    announce(`Page ${mark.page + 1}, mark ${mark.number}`);
+                  }}
+                >
+                  <Icon name="eye" />
+                </Button>
+              </span>
             </li>
           {/each}
           {#each redaction.all as placed (placed.id)}
             {const name = $derived(`box ${placed.number} on page ${placed.page + 1}`)}
-            <li class="chip">
-              <span class="chip-name">Page {placed.page + 1}, box {placed.number}</span>
-              <span class="chip-note">{placeOf(placed)}</span>
-              <Button aria-label={`Show ${name}`} onclick={() => redaction.show(placed)}><Icon name="eye" /></Button>
-              <Button
-                aria-label={`Remove ${name}`}
-                onclick={(event) => {
-                  focusNext(event.currentTarget as HTMLElement, focusAdd);
-                  redaction.remove(placed.id);
-                }}
-              >
-                <Icon name="close" />
-              </Button>
+            <li class="entry">
+              <span class="entry-text">
+                <span class="entry-name">Page {placed.page + 1}, box {placed.number}</span>
+                <span class="entry-note">{placeOf(placed)}</span>
+              </span>
+              <span class="entry-keys">
+                <Button aria-label={`Show ${name}`} onclick={() => redaction.show(placed)}><Icon name="eye" /></Button>
+                <Button
+                  aria-label={`Remove ${name}`}
+                  onclick={(event) => {
+                    focusNext(event.currentTarget as HTMLElement, focusAdd);
+                    redaction.remove(placed.id);
+                  }}
+                >
+                  <Icon name="close" />
+                </Button>
+              </span>
             </li>
           {/each}
         </ul>
@@ -150,83 +151,69 @@ function placeOf({ box }: Placed): string {
       {#if redaction.lacking}
         <p class="hint">Some annotations cannot be read; any that are redaction marks may still be applied.</p>
       {/if}
+      <p class="hint" id={hint}>
+        Drag on the page to draw a box. On the keyboard, arrows move a box, Shift and arrows resize it, Delete removes
+        it.
+      </p>
+      <div class="actions">
+        <Button
+          disabled={!sheet}
+          focusableWhenDisabled
+          onclick={async () => {
+            if (sheet) {
+              await add(redaction, sheet);
+            }
+          }}
+          {@attach (key: HTMLElement) => {
+            addKey = key;
+          }}
+        >
+          <Icon name="add" />
+          Add box
+        </Button>
+        <Button disabled={redaction.all.length === 0} focusableWhenDisabled onclick={() => redaction.clear()}>
+          <Icon name="delete" />
+          Clear all
+        </Button>
+        <ActionKey
+          icon="redact"
+          label="Apply"
+          primary
+          disabled={redaction.all.length + redaction.marks.length === 0 && !redaction.lacking}
+          task={async (job) => {
+            // The input follows the file picker.
+            const file = input;
+            const blob = await redact(job, file, redaction.all);
+            workspace.addResult(`${baseName(file.name)}-redacted.pdf`, blob, { password: file.password });
+          }}
+        />
+      </div>
     </div>
-  </div>
-  <Pagination
-    aria-label="Pages"
-    pageCount={input.pages ?? 1}
-    page={redaction.page + 1}
-    onPageChange={(page) => redaction.turnTo(page - 1)}
-  >
-    <PaginationList>
-      {#snippet children({ items })}
-        <PaginationItem>
-          <PaginationPrevious aria-label="Previous page"><Icon name="previous" /></PaginationPrevious>
-        </PaginationItem>
-        {#each items as item (item)}
-          <PaginationItem>
-            {#if typeof item === "number"}
-              <PaginationLink page={item} aria-label={`Page ${item}`} />
-            {:else}
-              <PaginationEllipsis />
-            {/if}
-          </PaginationItem>
-        {/each}
-        <PaginationItem>
-          <PaginationNext aria-label="Next page"><Icon name="later" /></PaginationNext>
-        </PaginationItem>
-      {/snippet}
-    </PaginationList>
-  </Pagination>
-  <p class="hint" id={hint}>
-    Drag on the page to draw a box. On the keyboard, arrows move a box, Shift and arrows resize it, Delete removes it.
-  </p>
-  <div class="actions">
-    <Button
-      disabled={!sheet}
-      focusableWhenDisabled
-      onclick={async () => {
-        if (sheet) {
-          await add(redaction, sheet);
-        }
-      }}
-      {@attach (key: HTMLElement) => {
-        addKey = key;
-      }}
-    >
-      <Icon name="add" />
-      Add box
-    </Button>
-    <Button disabled={redaction.all.length === 0} focusableWhenDisabled onclick={() => redaction.clear()}>
-      <Icon name="delete" />
-      Clear all
-    </Button>
-    <ActionKey
-      icon="redact"
-      label="Apply"
-      primary
-      disabled={redaction.all.length + redaction.marks.length === 0 && !redaction.lacking}
-      task={async (job) =>
-        workspace.addResult(`${baseName(input.name)}-redacted.pdf`, await redact(job, input, redaction.all))}
-    />
   </div>
 {/if}
 
 <style>
 .desk {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 1rem;
   width: 100%;
 
-  @media (width >= 64rem) {
-    grid-template-columns: minmax(0, 1fr) 15rem;
+  @media (width >= 72rem) {
+    grid-template-columns: minmax(0, max-content) 20rem;
     align-items: start;
   }
 
-  /* Many boxes scroll, their keys' walls and shadows inside. */
-  & .chips {
+  /* The page is no wider than this. */
+  & > .stack {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* Many boxes scroll, their keys' walls inside. */
+  & .entries {
     max-height: 60dvh;
-    padding: 0.125rem 0.125rem 0.5rem;
+    margin: -0.25rem;
+    padding: 0.25rem;
     overflow-y: auto;
   }
 }
