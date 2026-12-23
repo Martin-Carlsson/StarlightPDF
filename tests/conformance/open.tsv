@@ -62,6 +62,11 @@ open_bytes	tests/corpus/repair/xref-damaged.pdf	strict	Malformed
 open_file	tests/corpus/repair/xref-damaged.pdf	strict	Malformed
 open_bytes	tests/corpus/repair/xref-missing.pdf	strict	Malformed
 open_file	tests/corpus/repair/xref-missing.pdf	strict	Malformed
+# 7.5.4: a file cut within a stream, and a table numbered from 1, open, but not when strict
+open_bytes	tests/corpus/repair/stream-cut.pdf	strict	Malformed
+open_file	tests/corpus/repair/stream-cut.pdf	strict	Malformed
+open_bytes	tests/corpus/repair/table-from-one.pdf	strict	Malformed
+open_file	tests/corpus/repair/table-from-one.pdf	strict	Malformed
 # 7.5.5, 7.7.2: no trailer and no catalog opens; strict rejects it
 open_bytes	tests/corpus/repair/no-trailer-no-catalog.pdf	ok
 open_file	tests/corpus/repair/no-trailer-no-catalog.pdf	ok
