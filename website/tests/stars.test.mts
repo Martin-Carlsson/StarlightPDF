@@ -29,7 +29,7 @@ const vite = await createServer({
 });
 try {
   const { render } = await vite.ssrLoadModule("svelte/server");
-  const { default: github } = await vite.ssrLoadModule("/src/routes/(docs)/GitHub.svelte");
+  const { default: github } = await vite.ssrLoadModule("/src/GitHub.svelte");
   const cases = JSON.parse(process.argv[2]);
   process.stdout.write(JSON.stringify(cases.map((count) => render(github, { props: { count: count ?? undefined } }).body)));
 } finally {

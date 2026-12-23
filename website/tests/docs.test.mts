@@ -416,7 +416,7 @@ first.contentDocument.querySelector('button[aria-label="Toggle theme"]').click()
 const chosen = shown(first);
 const again = await open("/docs");
 const reloaded = shown(again);
-// The tool has no toggle: only the inline script of app.html applies the choice there.
+// The tool's toggle is not clicked: only the inline script of app.html applies the choice there.
 const home = await open("/");
 const { used: tool } = shown(home);
 const violations = [];
