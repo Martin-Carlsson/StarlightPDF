@@ -8,7 +8,7 @@ squares: each advances 1000 and fills 100 to 900 across and 0 to 800 up, in unit
 blocks; a button's on state is green, its off state red.
 """
 
-from pdf import stream, write
+from pdf import flate, stream, write
 from redact import encrypt
 
 # Glyphs of SLBox but the space, by name.
@@ -444,6 +444,27 @@ def info() -> bytes:
     return doc.finish(f"/Fields [{refs(fields)}]", [box(200, 200), turned])
 
 
+def streamed() -> bytes:
+    """Return text fields whose V is a text stream, 200 by 200 (7.9.3, 12.7.5.3).
+
+    Plain's, Flate compressed, is Ada Lovelace in PDFDocEncoding; Wide's is Malmö in
+    UTF-16BE with its byte order mark (7.9.2.2).
+    """
+    objects = Objects()
+    doc = Form(objects, 1)
+    (page,) = doc.pages
+    plain = objects.add(flate("<< /Filter /FlateDecode ", b"Ada Lovelace"))
+    wide = objects.add(stream("<< ", b"\xfe\xff" + "Malmö".encode("utf-16-be")))
+    fields = [
+        doc.on(page, widget(rect, f"{TX} /T ({name}) /V {value} 0 R"))
+        for name, value, rect in (
+            ("Plain", plain, "20 150 180 190"),
+            ("Wide", wide, "20 100 180 140"),
+        )
+    ]
+    return doc.finish(f"/Fields [{refs(fields)}]", [box(200, 200)])
+
+
 def tree() -> bytes:
     """Return fields nested in a tree, names partial at each level (12.7.4.2).
 
@@ -514,19 +535,35 @@ def unsupported() -> bytes:
     """Return text fields that cannot be filled, 200 by 200, DA red at 20 (12.7.5.3).
 
     Gone's DA names a font DR lacks; Bad's, one DR gives as a number. Comb is a comb
-    field of MaxLen 4; Rich a rich text field.
+    field of MaxLen 4; Rich a rich text field. Loop's DA font is a reference to a
+    reference back to it; Self's, SLBox whose FontDescriptor is a reference to itself
+    (7.3.10).
     """
     objects = Objects()
     doc = Form(objects, 1)
     (page,) = doc.pages
     number = objects.add("42")
-    entries = resources(objects, f" /Bad {number} 0 R")
+    there, back = objects.new(), objects.new()
+    objects.put(there, f"{back} 0 R")
+    objects.put(back, f"{there} 0 R")
+    itself = objects.new()
+    objects.put(itself, f"{itself} 0 R")
+    widths = " ".join(["1000"] * (LAST - FIRST + 1))
+    own = objects.add(
+        f"<< /Type /Font /Subtype /Type1 /BaseFont /SLBox /FirstChar {FIRST} "
+        f"/LastChar {LAST} /Widths [{widths}] /Encoding /WinAnsiEncoding "
+        f"/FontDescriptor {itself} 0 R >>"
+    )
+    extra = f" /Bad {number} 0 R /Loop {there} 0 R /Self {own} 0 R"
+    entries = resources(objects, extra)
     old = block(objects, 160, 40)
     rest = [
         ("Gone", "/DA (/Gone 20 Tf 0 g)"),
         ("Bad", "/DA (/Bad 20 Tf 0 g)"),
         ("Comb", f"/Ff {COMB} /MaxLen 4"),
         ("Rich", f"/Ff {RICH_TEXT} /RV (<body><p>Z</p></body>)"),
+        ("Loop", "/DA (/Loop 20 Tf 0 g)"),
+        ("Self", "/DA (/Self 20 Tf 0 g)"),
     ]
     fields = [
         doc.on(
@@ -655,6 +692,7 @@ def files() -> dict[str, bytes]:
         "forms/info.pdf": info(),
         "forms/kinds.pdf": kinds(),
         "forms/loop.pdf": loop(),
+        "forms/stream-value.pdf": streamed(),
         "forms/text.pdf": text(),
         "forms/tree.pdf": tree(),
         "forms/unsupported.pdf": unsupported(),

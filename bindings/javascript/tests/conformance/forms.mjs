@@ -50,11 +50,14 @@ const MARKS = /** @type {const} */ ([
   [[0xef, 0xbb, 0xbf], "utf-8"],
 ]);
 
-/** `value` with `\n` as a line feed and `\\` as a backslash; another escape fails. @type {(value: string) => string} */
+/** `value` with `\n` as a line feed, `\r` a carriage return and `\\` a backslash; another escape fails. @type {(value: string) => string} */
 function unescaped(value) {
   return value.replace(/\\(.?)/gsu, (_match, /** @type {string} */ escape) => {
     if (escape === "n") {
       return "\n";
+    }
+    if (escape === "r") {
+      return "\r";
     }
     if (escape === "\\") {
       return "\\";

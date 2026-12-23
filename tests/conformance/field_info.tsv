@@ -15,3 +15,6 @@ fields_bytes	tests/corpus/forms/info.pdf	show=page,rect	Name page=1 rect=30,20,2
 fields_file	tests/corpus/forms/info.pdf	show=page,rect	Name page=1 rect=30,20,20,100 | Pick page=0 rect=10,140,100,50 | Group.one page=0 rect=10,80,50,20 | Many page=0 rect=110,20,80,80 | Agree page=0 rect=110,150,40,40
 fields_bytes	tests/corpus/split/form-fields.pdf	show=kind,page,rect	Name kind=Text page=0 rect=10,170,90,20
 fields_file	tests/corpus/split/form-fields.pdf	show=kind,page,rect	Name kind=Text page=0 rect=10,170,90,20
+# 7.9.3, 12.7.5.3: V as a text stream, Flate compressed in PDFDocEncoding, and in UTF-16BE
+fields_bytes	tests/corpus/forms/stream-value.pdf	show=value	Plain value=Ada Lovelace | Wide value=Malmö
+fields_file	tests/corpus/forms/stream-value.pdf	show=value	Plain value=Ada Lovelace | Wide value=Malmö

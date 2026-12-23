@@ -52,7 +52,8 @@ struct Face {
 }
 
 impl Face {
-    /// `text` as codes; a line feed, where `breaks`, as itself.
+    /// `text` as codes; where `breaks`, a carriage return, line feed or both as one line feed
+    /// (ISO 32000-2:2020, 7.2.3).
     ///
     /// # Errors
     ///
@@ -64,10 +65,16 @@ impl Face {
         (text, breaks): (&str, bool),
     ) -> Result<Vec<Glyph>, PdfError> {
         let mut found = Vec::new();
+        let mut after_return = false;
         for character in text.chars() {
             job.spend(CHARACTER_WORK)?;
-            let glyph = if breaks && character == '\n' {
-                (character, 0, Fixed::default())
+            let returned = after_return;
+            after_return = breaks && character == '\r';
+            if returned && character == '\n' {
+                continue;
+            }
+            let glyph = if breaks && (character == '\n' || character == '\r') {
+                ('\n', 0, Fixed::default())
             } else {
                 let at = self
                     .codes
@@ -181,7 +188,7 @@ pub(crate) fn appearances(
         surface: &mut surface,
     };
     let face = face(&mut run, fonts, &style.name).map_err(|error| {
-        if error.code() == ErrorCode::Malformed {
+        if error.code() == ErrorCode::Malformed || error.is_unended() {
             job.unsupported()
         } else {
             error

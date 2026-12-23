@@ -1,9 +1,9 @@
 # operation	path	argument…	expected
 # fields: the form fields of the file at path (ISO 32000-2:2020, 12.7). Arguments, in order: open options strict and
 #   depth_limit=N; steps, in order:
-#   set=<name>=<value>: Field::set_value with <value>, \n in it a line feed and \\ a backslash, on the first field
-#     Document::fields lists whose name is <name>, which has no '='. A failure gives the error's code, followed by
-#     ' changed' when has_changes or the field's info differs from before the call;
+#   set=<name>=<value>: Field::set_value with <value>, \n in it a line feed, \r a carriage return and \\ a backslash,
+#     on the first field Document::fields lists whose name is <name>, which has no '='. A failure gives the error's
+#     code, followed by ' changed' when has_changes or the field's info differs from before the call;
 #   delete=<name>: Field::delete on that field;
 #   stale=info, stale=delete: that call on the handle of the field the last delete= deleted;
 #   saved: a save with default options, twice, the bytes the same, reopened with the open options;

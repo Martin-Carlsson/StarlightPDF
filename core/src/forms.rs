@@ -9,7 +9,7 @@ use crate::limits::{Charge, mapped};
 use crate::metadata::{text, text_string};
 use crate::names::names;
 use crate::objects::ObjectId;
-use crate::overlay::{Object, Overlay};
+use crate::overlay::{Data, Dictionary, Object, Overlay};
 use crate::page::display::display;
 use crate::page::tree;
 use crate::part::Pages;
@@ -1382,9 +1382,9 @@ fn script(
     key: &[u8],
 ) -> Result<String, PdfError> {
     let action = overlay.entry(objects, actions, key)?;
-    let (entries, data) = match overlay.entry(objects, &action, b"JS")? {
-        Object::String(bytes) => return Ok(text(&bytes)),
-        Object::Stream(entries, data) => (entries, data),
+    match overlay.entry(objects, &action, b"JS")? {
+        Object::String(bytes) => Ok(text(&bytes)),
+        Object::Stream(entries, data) => streamed(objects, overlay, (&entries, &data)),
         Object::Array(_)
         | Object::Boolean(_)
         | Object::Dictionary(_)
@@ -1392,13 +1392,26 @@ fn script(
         | Object::Name(_)
         | Object::Null
         | Object::Real(_)
-        | Object::Reference(_) => return Ok(String::new()),
-    };
+        | Object::Reference(_) => Ok(String::new()),
+    }
+}
+
+/// The text of the text stream of `entries` and `data`, decoded (ISO 32000-2:2020, 7.9.2.2,
+/// 7.9.3).
+///
+/// # Errors
+///
+/// [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Malformed`] for a damaged object or data, [`ErrorCode::LimitExceeded`] past the decoded limit or a limit, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::StaleHandle`] once a part's source changed.
+fn streamed(
+    objects: Objects<'_>,
+    overlay: &Overlay,
+    (entries, data): (&Dictionary, &Data),
+) -> Result<String, PdfError> {
     let (mut decoded, _held) = staged(
         objects,
         overlay,
-        as_stored(objects, &data)?,
-        filters(objects, overlay, &entries)?,
+        as_stored(objects, data)?,
+        filters(objects, overlay, entries)?,
         None,
     )?;
     let (mut bytes, mut charge) = (Vec::new(), objects.memory());
@@ -1466,8 +1479,10 @@ fn toggled(
     Ok(())
 }
 
-/// `given`, a field's value, as text: a text string's, a name's, the text strings of an array
-/// joined by line feeds; empty for anything else (ISO 32000-2:2020, 7.9.2.2, 12.7.4.1, 12.7.5).
+/// `given`, a field's value, as text (ISO 32000-2:2020, 7.9.2.2, 7.9.3, 12.7.4.1, 12.7.5).
+///
+/// A text string's or text stream's, a name's, the text strings of an array joined by line
+/// feeds; empty for anything else.
 ///
 /// # Errors
 ///
@@ -1475,6 +1490,7 @@ fn toggled(
 fn value(objects: Objects<'_>, overlay: &Overlay, given: Object) -> Result<String, PdfError> {
     Ok(match given {
         Object::String(bytes) => text(&bytes),
+        Object::Stream(entries, data) => streamed(objects, overlay, (&entries, &data))?,
         Object::Name(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
         Object::Array(items) => {
             let (mut lines, mut charge) = (Vec::new(), objects.memory());
@@ -1492,7 +1508,6 @@ fn value(objects: Objects<'_>, overlay: &Overlay, given: Object) -> Result<Strin
         | Object::Integer(_)
         | Object::Null
         | Object::Real(_)
-        | Object::Reference(_)
-        | Object::Stream(..) => String::new(),
+        | Object::Reference(_) => String::new(),
     })
 }

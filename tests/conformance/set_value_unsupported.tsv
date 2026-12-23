@@ -23,3 +23,9 @@ fields_bytes	tests/corpus/forms/xfa-field.pdf	set=Name=A	Unsupported
 fields_file	tests/corpus/forms/xfa-field.pdf	set=Name=A	Unsupported
 fields_bytes	tests/corpus/forms/xfa-field.pdf	set=Check=Yes	Unsupported
 fields_file	tests/corpus/forms/xfa-field.pdf	set=Check=Yes	Unsupported
+# 12.7.4.3, 7.3.10: a DA font that cannot be read: a reference to a reference back to it, and one whose
+#   FontDescriptor is a reference to itself
+fields_bytes	tests/corpus/forms/unsupported.pdf	set=Loop=A	Unsupported
+fields_file	tests/corpus/forms/unsupported.pdf	set=Loop=A	Unsupported
+fields_bytes	tests/corpus/forms/unsupported.pdf	set=Self=A	Unsupported
+fields_file	tests/corpus/forms/unsupported.pdf	set=Self=A	Unsupported

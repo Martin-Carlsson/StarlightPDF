@@ -463,7 +463,8 @@ fn text(document: &Document, value: Object) -> Result<String, Failure> {
     }
 }
 
-/// A `set=` value with `\n` as a line feed and `\\` as a backslash; `None` for another escape.
+/// A `set=` value with `\n` as a line feed, `\r` a carriage return and `\\` a backslash; `None` for
+/// another escape.
 fn unescaped(value: &str) -> Option<String> {
     let mut out = String::new();
     let mut characters = value.chars();
@@ -474,6 +475,7 @@ fn unescaped(value: &str) -> Option<String> {
         }
         match characters.next()? {
             'n' => out.push('\n'),
+            'r' => out.push('\r'),
             '\\' => out.push('\\'),
             _ => return None,
         }

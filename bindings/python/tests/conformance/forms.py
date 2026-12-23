@@ -87,8 +87,8 @@ class Request(NamedTuple):
 
 
 def unescaped(value: str) -> str:
-    r"""Read a `set=` value: `\n` is a line feed and `\\` a backslash."""
-    escapes = {"\\n": "\n", "\\\\": "\\"}
+    r"""Read a `set=` value: `\n` a line feed, `\r` a return, `\\` a backslash."""
+    escapes = {"\\n": "\n", "\\r": "\r", "\\\\": "\\"}
     parts = [found.group() for found in re.finditer(r"\\.?|[^\\]+", value, re.DOTALL)]
     if any(part.startswith("\\") and part not in escapes for part in parts):
         msg = f"bad set value {value!r}"

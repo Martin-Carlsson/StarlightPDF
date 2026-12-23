@@ -32,3 +32,7 @@ fields_file	tests/corpus/forms/text.pdf	set=Two=A	render=1	200x400 30,40=ff0000 
 # 9.6.5.2, D.2: a character beyond ASCII drawn by its WinAnsiEncoding code
 fields_bytes	tests/corpus/forms/text.pdf	set=Left=é	render=0	200x400 30,40=ff0000 100,40=ffffff
 fields_file	tests/corpus/forms/text.pdf	set=Left=é	render=0	200x400 30,40=ff0000 100,40=ffffff
+# 12.7.5.3, 7.2.3: a carriage return, a carriage return and line feed, a line feed each end a line once, lines from
+#   the top
+fields_bytes	tests/corpus/forms/text.pdf	set=Multi=A\r\nA\rA\nA	render=0	200x400 30,272=ff0000 30,294=ff0000 30,314=ff0000 30,334=ff0000
+fields_file	tests/corpus/forms/text.pdf	set=Multi=A\r\nA\rA\nA	render=0	200x400 30,272=ff0000 30,294=ff0000 30,314=ff0000 30,334=ff0000
