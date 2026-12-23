@@ -691,7 +691,8 @@ impl Document {
     /// finite fail with [`ErrorCode::InvalidArgument`]; [`Imposition::Booklet`],
     /// [`Imposition::Poster`] and [`Imposition::Tile`] with [`ErrorCode::NotImplemented`]. The
     /// result reads this document: after its next edit, it fails with
-    /// [`ErrorCode::StaleHandle`].
+    /// [`ErrorCode::StaleHandle`]. Its save fails with [`ErrorCode::LimitExceeded`] once decoding
+    /// the pages' content takes more work than this file's size gives.
     ///
     /// # Errors
     ///

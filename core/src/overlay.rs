@@ -1111,6 +1111,12 @@ impl Overlay {
 
 /// Stream data written at save time.
 pub(crate) trait Produce: Debug + Send + Sync {
+    /// Whether a save's reads of it take from its work for such data, [`Bounds::produced`]: data
+    /// that decodes what other data may decode too.
+    ///
+    /// [`Bounds::produced`]: crate::store::Bounds::produced
+    fn charged(&self) -> bool;
+
     /// Bytes a reader holds whole while it is alive.
     #[cfg(feature = "rendering")]
     fn held(&self) -> u64;

@@ -339,6 +339,10 @@ struct Stored {
 }
 
 impl Produce for Stored {
+    fn charged(&self) -> bool {
+        false
+    }
+
     #[cfg(feature = "rendering")]
     fn held(&self) -> u64 {
         0

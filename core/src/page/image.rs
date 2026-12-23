@@ -44,6 +44,10 @@ struct Part {
 }
 
 impl Produce for Part {
+    fn charged(&self) -> bool {
+        false
+    }
+
     #[cfg(feature = "rendering")]
     fn held(&self) -> u64 {
         match self.kind {

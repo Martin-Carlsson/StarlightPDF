@@ -37,6 +37,11 @@ struct Content {
 }
 
 impl Produce for Content {
+    // Pages may share content, which each form decodes again.
+    fn charged(&self) -> bool {
+        true
+    }
+
     #[cfg(feature = "rendering")]
     fn held(&self) -> u64 {
         0

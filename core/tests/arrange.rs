@@ -1410,6 +1410,36 @@ fn impose_tells_progress_each_sheet() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// Imposed pages sharing a content stream save within work the file's size gives.
+///
+/// Under a decoded limit of 256 KiB, 16 pages of [`runs`] each drawing its own stream save; 16
+/// drawing one shared stream, which each form decodes again, fail `LimitExceeded`.
+///
+/// # Errors
+///
+/// If a call fails, or a save ends otherwise.
+#[test]
+fn imposed_pages_save_within_work_the_file_gives() -> Result<(), Box<dyn Error>> {
+    let mut limits = ResourcePolicyOptions::default();
+    limits.decoded_limit = Some(0x4_0000);
+    let policy = ResourcePolicy::new(&limits)?;
+    for (shared, expected) in [(false, Ok(())), (true, Err(ErrorCode::LimitExceeded))] {
+        let mut options = BytesSourceOptions::default();
+        options.bytes = Arc::new(runs(16, shared));
+        let document = Document::open(
+            &Source::from_bytes(&options)?,
+            Some(&policy),
+            &OpenOptions::default(),
+        )?;
+        let imposed = document.impose(None, &ImposeOptions::default())?;
+        let found = bytes(&imposed).map(drop).map_err(|error| error.code());
+        if found != expected {
+            return Err(format!("shared {shared}: {found:?}, not {expected:?}").into());
+        }
+    }
+    Ok(())
+}
+
 /// Imposing leaves its source as it was, whether it refuses to lose the bookmarks or, allowed
 /// to, leaves them out, and the source still edits after (ISO 32000-2:2020, 12.3.3).
 ///
@@ -1981,6 +2011,35 @@ fn replied(document: &Document, index: u32) -> Result<(), Box<dyn Error>> {
         return Err(format!("{reply} replies to {target}; {note} pops up {popup}").into());
     }
     Ok(())
+}
+
+/// A file of `pages` pages, each drawing 256 KiB of spaces from 4 KiB under `RunLengthDecode`:
+/// one stream all share when `shared`, else one each (ISO 32000-2:2020, 7.4.5, 7.8.2).
+fn runs(pages: usize, shared: bool) -> Vec<u8> {
+    // Each pair is 128 spaces; 128 ends the data.
+    let mut data = [129, b' '].repeat(0x800);
+    data.push(128);
+    let first = pages.saturating_add(3);
+    let kids: Vec<String> = (3..first).map(|page| format!("{page} 0 R")).collect();
+    let mut objects = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        format!(
+            "<< /Type /Pages /MediaBox [0 0 100 100] /Count {pages} /Kids [{}] >>",
+            kids.join(" ")
+        )
+        .into_bytes(),
+    ];
+    for page in 0..pages {
+        let content = first.saturating_add(if shared { 0 } else { page });
+        objects
+            .push(format!("<< /Type /Page /Parent 2 0 R /Contents {content} 0 R >>").into_bytes());
+    }
+    let streams = if shared { 1 } else { pages };
+    objects.resize(
+        objects.len().saturating_add(streams),
+        pdf::stream("/Filter /RunLengthDecode", &data),
+    );
+    pdf::file("1.7", " \n", &objects)
 }
 
 /// Fails unless `found` is `expected`.
