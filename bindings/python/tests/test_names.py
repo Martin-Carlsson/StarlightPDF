@@ -24,6 +24,7 @@ TYPED = {
     "ColorSpace",
     "ErrorCode",
     "ImageFormat",
+    "Imposition",
     "Optimization",
     "Permission",
     "RasterFormat",

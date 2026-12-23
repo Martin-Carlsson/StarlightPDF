@@ -6,7 +6,6 @@ mod dedup;
 mod objstm;
 mod xref_stream;
 
-#[cfg(feature = "rendering")]
 pub(crate) use compress::RATIO;
 
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -556,6 +555,33 @@ fn added(out: &mut Out<'_>, run: &Rewrite<'_>, numbers: &mut Numbers<'_>) -> Res
         write(out, run, numbers, (index, 0), object)?;
     }
     Ok(())
+}
+
+/// The objects a save reads `data` with.
+///
+/// A producer's that is [charged](crate::overlay::Produce::charged) are unbounded, taking work
+/// from [`Bounds::produced`]: the decoded limit and [`RATIO`], the most deflate decodes a byte to,
+/// per byte of the files read.
+///
+/// # Errors
+///
+/// [`ErrorCode::Io`] if a source fails.
+pub(crate) fn asking<'run>(run: &Rewrite<'run>, data: &Data) -> Result<Objects<'run>, PdfError> {
+    if !matches!(*data, Data::Produced(ref producer) if producer.charged()) {
+        return Ok(run.objects);
+    }
+    let left = if let Some(found) = run.bounds.produced.get() {
+        found
+    } else {
+        let given = run
+            .objects
+            .file_length()?
+            .saturating_add(run.overlay.imported())
+            .saturating_mul(RATIO)
+            .saturating_add(run.objects.decoded_limit());
+        run.bounds.produced.get_or_init(|| Cell::new(given))
+    };
+    Ok(run.objects.worked(left))
 }
 
 /// What bounds a save's reads beside the writer's: object streams kept decoded as far as read,
@@ -1717,7 +1743,9 @@ fn write(
         Body::Kept(Data::Bytes(ref bytes)) => {
             u64::try_from(bytes.len()).map_err(|_error| malformed())?
         }
-        Body::Kept(Data::Produced(ref producer)) => producer.length(),
+        Body::Kept(ref produced @ Data::Produced(ref producer)) => {
+            producer.length(asking(run, produced)?)?
+        }
         Body::Made(length, _) => length,
         Body::Kept(Data::Stored(id)) => {
             let (pull, known, named) = opened(id)?;
@@ -1761,8 +1789,8 @@ fn write(
     };
     match body {
         Body::Kept(Data::Bytes(bytes)) => give(out, &bytes)?,
-        Body::Kept(Data::Produced(producer)) => {
-            producer.write(run.objects, &mut |bytes| give(out, bytes))?;
+        Body::Kept(ref produced @ Data::Produced(ref producer)) => {
+            producer.write(asking(run, produced)?, &mut |bytes| give(out, bytes))?;
         }
         Body::Made(_, made) => made.write(&mut |bytes| give(out, bytes))?,
         Body::Kept(Data::Stored(_)) => {

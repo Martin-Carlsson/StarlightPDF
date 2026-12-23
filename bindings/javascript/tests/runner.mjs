@@ -10,7 +10,7 @@ import { blocks } from "./conformance/blocks.mjs";
 import { bookmarks } from "./conformance/bookmarks.mjs";
 
 /**
- * @import { Api, Boundary, Deviation, Document, DrawImageOptions, InfoDictionary, ObjectId, Page, PdfError, ResourcePolicy, SaveOptions, SaveReport, Sink, Source, SplitOptions } from "./api.mts"
+ * @import { Api, Boundary, Deviation, Document, DrawImageOptions, ImposeOptions, InfoDictionary, ObjectId, Page, PdfError, Progress, ResourcePolicy, SaveOptions, SaveReport, Sink, Source, SplitOptions } from "./api.mts"
  * @typedef {object} Environment Where case files come from and case positions go.
  * @property {(path: string) => Promise<Uint8Array>} bytes The bytes of the file at `path`.
  * @property {(path: string) => Promise<Source | string>} file A source over the file at `path`, or the outcome.
@@ -45,6 +45,7 @@ const FLAGS = new Set([
   "details",
   "filter",
   "ignore_orientation",
+  "imposed",
   "inflate",
   "saved",
   "sfnt_checksums",
@@ -56,6 +57,8 @@ const FLAGS = new Set([
 const BOXES = ["Art", "Bleed", "Crop", "Media", "Trim"];
 /** Each `by=` value. */
 const SPLITS = ["Bookmarks", "Pages", "Ranges", "Size"];
+/** Each `kind=` value of the impose options. */
+const IMPOSITIONS = ["Booklet", "NUp", "Poster", "Tile"];
 /** Each `cipher=` value. */
 const CIPHERS = ["Aes128", "Aes256", "Rc4", "Unencrypted"];
 /** Each `color_space=` value. */
@@ -93,6 +96,10 @@ export const SAVE = [
 ];
 /** The split options' keys. */
 export const SPLIT = ["allow_loss", "by", "count", "starts"];
+/** The impose options' keys. */
+export const IMPOSE = ["allow_loss", "columns", "kind", "margin", "rows", "sheet_height", "sheet_width"];
+/** The grammar of the impose options' `kind=`, which `annotate` reads otherwise. @type {[string, (text: string) => unknown][]} */
+export const IMPOSING = [["kind", oneOf(IMPOSITIONS)]];
 /** The page edit keys, `I@D`. */
 export const TURNS = ["rotate_by", "set_rotation"];
 /** The keys `draw_image` takes. */
@@ -208,6 +215,16 @@ export function real(text) {
     throw new Error(`bad number '${text}'`);
   }
   return Number(text);
+}
+
+/** A real case value as `real` reads it, or `inf`, `-inf` or `nan`. @type {(text: string | undefined) => number} */
+function extended(text) {
+  const named = new Map([
+    ["inf", Infinity],
+    ["-inf", -Infinity],
+    ["nan", Number.NaN],
+  ]);
+  return named.get(text ?? "") ?? real(text);
 }
 
 /**
@@ -700,6 +717,7 @@ const VALUES = new Map(
     ),
     ...["image_quality", "quality"].map((key) => /** @type {[string, (text: string) => unknown]} */ ([key, upTo(U8)])),
     ...[
+      "columns",
       "count",
       "depth_limit",
       "draws",
@@ -709,10 +727,14 @@ const VALUES = new Map(
       "index",
       "part",
       "resolution",
+      "rows",
       "warning_limit",
     ].map((key) => /** @type {[string, (text: string) => unknown]} */ ([key, upTo(U32)])),
     ...["height", "opacity", "page_height", "page_width", "width", "x", "y"].map(
       (key) => /** @type {[string, (text: string) => unknown]} */ ([key, real]),
+    ),
+    ...["margin", "sheet_height", "sheet_width"].map(
+      (key) => /** @type {[string, (text: string) => unknown]} */ ([key, extended]),
     ),
   ]),
 );
@@ -770,19 +792,25 @@ export function parse(options, takes, needs, values = []) {
   return given;
 }
 
-/** Fails unless save options come with `saved` or `part=`, split options with `part=`, not both. @type {(given: Map<string, string>) => void} */
-function combine(given) {
-  const saved = given.has("saved");
-  const part = given.has("part");
+/**
+ * Fails unless save options come with `saved` or `part=`, split options with `part=`, impose options with `imposed`,
+ * and at most one of `saved`, `part=` and `imposed`.
+ * @type {(given: Map<string, string>) => void}
+ */
+export function combine(given) {
+  const [saved, part, imposing] = [given.has("saved"), given.has("part"), given.has("imposed")];
   /** @type {(keys: string[]) => boolean} */
   const lone = (keys) => keys.some((key) => key !== "allow_loss" && given.has(key));
   if (
-    (saved && part) ||
+    [saved, part, imposing].filter(Boolean).length > 1 ||
     (lone(SAVE) && !saved && !part) ||
     (lone(SPLIT) && !part) ||
-    (given.has("allow_loss") && !saved && !part)
+    (lone(IMPOSE) && !imposing) ||
+    (given.has("allow_loss") && !saved && !part && !imposing)
   ) {
-    throw new Error("save options need saved or part=, split options part=, and not both");
+    throw new Error(
+      "save options need saved or part=, split options part=, impose options imposed, and one of them at most",
+    );
   }
 }
 
@@ -963,6 +991,53 @@ export async function picked(document, given) {
   return part;
 }
 
+/** The impose options `given`. @type {(given: Map<string, string>) => ImposeOptions} */
+function imposing(given) {
+  const [columns, kind, margin, rows] = [
+    given.get("columns"),
+    given.get("kind"),
+    given.get("margin"),
+    given.get("rows"),
+  ];
+  const [height, width] = [given.get("sheet_height"), given.get("sheet_width")];
+  return {
+    ...(given.has("allow_loss") ? { allowLoss: true } : {}),
+    ...(columns === undefined ? {} : { columns: integer(columns) }),
+    ...(kind === undefined ? {} : { kind: /** @type {NonNullable<ImposeOptions["kind"]>} */ (kind) }),
+    ...(margin === undefined ? {} : { margin: extended(margin) }),
+    ...(rows === undefined ? {} : { rows: integer(rows) }),
+    ...(height === undefined ? {} : { sheetHeight: extended(height) }),
+    ...(width === undefined ? {} : { sheetWidth: extended(width) }),
+  };
+}
+
+/**
+ * `document` imposed as the impose options `given` say with `progress`, saved twice with the default options, alike,
+ * and opened again strict, its sheets read without a warning; fails if imposing changed `document`.
+ * @type {(api: Api, document: Document, given: Map<string, string>, progress?: Progress | null) => Promise<Document>}
+ */
+export async function imposed(api, document, given, progress = null) {
+  const state = async () => `${await document.hasChanges()} ${await document.pageCount()}`;
+  const before = await state();
+  const outcome = await document.impose(progress, imposing(given)).then(
+    (made) => ({ made }),
+    (/** @type {unknown} */ error) => ({ error }),
+  );
+  if ((await state()) !== before) {
+    throw new Error("imposing changed the source");
+  }
+  if ("error" in outcome) {
+    throw outcome.error;
+  }
+  const bytes = await twice(api, outcome.made, new Map(), given);
+  const sheets = await reopen(api, bytes, new Map([...given, ["strict", ""]]));
+  await boxes(sheets);
+  for await (const deviation of sheets.warnings()) {
+    throw new Error(`the imposed document warns: ${deviation.clause}`);
+  }
+  return sheets;
+}
+
 /**
  * Opens the file at the first of `args` with the options after it, then performs `name`.
  * @param {Api} api
@@ -987,11 +1062,13 @@ async function perform(api, environment, file, name, args, expected) {
     given = parse(options, new Set([...OPEN, ...SAVE, "closed", "read"]), [], reads);
   } else if (name === "split") {
     given = parse(options, new Set([...OPEN, ...SPLIT, "closed"]), []);
+  } else if (name === "impose") {
+    given = parse(options, new Set([...OPEN, ...IMPOSE, "cancel"]), [], IMPOSING);
   } else if (family === undefined) {
     throw new Error(`unknown family '${name}'`);
   } else {
-    const takes = new Set([...OPEN, ...family.takes, "saved", "part", ...SAVE, ...SPLIT]);
-    given = parse(options, takes, family.needs, reads);
+    const takes = new Set([...OPEN, ...family.takes, "saved", "part", "imposed", ...SAVE, ...SPLIT, ...IMPOSE]);
+    given = parse(options, takes, family.needs, [...reads, ...IMPOSING]);
     combine(given);
   }
   const made = await sourceOf(api, environment, file, path);
@@ -1038,12 +1115,19 @@ async function perform(api, environment, file, name, args, expected) {
     );
     return counts.join(" ") || "none";
   }
+  if (name === "impose") {
+    const count = given.get("cancel");
+    const progress = count === undefined ? null : bounded(count === "cancel" ? 0 : integer(count));
+    return boxes(await imposed(api, document, given, progress));
+  }
   if (given.has("saved")) {
     document = await reopen(api, await twice(api, document, given), given);
   } else if (given.has("part")) {
     // There allow_loss is the split's.
     const saving = new Map([...given].filter(([key]) => key !== "allow_loss"));
     document = await reopen(api, await twice(api, await picked(document, given), saving), given);
+  } else if (given.has("imposed")) {
+    document = await imposed(api, document, given);
   }
   if (family === undefined) {
     throw new Error(`unknown family '${name}'`);
@@ -1093,12 +1177,16 @@ async function inserted(api, args) {
   for (const blank of pages) {
     await document.insertBlankPage(blank);
   }
-  const saved = await reopen(api, await twice(api, document, new Map()), new Map());
-  const boxes = [];
-  for (let index = 0; index < (await saved.pageCount()); index += 1) {
-    boxes.push(rect(await (await saved.page({ index })).boundary({ kind: "Media" })));
+  return boxes(await reopen(api, await twice(api, document, new Map()), new Map()));
+}
+
+/** Each page's MediaBox of `document`, `;`-separated. @type {(document: Document) => Promise<string>} */
+async function boxes(document) {
+  const found = [];
+  for (let index = 0; index < (await document.pageCount()); index += 1) {
+    found.push(rect(await (await document.page({ index })).boundary({ kind: "Media" })));
   }
-  return boxes.join(";");
+  return found.join(";");
 }
 
 /** Creates a document of `version=`, inserts each `page=[WxH][@I]`, with `saved` saves and reopens: its version. @type {(api: Api, args: string[]) => Promise<string>} */
@@ -1651,7 +1739,9 @@ async function check(api, environment, operation, args, expected) {
   const known =
     name !== undefined &&
     (FAMILIES.has(name) ||
-      ["annotate", "blocks", "bookmarks", "insert_pages", "redact", "render", "save", "split"].includes(name));
+      ["annotate", "blocks", "bookmarks", "impose", "insert_pages", "redact", "render", "save", "split"].includes(
+        name,
+      ));
   if (!known && !["create", "draw_image", "header_version", "insert_blank_page"].includes(operation)) {
     return `unknown operation '${operation}'`;
   }

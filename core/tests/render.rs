@@ -5,6 +5,9 @@ extern crate alloc;
 #[cfg(feature = "rendering")]
 #[path = "conformance/decode.rs"]
 mod decode;
+#[cfg(feature = "rendering")]
+#[path = "support/pdf.rs"]
+pub mod pdf;
 
 use alloc::sync::Arc;
 use core::error::Error;
@@ -16,7 +19,7 @@ use starlightpdf::ErrorCode;
 #[cfg(feature = "rendering")]
 use starlightpdf::PdfError;
 #[cfg(feature = "rendering")]
-use starlightpdf::arrange::{InsertBlankPageOptions, InsertPagesOptions};
+use starlightpdf::arrange::{ImposeOptions, InsertBlankPageOptions, InsertPagesOptions};
 #[cfg(feature = "rendering")]
 use starlightpdf::document::CreateOptions;
 use starlightpdf::document::{Document, OpenOptions, PageOptions};
@@ -66,6 +69,167 @@ type Outcome = Result<(), Box<dyn Error>>;
 #[cfg(feature = "rendering")]
 type Segments<'file> = Vec<(u8, &'file [u8])>;
 
+/// A cell renders the pixels its page renders alone at the cell's scale (ISO 32000-2:2020, 8.10,
+/// 11.4.7, 11.6.6).
+///
+/// A sheet of 100 by 50 points holds two cells of 50 square, where a page of 100 square scales by
+/// 0.5, so at 144 dpi a cell is 100 pixels square and its page alone renders at 72. Of
+/// impose/group.pdf, two transparency groups blending by Multiply and Difference, the second a
+/// knockout group; of render/output-crop-rotate.pdf, a page cut to its crop box of 100 by 80 and
+/// turned by 90, so 80 by 100 pixels, 10 from its cell's left, with nothing in the other cell.
+/// Every pixel of a cell is its page's, the rest of the cell white; and, reasoned from the
+/// content (11.3.5.2, 11.4.6): Multiply of 0.4 1 0.2 over 0.4 0.4 0.8 is 0.16 0.4 0.16, 296629;
+/// red by Difference over nothing stays red; in the knockout group 0.4 1 0.2 by Multiply
+/// composites with the group's empty backdrop, not the fill before it, so stays 66ff33; the crop
+/// box's red corner shows at the top left of its page, 10 across, its green one at the bottom
+/// right, and the blue square outside it nowhere.
+///
+/// # Errors
+///
+/// If a call fails, a pixel of a cell differs or a reasoned one is off by over 1.
+#[cfg(feature = "rendering")]
+#[test]
+fn a_cell_renders_as_its_page_alone() -> Outcome {
+    /// A pixel's column, row and colour.
+    type Pixel = (usize, usize, [u8; 3]);
+    const WHITE: [u8; 3] = [0xFF; 3];
+    let mut options = ImposeOptions::default();
+    options.sheet_width = Some(100.0_f64);
+    options.sheet_height = Some(50.0_f64);
+    let mut fine = RenderOptions::default();
+    fine.resolution = Some(144);
+    let mut coarse = RenderOptions::default();
+    coarse.resolution = Some(72);
+    let reasoned: [(&str, &[Pixel]); 2] = [
+        (
+            "impose/group.pdf",
+            &[
+                (5, 5, [0x66, 0x66, 0xCC]),
+                (50, 25, [0x29, 0x66, 0x29]),
+                (25, 80, [0xFF, 0, 0]),
+                (75, 80, WHITE),
+                (105, 5, [0x66, 0x66, 0xCC]),
+                (150, 50, [0x66, 0xFF, 0x33]),
+            ],
+        ),
+        (
+            "render/output-crop-rotate.pdf",
+            &[
+                (5, 50, WHITE),
+                (20, 10, [0xFF, 0, 0]),
+                (80, 90, [0, 0xFF, 0]),
+                (50, 50, WHITE),
+                (30, 30, WHITE),
+                (150, 50, WHITE),
+            ],
+        ),
+    ];
+    for (name, pixels) in reasoned {
+        let document = corpus(name)?;
+        let sheets = document.impose(None, &options)?;
+        let sheet = Image::read(&rendered(&sheets.page(&PageOptions::default())?, &fine)?)?;
+        if (sheet.width, sheet.height) != (200, 100) {
+            return Err(format!("{name}: a sheet of {}x{}", sheet.width, sheet.height).into());
+        }
+        let count = document.page_count()?;
+        for (cell, start) in [(0_u32, 0_usize), (1, 100)] {
+            let mut at = PageOptions::default();
+            at.index = cell;
+            let alone = if cell < count {
+                Some(Image::read(&rendered(&document.page(&at)?, &coarse)?)?)
+            } else {
+                None
+            };
+            let (width, height) = alone
+                .as_ref()
+                .map_or((0, 0), |image| (image.width, image.height));
+            let centred = |side: usize| 100_usize.saturating_sub(side).checked_div(2).unwrap_or(0);
+            let (left, top) = (centred(width), centred(height));
+            for row in 0..100_usize {
+                for column in 0..100_usize {
+                    let own = column
+                        .checked_sub(left)
+                        .zip(row.checked_sub(top))
+                        .filter(|&(across, down)| across < width && down < height);
+                    let want = own.map_or(Some(WHITE.as_slice()), |(across, down)| {
+                        let image = alone.as_ref()?;
+                        image.pixel(across, down)
+                    });
+                    let place = start.saturating_add(column);
+                    let have = sheet.pixel(place, row);
+                    if have != want {
+                        return Err(format!(
+                            "{name}: pixel {place},{row} is {have:?}, alone {want:?}"
+                        )
+                        .into());
+                    }
+                }
+            }
+        }
+        for &(column, row, colour) in pixels {
+            let found = sheet.pixel(column, row);
+            let near = found.is_some_and(|channels| {
+                channels.len() == colour.len()
+                    && channels
+                        .iter()
+                        .zip(colour)
+                        .all(|(&have, want)| have.abs_diff(want) <= 1)
+            });
+            if !near {
+                return Err(
+                    format!("{name}: pixel {column},{row} is {found:?}, not {colour:?}").into(),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A page without resources draws nothing it names, also on a sheet whose resources name the
+/// cells' pages (ISO 32000-2:2020, 7.8.3, 8.10.1).
+///
+/// Of two pages of 100 square, the first draws `/P2`, which it does not name, the second fills
+/// red; on a sheet of 200 by 100 at 72 dpi, each a cell of 100 pixels square, the first cell is
+/// all white and the second red.
+///
+/// # Errors
+///
+/// If a call fails or a pixel differs.
+#[cfg(feature = "rendering")]
+#[test]
+fn a_page_without_resources_draws_no_other_cell() -> Outcome {
+    const WHITE: [u8; 3] = [0xFF; 3];
+    let objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /MediaBox [0 0 100 100] /Count 2 /Kids [3 0 R 4 0 R] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 6 0 R >>".to_vec(),
+        pdf::stream("", b"/P2 Do"),
+        pdf::stream("", b"1 0 0 rg 0 0 100 100 re f"),
+    ];
+    let mut bytes = BytesSourceOptions::default();
+    bytes.bytes = Arc::new(pdf::file("2.0", "\r\n", &objects));
+    let document = Document::open(&Source::from_bytes(&bytes)?, None, &OpenOptions::default())?;
+    let mut options = ImposeOptions::default();
+    options.sheet_width = Some(200.0_f64);
+    options.sheet_height = Some(100.0_f64);
+    let sheets = document.impose(None, &options)?;
+    let mut coarse = RenderOptions::default();
+    coarse.resolution = Some(72);
+    let sheet = Image::read(&rendered(&sheets.page(&PageOptions::default())?, &coarse)?)?;
+    for row in 0..100_usize {
+        for column in 0..100_usize {
+            if sheet.pixel(column, row) != Some(WHITE.as_slice()) {
+                return Err(format!("pixel {column},{row} is not white").into());
+            }
+        }
+    }
+    if sheet.pixel(150, 50) != Some([0xFF, 0, 0].as_slice()) {
+        return Err("pixel 150,50 is not red".into());
+    }
+    Ok(())
+}
+
 /// `capabilities` lists `Rendering` exactly where it is built in
 /// (.architecture-decisions/packaging-capabilities-and-versions.md).
 ///
@@ -79,6 +243,21 @@ fn capabilities_list_rendering() {
         cfg!(feature = "rendering"),
         "capabilities"
     );
+}
+
+/// The corpus file `relative`, opened.
+///
+/// # Errors
+///
+/// When the file cannot be read or opened.
+fn corpus(relative: &str) -> Result<Document, Box<dyn Error>> {
+    let mut options = BytesSourceOptions::default();
+    options.bytes = Arc::new(fs::read(format!(
+        "{}/../tests/corpus/{relative}",
+        env!("CARGO_MANIFEST_DIR")
+    ))?);
+    let source = Source::from_bytes(&options)?;
+    Ok(Document::open(&source, None, &OpenOptions::default())?)
 }
 
 /// The pixels per inch across and down a PNG's `pHYs` and a JPEG's JFIF segment give: per metre over 0.0254 m,
@@ -139,13 +318,7 @@ fn number(bytes: &[u8]) -> u64 {
 ///
 /// When the file cannot be read or opened or has no page.
 fn page(name: &str) -> Result<(Document, Page), Box<dyn Error>> {
-    let mut options = BytesSourceOptions::default();
-    options.bytes = Arc::new(fs::read(format!(
-        "{}/../tests/corpus/render/{name}",
-        env!("CARGO_MANIFEST_DIR")
-    ))?);
-    let source = Source::from_bytes(&options)?;
-    let document = Document::open(&source, None, &OpenOptions::default())?;
+    let document = corpus(&format!("render/{name}"))?;
     let first = document.page(&PageOptions::default())?;
     Ok((document, first))
 }

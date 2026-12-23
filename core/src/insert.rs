@@ -339,13 +339,17 @@ struct Stored {
 }
 
 impl Produce for Stored {
+    fn charged(&self) -> bool {
+        false
+    }
+
     #[cfg(feature = "rendering")]
     fn held(&self) -> u64 {
         0
     }
 
-    fn length(&self) -> u64 {
-        self.length
+    fn length(&self, _asking: Objects<'_>) -> Result<u64, PdfError> {
+        Ok(self.length)
     }
 
     fn reader<'asking>(

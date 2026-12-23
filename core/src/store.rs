@@ -5,7 +5,7 @@ use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use alloc::rc::Rc;
 use alloc::rc::Weak;
 use alloc::sync::Arc;
-use core::cell::{Cell, RefCell};
+use core::cell::{Cell, OnceCell, RefCell};
 use core::cmp::Ordering;
 use core::fmt::{self, Debug, Formatter};
 use core::mem::take;
@@ -170,6 +170,9 @@ pub(crate) struct Bounds {
     /// elsewhere.
     #[cfg(feature = "rendering")]
     pub pooled: Cell<Option<u64>>,
+    /// In a save, the work its reads of data a producer
+    /// [charges](crate::overlay::Produce::charged) may still take, given at the first.
+    pub produced: OnceCell<Cell<u64>>,
     /// In page lookups, the object stream read last and the place read in it: what the store
     /// keeps of one too long to keep whole starts there.
     pub read: Cell<Option<(u32, u64)>>,
@@ -4009,6 +4012,26 @@ impl<'store> Objects<'store> {
     #[cfg(feature = "work-count")]
     pub(crate) fn work_limit(self) -> u64 {
         self.store.policy.work_limit()
+    }
+
+    /// These objects, unbounded, their reads taking work from `left`.
+    pub(crate) const fn worked<'view>(self, left: &'view Cell<u64>) -> Objects<'view>
+    where
+        'store: 'view,
+    {
+        Objects {
+            asked: Some(Meter {
+                left,
+                pace: self.pace,
+            }),
+            bounds: None,
+            checked: self.checked,
+            operation: self.operation,
+            pace: self.pace,
+            policy: self.policy,
+            scanned: self.scanned,
+            store: self.store,
+        }
     }
 }
 
