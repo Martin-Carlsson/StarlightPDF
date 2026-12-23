@@ -6,7 +6,7 @@ use std::sync::{Mutex, PoisonError};
 
 use crate::annotations::{kept, page_dictionary, placed, real};
 use crate::limits::{Charge, mapped};
-use crate::metadata::text;
+use crate::metadata::{text, text_string};
 use crate::names::names;
 use crate::objects::ObjectId;
 use crate::overlay::{Object, Overlay};
@@ -14,16 +14,33 @@ use crate::page::display::display;
 use crate::page::tree;
 use crate::part::Pages;
 use crate::pull::Pull as _;
+#[cfg(feature = "rendering")]
+use crate::render::fill::appearances;
 use crate::store::{Bounds, Held, Objects, Store, work_limit};
 use crate::stream::{as_stored, filters, staged};
 use crate::used::spend;
 use crate::{ErrorCode, PdfError};
+
+/// `Ff` bit 25, Comb (ISO 32000-2:2020, 12.7.5.3).
+const COMB: i64 = 0x100_0000;
 
 /// `Ff` bit 18, Combo: a choice field is a dropdown (ISO 32000-2:2020, 12.7.5.4).
 const COMBO: i64 = 0x2_0000;
 
 /// A field reached again.
 const CYCLE: &str = "field reached twice";
+
+/// `Ff` bit 19, Edit: a dropdown takes any text (ISO 32000-2:2020, 12.7.5.4).
+const EDIT: i64 = 0x4_0000;
+
+/// `Ff` bit 13, Multiline (ISO 32000-2:2020, 12.7.5.3).
+const MULTILINE: i64 = 0x1000;
+
+/// `Ff` bit 22, `MultiSelect` (ISO 32000-2:2020, 12.7.5.4).
+const MULTI_SELECT: i64 = 0x20_0000;
+
+/// A button's off state (ISO 32000-2:2020, 12.7.5.2.3).
+const OFF: &[u8] = b"Off";
 
 /// `Ff` bit 17, Pushbutton (ISO 32000-2:2020, 12.7.5.2.1).
 const PUSHBUTTON: i64 = 0x1_0000;
@@ -36,6 +53,9 @@ const READ_ONLY: i64 = 1;
 
 /// `Ff` bit 2, Required (ISO 32000-2:2020, 12.7.4.1).
 const REQUIRED: i64 = 2;
+
+/// `Ff` bit 26, `RichText` (ISO 32000-2:2020, 12.7.5.3).
+const RICH_TEXT: i64 = 0x200_0000;
 
 /// Bytes of a script stream read at a time.
 const SCRIPT_CHUNK: usize = 0x1000;
@@ -90,14 +110,30 @@ struct Changes<'doc, 'overlay> {
 }
 
 impl Changes<'_, '_> {
-    /// Sets the changes in the overlay, all or none.
+    /// Adds `appearances`, each the normal appearance of the changed widget it is paired with,
+    /// and sets the changes in the overlay, all or none (ISO 32000-2:2020, 12.5.5).
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::BudgetExceeded`] where they do not fit.
-    fn commit(self, operation: &'static str) -> Result<(), PdfError> {
+    /// [`ErrorCode::BudgetExceeded`] where they do not fit, [`ErrorCode::LimitExceeded`] once
+    /// object numbers run out.
+    fn commit(
+        mut self,
+        appearances: Vec<(u32, Object)>,
+        operation: &'static str,
+    ) -> Result<(), PdfError> {
         // Paid first, so that a failure changes nothing.
-        self.overlay.room(self.changed.len(), operation)?;
+        self.overlay.room(
+            self.changed.len().saturating_add(appearances.len()),
+            operation,
+        )?;
+        for (number, stream) in appearances {
+            let id = self.overlay.add(stream, operation)?;
+            if let Some(widget) = self.changed.get_mut(&number) {
+                let normal = vec![(b"N".to_vec(), Object::Reference(id))];
+                widget.1.set(b"AP", Some(Object::Dictionary(normal)));
+            }
+        }
         for (number, (generation, object)) in self.changed {
             self.overlay
                 .set(ObjectId { generation, number }, object, operation)?;
@@ -293,7 +329,7 @@ impl Field {
                 changes.set(id, page)?;
             }
             detach(&mut changes, vec![(field.id(), field.parent())])?;
-            changes.commit(DELETE)
+            changes.commit(Vec::new(), DELETE)
         })
     }
 
@@ -316,7 +352,10 @@ impl Field {
             let kind = field.kind(objects, overlay)?;
             let flags = field.flags(objects, overlay)?;
             let choices = if matches!(kind, FieldKind::Dropdown | FieldKind::List) {
-                choices(objects, overlay, own(b"Opt")?)?
+                options(objects, overlay, own(b"Opt")?)?
+                    .into_iter()
+                    .map(|option| option.0)
+                    .collect()
             } else {
                 Vec::new()
             };
@@ -410,16 +449,62 @@ impl Field {
         Err(PdfError::new(ErrorCode::NotImplemented, "Field::set_info"))
     }
 
-    /// Fills the field.
+    /// Fills the field, its value in `V`; runs none of its scripts.
     ///
-    /// Not implemented: fails with [`ErrorCode::NotImplemented`].
+    /// A checkbox or radio group takes an on state of its widgets' normal appearances, or `Off`:
+    /// each widget's `AS` is that state where it has it, else `Off`. Text takes at most `MaxLen`
+    /// characters; a dropdown or list an export value of `Opt`, a dropdown that allows editing any
+    /// text, a multi-select list several separated by line feeds. Each widget of text or a choice
+    /// gets a new normal appearance in the font, size, colour and alignment of `DA` and `Q`,
+    /// the size fitted where 0, wrapped where multiline, a list's selection highlighted
+    /// (ISO 32000-2:2020, 12.7.4.3, 12.7.5.2, 12.7.5.3, 12.7.5.4).
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::NotImplemented`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Busy`], [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
+    /// [`ErrorCode::CapabilityMissing`] for text or a choice without rendering built in, [`ErrorCode::Unsupported`] for a form with `XFA`, a comb or rich text field, a `DA` font that cannot be read or a character it cannot show, [`ErrorCode::InvalidArgument`] for a push button, a signature or a value the field does not take, [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
     pub fn set_value(&self, options: &SetValueOptions) -> Result<(), PdfError> {
-        let _: &SetValueOptions = options;
-        Err(PdfError::new(ErrorCode::NotImplemented, "Field::set_value"))
+        /// The operation.
+        const SET: &str = "Field::set_value";
+        self.overlay.ensure_open(SET)?;
+        bounded(&self.store, SET, |objects| {
+            let overlay = &*self.overlay;
+            let field = self.resolved(objects)?;
+            let kind = field.kind(objects, overlay)?;
+            let drawn = matches!(
+                kind,
+                FieldKind::Dropdown | FieldKind::List | FieldKind::Text
+            );
+            if drawn && !cfg!(feature = "rendering") {
+                return Err(PdfError::new(ErrorCode::CapabilityMissing, SET));
+            }
+            let form = acro_form(objects, overlay)?;
+            if !matches!(overlay.entry(objects, &form, b"XFA")?, Object::Null) {
+                return Err(PdfError::new(ErrorCode::Unsupported, SET));
+            }
+            let mut changes = Changes {
+                changed: BTreeMap::new(),
+                charge: objects.memory(),
+                objects,
+                overlay,
+            };
+            let value = options.value.as_str();
+            let appearances = match kind {
+                FieldKind::Button | FieldKind::Signature => {
+                    return Err(PdfError::new(ErrorCode::InvalidArgument, SET));
+                }
+                FieldKind::Checkbox | FieldKind::Radio => {
+                    toggled(&mut changes, &field, value)?;
+                    Vec::new()
+                }
+                FieldKind::Dropdown | FieldKind::List | FieldKind::Text => filled(
+                    &mut changes,
+                    (&field, kind, &form),
+                    value,
+                    (&self.store, &self.overlay),
+                )?,
+            };
+            changes.commit(appearances, SET)
+        })
     }
 
     /// The index of the first page whose `Annots` lists `widget`, none for none, and the least x
@@ -621,6 +706,14 @@ pub struct ImportDataOptions {
 /// What [`kept`] gives: the document's changes and whether its store was rebuilt.
 type Kept = Option<(u64, bool)>;
 
+/// What a list shows: its choices, export value and text, the sorted places of those selected and
+/// the place of the first line, `TI` (ISO 32000-2:2020, 12.7.5.4).
+pub(crate) type Listed<'value> = (&'value [(String, String)], &'value [usize], usize);
+
+/// A choice field's value as `V`, its choices, export value and text, and the sorted places of
+/// those the value selects.
+type Picked = (Object, Vec<(String, String)>, Vec<usize>);
+
 /// A field as it is now: its object and dictionary, then its ancestors', nearest first, and what
 /// they take of the memory budget.
 pub(crate) struct Resolved<'doc> {
@@ -785,6 +878,24 @@ pub(crate) fn acro_form(objects: Objects<'_>, overlay: &Overlay) -> Result<Objec
     overlay.entry(objects, &catalog, b"AcroForm")
 }
 
+/// Without rendering, no appearances: [`ErrorCode::CapabilityMissing`].
+///
+/// # Errors
+///
+/// [`ErrorCode::CapabilityMissing`].
+#[cfg(not(feature = "rendering"))]
+fn appearances(
+    _document: (&Store, &Arc<Overlay>),
+    _style: (&[u8], &Object, i64),
+    _widgets: &[Object],
+    _shown: ((&str, bool), Option<Listed<'_>>),
+) -> Result<Vec<Object>, PdfError> {
+    Err(PdfError::new(
+        ErrorCode::CapabilityMissing,
+        "Field::set_value",
+    ))
+}
+
 /// `value` as `Ff` bits: an integer, else 0 (ISO 32000-2:2020, 12.7.4.1).
 const fn bits(value: &Object) -> i64 {
     if let Object::Integer(found) = *value {
@@ -812,35 +923,6 @@ fn bounded<T>(
     let found = read(objects);
     objects.keep_unpacked();
     found
-}
-
-/// The export values of the choices `options`, a choice field's `Opt`: each a text string or an
-/// array whose first item is one (ISO 32000-2:2020, 12.7.5.4).
-///
-/// # Errors
-///
-/// As [`Overlay::direct`]: [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::StaleHandle`] once a part's source changed.
-fn choices(
-    objects: Objects<'_>,
-    overlay: &Overlay,
-    options: Object,
-) -> Result<Vec<String>, PdfError> {
-    let Object::Array(items) = options else {
-        return Ok(Vec::new());
-    };
-    let (mut found, mut charge) = (Vec::new(), objects.memory());
-    for item in items {
-        spend(objects, 1)?;
-        let mut export = overlay.direct(objects, item)?;
-        if let Object::Array(pair) = export {
-            export = overlay.direct(objects, pair.into_iter().next().unwrap_or(Object::Null))?;
-        }
-        if let Object::String(bytes) = export {
-            charge.reserve(&mut found, 1, objects.operation())?;
-            found.push(text(&bytes));
-        }
-    }
-    Ok(found)
 }
 
 /// Removes `widgets`, each with its parent, from their fields, and fields left without widgets
@@ -956,6 +1038,95 @@ pub(crate) fn detached(
     Ok(empty)
 }
 
+/// Sets the text or choice field `field`, of `kind`, in the form `form`, to `value` in `changes`;
+/// gives each widget's number with its new normal appearance.
+///
+/// `V` holds the value; a choice field's `I` goes (ISO 32000-2:2020, 12.7.4.3, 12.7.5.3,
+/// 12.7.5.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::Unsupported`] for a comb or rich text field, no `DA`, a `DA` font that cannot be read or a character it does not show, [`ErrorCode::InvalidArgument`] for more characters than `MaxLen` or a value not among the choices, [`ErrorCode::CapabilityMissing`] without rendering; reading and changing, as [`Edits`].
+fn filled(
+    changes: &mut Changes<'_, '_>,
+    (field, kind, form): (&Resolved<'_>, FieldKind, &Object),
+    value: &str,
+    document: (&Store, &Arc<Overlay>),
+) -> Result<Vec<(u32, Object)>, PdfError> {
+    let (objects, overlay) = (changes.objects, changes.overlay);
+    let operation = objects.operation();
+    let flags = field.flags(objects, overlay)?;
+    let length = u64::try_from(value.len()).unwrap_or(u64::MAX);
+    spend(objects, length)?;
+    // The value as a text string, and its lines.
+    changes.charge.take(length.saturating_mul(4), operation)?;
+    let (stored, listed, selected) = if kind == FieldKind::Text {
+        if flags & (COMB | RICH_TEXT) != 0 {
+            return Err(PdfError::new(ErrorCode::Unsupported, operation));
+        }
+        if let Object::Integer(most) = field.inherited(objects, overlay, b"MaxLen")?
+            && usize::try_from(most).is_ok_and(|limit| value.chars().count() > limit)
+        {
+            return Err(PdfError::new(ErrorCode::InvalidArgument, operation));
+        }
+        (Object::String(text_string(value)), Vec::new(), Vec::new())
+    } else {
+        picked(changes, (field, kind, flags), value)?
+    };
+    let shown = selected
+        .first()
+        .and_then(|&at| listed.get(at))
+        .map_or(value, |option| option.1.as_str());
+    let top = if let Object::Integer(found) = overlay.entry(objects, field.dictionary(), b"TI")? {
+        usize::try_from(found).unwrap_or_default()
+    } else {
+        0
+    };
+    let list = (kind == FieldKind::List).then_some((listed.as_slice(), selected.as_slice(), top));
+    let style = |key: &[u8]| {
+        let own = field.inherited(objects, overlay, key)?;
+        if matches!(own, Object::Null) {
+            overlay.entry(objects, form, key)
+        } else {
+            Ok(own)
+        }
+    };
+    let Object::String(appearance) = style(b"DA")? else {
+        return Err(PdfError::new(ErrorCode::Unsupported, operation));
+    };
+    let fonts = overlay.entry(objects, &overlay.entry(objects, form, b"DR")?, b"Font")?;
+    let widgets = field.widgets(objects, overlay)?;
+    let mut dictionaries = Vec::new();
+    changes
+        .charge
+        .reserve(&mut dictionaries, widgets.len(), operation)?;
+    for &widget in &widgets {
+        dictionaries.push(overlay.resolve(objects, widget)?);
+    }
+    let multiline = kind == FieldKind::Text && flags & MULTILINE != 0;
+    let drawn = appearances(
+        document,
+        (&appearance, &fonts, bits(&style(b"Q")?)),
+        &dictionaries,
+        ((shown, multiline), list),
+    )?;
+    let mut own = changes.get(field.id())?;
+    own.set(b"V", Some(stored));
+    if kind != FieldKind::Text {
+        own.set(b"I", None);
+    }
+    changes.set(field.id(), own)?;
+    for &widget in &widgets {
+        let found = changes.get(widget)?;
+        changes.set(widget, found)?;
+    }
+    Ok(widgets
+        .iter()
+        .map(|widget| widget.number)
+        .zip(drawn)
+        .collect())
+}
+
 /// The kind of a field whose type is `named` and flags `flags`; none for another type
 /// (ISO 32000-2:2020, 12.7.4.1, 12.7.5).
 const fn kind(named: &Object, flags: i64) -> Option<FieldKind> {
@@ -1011,6 +1182,101 @@ fn lists(
     Ok(items
         .iter()
         .any(|item| matches!(*item, Object::Reference(found) if found == id)))
+}
+
+/// The choices `listed`, a choice field's `Opt`: each a text string, its export value and text, or
+/// an array of the export value and the text (ISO 32000-2:2020, 12.7.5.4).
+///
+/// # Errors
+///
+/// As [`Overlay::direct`]: [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::StaleHandle`] once a part's source changed.
+fn options(
+    objects: Objects<'_>,
+    overlay: &Overlay,
+    listed: Object,
+) -> Result<Vec<(String, String)>, PdfError> {
+    let Object::Array(items) = listed else {
+        return Ok(Vec::new());
+    };
+    let (mut found, mut charge) = (Vec::new(), objects.memory());
+    for item in items {
+        spend(objects, 1)?;
+        let direct = overlay.direct(objects, item)?;
+        let (export, display) = if let Object::Array(pair) = direct {
+            let mut parts = pair.into_iter();
+            let export = overlay.direct(objects, parts.next().unwrap_or(Object::Null))?;
+            (
+                export,
+                overlay.direct(objects, parts.next().unwrap_or(Object::Null))?,
+            )
+        } else {
+            (direct, Object::Null)
+        };
+        if let Object::String(bytes) = export {
+            let exported = text(&bytes);
+            let shown = if let Object::String(own) = display {
+                text(&own)
+            } else {
+                exported.clone()
+            };
+            charge.reserve(&mut found, 1, objects.operation())?;
+            found.push((exported, shown));
+        }
+    }
+    Ok(found)
+}
+
+/// The value `value` of the choice field `field`, of `kind` and `flags`, as [`Picked`].
+///
+/// Each line of a multi-select list's value, else the value, must be an export value of `Opt`,
+/// but in a dropdown that allows editing (ISO 32000-2:2020, 12.7.5.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::InvalidArgument`] for a value not among the choices; as [`options`].
+fn picked(
+    changes: &mut Changes<'_, '_>,
+    (field, kind, flags): (&Resolved<'_>, FieldKind, i64),
+    value: &str,
+) -> Result<Picked, PdfError> {
+    let (objects, overlay) = (changes.objects, changes.overlay);
+    let operation = objects.operation();
+    let listed = options(
+        objects,
+        overlay,
+        overlay.entry(objects, field.dictionary(), b"Opt")?,
+    )?;
+    let mut index = BTreeMap::new();
+    changes
+        .charge
+        .take(mapped::<&str, usize>(listed.len()), operation)?;
+    for (at, option) in listed.iter().enumerate() {
+        spend(objects, 1)?;
+        let _first: &mut usize = index.entry(option.0.as_str()).or_insert(at);
+    }
+    let several = flags & MULTI_SELECT != 0;
+    let (mut values, mut selected) = (Vec::new(), Vec::new());
+    for one in value.split(|character| several && character == '\n') {
+        spend(objects, 1)?;
+        match index.get(one) {
+            Some(&at) => {
+                changes.charge.reserve(&mut selected, 1, operation)?;
+                selected.push(at);
+            }
+            None if kind == FieldKind::Dropdown && flags & EDIT != 0 => {}
+            None => return Err(PdfError::new(ErrorCode::InvalidArgument, operation)),
+        }
+        changes.charge.reserve(&mut values, 1, operation)?;
+        values.push(Object::String(text_string(one)));
+    }
+    selected.sort_unstable();
+    selected.dedup();
+    let stored = if values.len() == 1 {
+        values.pop().unwrap_or(Object::Null)
+    } else {
+        Object::Array(values)
+    };
+    Ok((stored, listed, selected))
 }
 
 /// The field tree of the document of `objects` and `overlay`, each field once, in tree order,
@@ -1146,6 +1412,58 @@ fn script(
         bytes.extend_from_slice(read);
     }
     Ok(text(&bytes))
+}
+
+/// Sets the checkbox or radio group `field` to the state `value` in `changes`: `V`, and each
+/// widget's `AS` that state where its normal appearances have it, else `Off`
+/// (ISO 32000-2:2020, 12.7.5.2.3, 12.7.5.2.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::InvalidArgument`] for a state no widget has, other than `Off`; reading and changing, as [`Edits`].
+fn toggled(
+    changes: &mut Changes<'_, '_>,
+    field: &Resolved<'_>,
+    value: &str,
+) -> Result<(), PdfError> {
+    let (objects, overlay) = (changes.objects, changes.overlay);
+    let operation = objects.operation();
+    let state = value.as_bytes();
+    let widgets = field.widgets(objects, overlay)?;
+    let (mut has, mut known) = (Vec::new(), state == OFF);
+    changes.charge.reserve(&mut has, widgets.len(), operation)?;
+    for &widget in &widgets {
+        let found = overlay.resolve(objects, widget)?;
+        let normal = overlay.entry(objects, &overlay.entry(objects, &found, b"AP")?, b"N")?;
+        let holds = if let Object::Dictionary(states) = normal {
+            spend(objects, u64::try_from(states.len()).unwrap_or(u64::MAX))?;
+            states.iter().any(|entry| entry.0 == state)
+        } else {
+            false
+        };
+        known |= holds;
+        has.push(holds);
+    }
+    if !known {
+        return Err(PdfError::new(ErrorCode::InvalidArgument, operation));
+    }
+    let written = u64::try_from(widgets.len())
+        .unwrap_or(u64::MAX)
+        .saturating_add(1);
+    let size = u64::try_from(state.len()).unwrap_or(u64::MAX);
+    changes
+        .charge
+        .take(size.saturating_mul(written), operation)?;
+    let named = |on: bool| Object::Name(if on { state } else { OFF }.to_vec());
+    let mut own = changes.get(field.id())?;
+    own.set(b"V", Some(named(true)));
+    changes.set(field.id(), own)?;
+    for (widget, on) in widgets.into_iter().zip(has) {
+        let mut found = changes.get(widget)?;
+        found.set(b"AS", Some(named(on)));
+        changes.set(widget, found)?;
+    }
+    Ok(())
 }
 
 /// `given`, a field's value, as text: a text string's, a name's, the text strings of an array

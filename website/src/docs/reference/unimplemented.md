@@ -60,7 +60,7 @@ To move or delete pages today, build a new document with `Document.insert_pages`
 | `Annotation.write_to`                          | Writing an annotation's data |
 | `Document.generate_appearances`                | Appearance streams           |
 | `Document.export_data`, `Document.import_data` | FDF, XFDF, JSON, XML         |
-| `Field.set_info`, `Field.set_value`            | Form fields                  |
+| `Field.set_info`                               | Form fields                  |
 | `Page.add_field`                               | Adding a form field          |
 | `Document.xfa`, `Document.set_xfa`             | XFA forms                    |
 
