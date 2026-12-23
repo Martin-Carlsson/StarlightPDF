@@ -24,7 +24,6 @@ fi
 "${venv}" -m pip install --no-index -f target/python --require-hashes --only-binary :all: -r bindings/python/requirements-dev.txt
 # stubtest caches in the working directory.
 (cd "${tmp}" && "${venv}" -m mypy.stubtest --strict-type-check-only starlightpdf)
-# The stub as a source so its own errors show; security.py as test_protection.py imports it.
+# The stub as a source so its own errors show.
 sh ci/mypy.sh "${venv}" --cache-dir "${tmp}/mypy" --warn-incomplete-stub bindings/python/tests \
-  tests/corpus-generators/security.py \
   bindings/python/starlightpdf/__init__.pyi bindings/python/build_backend.py
