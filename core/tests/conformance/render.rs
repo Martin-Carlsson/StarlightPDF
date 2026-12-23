@@ -13,7 +13,7 @@ use starlightpdf::{ErrorCode, PdfError};
 use crate::decode::Image;
 use crate::optimize;
 use crate::{
-    COLOR_SPACES, Case, Failure, OPEN, SAVE, SPLIT, TURNS, combine, digest, failed, has, integer,
+    COLOR_SPACES, Case, EDITS, Failure, OPEN, SAVE, SPLIT, combine, digest, failed, has, integer,
     lookup, open, parse, picked, reopen, save_bytes, source, turned, twice, warnings,
 };
 
@@ -204,7 +204,7 @@ pub(crate) fn call(
             .ok_or_else(|| format!("{operation}: bad expected value '{expected}'"))?;
         let case = parse(
             operation,
-            &[OPEN.as_slice(), &SAVE, &["set_title"], &TURNS].concat(),
+            &[OPEN.as_slice(), &SAVE, &["set_title"], &EDITS].concat(),
             &others,
         )?;
         let result = source(relative, file)?
@@ -223,7 +223,7 @@ pub(crate) fn call(
             Err(Failure::Case(why)) => Err(format!("{operation}: {why}")),
         };
     }
-    let mut takes = [OPEN.as_slice(), &["part"], &SPLIT, &TURNS].concat();
+    let mut takes = [OPEN.as_slice(), &["part"], &SPLIT, &EDITS].concat();
     takes.extend(request.warnings.then_some("details"));
     let case = parse(operation, &takes, &others)?;
     combine(operation, "render", &case)?;

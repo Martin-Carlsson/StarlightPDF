@@ -30,6 +30,8 @@ use starlightpdf::limits::{ResourcePolicy, ResourcePolicyOptions};
 use starlightpdf::output::{MemorySinkOptions, Sink};
 use starlightpdf::page::Page;
 #[cfg(feature = "rendering")]
+use starlightpdf::page::{Boundary, ScaleByOptions, SetBoundaryOptions};
+#[cfg(feature = "rendering")]
 use starlightpdf::progress::Progress;
 #[cfg(feature = "rendering")]
 use starlightpdf::rendering::ColorSpace;
@@ -65,6 +67,71 @@ type Outcome = Result<(), Box<dyn Error>>;
 /// A JPEG's markers, each with its segment.
 #[cfg(feature = "rendering")]
 type Segments<'file> = Vec<(u8, &'file [u8])>;
+
+/// A page cropped to x 20, y 20, 100 x 50 renders as 100 x 50 points of that area, the square at user 20..70 both ways
+/// filling its left half (ISO 32000-2:2020, 14.11.2).
+///
+/// # Errors
+///
+/// If a call fails or the render differs.
+#[cfg(feature = "rendering")]
+#[test]
+fn a_cropped_page_renders_the_area_inside_its_crop_box() -> Outcome {
+    let (_document, shown) = square()?;
+    let mut crop = SetBoundaryOptions::default();
+    crop.kind = Boundary::Crop;
+    crop.x = 20.0_f64;
+    crop.y = 20.0_f64;
+    crop.width = 100.0_f64;
+    crop.height = 50.0_f64;
+    shown.set_boundary(&crop)?;
+    let image = Image::read(&rendered(&shown, &RenderOptions::default())?)?;
+    let (red, white): (&[u8], &[u8]) = (&[0xFF, 0, 0], &[0xFF, 0xFF, 0xFF]);
+    let pixels = [
+        (1, 1, red),
+        (48, 48, red),
+        (25, 25, red),
+        (51, 1, white),
+        (98, 48, white),
+    ];
+    if (image.width, image.height) != (100, 50)
+        || pixels
+            .iter()
+            .any(|&(column, row, colour)| image.pixel(column, row) != Some(colour))
+    {
+        return Err("the render is not the crop box's area".into());
+    }
+    Ok(())
+}
+
+/// A page scaled by 2 renders at 72 pixels an inch as the original at 144: 400 x 200 pixels, the square at 40..140
+/// across and 60..160 down, drawn through the handle that scaled it.
+///
+/// # Errors
+///
+/// If a call fails or the renders differ.
+#[cfg(feature = "rendering")]
+#[test]
+fn a_page_scaled_by_two_renders_at_72_as_the_original_at_144() -> Outcome {
+    let (_original, unscaled) = square()?;
+    let mut fine = RenderOptions::default();
+    fine.resolution = Some(144);
+    let want = Image::read(&rendered(&unscaled, &fine)?)?;
+    let (_document, shown) = square()?;
+    let mut scale = ScaleByOptions::default();
+    scale.scale = 2.0_f64;
+    shown.scale_by(&scale)?;
+    let have = Image::read(&rendered(&shown, &RenderOptions::default())?)?;
+    let red: &[u8] = &[0xFF, 0, 0];
+    if (have.width, have.height) != (400, 200)
+        || (want.width, want.height) != (400, 200)
+        || have.samples != want.samples
+        || have.pixel(90, 110) != Some(red)
+    {
+        return Err("the scaled page renders otherwise".into());
+    }
+    Ok(())
+}
 
 /// `capabilities` lists `Rendering` exactly where it is built in
 /// (.architecture-decisions/packaging-capabilities-and-versions.md).
@@ -540,6 +607,27 @@ fn segments(file: &[u8]) -> Result<Segments<'_>, Box<dyn Error>> {
         rest = next;
     }
     Ok(found)
+}
+
+/// Page 0 of `tests/corpus/pages/square.pdf`: 200 x 100 points with a red square at 20 20 50 50.
+///
+/// # Errors
+///
+/// When the file cannot be read or opened.
+#[cfg(feature = "rendering")]
+fn square() -> Result<(Document, Page), Box<dyn Error>> {
+    let mut options = BytesSourceOptions::default();
+    options.bytes = Arc::new(fs::read(format!(
+        "{}/../tests/corpus/pages/square.pdf",
+        env!("CARGO_MANIFEST_DIR")
+    ))?);
+    let document = Document::open(
+        &Source::from_bytes(&options)?,
+        None,
+        &OpenOptions::default(),
+    )?;
+    let first = document.page(&PageOptions::default())?;
+    Ok((document, first))
 }
 
 /// A valid file of 200 cross-reference stream updates, each dictionary past 600 bytes, after a first revision whose 100
