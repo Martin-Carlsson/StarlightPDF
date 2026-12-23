@@ -29,12 +29,13 @@ with Document.open(Source.from_file("input.pdf")) as document:
     sys.stdout.write(f"{pages} pages, {page.rotation} degrees, {width} wide\n")
 ```
 
-| Object       | Properties                                                                                                                      |
-| ------------ | ------------------------------------------------------------------------------------------------------------------------------- |
-| `Document`   | `page_count`, `version`, `has_changes`, `encryption`, `info_dictionary`, `catalog`, `bookmarks`, `warnings`, `dropped_warnings` |
-| `Page`       | `id`, `rotation`, `annotations`                                                                                                 |
-| `Bookmark`   | `children`, `info`                                                                                                              |
-| `Annotation` | `info`                                                                                                                          |
+| Object       | Properties                                                                                                                                |
+| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `Document`   | `page_count`, `version`, `has_changes`, `encryption`, `info_dictionary`, `catalog`, `bookmarks`, `fields`, `warnings`, `dropped_warnings` |
+| `Page`       | `id`, `rotation`, `annotations`                                                                                                           |
+| `Bookmark`   | `children`, `info`                                                                                                                        |
+| `Annotation` | `info`                                                                                                                                    |
+| `Field`      | `info`                                                                                                                                    |
 
 Records such as `Rect`, `InfoDictionary` and `SaveReport` expose their fields as read-only properties and compare by value.
 

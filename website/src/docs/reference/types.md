@@ -163,6 +163,32 @@ How a document is protected, from [`Document.encryption`](/docs/features/encrypt
 
 The code of a `PdfError`. See [Error codes](/docs/reference/error-codes).
 
+## FieldInfo
+
+A form field's properties, from `Field.info`. Places are its first widget's, in points on the [displayed page](/docs/concepts/coordinates), origin top-left.
+
+| Field                | Type                      | Description                                                  |
+| -------------------- | ------------------------- | ------------------------------------------------------------ |
+| `kind`               | [`FieldKind`](#fieldkind) | The kind.                                                    |
+| `name`               | string                    | Fully qualified name.                                        |
+| `value`              | string                    | The value; several selected choices separated by line feeds. |
+| `choices`            | list of string            | A dropdown's or list's export values.                        |
+| `page`               | optional integer          | The first widget's page; none for no widget.                 |
+| `x`                  | float                     | Left edge.                                                   |
+| `y`                  | float                     | Top edge.                                                    |
+| `width`              | float                     | Width.                                                       |
+| `height`             | float                     | Height.                                                      |
+| `read_only`          | bool                      | Not editable.                                                |
+| `required`           | bool                      | Must be filled.                                              |
+| `tooltip`            | string                    | The tooltip.                                                 |
+| `calculation_script` | string                    | JavaScript that computes the value, never run.               |
+| `format_script`      | string                    | JavaScript that formats the value, never run.                |
+| `validation_script`  | string                    | JavaScript that checks a new value, never run.               |
+
+## FieldKind
+
+A form field's kind (ISO 32000-2:2020, 12.7.4.1): `Button`, `Checkbox`, `Dropdown`, `List`, `Radio`, `Signature`, `Text` (default). All are read.
+
 ## ImageFormat
 
 An image file format for [`Page.draw_image`](/docs/features/images)'s `format` option; unset detects it: `Arw`, `Avif`, `Bmp`, `Ccitt`, `Cr2`, `Cr3`, `Dds`, `Dicom`, `Dng`, `Dpx`, `Emf`, `Eps`, `Gif`, `Hdr`, `Heif`, `Ico`, `Jbig2`, `Jpeg`, `Jpeg2000`, `JpegXl`, `Nef`, `OpenExr`, `Orf`, `Pcx`, `Png`, `Pnm`, `Psd`, `Qoi`, `Raf`, `Rw2`, `Svg`, `Tga`, `Tiff`, `WebP`, `Wmf`, `Xbm`, `Xpm`.
