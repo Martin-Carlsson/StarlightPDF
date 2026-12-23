@@ -97,14 +97,12 @@ These use displayed coordinates:
 
 A displayed coordinate holds only for the rotation and crop box it was read under. Rotate the page 90 degrees and the "A" above reads at x 717.6, y 72; its boundary does not change.
 
+[`Page.user_space_matrix`](/docs/features/pages) maps displayed coordinates to default user space.
+
 ## Boundaries
 
-[`Page.boundary`](/docs/features/pages) returns a [`Rect`](/docs/reference/types#rect) in default user space (ISO 32000-2:2020, 14.11.2): `x` and `y` are the bottom-left corner, y up. The boundaries define the displayed page, so they stay in the space that defines them. `MediaBox` and `CropBox` are inherited; the crop box defaults to the media box and the others to the crop box; each is normalized and clipped to the media box. A page without a media box is US Letter, 612 by 792.
+[`Page.boundary`](/docs/features/pages) returns a [`Rect`](/docs/reference/types#rect) in default user space (ISO 32000-2:2020, 14.11.2): `x` and `y` are the bottom-left corner, y up. [`Page.set_boundary`](/docs/features/pages) takes the same. The boundaries define the displayed page, so they stay in the space that defines them. `MediaBox` and `CropBox` are inherited; the crop box defaults to the media box and the others to the crop box; each is normalized and clipped to the media box. A page without a media box is US Letter, 612 by 792.
 
 ## Object layer
 
 The [object layer](/docs/features/objects) shows raw PDF syntax, so its numbers are in raw user space (ISO 32000-2:2020, 8.3.2.3), as the file stores them.
-
-## Limits
-
-- `Page.user_space_matrix`, which maps displayed coordinates to user space, is not implemented. To convert by hand, account for the page's rotation, crop box offset and `UserUnit`.
