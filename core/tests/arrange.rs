@@ -1588,6 +1588,40 @@ fn inserted_content_reads_the_source_once() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// A sheet inserted from an imposed document draws its page's content, read from the imposed
+/// document's source, after that source is edited and closed.
+///
+/// Its form's data is the page's one content stream (ISO 32000-2:2020, 7.8.2, 8.10).
+///
+/// # Errors
+///
+/// If a call fails or the form's data differs.
+#[test]
+fn inserted_imposed_sheets_draw_their_pages() -> Result<(), Box<dyn Error>> {
+    const CONTENT: &[u8] = b"0 0 m 50 50 l S";
+    let objects = [
+        String::from("<< /Type /Catalog /Pages 2 0 R >>"),
+        String::from("<< /Type /Pages /MediaBox [0 0 100 100] /Count 1 /Kids [4 0 R] >>"),
+        String::from_utf8(pdf::stream("", CONTENT))?,
+        String::from("<< /Type /Page /Parent 2 0 R /Contents 3 0 R >>"),
+    ];
+    let source = opened(pdf::file("1.7", " \n", &objects))?;
+    let target = Document::create(None, &CreateOptions::default())?;
+    target.insert_pages(
+        &source.impose(None, &ImposeOptions::default())?,
+        &InsertPagesOptions::default(),
+    )?;
+    drop(source.insert_blank_page(&blank(300.0, 400.0, Some(0)))?);
+    source.close(&CloseOptions::default())?;
+    let reopened = saved(&target)?;
+    let sheet = text(&reopened, reopened.page(&PageOptions::default())?.id()?)?;
+    let form = data(&reopened, referred(&sheet, "/P1")?, true)?;
+    if form.trim_ascii() != CONTENT {
+        return Err(format!("form data {:?}", String::from_utf8_lossy(&form)).into());
+    }
+    Ok(())
+}
+
 /// Inserted pages hold no annotation of a page not listed.
 ///
 /// Inserting a page whose annotations name, by `IRT` or `Popup`, annotations of a page not listed

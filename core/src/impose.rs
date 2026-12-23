@@ -5,9 +5,10 @@
 
 use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
+use core::mem;
 
 use crate::arrange::ImposeOptions;
-use crate::joined::Joined;
+use crate::joined::{Joined, Streams};
 use crate::limits::{Charge, mapped};
 use crate::objects::ObjectId;
 use crate::overlay::{Data, Dictionary, Object, Overlay, Produce, Reading};
@@ -19,7 +20,7 @@ use crate::progress::Progress;
 use crate::pull::Pull;
 use crate::raster;
 use crate::store::{Objects, Store};
-use crate::used::Listed;
+use crate::stream::{self, as_stored, staged};
 use crate::writer::size;
 use crate::{ErrorCode, PdfError};
 
@@ -34,6 +35,8 @@ struct Content {
     contents: Object,
     /// The page's document, as when imposed.
     source: Arc<Overlay>,
+    /// Its shared state: another document may read the form.
+    store: Arc<Store>,
 }
 
 impl Produce for Content {
@@ -61,12 +64,14 @@ impl Produce for Content {
         &self,
         asking: Objects<'asking>,
     ) -> Result<Box<dyn Pull + 'asking>, PdfError> {
-        let listed = Listed {
-            items: streams(asking, &self.source, Some(self.contents.clone()))?,
-            objects: asking,
-            overlay: Arc::clone(&self.source),
+        let from = self.store.objects(OPERATION).charged(asking);
+        let read = Read {
+            asking,
+            items: streams(from, &self.source, Some(self.contents.clone()))?,
+            source: Arc::clone(&self.source),
+            store: Arc::clone(&self.store),
         };
-        Ok(Box::new(Joined::starting(listed, 0)))
+        Ok(Box::new(Joined::starting(read, 0)))
     }
 
     fn write(
@@ -142,6 +147,62 @@ impl Grid {
             sheet: [width, height],
             top: down,
         })
+    }
+}
+
+/// A page's content streams, read joined from its document as another document reads them
+/// (ISO 32000-2:2020, 7.3.10, 7.8.2).
+struct Read<'asking> {
+    /// The objects of the document reading.
+    asking: Objects<'asking>,
+    /// The streams.
+    items: Vec<Object>,
+    /// The page's document, as when imposed.
+    source: Arc<Overlay>,
+    /// Its shared state.
+    store: Arc<Store>,
+}
+
+impl<'asking> Streams<'asking> for Read<'asking> {
+    fn begun(&self, _at: u64, _opened: bool) {}
+
+    fn ended(&self, _at: u64) {}
+
+    fn listed(&self) -> &[Object] {
+        &self.items
+    }
+
+    // Read from the page's document, decoded as the document reading decodes.
+    fn open(&self, item: Object) -> Result<Option<Box<dyn Pull + 'asking>>, PdfError> {
+        let from = self.store.objects(OPERATION).charged(self.asking);
+        let Object::Stream(entries, data) = self.source.ended(from, item)?.0 else {
+            return Ok(None);
+        };
+        let stored = match data {
+            Data::Stored(id) => {
+                stream::stored_within(from, id, (from.input().clone(), self.asking.work()))?
+                    .ok_or_else(|| from.malformed())?
+                    .0
+            }
+            Data::Bytes(_) | Data::Produced(_) => as_stored(self.asking, &data)?,
+        };
+        let mut filters = stream::filters(from, &self.source, &entries)?;
+        for parameters in &mut filters {
+            if let Object::Dictionary(ref mut listed) = parameters.1 {
+                for entry in listed {
+                    entry.1 = self
+                        .source
+                        .direct(from, mem::replace(&mut entry.1, Object::Null))?;
+                }
+            }
+        }
+        Ok(Some(
+            staged(self.asking, &self.source, stored, filters, None)?.0,
+        ))
+    }
+
+    fn read(&self, read: Result<usize, PdfError>) -> Result<Option<usize>, PdfError> {
+        read.map(Some)
     }
 }
 
@@ -265,7 +326,7 @@ fn copied(
 ///
 /// [`ErrorCode::Malformed`] for a damaged page, box, group or object, [`ErrorCode::LimitExceeded`] past a limit, out of work or past the last object number, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::StaleHandle`] once the document changed.
 fn form(
-    (objects, source): (Objects<'_>, &Arc<Overlay>),
+    (objects, source, store): (Objects<'_>, &Arc<Overlay>, &Arc<Store>),
     (overlay, copies): (&Overlay, &mut Copies<'_>),
     page: &Object,
 ) -> Result<ObjectId, PdfError> {
@@ -312,6 +373,7 @@ fn form(
     let content = Content {
         contents: page.get(b"Contents").unwrap_or(Object::Null),
         source: Arc::clone(source),
+        store: Arc::clone(store),
     };
     overlay.add(
         Object::Stream(entries, Data::Produced(Arc::new(content))),
@@ -359,7 +421,7 @@ pub(crate) fn impose(
             }
             let placed = place(&shown, grid.cell, corner).ok_or_else(limit)?;
             let label = format!("P{}", cell.saturating_add(1)).into_bytes();
-            let made = form((objects, kept), (&overlay, &mut copies), &page)?;
+            let made = form((objects, kept, store), (&overlay, &mut copies), &page)?;
             operators.push(b'q');
             for number in placed {
                 operators.push(b' ');
