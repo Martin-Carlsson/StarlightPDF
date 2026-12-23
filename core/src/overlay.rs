@@ -1115,8 +1115,12 @@ pub(crate) trait Produce: Debug + Send + Sync {
     #[cfg(feature = "rendering")]
     fn held(&self) -> u64;
 
-    /// Bytes [`Produce::write`] writes.
-    fn length(&self) -> u64;
+    /// Bytes [`Produce::write`] writes, read as `asking` reads.
+    ///
+    /// # Errors
+    ///
+    /// Whatever reading the data fails with.
+    fn length(&self, asking: Objects<'_>) -> Result<u64, PdfError>;
 
     /// The data read in order, as `asking` reads.
     ///

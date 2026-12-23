@@ -32,8 +32,6 @@ const OPERATION: &str = "Document::impose";
 struct Content {
     /// The page's `Contents`, as written.
     contents: Object,
-    /// Bytes it writes.
-    length: u64,
     /// The page's document, as when imposed.
     source: Arc<Overlay>,
 }
@@ -44,8 +42,14 @@ impl Produce for Content {
         0
     }
 
-    fn length(&self) -> u64 {
-        self.length
+    fn length(&self, asking: Objects<'_>) -> Result<u64, PdfError> {
+        // Counted only when asked, so imposing decodes no content.
+        let mut length = 0_u64;
+        self.write(asking, &mut |bytes| {
+            length = length.saturating_add(size(bytes.len()));
+            Ok(())
+        })?;
+        Ok(length)
     }
 
     fn reader<'asking>(
@@ -254,7 +258,7 @@ fn copied(
 ///
 /// # Errors
 ///
-/// [`ErrorCode::Malformed`] for a damaged page, box, group, contents or object, [`ErrorCode::LimitExceeded`] past a limit, out of work or past the last object number, [`ErrorCode::Unsupported`] for an object stream or content stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::StaleHandle`] once the document changed.
+/// [`ErrorCode::Malformed`] for a damaged page, box, group or object, [`ErrorCode::LimitExceeded`] past a limit, out of work or past the last object number, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::StaleHandle`] once the document changed.
 fn form(
     (objects, source): (Objects<'_>, &Arc<Overlay>),
     (overlay, copies): (&Overlay, &mut Copies<'_>),
@@ -267,6 +271,7 @@ fn form(
         (b"Subtype".to_vec(), Object::Name(b"Form".to_vec())),
         (b"BBox".to_vec(), Object::Array(bounds.map(real).to_vec())),
     ];
+    // A form without its own would use the sheet's (8.10.1).
     let resources = match nearest(objects, source, page, b"Resources", true)? {
         Some((written @ Object::Dictionary(_), _, Some(holder))) => {
             copied(overlay, copies, (holder, false), || Ok(Some(written)))?
@@ -274,7 +279,10 @@ fn form(
         Some((written, ..)) => Some(written),
         None => None,
     };
-    entries.extend(resources.map(|found| (b"Resources".to_vec(), found)));
+    entries.push((
+        b"Resources".to_vec(),
+        resources.unwrap_or_else(|| Object::Dictionary(Vec::new())),
+    ));
     // A page group is isolated (11.4.7).
     let isolated = |found: Object| match found {
         mut group @ Object::Dictionary(_) => {
@@ -296,17 +304,10 @@ fn form(
         (found, None) => isolated(found),
     };
     entries.extend(group.map(|found| (b"Group".to_vec(), found)));
-    let mut content = Content {
+    let content = Content {
         contents: page.get(b"Contents").unwrap_or(Object::Null),
-        length: 0,
         source: Arc::clone(source),
     };
-    let mut length = 0_u64;
-    raster::copy(&mut *content.reader(objects)?, &mut |bytes| {
-        length = length.saturating_add(size(bytes.len()));
-        Ok(())
-    })?;
-    content.length = length;
     overlay.add(
         Object::Stream(entries, Data::Produced(Arc::new(content))),
         OPERATION,

@@ -1555,7 +1555,7 @@ fn write(
         Body::Kept(Data::Bytes(ref bytes)) => {
             u64::try_from(bytes.len()).map_err(|_error| malformed())?
         }
-        Body::Kept(Data::Produced(ref producer)) => producer.length(),
+        Body::Kept(Data::Produced(ref producer)) => producer.length(run.objects)?,
         Body::Made(length, _) => length,
         Body::Kept(Data::Stored(id)) => {
             let (pull, known, named) = opened(id)?;

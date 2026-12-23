@@ -52,12 +52,12 @@ impl Produce for Part {
         }
     }
 
-    fn length(&self) -> u64 {
-        match self.kind {
+    fn length(&self, _asking: Objects<'_>) -> Result<u64, PdfError> {
+        Ok(match self.kind {
             Kind::Data => self.image.length(),
             Kind::Mask => self.image.mask().map_or(0, |mask| mask.1),
             Kind::Profile => self.image.profile().map_or(0, Profile::length),
-        }
+        })
     }
 
     fn reader<'asking>(

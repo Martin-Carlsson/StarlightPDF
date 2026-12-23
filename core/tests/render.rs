@@ -5,6 +5,9 @@ extern crate alloc;
 #[cfg(feature = "rendering")]
 #[path = "conformance/decode.rs"]
 mod decode;
+#[cfg(feature = "rendering")]
+#[path = "support/pdf.rs"]
+pub mod pdf;
 
 use alloc::sync::Arc;
 use core::error::Error;
@@ -178,6 +181,51 @@ fn a_cell_renders_as_its_page_alone() -> Outcome {
                 );
             }
         }
+    }
+    Ok(())
+}
+
+/// A page without resources draws nothing it names, also on a sheet whose resources name the
+/// cells' pages (ISO 32000-2:2020, 7.8.3, 8.10.1).
+///
+/// Of two pages of 100 square, the first draws `/P2`, which it does not name, the second fills
+/// red; on a sheet of 200 by 100 at 72 dpi, each a cell of 100 pixels square, the first cell is
+/// all white and the second red.
+///
+/// # Errors
+///
+/// If a call fails or a pixel differs.
+#[cfg(feature = "rendering")]
+#[test]
+fn a_page_without_resources_draws_no_other_cell() -> Outcome {
+    const WHITE: [u8; 3] = [0xFF; 3];
+    let objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /MediaBox [0 0 100 100] /Count 2 /Kids [3 0 R 4 0 R] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 6 0 R >>".to_vec(),
+        pdf::stream("", b"/P2 Do"),
+        pdf::stream("", b"1 0 0 rg 0 0 100 100 re f"),
+    ];
+    let mut bytes = BytesSourceOptions::default();
+    bytes.bytes = Arc::new(pdf::file("2.0", "\r\n", &objects));
+    let document = Document::open(&Source::from_bytes(&bytes)?, None, &OpenOptions::default())?;
+    let mut options = ImposeOptions::default();
+    options.sheet_width = Some(200.0_f64);
+    options.sheet_height = Some(100.0_f64);
+    let sheets = document.impose(None, &options)?;
+    let mut coarse = RenderOptions::default();
+    coarse.resolution = Some(72);
+    let sheet = Image::read(&rendered(&sheets.page(&PageOptions::default())?, &coarse)?)?;
+    for row in 0..100_usize {
+        for column in 0..100_usize {
+            if sheet.pixel(column, row) != Some(WHITE.as_slice()) {
+                return Err(format!("pixel {column},{row} is not white").into());
+            }
+        }
+    }
+    if sheet.pixel(150, 50) != Some([0xFF, 0, 0].as_slice()) {
+        return Err("pixel 150,50 is not red".into());
     }
     Ok(())
 }

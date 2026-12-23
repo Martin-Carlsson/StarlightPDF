@@ -344,8 +344,8 @@ impl Produce for Stored {
         0
     }
 
-    fn length(&self) -> u64 {
-        self.length
+    fn length(&self, _asking: Objects<'_>) -> Result<u64, PdfError> {
+        Ok(self.length)
     }
 
     fn reader<'asking>(

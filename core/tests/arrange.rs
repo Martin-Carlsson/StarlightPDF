@@ -1443,6 +1443,41 @@ fn imposing_leaves_the_source_unchanged() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// Imposing reads no page's content, which saving reads: of 8 pages drawing one stream of 64 KiB,
+/// less than the stream once (ISO 32000-2:2020, 7.8.2).
+///
+/// # Errors
+///
+/// If a call fails or imposing reads the stream.
+#[test]
+fn imposing_reads_no_content() -> Result<(), Box<dyn Error>> {
+    let data = "q Q\n".repeat(0x4000);
+    let mut objects = vec![
+        String::from("<< /Type /Catalog /Pages 2 0 R >>"),
+        String::from(
+            "<< /Type /Pages /MediaBox [0 0 100 100] /Count 8 \
+             /Kids [4 0 R 5 0 R 6 0 R 7 0 R 8 0 R 9 0 R 10 0 R 11 0 R] >>",
+        ),
+        String::from_utf8(pdf::stream("", data.as_bytes()))?,
+    ];
+    objects.resize(
+        11,
+        String::from("<< /Type /Page /Parent 2 0 R /Contents 3 0 R >>"),
+    );
+    let counted = Arc::new(Counted::new(&objects, 3..4));
+    let document = open_counted(&counted)?;
+    let before = counted.watched_served.load(Ordering::Relaxed);
+    drop(document.impose(None, &ImposeOptions::default())?);
+    let read = counted
+        .watched_served
+        .load(Ordering::Relaxed)
+        .saturating_sub(before);
+    if read >= data.len() {
+        return Err(format!("{read} bytes of the stream read").into());
+    }
+    Ok(())
+}
+
 /// Reading an inserted page's encrypted content reads the source as reading it there does,
 /// decrypting it once and not again from its start for each piece read (ISO 32000-2:2020, 7.6.3).
 ///
