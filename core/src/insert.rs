@@ -90,7 +90,7 @@ impl Import {
     }
 
     /// `object` of it as numbered here: its links rewritten, then each reference moved by the
-    /// base, one past its numbers null, a stream's stored data read from it.
+    /// base, one past its numbers to its free object 0, a stream's stored data read from it.
     ///
     /// # Errors
     ///
@@ -122,8 +122,9 @@ impl Import {
         Ok(Some((generation, self.moved(from, object)?)))
     }
 
-    /// `object` with each reference moved by the base, one past its numbers null, one to a group
-    /// of `groups` kept, a stream's stored data read from it (ISO 32000-2:2020, 7.3.10).
+    /// `object` with each reference moved by the base, one past its numbers to its free object 0,
+    /// so that a kid stays one to skip, one to a group of `groups` kept, a stream's stored data read
+    /// from it (ISO 32000-2:2020, 7.3.10, 7.7.3.2).
     ///
     /// # Errors
     ///
@@ -131,7 +132,10 @@ impl Import {
     fn shift(&self, from: Objects<'_>, object: Object) -> Result<Object, PdfError> {
         let size = self.end.saturating_sub(self.base);
         Ok(match object {
-            Object::Reference(id) if id.number == 0 || id.number >= size => Object::Null,
+            Object::Reference(id) if id.number >= size => Object::Reference(ObjectId {
+                generation: id.generation,
+                number: self.base,
+            }),
             Object::Reference(id) if self.groups.0.binary_search(&id.number).is_ok() => {
                 Object::Reference(id)
             }
@@ -427,14 +431,17 @@ fn appended(
         let Some(&Object::Reference(id)) = items.last() else {
             break;
         };
-        if overlay.is_imported(id.number) || path.iter().any(|entry| entry.0 == id) {
+        // After a kid skipped as after a page.
+        if overlay.is_imported(id.number)
+            || path.iter().any(|entry| entry.0 == id)
+            || !matches!(
+                tree::kid(objects, overlay, id, &[b"Kids"])?,
+                Some((_, true))
+            )
+        {
             break;
         }
-        let child = overlay.resolve(objects, id)?;
-        if child.get(b"Kids").is_none() {
-            break;
-        }
-        path.push((id, child));
+        path.push((id, overlay.resolve(objects, id)?));
     }
     let full = usize::try_from(FANOUT).unwrap_or(usize::MAX);
     let room = lengths.iter().rposition(|&length| length < full);
@@ -512,9 +519,10 @@ fn grafted(
 ) -> Result<bool, PdfError> {
     let source = Arc::clone(&import.source);
     let catalog = source.catalog(from)?.1;
-    let Some(Object::Reference(root)) = catalog.get(b"Pages") else {
+    let Some(Object::Reference(named)) = catalog.get(b"Pages") else {
         return Err(from.malformed());
     };
+    let root = tree::top(from, &source, named)?;
     // Names the source does not define are dropped, not read in the target (12.3.2.4).
     let mut leaves = [b"Dests".as_slice(), b"Names"]
         .into_iter()
@@ -893,6 +901,9 @@ fn lowered(
             let Object::Reference(id) = kid else {
                 return Err(objects.malformed());
             };
+            if tree::kid(objects, overlay, id, &[b"Kids"])?.is_none() {
+                continue;
+            }
             let mut object = overlay.resolve(objects, id)?;
             if !present(
                 objects,
@@ -993,9 +1004,10 @@ fn placed(
     if index.is_some_and(|at| u64::from(at) > had) {
         return Err(invalid());
     }
-    let Some(Object::Reference(top)) = overlay.catalog(objects)?.1.take(b"Pages") else {
+    let Some(Object::Reference(named)) = overlay.catalog(objects)?.1.take(b"Pages") else {
         return Err(objects.malformed());
     };
+    let top = tree::top(objects, overlay, named)?;
     let node = overlay.resolve(objects, top)?;
     let ((path, position), chain) = if let Some(at) = index.map(u64::from).filter(|&at| at < had) {
         let found = place(objects, overlay, (top, node), (at, right))?.ok_or_else(invalid)?;

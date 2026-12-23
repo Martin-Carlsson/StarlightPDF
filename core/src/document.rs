@@ -808,9 +808,10 @@ impl Document {
         }
         let objects = self.store.objects(INSERT);
         let overlay = &*self.overlay;
-        let Some(Object::Reference(top)) = overlay.catalog(objects)?.1.take(b"Pages") else {
+        let Some(Object::Reference(named)) = overlay.catalog(objects)?.1.take(b"Pages") else {
             return Err(objects.malformed());
         };
+        let top = page::tree::top(objects, overlay, named)?;
         let node = overlay.resolve(objects, top)?;
         let rebuilt = objects.rebuilt();
         // The pages, where a walk found every Count right, which this insert keeps so (7.7.3.2).
@@ -1070,8 +1071,9 @@ impl Document {
         page::find(&self.store, &self.overlay, options.index)
     }
 
-    /// The number of pages: those the page tree's `Kids` reach; a node's `Count` other than its
-    /// pages is a warning, unless strict (ISO 32000-2:2020, 7.7.3.2).
+    /// The number of pages: those the page tree's `Kids` reach, a kid missing, free or no
+    /// dictionary skipped; that, or a node's `Count` other than its pages, is a warning, unless
+    /// strict (ISO 32000-2:2020, 7.7.3.2).
     ///
     /// # Errors
     ///
@@ -2253,10 +2255,14 @@ fn last(
         let Object::Reference(id) = kid else {
             return Err(objects.malformed());
         };
-        let child = overlay.resolve(objects, id)?;
-        if child.get(b"Kids").is_none() {
+        // After a kid skipped as after a page.
+        if !matches!(
+            page::tree::kid(objects, overlay, id, &[b"Kids"])?,
+            Some((_, true))
+        ) {
             return Ok((path, length));
         }
+        let child = overlay.resolve(objects, id)?;
         if path.iter().any(|entry| entry.0 == id) {
             return Err(objects.malformed());
         }
