@@ -41,8 +41,6 @@ To move or delete pages today, build a new document with `Document.insert_pages`
 
 | Method                                                                         | Planned for                                          |
 | ------------------------------------------------------------------------------ | ---------------------------------------------------- |
-| `Page.draw_text`                                                               | Text                                                 |
-| `Page.draw_path`                                                               | Lines, shapes and curves                             |
 | `Page.draw_barcode`                                                            | Barcodes                                             |
 | `Page.draw_chart`                                                              | Charts                                               |
 | `Document.add_font`                                                            | Embedding a font                                     |
@@ -120,22 +118,28 @@ To move or delete pages today, build a new document with `Document.insert_pages`
 
 These operations work, but the listed values fail `NotImplemented`. Columns JS and Py say whether the binding accepts the value; where it does, it fails the same way.
 
-| Operation             | Fails `NotImplemented` for                                                                  | JS                | Py                |
-| --------------------- | ------------------------------------------------------------------------------------------- | ----------------- | ----------------- |
-| `Document.save`       | `mode` `Incremental` or `InPlace`                                                           | Yes               | Yes               |
-|                       | `optimizations` with `Linearize`                                                            | Yes               | Yes               |
-|                       | `color_space` `Rgb` or `Cmyk`                                                               | Yes               | Yes               |
-|                       | `cipher` other than `Unencrypted`                                                           | Yes               | Yes               |
-|                       | `owner_password`, `user_password`, `recipients`, `restrictions`, `standards`, `version` set | Yes               | Yes               |
-|                       | `allow_loss` `true`                                                                         | Yes               | Yes               |
-| `Page.render`         | `format` `Tiff` or `Heif`                                                                   | Yes               | Yes               |
-|                       | `color_space` `Cmyk`                                                                        | Yes               | Yes               |
-|                       | `hidden_layers` not empty                                                                   | Yes               | Yes               |
-| `Page.blocks`         | `unit` other than `Character`, including the default `Paragraph`                            | Yes               | Yes               |
-| `Page.add_annotation` | `kind` other than `Redact`, including the default `Note`                                    | Yes               | Yes               |
-| `Page.draw_image`     | `mask`, `layer` or `opacity` set                                                            | `mask`, `opacity` | `mask`, `opacity` |
-| `Document.split`      | `by` `Bookmarks` or `Size`                                                                  | Yes               | Yes               |
-| `ResourcePolicy`      | `cache_limit`, `concurrency`, `temporary_directory`, `temporary_quota` set                  | No                | No                |
+| Operation             | Fails `NotImplemented` for                                                                    | JS     | Py     |
+| --------------------- | --------------------------------------------------------------------------------------------- | ------ | ------ |
+| `Document.save`       | `mode` `Incremental` or `InPlace`                                                             | Yes    | Yes    |
+|                       | `optimizations` with `Linearize`                                                              | Yes    | Yes    |
+|                       | `color_space` `Rgb` or `Cmyk`                                                                 | Yes    | Yes    |
+|                       | `cipher` other than `Unencrypted`                                                             | Yes    | Yes    |
+|                       | `owner_password`, `user_password`, `recipients`, `restrictions`, `standards`, `version` set   | Yes    | Yes    |
+|                       | `allow_loss` `true`                                                                           | Yes    | Yes    |
+| `Page.render`         | `format` `Tiff` or `Heif`                                                                     | Yes    | Yes    |
+|                       | `color_space` `Cmyk`                                                                          | Yes    | Yes    |
+|                       | `hidden_layers` not empty                                                                     | Yes    | Yes    |
+| `Page.blocks`         | `unit` other than `Character`, including the default `Paragraph`                              | Yes    | Yes    |
+| `Page.add_annotation` | `kind` other than `Redact`, including the default `Note`                                      | Yes    | Yes    |
+| `Page.draw_image`     | `mask` or `layer` set                                                                         | `mask` | `mask` |
+| `Page.draw_path`      | `fill` or `stroke` a gradient; `pattern` set                                                  | Yes    | Yes    |
+|                       | `layer` set                                                                                   | No     | No     |
+| `Page.draw_text`      | `font` other than the [twelve standard fonts](/docs/features/drawing#fonts), such as `Symbol` | Yes    | Yes    |
+|                       | `fallback` not empty; `color` a gradient                                                      | Yes    | Yes    |
+|                       | `direction` `RightToLeft` or `Vertical`, or `Auto` with a right-to-left character             | Yes    | Yes    |
+|                       | `layer` set                                                                                   | No     | No     |
+| `Document.split`      | `by` `Bookmarks` or `Size`                                                                    | Yes    | Yes    |
+| `ResourcePolicy`      | `cache_limit`, `concurrency`, `temporary_directory`, `temporary_quota` set                    | No     | No     |
 
 No layer can be made yet, so the bindings type `hidden_layers` as empty and `layer` as `null` or `None`.
 

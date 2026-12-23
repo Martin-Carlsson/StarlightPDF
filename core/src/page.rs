@@ -6,8 +6,10 @@
 //! [`Page::user_space_matrix`] maps them to user space. Page boundaries are in default user space
 //! (ISO 32000-2:2020, 14.11.2).
 
+mod append;
 pub(crate) mod display;
 mod image;
+mod path;
 pub(crate) mod tree;
 
 use alloc::collections::BTreeMap;
@@ -513,8 +515,8 @@ impl Page {
 
     /// Draws a JPEG or PNG image with its top-left corner at `x`, `y`, at `width` × `height`
     /// points, one given keeping the ratio, none at 72 DPI, as its Exif orientation shows it
-    /// unless ignored; the file is read again at save (ISO 32000-2:2020, 8.9). `mask`, `layer`
-    /// and `opacity` are not implemented; a `frame` other than 0 is invalid.
+    /// unless ignored; the file is read again at save (ISO 32000-2:2020, 8.9). `mask` and `layer`
+    /// are not implemented; a `frame` other than 0 is invalid.
     ///
     /// # Errors
     ///
@@ -526,27 +528,28 @@ impl Page {
         layer: Option<&Layer>,
         options: &DrawImageOptions,
     ) -> Result<(), PdfError> {
-        if mask.is_some() || layer.is_some() || options.opacity.is_some() {
+        if mask.is_some() || layer.is_some() {
             return Err(PdfError::new(ErrorCode::NotImplemented, "Page::draw_image"));
         }
         image::draw(self, image, options)
     }
 
-    /// Draws lines, shapes and curves.
-    ///
-    /// Not implemented: fails with [`ErrorCode::NotImplemented`].
+    /// Draws lines, shapes and curves, numbers at most 1,000,000 (ISO 32000-2:2020, 8.5).
+    /// Gradients, `pattern` and `layer` are not implemented; over 64 `dash` lengths are invalid.
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::NotImplemented`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
+    /// [`ErrorCode::NotImplemented`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     pub fn draw_path(
         &self,
         layer: Option<&Layer>,
         options: &DrawPathOptions,
     ) -> Result<(), PdfError> {
-        let _: Option<&Layer> = layer;
-        let _: &DrawPathOptions = options;
-        Err(PdfError::new(ErrorCode::NotImplemented, "Page::draw_path"))
+        self.overlay.ensure_open("Page::draw_path")?;
+        if layer.is_some() {
+            return Err(PdfError::new(ErrorCode::NotImplemented, "Page::draw_path"));
+        }
+        path::draw(self, options)
     }
 
     /// Draws text.

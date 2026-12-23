@@ -1,0 +1,242 @@
+//! Appending a drawing to a page (ISO 32000-2:2020, 7.8.2, 7.8.3, 8.4.2).
+
+mod open;
+
+use alloc::collections::BTreeSet;
+
+use open::Closed;
+
+use super::Page;
+use super::display::{decimal, display, inherited, streams};
+use crate::drawing::BlendMode;
+use crate::overlay::{Data, Dictionary, Object, Overlay};
+use crate::store::{Bounds, Objects, work_limit};
+use crate::{ErrorCode, PdfError};
+
+/// The start of a content stream made here, which leaves the graphics state as the page began it.
+const DRAWN: &str = "%drawn\n";
+
+/// A resource a drawing names.
+pub(super) struct Resource<'making> {
+    /// Its category.
+    pub category: &'static [u8],
+    /// The most objects `make` adds.
+    pub count: usize,
+    /// Gives it, adding the objects it refers to.
+    pub make: &'making dyn Fn() -> Result<Object, PdfError>,
+    /// The start of its name.
+    pub prefix: &'static str,
+}
+
+/// Appends to `page` the operators `before`, the name of `resource` where given, and `after`,
+/// painting with `opacity` and `blend`.
+///
+/// Their user space is in points on the page as displayed, from its top-left corner, y down, and
+/// their graphics state otherwise initial, whatever the page's content leaves. A failure leaves
+/// the page unchanged.
+///
+/// # Errors
+///
+/// `resource`'s; [`ErrorCode::Malformed`] for a damaged page, resources or object, a page tree node its own ancestor under strict, content that ends in an array, dictionary, string or inline image, or other damaged content under strict, [`ErrorCode::LimitExceeded`] past a limit, out of work or object numbers, or for content that leaves too much open, [`ErrorCode::Unsupported`] for content or an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::StaleHandle`] for a part of a document since changed.
+pub(super) fn append(
+    page: &Page,
+    operation: &'static str,
+    (opacity, blend): (f64, BlendMode),
+    (before, after): (&str, &str),
+    resource: Option<&Resource<'_>>,
+) -> Result<(), PdfError> {
+    let objects = page.store.objects(operation);
+    let overlay = &*page.overlay;
+    let numbered = |error: PdfError| error.in_object(page.id.number);
+    let mut dictionary = overlay.resolve(objects, page.id).map_err(numbered)?;
+    if !matches!(dictionary, Object::Dictionary(_)) {
+        return Err(numbered(objects.malformed()));
+    }
+    let matrix = display(objects, overlay, &dictionary)
+        .map_err(numbered)?
+        .matrix;
+    let state = (opacity < 1.0_f64 || blend != BlendMode::Normal).then(|| state(opacity, blend));
+    let mut resources = if state.is_some() || resource.is_some() {
+        let found = inherited(objects, overlay, &dictionary, b"Resources").map_err(numbered)?;
+        dictionary_entries(objects, overlay, found).map_err(numbered)?
+    } else {
+        Dictionary::new()
+    };
+    let free = |category, prefix| named(objects, overlay, &resources, (category, prefix));
+    let state_listed = state
+        .is_some()
+        .then(|| free(b"ExtGState", "GS"))
+        .transpose()?;
+    let listed = resource
+        .map(|given| free(given.category, given.prefix))
+        .transpose()?;
+    let existing = streams(objects, overlay, dictionary.get(b"Contents"))?;
+    let open = left(objects, overlay, &existing)?;
+    let wrapped = open.is_some();
+    let (copies, closing) = open.unwrap_or_default();
+    let mut operators = format!("{DRAWN}{closing}q");
+    for number in matrix {
+        operators.push(' ');
+        operators.push_str(&decimal(number));
+    }
+    operators.push_str(" cm\n");
+    if let Some((_, ref label)) = state_listed {
+        operators.push('/');
+        operators.push_str(label);
+        operators.push_str(" gs\n");
+    }
+    operators.push_str(before);
+    if let Some((_, ref label)) = listed {
+        operators.push_str(label);
+    }
+    operators.push_str(after);
+    operators.push_str(" Q\n");
+    // The page and two streams beside, paid first, so that a failure changes nothing.
+    let count = resource.map_or(0, |given| given.count);
+    overlay.room(
+        copies.len().saturating_add(count).saturating_add(3),
+        operation,
+    )?;
+    let content = |bytes: Vec<u8>| {
+        overlay
+            .add(
+                Object::Stream(Vec::new(), Data::Bytes(bytes.into())),
+                operation,
+            )
+            .map(Object::Reference)
+    };
+    let mut list = |category: &[u8], (mut entries, label): (Dictionary, String), value| {
+        entries.push((label.into_bytes(), value));
+        resources.retain(|entry| entry.0 != category);
+        resources.push((category.to_vec(), Object::Dictionary(entries)));
+    };
+    if let (Some(given), Some(place)) = (resource, listed) {
+        list(given.category, place, (given.make)()?);
+    }
+    if let (Some(value), Some(place)) = (state, state_listed) {
+        list(b"ExtGState", place, value);
+    }
+    if !resources.is_empty() {
+        dictionary.set(b"Resources", Some(Object::Dictionary(resources)));
+    }
+    let own = content(operators.into_bytes())?;
+    let contents = if existing.is_empty() {
+        own
+    } else {
+        let mut items = Vec::new();
+        if wrapped {
+            items.push(content(b"q\n".to_vec())?);
+        }
+        let first = items.len();
+        items.extend(existing);
+        for (at, bytes) in copies {
+            if let Some(item) = items.get_mut(first.saturating_add(at)) {
+                *item = content(bytes)?;
+            }
+        }
+        items.push(own);
+        Object::Array(items)
+    };
+    dictionary.set(b"Contents", Some(contents));
+    overlay.set(page.id, dictionary, operation)
+}
+
+/// The entries of the dictionary `value`; none when null.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for other than null or a dictionary or a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::StaleHandle`] for a part of a document since changed.
+fn dictionary_entries(
+    objects: Objects<'_>,
+    overlay: &Overlay,
+    value: Object,
+) -> Result<Dictionary, PdfError> {
+    match overlay.direct(objects, value)? {
+        Object::Null => Ok(Vec::new()),
+        Object::Dictionary(entries) => Ok(entries),
+        Object::Array(_)
+        | Object::Boolean(_)
+        | Object::Integer(_)
+        | Object::Name(_)
+        | Object::Real(_)
+        | Object::Reference(_)
+        | Object::Stream(..)
+        | Object::String(_) => Err(objects.malformed()),
+    }
+}
+
+/// What [`open::closed`] gives for the page's content streams `existing`, then the `Q` of a `q`
+/// before them; none without any, or where the last was made here.
+///
+/// # Errors
+///
+/// As [`open::closed`].
+fn left(
+    objects: Objects<'_>,
+    overlay: &Overlay,
+    existing: &[Object],
+) -> Result<Option<Closed>, PdfError> {
+    let drawn = match existing.last() {
+        Some(&Object::Reference(id)) => matches!(
+            overlay.get(objects, id.number)?,
+            Some((_, Object::Stream(_, Data::Bytes(bytes)))) if bytes.starts_with(DRAWN.as_bytes())
+        ),
+        Some(_) => false,
+        None => true,
+    };
+    if drawn {
+        return Ok(None);
+    }
+    let bounds = Bounds::default();
+    bounds.work.set(work_limit(objects, 0));
+    let (copies, mut closing) = open::closed(objects.within(&bounds), overlay, existing)?;
+    closing.push_str("Q\n");
+    Ok(Some((copies, closing)))
+}
+
+/// The entries of `category` in `resources`, and a name starting with `prefix` none has.
+///
+/// # Errors
+///
+/// As [`dictionary_entries`].
+fn named(
+    objects: Objects<'_>,
+    overlay: &Overlay,
+    resources: &Dictionary,
+    (category, prefix): (&[u8], &str),
+) -> Result<(Dictionary, String), PdfError> {
+    let held = resources
+        .iter()
+        .find(|entry| entry.0 == category)
+        .map_or(Object::Null, |entry| entry.1.clone());
+    let entries = dictionary_entries(objects, overlay, held)?;
+    let taken: BTreeSet<&[u8]> = entries.iter().map(|entry| entry.0.as_slice()).collect();
+    let label = (1_usize..=entries.len().saturating_add(1))
+        .map(|number| format!("{prefix}{number}"))
+        .find(|label| !taken.contains(label.as_bytes()))
+        .ok_or_else(|| PdfError::new(ErrorCode::LimitExceeded, objects.operation()))?;
+    Ok((entries, label))
+}
+
+/// The opacity `given`, 1 by default.
+///
+/// # Errors
+///
+/// [`ErrorCode::InvalidArgument`] outside 0 to 1.
+pub(super) fn opacity(given: Option<f64>, operation: &'static str) -> Result<f64, PdfError> {
+    let value = given.unwrap_or(1.0_f64);
+    if (0.0_f64..=1.0_f64).contains(&value) {
+        Ok(value)
+    } else {
+        Err(PdfError::new(ErrorCode::InvalidArgument, operation))
+    }
+}
+
+/// The graphics state parameters of `opacity` and `blend` (ISO 32000-2:2020, 8.4.5).
+fn state(opacity: f64, blend: BlendMode) -> Object {
+    Object::Dictionary(vec![
+        (b"BM".to_vec(), Object::Name(blend.name().into())),
+        (b"CA".to_vec(), Object::Real(opacity)),
+        (b"ca".to_vec(), Object::Real(opacity)),
+    ])
+}

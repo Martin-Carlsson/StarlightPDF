@@ -2,9 +2,7 @@
 //! fraction bits, rounded to 32.
 
 use crate::render::fixed::{Fixed, quotient, saturated};
-
-/// Fraction bits while working.
-const BITS: u32 = 60;
+use crate::sine::{self, BITS, ONE, scaled};
 
 /// Degrees in a radian.
 const DEGREES: i128 = 0x0003_94BB_834C_783E_F70C;
@@ -17,12 +15,6 @@ const LN_2: i128 = 0x0B17_217F_7D1C_F79B;
 
 /// The common logarithm of 2.
 const LOG10_2: i128 = 0x04D1_04D4_27DE_7FBD;
-
-/// One while working.
-const ONE: i128 = 0x1000_0000_0000_0000;
-
-/// Radians in a degree.
-const RADIANS: i128 = 0x0047_7D1A_894A_74E4;
 
 /// The square root of 2.
 const ROOT_2: i128 = 0x16A0_9E66_7F3B_CC91;
@@ -153,11 +145,6 @@ fn rounded(value: i128) -> Fixed {
     Fixed::from_bits(saturated(value.saturating_add(0x0800_0000) >> 28_u32))
 }
 
-/// The product of two working values.
-const fn scaled(left: i128, right: i128) -> i128 {
-    left.saturating_mul(right).saturating_add(ONE >> 1_u32) >> BITS
-}
-
 /// The sine of `degrees`.
 pub(crate) fn sine(degrees: Fixed) -> Fixed {
     sine_of(turn(degrees))
@@ -165,43 +152,7 @@ pub(crate) fn sine(degrees: Fixed) -> Fixed {
 
 /// The sine of an angle of `bits`, from 0 to 450 degrees.
 fn sine_of(bits: i64) -> Fixed {
-    let [quarter, half, all] = [90, 180, 360].map(|degrees| Fixed::from_i64(degrees).bits());
-    let mut angle = if bits >= all {
-        bits.saturating_sub(all)
-    } else {
-        bits
-    };
-    let negative = angle >= half;
-    if negative {
-        angle = angle.saturating_sub(half);
-    }
-    if angle > quarter {
-        angle = half.saturating_sub(angle);
-    }
-    let complement = angle > quarter >> 1_u32;
-    if complement {
-        angle = quarter.saturating_sub(angle);
-    }
-    let radians = i128::from(angle).saturating_mul(RADIANS) >> 32_u32;
-    let square = scaled(radians, radians);
-    let (mut term, first) = if complement {
-        (ONE, 1_i128)
-    } else {
-        (radians, 2_i128)
-    };
-    let mut sum = term;
-    for at in (first..first.saturating_add(20)).step_by(2) {
-        let below = at.saturating_mul(at.saturating_add(1));
-        term = scaled(term, square).checked_div(below).unwrap_or(0);
-        term = term.saturating_neg();
-        sum = sum.saturating_add(term);
-    }
-    let found = rounded(sum);
-    if negative {
-        Fixed::default().minus(found)
-    } else {
-        found
-    }
+    rounded(sine::sine(i128::from(bits) << 28_u32))
 }
 
 /// The bits of `degrees` within a turn.

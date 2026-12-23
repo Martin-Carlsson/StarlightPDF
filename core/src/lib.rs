@@ -184,6 +184,7 @@ mod run_length;
 pub mod security;
 pub mod shapes;
 pub mod signatures;
+mod sine;
 mod store;
 mod stream;
 mod syntax;

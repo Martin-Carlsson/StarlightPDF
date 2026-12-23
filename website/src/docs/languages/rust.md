@@ -18,10 +18,10 @@ Needs Rust 1.100.1 or newer; your crate may use any edition. The crate forbids `
 
 ## Features
 
-| Feature      | Default | What it adds                                                                                                                                                                         |
-| ------------ | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `rendering`  | Yes     | Rendering, text blocks, applying redactions, image and colour work and font subsetting on save; the JPEG, CCITT, JBIG2 and JPEG 2000 decoders; font programs; bundled fallback fonts |
-| `work-count` | No      | `work_spent`, `compress_steps`, `ResourcePolicyOptions::work_limit`. Tests only, outside semver                                                                                      |
+| Feature      | Default | What it adds                                                                                                                                                                                       |
+| ------------ | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `rendering`  | Yes     | Rendering, text blocks, drawing text, applying redactions, image and colour work and font subsetting on save; the JPEG, CCITT, JBIG2 and JPEG 2000 decoders; font programs; bundled fallback fonts |
+| `work-count` | No      | `work_spent`, `compress_steps`, `ResourcePolicyOptions::work_limit`. Tests only, outside semver                                                                                                    |
 
 ```toml
 [dependencies]
