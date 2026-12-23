@@ -8,6 +8,7 @@ import { annotate, redact } from "./conformance/redact.mjs";
 import { insertPages } from "./conformance/insert.mjs";
 import { blocks } from "./conformance/blocks.mjs";
 import { bookmarks } from "./conformance/bookmarks.mjs";
+import { attempt, draw, number, read as readDrawn } from "./conformance/draw.mjs";
 
 /**
  * @import { Api, Boundary, Deviation, Document, DrawImageOptions, InfoDictionary, ObjectId, Page, PdfError, ResourcePolicy, SaveOptions, SaveReport, Sink, Source, SplitOptions } from "./api.mts"
@@ -739,7 +740,7 @@ function idOf(text) {
  * @param {string[]} options
  * @param {Set<string>} takes
  * @param {string[]} needs
- * @param {[string, (text: string) => unknown][]} [values] `format=` and `read=`.
+ * @param {[string, (text: string) => unknown][]} [values] Those that differ by operation.
  * @returns {Map<string, string>}
  */
 export function parse(options, takes, needs, values = []) {
@@ -877,7 +878,7 @@ export async function twice(api, document, given, opening = given) {
 }
 
 /** Whether `first` and `second` hold the same bytes. @type {(first: Uint8Array, second: Uint8Array) => boolean} */
-function same(first, second) {
+export function same(first, second) {
   return first.length === second.length && first.every((byte, at) => byte === second[at]);
 }
 
@@ -1420,8 +1421,8 @@ async function imageValue(api, document, id, read, ctm) {
   }
 }
 
-/** Creates a page, draws the image first in `args` as the options after it say, saves, reopens and reads. @type {(api: Api, environment: Environment, args: string[]) => Promise<string>} */
-async function drawn(api, environment, args) {
+/** Creates a page, draws the image first in `args` as the options after it say, saves, reopens and reads. @type {(api: Api, environment: Environment, args: string[], expected: string) => Promise<string>} */
+async function drawn(api, environment, args, expected) {
   const [path, ...options] = args;
   if (path === undefined) {
     throw new Error("takes a path");
@@ -1432,13 +1433,11 @@ async function drawn(api, environment, args) {
     ["read"],
     [
       ["format", oneOf(FORMATS)],
-      ["read", oneOf([...IMAGE_READS])],
+      ["opacity", number],
+      ["read", oneOf([...IMAGE_READS, "render"])],
     ],
   );
   const read = given.get("read") ?? "";
-  if (!IMAGE_READS.has(read)) {
-    throw new Error(`bad read '${read}'`);
-  }
   const [pageWidth, pageHeight] = ["page_width", "page_height"].map((key) =>
     given.has(key) ? real(given.get(key)) : undefined,
   );
@@ -1458,7 +1457,8 @@ async function drawn(api, environment, args) {
   const mask = given.has("mask") ? await api.Source.fromBytes(await environment.bytes(given.get("mask") ?? "")) : null;
   /** @type {(key: string) => number | undefined} */
   const optional = (key) => (given.has(key) ? real(given.get(key)) : undefined);
-  const [x, y, width, height, opacity] = ["x", "y", "width", "height", "opacity"].map(optional);
+  const [x, y, width, height] = ["x", "y", "width", "height"].map(optional);
+  const opacity = given.get("opacity");
   const frame = given.has("frame") ? integer(given.get("frame")) : undefined;
   const format = given.get("format");
   const drawing = /** @type {DrawImageOptions} */ ({
@@ -1466,14 +1466,17 @@ async function drawn(api, environment, args) {
     ...(format === undefined ? {} : { format }),
     ...(frame === undefined ? {} : { frame }),
     ...(height === undefined ? {} : { height }),
-    ...(opacity === undefined ? {} : { opacity }),
+    ...(opacity === undefined ? {} : { opacity: number(opacity) }),
     ...(width === undefined ? {} : { width }),
     ...(x === undefined ? {} : { x }),
     ...(y === undefined ? {} : { y }),
   });
   const image = await api.Source.fromBytes(await environment.bytes(path));
   for (let draw = 0; draw < Math.max(given.has("draws") ? integer(given.get("draws")) : 1, 1); draw += 1) {
-    await created.drawImage(image, mask, null, drawing);
+    await attempt(api, document, expected, async () => created.drawImage(image, mask, null, drawing));
+  }
+  if (read === "render") {
+    return readDrawn(api, document, index, read, undefined, expected);
   }
   return imageRead(api, await reopen(api, await twice(api, document, new Map()), given), index, read);
 }
@@ -1644,7 +1647,10 @@ async function check(api, environment, operation, args, expected) {
     name !== undefined &&
     (FAMILIES.has(name) ||
       ["annotate", "blocks", "bookmarks", "insert_pages", "redact", "render", "save", "split"].includes(name));
-  if (!known && !["create", "draw_image", "header_version", "insert_blank_page"].includes(operation)) {
+  if (
+    !known &&
+    !["create", "draw_image", "draw_path", "draw_text", "header_version", "insert_blank_page"].includes(operation)
+  ) {
     return `unknown operation '${operation}'`;
   }
   let actual;
@@ -1668,7 +1674,9 @@ async function check(api, environment, operation, args, expected) {
     } else if (operation === "create") {
       actual = await created(api, args);
     } else if (operation === "draw_image") {
-      actual = await drawn(api, environment, args);
+      actual = await drawn(api, environment, args, expected);
+    } else if (operation === "draw_path" || operation === "draw_text") {
+      actual = await draw(api, environment, operation, args, expected);
     } else if (args.length === 1 && args[0] !== undefined) {
       actual = (await api.headerVersion(await environment.bytes(args[0]))).join(".");
     } else {

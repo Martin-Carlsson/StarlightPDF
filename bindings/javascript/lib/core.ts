@@ -11,6 +11,8 @@ import type {
   CreateOptions,
   Deviation,
   DrawImageOptions,
+  DrawPathOptions,
+  DrawTextOptions,
   Encryption,
   InfoDictionary,
   InsertBlankPageOptions,
@@ -66,6 +68,8 @@ export interface Signatures {
   create: [{ cmaps: number[]; options: Omit<CreateOptions, "cmaps">; policy: number | null }, number];
   deleteAnnotation: [number, undefined];
   drawImage: [{ image: number; mask: number | null; options: DrawImageOptions; page: number }, undefined];
+  drawPath: [{ options: DrawPathOptions; page: number }, undefined];
+  drawText: [{ options: DrawTextOptions; page: number }, undefined];
   droppedWarnings: [number, number];
   encryption: [number, Encryption];
   free: [number, undefined];
@@ -219,6 +223,12 @@ const operations: { [K in Name]: (arg: Signatures[K][0]) => Signatures[K][1] } =
   drawImage({ image, mask, options, page }) {
     const shared = mask === null ? undefined : get(sources, mask).share();
     get(pages, page).drawImage(get(sources, image), shared, options);
+  },
+  drawPath({ options, page }) {
+    get(pages, page).drawPath(options);
+  },
+  drawText({ options, page }) {
+    get(pages, page).drawText(options);
   },
   droppedWarnings(document) {
     return Number(get(documents, document).droppedWarnings());

@@ -208,8 +208,33 @@ export async function rendered(api, environment, file, args, expected) {
     }
     return warnings.read(api, document, given, async () => {});
   }
-  const tokens = code ? [] : expected.split(" ").slice(1);
+  return seen(image, code ? "" : expected);
+}
+
+/** The size of `image` and, of the pixels `expected` names, each one's token or true colour. @type {(image: import("./decode.mjs").Image, expected: string) => string} */
+function seen(image, expected) {
+  const tokens = expected.split(" ").slice(1);
   return [`${image.width}x${image.height}`, ...tokens.map((token) => matched(image, token))].join(" ");
+}
+
+/**
+ * Page `index` of `document` rendered, `fit` pixels on its longer side when given, as `seen` gives it; without rendering
+ * passes on `CapabilityMissing`.
+ * @type {(api: Api, document: Document, index: number, fit: number | undefined, expected: string) => Promise<string>}
+ */
+export async function shownAt(api, document, index, fit, expected) {
+  if (!PIXELS.test(expected)) {
+    throw new Error(`bad expected value '${expected}'`);
+  }
+  const capable = (await api.capabilities()).includes("Rendering");
+  const sink = await api.Sink.inMemory();
+  const page = await document.page({ index });
+  const drawing = page.render(sink, null, fit === undefined ? {} : { fit });
+  if (!capable) {
+    return missing(api, drawing, expected);
+  }
+  await drawing;
+  return seen(await decode(await sink.takeBytes()), expected);
 }
 
 /** `expected` when `attempt`, which needs rendering, fails `CapabilityMissing` in a module without it. @type {(api: Api, attempt: Promise<unknown>, expected: string) => Promise<string>} */
