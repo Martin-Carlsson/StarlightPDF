@@ -163,6 +163,7 @@ class AreasTest(unittest.TestCase):
             },
             "tests/corpus/render/dct-baseline.jpg": {"fuzz", "fuzz-files", "licenses"},
             "tests/corpus/blocks/ab.pdf": {*DOCS, "core", "python"},
+            "tests/corpus/insert/target.pdf": {"core", "corpus", "website"},
             "tests/conformance/open.tsv": {"core", *JAVASCRIPT, "python", "licenses"},
             "tests/corpus/optimize/gray-fn-domain-defect.pdf": {"core", "corpus"},
             "tests/corpus/optimize/gray-mesh-bits.pdf": {"core", "corpus"},

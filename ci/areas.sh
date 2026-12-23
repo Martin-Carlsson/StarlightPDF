@@ -75,6 +75,11 @@ while IFS= read -r path || [ -n "${path}" ]; do
     tests/corpus/render/image-grey-alpha.png) select_areas fuzz fuzz-save fuzz-save-2 fuzz-save-3 fuzz-save-4 ;;
     *) ;;
   esac
+  # The file the website's tests render and save.
+  case ${path} in
+    tests/corpus/insert/target.pdf) select_areas website ;;
+    *) ;;
+  esac
   case ${path} in
     README.md) select_areas ci-dependencies dependencies website-dependencies ;;
     website/package.json) select_areas website website-dependencies ;;

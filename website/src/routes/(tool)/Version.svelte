@@ -1,5 +1,7 @@
 <script lang="ts">
-import { libraryVersion } from "starlightpdf";
+const starlightpdf = await import("starlightpdf");
+// For the site's tests.
+Object.assign(globalThis, { starlightpdf });
 </script>
 
-Version {await libraryVersion()}
+Version {await starlightpdf.libraryVersion()}

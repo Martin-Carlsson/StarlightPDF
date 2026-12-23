@@ -13,7 +13,7 @@
     "noUncheckedSideEffectImports": true,
     "noUnusedLocals": true,
     "noUnusedParameters": true,
-    "paths": { "starlightpdf": ["../target/website/package/without-rendering/index.d.ts"] },
+    "paths": { "starlightpdf": ["../target/website/package/index.d.ts"] },
     // Off would fail on @mdsvex/render's declarations, which break exactOptionalPropertyTypes. tests/tsconfig.json turns it off.
     "skipLibCheck": true,
     "strict": true
