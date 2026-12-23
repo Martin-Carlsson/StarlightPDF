@@ -266,7 +266,9 @@ def files() -> dict[str, bytes]:
         "pages/parent-direct.pdf": parent_direct(),
         "pages/rotate-inherited.pdf": rotate_inherited(),
         "pages/rotate-real.pdf": rotate_real(),
-        "pages/scale-listed-twice.pdf": highlighted("4 0 R 4 0 R", HIGHLIGHT.format(QUADS)),
+        "pages/scale-listed-twice.pdf": highlighted(
+            "4 0 R 4 0 R", HIGHLIGHT.format(QUADS)
+        ),
         "pages/scale-shared-quads.pdf": highlighted(
             "4 0 R 5 0 R", *[HIGHLIGHT.format("6 0 R")] * 2, QUADS
         ),
