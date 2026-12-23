@@ -4014,7 +4014,7 @@ impl<'store> Objects<'store> {
         self.store.policy.work_limit()
     }
 
-    /// These objects, their reads taking work from `left` where no bounds do.
+    /// These objects, unbounded, their reads taking work from `left`.
     pub(crate) const fn worked<'view>(self, left: &'view Cell<u64>) -> Objects<'view>
     where
         'store: 'view,
@@ -4024,7 +4024,7 @@ impl<'store> Objects<'store> {
                 left,
                 pace: self.pace,
             }),
-            bounds: self.bounds,
+            bounds: None,
             checked: self.checked,
             operation: self.operation,
             pace: self.pace,

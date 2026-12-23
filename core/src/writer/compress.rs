@@ -127,10 +127,7 @@ pub(super) fn compress<'run>(
         return kept(entries, data);
     }
     let listed = listed(entries.iter().find(|entry| entry.0 == b"Filter"));
-    let reads = match data {
-        Data::Produced(ref producer) => asking(run, &**producer)?,
-        Data::Bytes(_) | Data::Stored(_) => objects,
-    };
+    let reads = asking(run, &data)?;
     let stored = stream::length(reads, data.clone())?;
     let flated = Flated {
         data,

@@ -18,7 +18,7 @@ use starlightpdf::arrange::{
     ImposeOptions, InsertBlankPageOptions, InsertPagesOptions, SplitBy, SplitOptions,
 };
 use starlightpdf::document::{
-    CloseOptions, CreateOptions, Document, OpenOptions, PageOptions, SaveOptions,
+    CloseOptions, CreateOptions, Document, OpenOptions, Optimization, PageOptions, SaveOptions,
 };
 use starlightpdf::drawing::DrawImageOptions;
 use starlightpdf::input::{
@@ -1406,6 +1406,42 @@ fn impose_tells_progress_each_sheet() -> Result<(), Box<dyn Error>> {
         .clone();
     if *calls != [(1, 3), (2, 3), (3, 3)] {
         return Err(format!("told {calls:?}").into());
+    }
+    Ok(())
+}
+
+/// Imposed pages sharing a content stream save deduplicated within work the file's size gives.
+///
+/// As [`imposed_pages_save_within_work_the_file_gives`], with `Deduplicate`, which reads each
+/// form's data to compare it before writing one.
+///
+/// # Errors
+///
+/// If a call fails, or a save ends otherwise.
+#[test]
+fn imposed_pages_deduplicated_save_within_work_the_file_gives() -> Result<(), Box<dyn Error>> {
+    let mut limits = ResourcePolicyOptions::default();
+    limits.decoded_limit = Some(0x4_0000);
+    let policy = ResourcePolicy::new(&limits)?;
+    let mut save = SaveOptions::default();
+    save.optimizations = vec![Optimization::Deduplicate];
+    for (shared, expected) in [(false, Ok(())), (true, Err(ErrorCode::LimitExceeded))] {
+        let mut options = BytesSourceOptions::default();
+        options.bytes = Arc::new(runs(16, shared));
+        let document = Document::open(
+            &Source::from_bytes(&options)?,
+            Some(&policy),
+            &OpenOptions::default(),
+        )?;
+        let imposed = document.impose(None, &ImposeOptions::default())?;
+        let sink = Sink::in_memory(&MemorySinkOptions::default())?;
+        let found = imposed
+            .save(&sink, None, &save)
+            .map(drop)
+            .map_err(|error| error.code());
+        if found != expected {
+            return Err(format!("shared {shared}: {found:?}, not {expected:?}").into());
+        }
     }
     Ok(())
 }
