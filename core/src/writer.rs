@@ -30,7 +30,7 @@ use crate::overlay::{Data, Dictionary, Object, Overlay, stored_generation};
 use crate::page;
 use crate::progress::Progress;
 use crate::pull::Pull as _;
-use crate::store::{Bounds, Objects, signature, without_crypt};
+use crate::store::{Bounds, Meter, Objects, signature, without_crypt};
 use crate::stream;
 use crate::syntax::{Value, is_regular, write_real};
 use crate::writer::dedup::Merged;
@@ -154,10 +154,13 @@ pub(crate) trait Make {
 /// The new number of each source or overlay object reached, and, per new number, the old number
 /// until written, then its offset: 9 bytes per object, or for a small part per object reached.
 struct Numbers<'run> {
-    /// Streams a change adds, by new number, until written after the object that holds them.
+    /// Streams a change adds, and a direct `Info`, by new number, until written after the object
+    /// that holds them.
     added: Vec<(u32, Object)>,
     /// What the tables are charged.
     charge: Charge<'run>,
+    /// What bounds the work of [`uncrypted`]'s reads: many streams may share what they read.
+    crypts: Bounds,
     /// Of those in [`Self::added`], the place by the digest of their dictionary and data.
     digests: BTreeMap<[u8; 32], usize>,
     /// New numbers of the objects changes make, by old number.
@@ -166,6 +169,9 @@ struct Numbers<'run> {
     merged: Merged,
     /// New numbers by old number, [`LATER`] marking a generation not 0.
     new: Table,
+    /// References [`uncrypted`] found to lead to no `Crypt` filter: number, generation and whether
+    /// first in an array.
+    others: BTreeSet<(u32, u16, bool)>,
     /// What is written.
     run: &'run Rewrite<'run>,
     /// Per new number from 1: the old number, then, once written, the offset, 40 bits each.
@@ -1033,6 +1039,10 @@ pub(crate) fn rewrite(run: &Rewrite<'_>, sink: &Sink) -> Result<u64, PdfError> {
     let mut numbers = Numbers {
         added: Vec::new(),
         charge,
+        crypts: Bounds {
+            work: Cell::new(overlay.walk_bytes(objects)?),
+            ..Bounds::default()
+        },
         digests: BTreeMap::new(),
         made: BTreeMap::new(),
         merged,
@@ -1041,18 +1051,11 @@ pub(crate) fn rewrite(run: &Rewrite<'_>, sink: &Sink) -> Result<u64, PdfError> {
             size: next,
             sparse: run.sparse.then(BTreeMap::new),
         },
+        others: BTreeSet::new(),
         run,
         slots,
     };
-    let mut entries = Vec::new();
-    for key in [b"Root".as_slice(), b"Info"] {
-        if let Some(found) = trailer.get(key) {
-            entries.extend_from_slice(b" /");
-            entries.extend_from_slice(key);
-            entries.push(b' ');
-            value(&mut entries, found, &mut numbers)?;
-        }
-    }
+    let mut entries = roots(run, &trailer, &mut numbers)?;
     let mut out = Out {
         buffer: Vec::with_capacity(CHUNK),
         embedded: &embedded,
@@ -1103,6 +1106,35 @@ pub(crate) fn rewrite(run: &Rewrite<'_>, sink: &Sink) -> Result<u64, PdfError> {
     finish(&mut out, run, &mut numbers, (&entries, packed))?;
     report(run.progress, total, total)?;
     Ok(out.written)
+}
+
+/// The `Root` and `Info` of `trailer` as written: where `run` encrypts, a direct one as an object
+/// of its own, or its strings would not be encrypted (ISO 32000-2:2020, 7.5.5, 7.6.2).
+///
+/// # Errors
+///
+/// As [`value`]: [`ErrorCode::Malformed`] for a damaged object or one past the table, [`ErrorCode::LimitExceeded`] past a limit, the object numbers or the policy's objects, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
+fn roots(
+    run: &Rewrite<'_>,
+    trailer: &Object,
+    numbers: &mut Numbers<'_>,
+) -> Result<Vec<u8>, PdfError> {
+    let mut entries = Vec::new();
+    for key in [b"Root".as_slice(), b"Info"] {
+        if let Some(found) = trailer.get(key) {
+            entries.extend_from_slice(b" /");
+            entries.extend_from_slice(key);
+            entries.push(b' ');
+            if (run.encrypt || run.protection.is_some()) && !matches!(found, Object::Reference(_)) {
+                let number = numbers.reserve(DONE)?;
+                numbers.added.push((number, found));
+                entries.extend_from_slice(format!("{number} 0 R").as_bytes());
+            } else {
+                value(&mut entries, found, numbers)?;
+            }
+        }
+    }
+    Ok(entries)
 }
 
 /// Whether `one` and `other` are streams a change adds alike: their data and dictionary, so that
@@ -1296,10 +1328,17 @@ fn transform<'run>(
 ///
 /// # Errors
 ///
-/// [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
-fn uncrypted(run: &Rewrite<'_>, mut entries: Dictionary) -> Result<Dictionary, PdfError> {
-    let direct = |object: &Object| match run.overlay.direct(run.objects, object.clone()) {
-        Err(error) if doubtful(&error) => Ok(object.clone()),
+/// [`ErrorCode::LimitExceeded`] out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
+fn uncrypted(
+    run: &Rewrite<'_>,
+    numbers: &mut Numbers<'_>,
+    mut entries: Dictionary,
+) -> Result<Dictionary, PdfError> {
+    let objects = run.objects.within(&numbers.crypts);
+    let direct = |object: &Object| match run.overlay.direct(objects, object.clone()) {
+        Err(error) if doubtful(&error) && !objects.work().is_some_and(Meter::exhausted) => {
+            Ok(object.clone())
+        }
         found => found,
     };
     let opened = |object: &Object| {
@@ -1315,10 +1354,29 @@ fn uncrypted(run: &Rewrite<'_>, mut entries: Dictionary) -> Result<Dictionary, P
     let Some(filter) = entries.iter_mut().find(|entry| entry.0 == b"Filter") else {
         return Ok(entries);
     };
+    let (first, referred) = if let Object::Array(ref items) = filter.1 {
+        (true, items.first())
+    } else {
+        (false, Some(&filter.1))
+    };
+    let key = if let Some(&Object::Reference(id)) = referred {
+        Some((id.number, id.generation, first))
+    } else {
+        None
+    };
+    if key.is_some_and(|known| numbers.others.contains(&known)) {
+        return Ok(entries);
+    }
     let found = opened(&filter.1)?;
     if !is_crypt(&found)
         && !matches!(found, Object::Array(ref items) if items.first().is_some_and(is_crypt))
     {
+        if let Some(other) = key {
+            numbers
+                .charge
+                .take(mapped::<(u32, u16, bool), ()>(1), OPERATION)?;
+            let _new = numbers.others.insert(other);
+        }
         return Ok(entries);
     }
     filter.1 = found;
@@ -1672,7 +1730,7 @@ fn write(
         crypt = stream::crypt_filter(run.objects, id)?;
     }
     if run.protection.is_some() {
-        (crypt, entries) = (None, uncrypted(run, entries)?);
+        (crypt, entries) = (None, uncrypted(run, numbers, entries)?);
     }
     let mut cipher = None;
     if let Some(handler) = out.handler {

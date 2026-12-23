@@ -459,6 +459,16 @@ def crypt_filter(filters: str) -> bytes:
     return out.replace(b"/Root 1 0 R", b"/Root 1 0 R /Info 4 0 R", 1)
 
 
+def direct_info() -> bytes:
+    """Return an RC4 file whose trailer holds its Info directly, not encrypted.
+
+    A string's key depends on the object that holds it, here none (7.6.3.2).
+    """
+    out = encrypted(3, "", [*TREE])
+    info = b"/Info << /Title (Direct title) /Notes [(Nested note)] >>"
+    return out.replace(b"/Root 1 0 R", b"/Root 1 0 R " + info, 1)
+
+
 def r6(old: bytes, new: bytes) -> bytes:
     """Return r6-aes-256.pdf with `old` replaced by `new`, as long."""
     data = R6.read_bytes()
@@ -891,6 +901,7 @@ def files() -> dict[str, bytes]:
         "encryption/r3-rc4-128-signature.pdf": signature(),
         "encryption/r4-aes-128-long.pdf": aes_long(),
         "encryption/r3-rc4-128-long.pdf": rc4_long(),
+        "encryption/r3-rc4-128-info-direct.pdf": direct_info(),
         "encryption/r4-aes-128-crypt-filter-chained.pdf": chained(),
         "encryption/r4-aes-128-referenced-entries.pdf": aes_128_entries(by=True),
         "encryption/r4-aes-128-direct-entries.pdf": aes_128_entries(by=False),

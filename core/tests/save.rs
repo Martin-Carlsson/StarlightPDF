@@ -15,7 +15,7 @@ use alloc::sync::Arc;
 use core::fmt::Write as _;
 use core::mem::take;
 use core::ops::{Deref, Range};
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::fs;
 use std::io::{self, ErrorKind};
 #[cfg(unix)]
@@ -34,7 +34,9 @@ use starlightpdf::arrange::{InsertPagesOptions, SplitBy, SplitOptions};
 use starlightpdf::document::{Document, OpenOptions, Optimization, PageOptions, SaveOptions};
 #[cfg(feature = "rendering")]
 use starlightpdf::edit::ApplyRedactionsOptions;
-use starlightpdf::input::{BytesSourceOptions, FileSourceOptions, Source};
+use starlightpdf::input::{
+    BytesSourceOptions, FileSourceOptions, ReadAt, ReadAtSourceOptions, Source,
+};
 use starlightpdf::metadata::SetInfoDictionaryOptions;
 use starlightpdf::navigation::AddBookmarkOptions;
 use starlightpdf::objects::{ObjectId, ObjectOptions, StreamDataOptions};
@@ -216,6 +218,37 @@ impl Append for Collected {
             .unwrap_or_else(PoisonError::into_inner)
             .extend_from_slice(bytes);
         Ok(())
+    }
+}
+
+/// A file's bytes, summing the bytes served.
+struct Counting {
+    /// The file.
+    bytes: Vec<u8>,
+    /// Bytes served.
+    served: AtomicU64,
+}
+
+impl ReadAt for Counting {
+    fn read_at(&self, offset: u64, buffer: &mut [u8]) -> io::Result<usize> {
+        let rest = usize::try_from(offset)
+            .ok()
+            .and_then(|start| self.bytes.get(start..))
+            .unwrap_or_default();
+        let count = rest.len().min(buffer.len());
+        buffer
+            .get_mut(..count)
+            .unwrap_or_default()
+            .copy_from_slice(rest.get(..count).unwrap_or_default());
+        let _before = self.served.fetch_add(
+            u64::try_from(count).map_err(io::Error::other)?,
+            Ordering::Relaxed,
+        );
+        Ok(count)
+    }
+
+    fn size(&self) -> io::Result<u64> {
+        u64::try_from(self.bytes.len()).map_err(io::Error::other)
     }
 }
 
@@ -895,6 +928,57 @@ fn a_bookmark_with_a_view_is_added_on_a_page_with_a_malformed_box() -> Result<()
     ensure(target == TARGET, &format!("target {target}"))
 }
 
+/// An `Info` the trailer holds directly, against Table 15, is encrypted by a save with new
+/// passwords or the source's (ISO 32000-2:2020, 7.5.5, 7.6.2).
+///
+/// So for a split part; it reads back the same with the password.
+///
+/// # Errors
+///
+/// If a call fails, a string of it can be read or it reads back otherwise.
+#[test]
+fn a_direct_info_is_encrypted_when_saved() -> Result<(), String> {
+    let path = "save/info-direct.pdf";
+    let source = open(&corpus(path))?;
+    let part = source
+        .split(&by_pages(1))
+        .and_then(|parts| parts.next())
+        .map_err(|error| failure(&error))?
+        .ok_or("no part")?;
+    let encrypted = "encryption/r3-rc4-128-info-direct.pdf";
+    let kept = opened(read(&corpus(encrypted))?, "user").map_err(|error| failure(&error))?;
+    let mut cases = vec![(encrypted, &kept, None)];
+    for cipher in [Cipher::Rc4, Cipher::Aes128, Cipher::Aes256] {
+        cases.extend([(path, &source, Some(cipher)), (path, &part, Some(cipher))]);
+    }
+    for (relative, document, cipher) in cases {
+        let file = parse(&read(&corpus(relative))?)?;
+        let info = file.get(&file.trailer, "Info");
+        let mut secrets = Vec::new();
+        info.strings(&mut secrets);
+        for optimizations in [vec![], vec![Optimization::ObjectStreams]] {
+            let checked = || -> Result<(), String> {
+                let user = if cipher.is_some() { "user" } else { "" };
+                let mut options = protected(cipher, (user, ""), &[]);
+                options.optimizations.clone_from(&optimizations);
+                let written = saved(document, &options)?;
+                let reread = opened(written.clone(), "user").map_err(|error| failure(&error))?;
+                let again = parse(&plain(&reread)?)?;
+                ensure(
+                    secrets.len() == 2 && again.get(&again.trailer, "Info") == info,
+                    "Info differs",
+                )?;
+                ensure_unreadable(written, &secrets)
+            };
+            checked().map_err(|error| {
+                let name = cipher.map(Cipher::name);
+                format!("{relative}, {name:?}, {optimizations:?}: {error}")
+            })?;
+        }
+    }
+    Ok(())
+}
+
 /// A document opened with the user password alone saves to a file that opens with the source's
 /// passwords (ISO 32000-2:2020, 7.6.4.3).
 ///
@@ -1004,28 +1088,7 @@ fn a_protected_save_leaves_no_source_data_readable() -> Result<(), String> {
                 options.optimizations = optimizations;
                 let written =
                     saved(&document, &options).map_err(|error| format!("{case}: {error}"))?;
-                let file = parse(&written)?;
-                let mut places = Vec::new();
-                for object in file.objects.values() {
-                    object.value.strings(&mut places);
-                    if let Some(data) = object.data.as_ref()
-                        && let Ok((inflated, _rest)) =
-                            inflate::inflate(data, &mut (1_usize << 20_u32))
-                    {
-                        places.push(inflated);
-                    }
-                }
-                places.push(written);
-                for secret in &secrets {
-                    ensure(
-                        !places.iter().any(|place| {
-                            place
-                                .windows(secret.len())
-                                .any(|window| window == secret.as_slice())
-                        }),
-                        &format!("{case}: '{}' is readable", String::from_utf8_lossy(secret)),
-                    )?;
-                }
+                ensure_unreadable(written, &secrets).map_err(|error| format!("{case}: {error}"))?;
             }
         }
     }
@@ -1126,6 +1189,69 @@ fn a_repeated_key_keeps_its_last_value() -> Result<(), String> {
             page.get(format!("K{key}").as_bytes()) == Some(&number(&(key + 1).to_string()))
         }),
         "a key lost its last value",
+    )
+}
+
+/// A save that encrypts reads a long `Filter` array many streams share once to find a `Crypt` filter
+/// (ISO 32000-2:2020, 7.4.10).
+///
+/// It reads at most three times what an unprotected save does: two passes (14.4) and that array.
+///
+/// Where that array begins with `Crypt`, so that each stream would hold the rest, it fails.
+///
+/// # Errors
+///
+/// If a call fails, the save reads more or that of the array with `Crypt` does not fail.
+#[test]
+fn a_shared_filter_array_is_not_read_for_each_stream() -> Result<(), String> {
+    let mut bytes = read(&corpus("save/protect-shared-filters.pdf"))?;
+    // What picks the options comes before the header.
+    let start = bytes
+        .iter()
+        .position(|&byte| byte == b'%')
+        .ok_or("no header")?;
+    drop(bytes.drain(..start));
+    let served = |options: &SaveOptions| -> Result<u64, String> {
+        let counting = Arc::new(Counting {
+            bytes: bytes.clone(),
+            served: AtomicU64::new(0),
+        });
+        let read_at: Arc<dyn ReadAt> = Arc::<Counting>::clone(&counting);
+        let document = Source::from_read_at(&read_at, &ReadAtSourceOptions::default())
+            .and_then(|source| Document::open(&source, None, &OpenOptions::default()))
+            .map_err(|error| failure(&error))?;
+        let opened = counting.served.load(Ordering::Relaxed);
+        let _saved = saved(&document, options)?;
+        Ok(counting
+            .served
+            .load(Ordering::Relaxed)
+            .saturating_sub(opened))
+    };
+    let plain = served(&SaveOptions::default())?;
+    let options = protected(Some(Cipher::Rc4), ("secret", ""), &[]);
+    let encrypted = served(&options)?;
+    ensure(
+        encrypted <= plain.saturating_mul(3),
+        &format!("{encrypted} bytes read, {plain} unprotected"),
+    )?;
+    let names = b"[/A /A ";
+    let at = bytes
+        .windows(names.len())
+        .position(|window| window == names)
+        .ok_or("no array")?;
+    let mut crypt = bytes.clone();
+    let _names: Vec<u8> = crypt
+        .splice(at..at.saturating_add(names.len()), *b"[/Crypt")
+        .collect();
+    let document = opened(crypt, "").map_err(|error| failure(&error))?;
+    let sink = Sink::in_memory(&MemorySinkOptions::default()).map_err(|error| failure(&error))?;
+    let code = document
+        .save(&sink, None, &options)
+        .err()
+        .map(|error| error.code().name());
+    ensure(
+        code == Some(ErrorCode::LimitExceeded.name()),
+        &format!("beginning with Crypt: {code:?}"),
     )
 }
 
@@ -1571,6 +1697,36 @@ fn ensure(holds: bool, message: &str) -> Result<(), String> {
     } else {
         Err(String::from(message))
     }
+}
+
+/// Fails where one of `secrets` can be read in the saved file `written`, a string of an object or a
+/// stream inflated included.
+///
+/// # Errors
+///
+/// When one can or `written` cannot be parsed.
+fn ensure_unreadable(written: Vec<u8>, secrets: &[Vec<u8>]) -> Result<(), String> {
+    let mut places = Vec::new();
+    for object in parse(&written)?.objects.values() {
+        object.value.strings(&mut places);
+        if let Some(data) = object.data.as_ref()
+            && let Ok((inflated, _rest)) = inflate::inflate(data, &mut (1_usize << 20_u32))
+        {
+            places.push(inflated);
+        }
+    }
+    places.push(written);
+    for secret in secrets {
+        ensure(
+            !places.iter().any(|place| {
+                place
+                    .windows(secret.len())
+                    .any(|window| window == secret.as_slice())
+            }),
+            &format!("'{}' is readable", String::from_utf8_lossy(secret)),
+        )?;
+    }
+    Ok(())
 }
 
 /// A Gray save at 16 pixels an inch writes each image it holds at 16 x 16.

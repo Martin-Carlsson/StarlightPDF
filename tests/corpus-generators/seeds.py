@@ -7,7 +7,7 @@ save/protect-*.pdf.
 import base64
 import zlib
 
-from pdf import BINARY, document, stream
+from pdf import BINARY, document, stream, write
 
 TEXT = b"BT /F1 12 Tf 72 712 Td (Seed) Tj ET\n" * 3
 # fuzz/fuzz_targets/xref_stream_flate.rs's file up to object 4, then object 4.
@@ -115,15 +115,28 @@ def save_options() -> bytes:
     return b"\x7f" + two_pages()
 
 
-def protect(flags: int, how: int, denied: int) -> bytes:
-    """Return a seed of the save targets: ten bytes picking a protected save, a file.
+def shared_filters() -> bytes:
+    """Return a file of 40 streams sharing a Filter array of 3000 names (7.3.8.2)."""
+    streams = " ".join(f"{number} 0 R" for number in range(5, 45))
+    bodies: list[str | bytes] = [
+        f"<< /Type /Catalog /Pages 2 0 R /Streams [{streams}] >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+        "<< /Type /Page /Parent 2 0 R /Resources << >> >>",
+        "[" + "/A " * 3000 + "]",
+        *[stream("<< /Filter 4 0 R ", b"")] * 40,
+    ]
+    return write(bodies)
+
+
+def protect(flags: int, how: int, denied: int, file: bytes) -> bytes:
+    """Return a seed of the save targets: ten bytes picking a protected save, `file`.
 
     `flags` picks as in `save_options`, and 0x80 the protection; `how` is 0 for RC4, 1
     for AES-128 or 2 for AES-256, plus 4 for an owner and 8 for a user password; the
     bits of `denied` pick restrictions. The bytes between are 0: images stay as they
     are and save-joined inserts the first page.
     """
-    return bytes([flags]) + bytes(7) + bytes([how, denied]) + two_pages()
+    return bytes([flags]) + bytes(7) + bytes([how, denied]) + file
 
 
 def files() -> dict[str, bytes]:
@@ -133,9 +146,10 @@ def files() -> dict[str, bytes]:
         "streams/xref-stream-flate.bin": xref_stream(),
         "save/options-every.pdf": save_options(),
         # An owner password alone, denying printing; packed, strict and edited.
-        "save/protect-rc4.pdf": protect(0xEF, 4, 0x20),
+        "save/protect-rc4.pdf": protect(0xEF, 4, 0x20, two_pages()),
         # A user password alone, denying filling forms; not packed.
-        "save/protect-aes-128.pdf": protect(0xE0, 9, 0x10),
+        "save/protect-aes-128.pdf": protect(0xE0, 9, 0x10, two_pages()),
         # Both passwords, denying everything.
-        "save/protect-aes-256.pdf": protect(0xEF, 14, 0x7F),
+        "save/protect-aes-256.pdf": protect(0xEF, 14, 0x7F, two_pages()),
+        "save/protect-shared-filters.pdf": protect(0x80, 8, 0, shared_filters()),
     }
