@@ -245,11 +245,15 @@ pub(in crate::render::text) fn load(
         key.and_then(|number| run.caches.fonts.loaded.tables.entries_mut().get(number))
     {
         let cache = &mut run.caches.fonts.loaded;
-        let program = match (tables.file, tables.face) {
-            (Some(id), _) => cache.program(job, &data::reference(id))?,
-            (None, Some(face)) => cache.face(job, face)?,
-            (None, None) => None,
+        let mut program = match tables.file {
+            Some(id) => cache.program(job, &data::reference(id))?,
+            None => None,
         };
+        if program.is_none()
+            && let Some(face) = tables.face
+        {
+            program = cache.face(job, face)?;
+        }
         return Ok(Rc::new(Font {
             given: font.clone(),
             id: font.id(),

@@ -449,6 +449,8 @@ pub(super) fn simple(
         job.warn("9.6.2.1", "a font has no Widths")?;
     }
     tables.measured |= standard.is_some();
+    // A program that cannot be used draws as none embedded (9.8.2).
+    tables.embedded &= embedded.is_some();
     if !tables.embedded {
         if metrics.is_some() {
             tables.stand_in = StandIn::Faced;
