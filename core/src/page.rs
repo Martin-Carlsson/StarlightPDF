@@ -10,6 +10,8 @@ mod append;
 pub(crate) mod display;
 mod image;
 mod path;
+#[cfg(feature = "rendering")]
+mod text;
 pub(crate) mod tree;
 
 use alloc::collections::BTreeMap;
@@ -552,21 +554,34 @@ impl Page {
         path::draw(self, options)
     }
 
-    /// Draws text.
-    ///
-    /// Not implemented: fails with [`ErrorCode::NotImplemented`].
+    /// Draws left-to-right text of `WinAnsiEncoding` in a standard font, not embedded, its lines
+    /// starting and numbers at most 1,000,000 (ISO 32000-2:2020, 9.4, 9.6.2.2). Other fonts,
+    /// `fallback`, gradients and `layer` are not implemented.
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::NotImplemented`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
+    /// [`ErrorCode::NotImplemented`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::CapabilityMissing`] without rendering built in, [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
     pub fn draw_text(
         &self,
         layer: Option<&Layer>,
         options: &DrawTextOptions,
     ) -> Result<(), PdfError> {
-        let _: Option<&Layer> = layer;
-        let _: &DrawTextOptions = options;
-        Err(PdfError::new(ErrorCode::NotImplemented, "Page::draw_text"))
+        /// The operation.
+        const DRAW: &str = "Page::draw_text";
+        self.overlay.ensure_open(DRAW)?;
+        #[cfg(feature = "rendering")]
+        {
+            if layer.is_some() {
+                return Err(PdfError::new(ErrorCode::NotImplemented, DRAW));
+            }
+            text::draw(self, options)
+        }
+        #[cfg(not(feature = "rendering"))]
+        {
+            let _: Option<&Layer> = layer;
+            let _: &DrawTextOptions = options;
+            Err(PdfError::new(ErrorCode::CapabilityMissing, DRAW))
+        }
     }
 
     /// Writes the page as SVG or PostScript.

@@ -2,7 +2,7 @@
 
 mod open;
 
-use alloc::collections::BTreeSet;
+use alloc::collections::BTreeMap;
 
 use open::Closed;
 
@@ -26,7 +26,12 @@ pub(super) struct Resource<'making> {
     pub make: &'making dyn Fn() -> Result<Object, PdfError>,
     /// The start of its name.
     pub prefix: &'static str,
+    /// Whether an object added or changed here serves as it, where one may.
+    pub same: Option<Serves<'making>>,
 }
+
+/// Whether an object serves as a resource.
+type Serves<'making> = &'making dyn Fn(&Object) -> bool;
 
 /// Appends to `page` the operators `before`, the name of `resource` where given, and `after`,
 /// painting with `opacity` and `blend`.
@@ -62,13 +67,14 @@ pub(super) fn append(
     } else {
         Dictionary::new()
     };
-    let free = |category, prefix| named(objects, overlay, &resources, (category, prefix));
+    let free =
+        |category, prefix, same| named(objects, overlay, &resources, (category, prefix, same));
     let state_listed = state
         .is_some()
-        .then(|| free(b"ExtGState", "GS"))
+        .then(|| free(b"ExtGState", "GS", None))
         .transpose()?;
     let listed = resource
-        .map(|given| free(given.category, given.prefix))
+        .map(|given| free(given.category, given.prefix, given.same))
         .transpose()?;
     let existing = streams(objects, overlay, dictionary.get(b"Contents"))?;
     let open = left(objects, overlay, &existing)?;
@@ -110,7 +116,9 @@ pub(super) fn append(
         resources.retain(|entry| entry.0 != category);
         resources.push((category.to_vec(), Object::Dictionary(entries)));
     };
-    if let (Some(given), Some(place)) = (resource, listed) {
+    if let (Some(given), Some(place)) = (resource, listed)
+        && place.0.iter().all(|entry| entry.0 != place.1.as_bytes())
+    {
         list(given.category, place, (given.make)()?);
     }
     if let (Some(value), Some(place)) = (state, state_listed) {
@@ -194,7 +202,8 @@ fn left(
     Ok(Some((copies, closing)))
 }
 
-/// The entries of `category` in `resources`, and a name starting with `prefix` none has.
+/// The entries of `category` in `resources`, and a name starting with `prefix` none has, or that
+/// of an object which is `same`.
 ///
 /// # Errors
 ///
@@ -203,17 +212,31 @@ fn named(
     objects: Objects<'_>,
     overlay: &Overlay,
     resources: &Dictionary,
-    (category, prefix): (&[u8], &str),
+    (category, prefix, same): (&[u8], &str, Option<Serves<'_>>),
 ) -> Result<(Dictionary, String), PdfError> {
     let held = resources
         .iter()
         .find(|entry| entry.0 == category)
         .map_or(Object::Null, |entry| entry.1.clone());
     let entries = dictionary_entries(objects, overlay, held)?;
-    let taken: BTreeSet<&[u8]> = entries.iter().map(|entry| entry.0.as_slice()).collect();
+    let taken: BTreeMap<&[u8], &Object> = entries
+        .iter()
+        .map(|entry| (entry.0.as_slice(), &entry.1))
+        .collect();
     let label = (1_usize..=entries.len().saturating_add(1))
-        .map(|number| format!("{prefix}{number}"))
-        .find(|label| !taken.contains(label.as_bytes()))
+        .map(|number| {
+            let label = format!("{prefix}{number}");
+            let usable = match (taken.get(label.as_bytes()), same) {
+                (None, _) => true,
+                (Some(&&Object::Reference(id)), Some(serves)) => overlay
+                    .get(objects, id.number)?
+                    .is_some_and(|found| found.0 == id.generation && serves(&found.1)),
+                (Some(_), _) => false,
+            };
+            Ok(usable.then_some(label))
+        })
+        .find_map(Result::transpose)
+        .transpose()?
         .ok_or_else(|| PdfError::new(ErrorCode::LimitExceeded, objects.operation()))?;
     Ok((entries, label))
 }

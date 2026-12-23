@@ -18,14 +18,14 @@ const DRAW: &str = "Page::draw_path";
 
 /// The farthest a coordinate or length goes: 1,000,000 points, over which an arc stays within
 /// 0.01 point of its ellipse.
-const FARTHEST: i128 = 1_000_000 * SCALE;
+pub(super) const FARTHEST: i128 = 1_000_000 * SCALE;
 
 /// A dash length under this, a millionth of a point, counts as 0: a reader may round it to that.
 const LEAST_DASH: i128 = 1_000_000;
 
 /// The operators that set the colour `paint`, by its components `names`, RGB and CMYK; none for
 /// an empty one (ISO 32000-2:2020, 8.6.8).
-fn coloured(paint: &str, names: [&str; 2]) -> Option<String> {
+pub(super) fn coloured(paint: &str, names: [&str; 2]) -> Option<String> {
     let mut out = String::new();
     if paint.is_empty() {
         return Some(out);
@@ -47,10 +47,7 @@ fn coloured(paint: &str, names: [&str; 2]) -> Option<String> {
 ///
 /// [`ErrorCode::NotImplemented`] for a gradient or `pattern`, [`ErrorCode::InvalidArgument`] for an option [`operators`] refuses or an opacity outside 0 to 1, else as [`append`].
 pub(super) fn draw(page: &Page, options: &DrawPathOptions) -> Result<(), PdfError> {
-    let gradient = |paint: &String| {
-        paint.starts_with("linear-gradient(") || paint.starts_with("radial-gradient(")
-    };
-    if !options.pattern.is_empty() || gradient(&options.fill) || gradient(&options.stroke) {
+    if !options.pattern.is_empty() || is_gradient(&options.fill) || is_gradient(&options.stroke) {
         return Err(PdfError::new(ErrorCode::NotImplemented, DRAW));
     }
     let shown = opacity(options.opacity, DRAW)?;
@@ -58,8 +55,13 @@ pub(super) fn draw(page: &Page, options: &DrawPathOptions) -> Result<(), PdfErro
     append(page, DRAW, (shown, options.blend_mode), (&body, ""), None)
 }
 
+/// Whether `paint` is a gradient.
+pub(super) fn is_gradient(paint: &str) -> bool {
+    paint.starts_with("linear-gradient(") || paint.starts_with("radial-gradient(")
+}
+
 /// `value` in fixed point; `None` past [`FARTHEST`] or not finite.
-fn measured(value: f64) -> Option<i128> {
+pub(super) fn measured(value: f64) -> Option<i128> {
     fixed(value).filter(|units| units.saturating_abs() <= FARTHEST)
 }
 

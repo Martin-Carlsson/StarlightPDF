@@ -209,13 +209,14 @@ def draw_text(
 A line breaks at each line feed and, with `width`, at the last space that fits, which is dropped. A word wider than
 `width` stays whole on its own line.
 
-`Center` and `End` place each line in `width`, or in the widest line without it. `Justify` widens the spaces of each
-wrapped line to fill `width`, but not of a paragraph's last line; without `width` it is `Start`.
+`Center` and `End` place each line in `width`, or in the widest line without it; a line wider than `width` starts at
+`x`. `Justify` widens the spaces of each wrapped line to fill `width`, but not of a paragraph's last line; without
+`width` it is `Start`.
 
 Fails with:
 
-- `InvalidArgument` for a color in another form, or a number that is not finite, beyond ±1,000,000 or outside the range
-  above.
+- `InvalidArgument` for a color in another form, a number that is not finite, beyond ±1,000,000 or outside the range
+  above, or a line that would start beyond ±1,000,000.
 - `NotImplemented` for another font, a `fallback`, a gradient, `direction` `RightToLeft` or `Vertical`, a right-to-left
   character under `Auto`, or a `layer`.
 - `Unsupported` for a character WinAnsiEncoding lacks, a tab included.

@@ -126,6 +126,7 @@ pub(super) fn draw(
         count: 3,
         make: &|| xobject(&page.overlay, &shared).map(Object::Reference),
         prefix: "Im",
+        same: None,
     };
     append(
         page,
