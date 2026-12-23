@@ -47,8 +47,8 @@ const RENDER = [
   "resolution",
   "usage",
 ];
-/** An expected render: its size, then each pixel named and its colour. */
-export const PIXELS = /^\d+x\d+(?: \d+,\d+=(?:[0-9a-f]{2}|[0-9a-f]{6})(?:~\d+)?)+$/u;
+/** An expected render: its size, then each pixel named and its colour, or with `!` any colour but that. */
+export const PIXELS = /^\d+x\d+(?: \d+,\d+=!?(?:[0-9a-f]{2}|[0-9a-f]{6})(?:~\d+)?)+$/u;
 
 /**
  * The clause and message of each warning `document` holds.
@@ -85,10 +85,11 @@ export async function withinRender(api, document, fresh, given, expected) {
   return missing.length > 0 ? `not in a render: ${missing.join(";")}` : WITHIN;
 }
 
-/** `token` where `image` has its colour within its tolerance, else the colour it has. @type {(image: import("./decode.mjs").Image, token: string) => string} */
+/** `token` where `image` has its colour within its tolerance, or with `!` one outside it, else the colour it has. @type {(image: import("./decode.mjs").Image, token: string) => string} */
 export function matched(image, token) {
-  const [place = "", value = ""] = token.split("=");
-  const [colour = "", allowed = "0"] = value.split("~");
+  const [place = "", given = ""] = token.split("=");
+  const differs = given.startsWith("!");
+  const [colour = "", allowed = "0"] = given.slice(differs ? 1 : 0).split("~");
   const [column, row] = place.split(",");
   const found = pixel(image, integer(column), integer(row));
   if (found === undefined) {
@@ -98,7 +99,7 @@ export function matched(image, token) {
   const tolerance = integer(allowed, U8);
   const close =
     found.length === wanted.length && found.every((have, at) => Math.abs(have - (wanted[at] ?? Infinity)) <= tolerance);
-  return close ? token : `${place}=${hex(found)}`;
+  return close === differs ? `${place}=${hex(found)}` : token;
 }
 
 /**

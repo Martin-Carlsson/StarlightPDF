@@ -72,6 +72,7 @@ test("each string-literal union the package declares lists its core kind's names
     "Cipher",
     "ColorSpace",
     "ErrorCode",
+    "FieldKind",
     "ImageFormat",
     "Optimization",
     "Permission",
