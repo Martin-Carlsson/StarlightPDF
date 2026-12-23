@@ -26,7 +26,7 @@ pub(super) struct Resource<'making> {
     pub make: &'making dyn Fn() -> Result<Object, PdfError>,
     /// The start of its name.
     pub prefix: &'static str,
-    /// Whether an object added or changed here serves as it, where one may.
+    /// Whether an object, direct or added or changed here, serves as it, where one may.
     pub same: Option<Serves<'making>>,
 }
 
@@ -67,16 +67,17 @@ pub(super) fn append(
     } else {
         Dictionary::new()
     };
+    let equal = |found: &Object| gives(found, opacity, blend);
     let free =
         |category, prefix, same| named(objects, overlay, &resources, (category, prefix, same));
     let state_listed = state
         .is_some()
-        .then(|| free(b"ExtGState", "GS", None))
+        .then(|| free(b"ExtGState", "GS", Some(&equal)))
         .transpose()?;
     let listed = resource
         .map(|given| free(given.category, given.prefix, given.same))
         .transpose()?;
-    let existing = streams(objects, overlay, dictionary.get(b"Contents"))?;
+    let mut existing = streams(objects, overlay, dictionary.get(b"Contents"))?;
     let open = left(objects, overlay, &existing)?;
     let wrapped = open.is_some();
     let (copies, closing) = open.unwrap_or_default();
@@ -103,6 +104,7 @@ pub(super) fn append(
         copies.len().saturating_add(count).saturating_add(3),
         operation,
     )?;
+    overlay.share(copies, &mut existing, operation)?;
     let content = |bytes: Vec<u8>| {
         overlay
             .add(
@@ -116,12 +118,16 @@ pub(super) fn append(
         resources.retain(|entry| entry.0 != category);
         resources.push((category.to_vec(), Object::Dictionary(entries)));
     };
+    let new =
+        |place: &(Dictionary, String)| place.0.iter().all(|entry| entry.0 != place.1.as_bytes());
     if let (Some(given), Some(place)) = (resource, listed)
-        && place.0.iter().all(|entry| entry.0 != place.1.as_bytes())
+        && new(&place)
     {
         list(given.category, place, (given.make)()?);
     }
-    if let (Some(value), Some(place)) = (state, state_listed) {
+    if let (Some(value), Some(place)) = (state, state_listed)
+        && new(&place)
+    {
         list(b"ExtGState", place, value);
     }
     if !resources.is_empty() {
@@ -135,13 +141,7 @@ pub(super) fn append(
         if wrapped {
             items.push(content(b"q\n".to_vec())?);
         }
-        let first = items.len();
         items.extend(existing);
-        for (at, bytes) in copies {
-            if let Some(item) = items.get_mut(first.saturating_add(at)) {
-                *item = content(bytes)?;
-            }
-        }
         items.push(own);
         Object::Array(items)
     };
@@ -171,6 +171,15 @@ fn dictionary_entries(
         | Object::Stream(..)
         | Object::String(_) => Err(objects.malformed()),
     }
+}
+
+/// Whether `found` is as [`state`] gives it.
+fn gives(found: &Object, opacity: f64, blend: BlendMode) -> bool {
+    let number = |key: &[u8]| matches!(found.get(key), Some(Object::Real(value)) if value.to_bits() == opacity.to_bits());
+    matches!(*found, Object::Dictionary(ref entries) if entries.len() == 3)
+        && number(b"ca")
+        && number(b"CA")
+        && matches!(found.get(b"BM"), Some(Object::Name(name)) if name == blend.name().as_bytes())
 }
 
 /// What [`open::closed`] gives for the page's content streams `existing`, then the `Q` of a `q`
@@ -231,7 +240,8 @@ fn named(
                 (Some(&&Object::Reference(id)), Some(serves)) => overlay
                     .get(objects, id.number)?
                     .is_some_and(|found| found.0 == id.generation && serves(&found.1)),
-                (Some(_), _) => false,
+                (Some(&found), Some(serves)) => serves(found),
+                (Some(_), None) => false,
             };
             Ok(usable.then_some(label))
         })
