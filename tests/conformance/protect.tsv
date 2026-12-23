@@ -31,6 +31,7 @@ encryption_bytes	tests/corpus/page-count/one-page.pdf	saved	cipher=Aes256	owner_
 encryption_bytes	tests/corpus/page-count/one-page.pdf	saved	cipher=Rc4	owner_password=owner	restrictions=Copy,Edit	Rc4 false Copy,Edit
 # 7.6: new protection replaces that of the source, whose passwords no longer open it
 info_bytes	tests/corpus/encryption/r4-aes-128.pdf	password=user	saved	cipher=Aes256	user_password=new	owner_password=boss	saved_password=new	key=title	Secret title
+info_bytes	tests/corpus/encryption/r4-aes-128.pdf	password=user	saved	cipher=Aes256	user_password=new	owner_password=boss	saved_password=boss	key=title	Secret title
 encryption_bytes	tests/corpus/encryption/r4-aes-128.pdf	password=user	saved	cipher=Aes256	user_password=new	owner_password=boss	InvalidPassword
 encryption_bytes	tests/corpus/encryption/r4-aes-128.pdf	password=user	saved	cipher=Aes256	user_password=new	owner_password=boss	saved_password=owner	InvalidPassword
 # 7.6: a part of a split is encrypted as a document is, by its own object numbers (7.6.3.2); its content is q 100 0 0 100 50 50 cm /Im1 Do Q
