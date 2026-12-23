@@ -2380,3 +2380,22 @@ render_bytes	tests/corpus/optimize/gray-forms-chain.pdf	saved	color_space=Gray	g
 render_bytes	tests/corpus/optimize/gray-forms-chain-first.pdf	saved	color_space=Gray	grey~2
 # 12.8: color_space=Gray would break gray-signed-limit.pdf's signed field
 render_bytes	tests/corpus/optimize/gray-signed-limit.pdf	saved	color_space=Gray	SignaturesWouldBreak
+# Salvage, ISO 32000-2:2020, 7.7.3.2: a skipped kid takes no index; page 1, the third kid, draws its black square from 20,20 to 70,70
+render_bytes	tests/corpus/repair/kid-absent.pdf	index=1	resolution=72	200x100 45,55=000000 100,50=ffffff
+render_file	tests/corpus/repair/kid-absent.pdf	index=1	resolution=72	200x100 45,55=000000 100,50=ffffff
+render_bytes	tests/corpus/repair/kid-unparsable.pdf	index=1	resolution=72	200x100 45,55=000000 100,50=ffffff
+render_file	tests/corpus/repair/kid-unparsable.pdf	index=1	resolution=72	200x100 45,55=000000 100,50=ffffff
+# 7.5.5, 7.7.3.2: a file cut within its third page renders the two before it
+render_bytes	tests/corpus/repair/cut-in-page.pdf	resolution=72	200x100 45,55=000000 100,50=ffffff
+render_file	tests/corpus/repair/cut-in-page.pdf	resolution=72	200x100 45,55=000000 100,50=ffffff
+render_bytes	tests/corpus/repair/cut-in-page.pdf	index=1	resolution=72	200x100 45,55=000000 100,50=ffffff
+render_file	tests/corpus/repair/cut-in-page.pdf	index=1	resolution=72	200x100 45,55=000000 100,50=ffffff
+# 7.3.8.2: a stream the end of the file cuts holds the data before the cut, the square and the next line's at 100,20
+render_bytes	tests/corpus/repair/stream-cut.pdf	resolution=72	200x100 45,55=000000 125,55=000000 180,50=ffffff
+render_file	tests/corpus/repair/stream-cut.pdf	resolution=72	200x100 45,55=000000 125,55=000000 180,50=ffffff
+# 7.3.8.2, 7.4.4: so under FlateDecode, cut halfway
+render_bytes	tests/corpus/repair/stream-cut-flate.pdf	resolution=72	200x100 45,55=000000 180,50=ffffff
+render_file	tests/corpus/repair/stream-cut-flate.pdf	resolution=72	200x100 45,55=000000 180,50=ffffff
+# 7.5.4: a first subsection 1 5 whose first entry is 0000000000 65535 f counts from 0, so contents 1 is the square
+render_bytes	tests/corpus/repair/table-from-one.pdf	resolution=72	200x100 45,55=000000 100,50=ffffff
+render_file	tests/corpus/repair/table-from-one.pdf	resolution=72	200x100 45,55=000000 100,50=ffffff

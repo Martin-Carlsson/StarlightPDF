@@ -213,21 +213,22 @@ fn a_document_with_inserted_pages_inserts_into_itself() -> Result<(), Box<dyn Er
     Ok(())
 }
 
-/// A page tree kid that is a free object, so null, is malformed after an edit as before it
-/// (ISO 32000-2:2020, 7.3.10, 7.7.3.2).
+/// A page tree kid that is a free object, so null, is skipped after an edit as before it: the
+/// page and the blank page inserted, and no page 2 (ISO 32000-2:2020, 7.3.10, 7.7.3.2).
 ///
 /// # Errors
 ///
-/// If a call fails or the page is not `Malformed`.
+/// If a call fails, the count is not 2 or page 2 is not `InvalidArgument`.
 #[test]
-fn a_free_kid_is_malformed_after_an_edit() -> Result<(), Box<dyn Error>> {
+fn a_free_kid_is_skipped_after_an_edit() -> Result<(), Box<dyn Error>> {
     let document = corpus("pages/kid-missing.pdf")?;
     drop(document.insert_blank_page(&InsertBlankPageOptions::default())?);
+    let count = document.page_count()?;
     let mut options = PageOptions::default();
-    options.index = 1;
+    options.index = 2;
     let code = document.page(&options).err().map(|error| error.code());
-    if code != Some(ErrorCode::Malformed) {
-        return Err(format!("{code:?}, not Malformed").into());
+    if (count, code) != (2, Some(ErrorCode::InvalidArgument)) {
+        return Err(format!("{count} pages, page 2 {code:?}").into());
     }
     Ok(())
 }
@@ -710,6 +711,33 @@ fn a_parts_pages_are_its_own_before_saving() -> Result<(), Box<dyn Error>> {
     let _first = parts.next()?;
     let second = parts.next()?.ok_or("no part")?;
     same(&every(&second)?, SOURCE_PAGES.get(2..4).unwrap_or_default())?;
+    Ok(())
+}
+
+/// An inserted page's reference past the source's objects, or to its object 0, is null
+/// (ISO 32000-2:2020, 7.3.10).
+///
+/// # Errors
+///
+/// If a call fails or the inserted page gives other than null for `X` and `Y`.
+#[test]
+fn a_reference_past_the_sources_objects_is_inserted_as_null() -> Result<(), Box<dyn Error>> {
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /X 9 0 R /Y 0 0 R >>",
+    ];
+    let target = corpus("insert/target.pdf")?;
+    target.insert_pages(
+        &opened(pdf::file("2.0", "\r\n", &objects))?,
+        &InsertPagesOptions::default(),
+    )?;
+    let mut last = PageOptions::default();
+    last.index = target.page_count()?.saturating_sub(1);
+    let page = text(&target, target.page(&last)?.id()?)?;
+    if !page.contains("/X null") || !page.contains("/Y null") {
+        return Err(format!("inserted page {page}").into());
+    }
     Ok(())
 }
 

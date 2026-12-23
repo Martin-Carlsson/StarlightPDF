@@ -720,15 +720,19 @@ impl Overlay {
     }
 
     /// Keeps that a walk begun after `changes` changes with the store's rebuilt state `rebuilt`
-    /// found a wrong `Count` at node `number`, 0 for a root written in the catalog, unless one was
-    /// kept then or later.
-    pub(crate) fn keep_wrong(&self, (changes, rebuilt): (u64, bool), number: u32) {
+    /// found a wrong `Count` at node `number`, 0 for a root written in the catalog, or a kid
+    /// `number` skipped, and the deviation's `message`, unless one was kept then or later.
+    pub(crate) fn keep_wrong(
+        &self,
+        (changes, rebuilt): (u64, bool),
+        (number, message): (u32, &'static str),
+    ) {
         self.walk(|walked| {
             if walked
                 .wrong
                 .is_none_or(|kept| kept.1 != rebuilt || kept.0 < changes)
             {
-                walked.wrong = Some((changes, rebuilt, number));
+                walked.wrong = Some((changes, rebuilt, number, message));
             }
         });
     }
@@ -1084,10 +1088,10 @@ impl Overlay {
         edits
     }
 
-    /// The changes after which a walk found a wrong `Count`, and the first node it found one at,
-    /// kept by [`Self::keep_wrong`], by number, 0 for a root written in the catalog, while the
-    /// store's rebuilt state is `rebuilt`.
-    pub(crate) fn wrong(&self, rebuilt: bool) -> Option<(u64, u32)> {
+    /// The changes after which a walk found a wrong `Count` or skipped a kid, and the first node or
+    /// kid it found, kept by [`Self::keep_wrong`], by number, 0 for a root written in the catalog,
+    /// with the deviation's message, while the store's rebuilt state is `rebuilt`.
+    pub(crate) fn wrong(&self, rebuilt: bool) -> Option<(u64, (u32, &'static str))> {
         if !self.walking.load(Ordering::Acquire) {
             return None;
         }
@@ -1097,7 +1101,7 @@ impl Overlay {
             .as_ref()
             .and_then(|walked| walked.wrong)
             .filter(|kept| kept.1 == rebuilt)
-            .map(|kept| (kept.0, kept.2))
+            .map(|kept| (kept.0, (kept.2, kept.3)))
     }
 }
 
@@ -1333,8 +1337,9 @@ struct Walked {
     /// first, and whether the store was rebuilt when they were read.
     nodes: (bool, VecDeque<Node>),
     /// The first node a walk found a wrong `Count` at, by number, 0 for a root written in the
-    /// catalog, with the changes and whether the store was rebuilt when it began.
-    wrong: Option<(u64, bool, u32)>,
+    /// catalog, or kid it skipped, with the changes and whether the store was rebuilt when it
+    /// began, and the deviation's message.
+    wrong: Option<(u64, bool, u32, &'static str)>,
 }
 
 /// The generation of object `number` that its entry in `objects` gives; `None` when free or

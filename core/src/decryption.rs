@@ -1086,13 +1086,17 @@ fn encrypt_cbc(key_iv: &[u8], data: &mut [u8]) {
 }
 
 /// The first element of the file identifier in the trailer at `trailer`; empty when missing
-/// (ISO 32000-2:2020, 14.4).
+/// (ISO 32000-2:2020, 7.5.5 and 14.4).
 ///
 /// # Errors
 ///
-/// [`ErrorCode::Malformed`] for a damaged trailer, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget.
+/// [`ErrorCode::Malformed`] for a damaged trailer it is not before the damage of, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget.
 fn file_id(objects: Objects<'_>, trailer: At) -> Result<Vec<u8>, PdfError> {
-    let Some(Value::Array(at)) = objects.get(trailer, b"ID")? else {
+    let found = objects.get(trailer, b"ID")?;
+    if found.is_none() && objects.salvaged(trailer).is_some() {
+        return Err(objects.malformed());
+    }
+    let Some(Value::Array(at)) = found else {
         return Ok(Vec::new());
     };
     let mut reader = objects.reader(at)?;

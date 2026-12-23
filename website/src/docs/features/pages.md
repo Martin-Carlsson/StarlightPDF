@@ -196,7 +196,8 @@ the pages as a list would, reading the next page at each step.
 
 ### `Document.page_count`
 
-The number of pages the page tree reaches. A wrong `Count` in the file is a warning; under `strict`, an error.
+The number of pages the page tree reaches, skipping a kid that is missing or unreadable. That, or a wrong `Count` in the
+file, is a warning; under `strict`, an error.
 
 ```rust
 pub fn page_count(&self) -> Result<u32, PdfError>

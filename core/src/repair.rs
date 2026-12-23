@@ -8,14 +8,14 @@ use crate::objects::{ObjectId, XrefEntry, XrefKind};
 use crate::pull::Pull;
 use crate::store::{Lengths, Meter, Objects};
 use crate::stream::decoder;
-use crate::xref;
+use crate::xref::{self, TrailerAt};
 use alloc::collections::{BTreeMap, VecDeque};
 use core::cell::Cell;
 use core::cmp::Reverse;
 use core::mem;
 
 use crate::syntax::{
-    At, Input, Keyword, Reader, Token, Value, is_regular, is_white_space, matching, word,
+    Input, Keyword, Reader, Token, Value, is_regular, is_white_space, matching, word,
 };
 use crate::{ErrorCode, PdfError};
 
@@ -965,7 +965,10 @@ fn token_at(bytes: &[u8], at: usize, word: &[u8], file_start: bool) -> bool {
             }))
 }
 
-/// The last of `trailers` that is a dictionary with `Root`, else the last that is a dictionary.
+/// The last of `trailers` that is a dictionary with `Root`, else the last that is a dictionary,
+/// with the entries before its damage where damaged.
+///
+/// A damaged one reads as those entries, and without `Root` is left out (ISO 32000-2:2020, 7.5.5).
 ///
 /// # Errors
 ///
@@ -974,7 +977,7 @@ fn token_at(bytes: &[u8], at: usize, word: &[u8], file_start: bool) -> bool {
 pub(crate) fn trailer(
     objects: Objects<'_>,
     trailers: &VecDeque<Trailer>,
-) -> Result<Option<At>, PdfError> {
+) -> Result<Option<TrailerAt>, PdfError> {
     let mut fallback = None;
     for &candidate in trailers.iter().rev() {
         let read = match candidate {
@@ -1000,13 +1003,29 @@ pub(crate) fn trailer(
                 Ok(_) | Err(_) => continue,
             }
         }
-        match objects.get(at, b"Root") {
-            Ok(Some(_)) => return Ok(Some(at)),
+        let (mut root, mut kept) = (objects.get(at, b"Root"), None);
+        if root
+            .as_ref()
+            .is_err_and(|error| error.code() == ErrorCode::Malformed)
+        {
+            match objects.salvage(at) {
+                Ok(None) => {}
+                Ok(Some(count)) => {
+                    kept = Some(count);
+                    root = objects.get_kept(at, b"Root", kept);
+                }
+                Err(error) => root = Err(error),
+            }
+        }
+        match root {
+            Ok(Some(_)) => return Ok(Some((at, kept))),
             Err(error) if matches!(error.code(), ErrorCode::Io | ErrorCode::BudgetExceeded) => {
                 return Err(error);
             }
+            // Damaged without it: the catalog is found by scanning.
+            Ok(None) if kept.is_some() => {}
             Ok(None) | Err(_) => {
-                fallback = fallback.or(Some(at));
+                fallback = fallback.or(Some((at, None)));
             }
         }
     }
