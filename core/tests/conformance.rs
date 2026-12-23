@@ -89,6 +89,27 @@ const COLOR_SPACES: [(ColorSpace, &str); 3] = [
 /// Held while a line is appended to the file `STARLIGHTPDF_DIGESTS` names.
 static DIGESTS: Mutex<()> = Mutex::new(());
 
+/// The keys of `draw_image`.
+const DRAW: [&str; 17] = [
+    "decoded_limit",
+    "draws",
+    "format",
+    "frame",
+    "height",
+    "ignore_orientation",
+    "index",
+    "mask",
+    "on",
+    "opacity",
+    "page_height",
+    "page_width",
+    "read",
+    "strict",
+    "width",
+    "x",
+    "y",
+];
+
 /// The keys without a value.
 const FLAGS: [&str; 16] = [
     "allow_loss",
@@ -616,7 +637,7 @@ fn call(operation: &str, args: &[&str], expected: &str) -> Result<String, String
         "insert_blank_page" => inserted(&case),
         "create" => created(&case),
         "draw_image" => drawn(relative, &case),
-        _ => perform(family, &case, source(relative, file)?, expected),
+        _ => perform(family, &case, relative, file, expected),
     };
     match result {
         Ok(value) => Ok(value),
@@ -754,11 +775,12 @@ fn combine(operation: &str, family: &str, case: &Case) -> Result<(), String> {
     Ok(())
 }
 
-/// Creates a document with `case`'s version, inserts its pages, with `saved` saves and reopens; gives its version.
+/// Creates a document with `case`'s version, inserts its pages, with `saved` saves with its `mode=` and reopens; gives
+/// its version.
 ///
 /// # Errors
 ///
-/// The failure of the first call that fails, or a case failure if two saves differ.
+/// The failure of the first call that fails, or a case failure for `mode=` without `saved` or if two saves differ.
 fn created(case: &Case) -> Result<String, Failure> {
     let mut options = CreateOptions::default();
     options.version = case.save.version;
@@ -766,8 +788,13 @@ fn created(case: &Case) -> Result<String, Failure> {
     for page in &case.pages {
         drop(document.insert_blank_page(page)?);
     }
+    if has(case, "mode") && !has(case, "saved") {
+        return Err(Failure::Case(String::from("mode= needs saved")));
+    }
     if has(case, "saved") {
-        document = reopen(twice(&document, &SaveOptions::default(), None, case)?, case)?;
+        let mut save = SaveOptions::default();
+        save.mode = case.save.mode;
+        document = reopen(twice(&document, &save, None, case)?, case)?;
     }
     let version = document.version()?;
     Ok(format!("{}.{}", version.major, version.minor))
@@ -1533,36 +1560,23 @@ fn keys(family: &str) -> Option<(Vec<&'static str>, &'static [&'static str])> {
             ));
         }
         "save" => {
-            return Some(([OPEN.as_slice(), &SAVE, &["closed", "read"]].concat(), &[]));
+            return Some((
+                [
+                    OPEN.as_slice(),
+                    &SAVE,
+                    &SET_INFO,
+                    &TURNS,
+                    &["closed", "read"],
+                ]
+                .concat(),
+                &[],
+            ));
         }
         "split" => return Some(([OPEN.as_slice(), &SPLIT, &["closed"]].concat(), &[])),
         "impose" => return Some(([OPEN.as_slice(), &IMPOSE, &["cancel"]].concat(), &[])),
         "insert_blank_page" => return Some((vec!["page"], &[])),
-        "create" => return Some((vec!["page", "saved", "version"], &[])),
-        "draw_image" => {
-            return Some((
-                vec![
-                    "decoded_limit",
-                    "draws",
-                    "format",
-                    "frame",
-                    "height",
-                    "ignore_orientation",
-                    "index",
-                    "mask",
-                    "on",
-                    "opacity",
-                    "page_height",
-                    "page_width",
-                    "read",
-                    "strict",
-                    "width",
-                    "x",
-                    "y",
-                ],
-                &["read"],
-            ));
-        }
+        "create" => return Some((vec!["mode", "page", "saved", "version"], &[])),
+        "draw_image" => return Some((DRAW.to_vec(), &["read"])),
         _ => return None,
     };
     Some((
@@ -1927,8 +1941,10 @@ fn path(operation: &str, args: &[&str]) -> Result<String, String> {
     Ok(format!("{ROOT}/{relative}"))
 }
 
-/// Opens `source` with `case`'s options, edits it, performs `family`, after `saved` or `part=` on the document saved
-/// with its save options, after `imposed` on [`sheets`]; with `closed`, a save or split closes it first.
+/// Opens the file at `relative`, with `file` as a file source, and performs `family` on it.
+///
+/// It opens with `case`'s options, edits, and performs `family`, after `saved` or `part=` on the document saved with its
+/// save options, after `imposed` on [`sheets`]; with `closed`, a save or split closes it first.
 ///
 /// Without rendering, a save that needs it must fail `CapabilityMissing` with the document unchanged, and gives
 /// `expected`.
@@ -1939,10 +1955,11 @@ fn path(operation: &str, args: &[&str]) -> Result<String, String> {
 fn perform(
     family: &str,
     case: &Case,
-    source: Result<Source, PdfError>,
+    relative: &str,
+    file: bool,
     expected: &str,
 ) -> Result<String, Failure> {
-    let found = source?;
+    let found = source(relative, file).map_err(Failure::Case)??;
     let document = open(&found, case)?;
     if case.seen.iter().any(|key| SET_INFO.contains(&key.as_str())) {
         document.set_info_dictionary(&case.info)?;
@@ -1960,6 +1977,12 @@ fn perform(
             return match case.read.as_str() {
                 "size" => optimize::size(&document, &case.save, case.cancel, expected),
                 "layout" => optimize::layout(&twice(&document, &case.save, case.cancel, case)?),
+                "update" => {
+                    let path = format!("{ROOT}/{relative}");
+                    let before =
+                        fs::read(&path).map_err(|err| Failure::Case(format!("{path}: {err}")))?;
+                    optimize::update(&before, &twice(&document, &case.save, case.cancel, case)?)
+                }
                 "warnings" => {
                     render::within_render(&document, &open(&found, case)?, case, expected)
                 }
@@ -2356,7 +2379,7 @@ fn set(case: &mut Case, key: &str, value: &str) -> Option<()> {
         "mask" => case.mask = text(),
         "on" => case.on = text(),
         "read" => {
-            (READS.contains(&value) || matches!(value, "layout" | "size" | "warnings"))
+            (READS.contains(&value) || matches!(value, "layout" | "size" | "update" | "warnings"))
                 .then_some(())?;
             case.read = String::from(value);
         }

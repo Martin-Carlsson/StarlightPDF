@@ -96,3 +96,8 @@ rotation_bytes	tests/corpus/pages/rotate-inherited.pdf	rotate_by=0@180	saved	ind
 rotation_file	tests/corpus/pages/rotate-inherited.pdf	rotate_by=0@180	saved	index=0	0
 rotation_bytes	tests/corpus/pages/rotate-inherited.pdf	rotate_by=0@180	saved	index=1	180
 rotation_file	tests/corpus/pages/rotate-inherited.pdf	rotate_by=0@180	saved	index=1	180
+# 7.5.6, 7.7.3.3: an incremental save opens strict and reads the turn
+rotation_bytes	tests/corpus/page-count/one-page.pdf	set_rotation=0@90	saved	mode=Incremental	strict	index=0	90
+rotation_file	tests/corpus/page-count/one-page.pdf	set_rotation=0@90	saved	mode=Incremental	strict	index=0	90
+rotation_bytes	tests/corpus/page-count/xref-stream.pdf	set_rotation=0@90	saved	mode=Incremental	index=0	90
+rotation_file	tests/corpus/page-count/xref-stream.pdf	set_rotation=0@90	saved	mode=Incremental	index=0	90

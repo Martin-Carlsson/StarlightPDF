@@ -579,7 +579,7 @@ impl Reader<'_, '_> {
 }
 
 /// Object numbers.
-enum Set {
+pub(super) enum Set {
     /// One bit per number.
     Dense(Vec<u64>),
     /// The numbers.
@@ -588,7 +588,7 @@ enum Set {
 
 impl Set {
     /// Whether `number` is in.
-    fn contains(&self, number: u32) -> bool {
+    pub(super) fn contains(&self, number: u32) -> bool {
         match *self {
             Self::Dense(ref bits) => usize::try_from(number.wrapping_shr(6))
                 .ok()
@@ -599,7 +599,7 @@ impl Set {
     }
 
     /// The first number in from `from` on.
-    fn first_from(&self, from: u32) -> Option<u32> {
+    pub(super) fn first_from(&self, from: u32) -> Option<u32> {
         match *self {
             Self::Dense(ref bits) => {
                 let mut at = usize::try_from(from.wrapping_shr(6)).ok()?;
@@ -622,7 +622,11 @@ impl Set {
     /// # Errors
     ///
     /// [`ErrorCode::BudgetExceeded`] past the memory budget.
-    fn insert(&mut self, number: u32, charge: &mut Charge<'_>) -> Result<bool, PdfError> {
+    pub(super) fn insert(
+        &mut self,
+        number: u32,
+        charge: &mut Charge<'_>,
+    ) -> Result<bool, PdfError> {
         Ok(match *self {
             Self::Dense(ref mut bits) => {
                 let bit = 1_u64.wrapping_shl(number & 63);
@@ -652,7 +656,7 @@ impl Set {
     ///
     /// [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::LimitExceeded`] when the
     /// bits cannot be held.
-    fn new(size: u32, sparse: bool, charge: &mut Charge<'_>) -> Result<Self, PdfError> {
+    pub(super) fn new(size: u32, sparse: bool, charge: &mut Charge<'_>) -> Result<Self, PdfError> {
         if sparse {
             return Ok(Self::Sparse(BTreeSet::new()));
         }

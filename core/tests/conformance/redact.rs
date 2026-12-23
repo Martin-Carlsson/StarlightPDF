@@ -1,5 +1,7 @@
 //! The annotate and redact cases: redaction marks, and what applying them leaves (ISO 32000-2:2020, 12.5.6.23).
 
+use std::fs;
+
 use starlightpdf::annotations::{AddAnnotationOptions, AnnotationKind, DeleteAnnotationOptions};
 use starlightpdf::document::{CloseOptions, Document, PageOptions, SaveOptions};
 use starlightpdf::edit::ApplyRedactionsOptions;
@@ -11,16 +13,18 @@ use starlightpdf::rendering::RenderOptions;
 use starlightpdf::{ErrorCode, PdfError};
 
 use crate::decode::{Image, inflate};
+use crate::optimize;
 use crate::render::{is_code, matched, pixels};
 use crate::{
-    After, CIPHERS, Case, Failure, MODES, OPEN, Object, decimal, entry, failed, filter, hex,
+    After, CIPHERS, Case, Failure, MODES, OPEN, Object, ROOT, decimal, entry, failed, filter, hex,
     integer, lookup, name, number, object_at, open, parse, parse_object, reopen, resolve, round,
     save_bytes, sha256, source, stream_bytes, string_bytes, tokens, twice, unhex,
 };
 
 /// The keys of an annotate case besides those of open.
-const ANNOTATE: [&str; 11] = [
-    "closed", "color", "delete", "height", "index", "kind", "quads", "saved", "width", "x", "y",
+const ANNOTATE: [&str; 13] = [
+    "closed", "color", "delete", "height", "index", "kind", "mode", "quads", "read", "saved",
+    "width", "x", "y",
 ];
 
 /// Deepest nesting of forms whose points are counted.
@@ -189,6 +193,10 @@ impl Request {
                 Err("annotate needs index=")
             } else if self.options.is_some() && !has("kind") {
                 Err("a mark needs kind=")
+            } else if (has("mode") || has("read")) && !has("saved") {
+                Err("mode= or read= without saved")
+            } else if has("read") && self.read != "update" {
+                Err("annotate reads only update")
             } else {
                 Ok(())
             };
@@ -256,7 +264,7 @@ impl Request {
                 self.pages = Some(text.split(',').map(integer).collect::<Option<Vec<u32>>>()?);
             }
             ("read", Some(text)) => {
-                READS.iter().any(|pair| pair.0 == text).then_some(())?;
+                (READS.iter().any(|pair| pair.0 == text) || text == "update").then_some(())?;
                 self.read = String::from(text);
             }
             _ => return None,
@@ -393,13 +401,21 @@ impl Walk<'_> {
     }
 }
 
-/// Adds and deletes as `request` says, saving after when `saved`; the annotations of page `index=`. With `closed`,
-/// closes the document after getting the page.
+/// Adds and deletes as `request` says; the annotations of page `index=`.
+///
+/// With `saved`, saves with its `mode=` first, and with `read=update` gives what the save appended to `before`. With
+/// `closed`, closes the document after getting the page.
 ///
 /// # Errors
 ///
-/// The failure of the first call that fails, or a case failure if there is no annotation to delete or two saves differ.
-fn annotated(document: &Document, request: &Request, case: &Case) -> Result<String, Failure> {
+/// The failure of the first call that fails, or a case failure if there is no annotation to delete, two saves differ
+/// or the runner cannot read the update.
+fn annotated(
+    document: &Document,
+    request: &Request,
+    case: &Case,
+    before: &[u8],
+) -> Result<String, Failure> {
     let mut at = PageOptions::default();
     at.index = request.index;
     let page = document.page(&at)?;
@@ -421,8 +437,11 @@ fn annotated(document: &Document, request: &Request, case: &Case) -> Result<Stri
             .delete(&DeleteAnnotationOptions::default())?;
     }
     if request.seen.iter().any(|key| key == "saved") {
-        let saved = reopen(twice(document, &SaveOptions::default(), None, case)?, case)?;
-        return Ok(listing(&saved, request.index)?.0);
+        let bytes = twice(document, &request.save, None, case)?;
+        if request.read == "update" {
+            return optimize::update(before, &bytes);
+        }
+        return Ok(listing(&reopen(bytes, case)?, request.index)?.0);
     }
     Ok(listing(document, request.index)?.0)
 }
@@ -468,7 +487,9 @@ pub(crate) fn call(
         if redact {
             redacted(&document, &request, &case, expected)
         } else {
-            annotated(&document, &request, &case)
+            let path = format!("{ROOT}/{relative}");
+            let before = fs::read(&path).map_err(|err| Failure::Case(format!("{path}: {err}")))?;
+            annotated(&document, &request, &case, &before)
         }
     });
     match result {

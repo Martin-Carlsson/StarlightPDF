@@ -122,7 +122,7 @@ These operations work, but the listed values fail `NotImplemented`. Columns JS a
 
 | Operation             | Fails `NotImplemented` for                                                                  | JS                | Py                |
 | --------------------- | ------------------------------------------------------------------------------------------- | ----------------- | ----------------- |
-| `Document.save`       | `mode` `Incremental` or `InPlace`                                                           | Yes               | Yes               |
+| `Document.save`       | `mode` `InPlace`                                                                            | Yes               | Yes               |
 |                       | `optimizations` with `Linearize`                                                            | Yes               | Yes               |
 |                       | `color_space` `Rgb` or `Cmyk`                                                               | Yes               | Yes               |
 |                       | `cipher` other than `Unencrypted`                                                           | Yes               | Yes               |

@@ -1235,18 +1235,26 @@ impl Document {
     /// reachable from the trailer, renumbered, unchanged streams byte for byte, with a file
     /// identifier from the content (ISO 32000-2:2020, 7.5, 14.4); an encrypted source is written
     /// decrypted with [`Cipher::Unencrypted`], else with its encryption, key and passwords kept
-    /// (7.6). An `image_quality` outside 1 to 100, an `image_resolution` of 0 or no pages fail
-    /// with [`ErrorCode::InvalidArgument`]; other modes, [`Optimization::Linearize`], a
-    /// `color_space` but [`ColorSpace::Gray`], `allow_loss`, `standards`, `version`, passwords,
-    /// `recipients`, `restrictions` and a `cipher` but [`Cipher::Unencrypted`] with
+    /// (7.6). [`SaveMode::Incremental`] writes the source's bytes, then the changed and new
+    /// objects under their own numbers, encrypted as the source, a cross-reference section of
+    /// the source's last kind and a trailer with `Prev`, so signatures stay valid (7.5.6, 12.8);
+    /// unchanged, the source's bytes only.
+    ///
+    /// An `image_quality` outside 1 to 100, an `image_resolution` of 0 or a rewrite without pages
+    /// fail with [`ErrorCode::InvalidArgument`]; an incremental save after redaction, of a
+    /// document made by `create` or a split, of a source rebuilt from damage, or with an option
+    /// but `allow_loss`, `break_signatures` and `mode`, with [`ErrorCode::IncrementalRefused`]
+    /// before writing; [`SaveMode::InPlace`], [`Optimization::Linearize`], a `color_space` but
+    /// [`ColorSpace::Gray`], `allow_loss`, `standards`, `version`, passwords, `recipients`,
+    /// `restrictions` and a `cipher` but [`Cipher::Unencrypted`] with
     /// [`ErrorCode::NotImplemented`]; colour, image and font work without the rendering feature
     /// with [`ErrorCode::CapabilityMissing`].
     ///
     /// A failed save to a file leaves the previous file intact.
     ///
-    /// A rewrite of the same document with the same options and library version gives the
-    /// same bytes on every platform, native or WebAssembly, unless the output is AES-encrypted
-    /// (its initialization vectors are random); RC4 output is reproducible.
+    /// A save of the same document with the same options and library version gives the same
+    /// bytes on every platform, native or WebAssembly, unless the output is AES-encrypted (its
+    /// initialization vectors are random); RC4 output is reproducible.
     ///
     /// # Errors
     ///
@@ -1262,29 +1270,8 @@ impl Document {
         let _in_use = sink.take(SAVE)?;
         let objects = self.store.objects(SAVE);
         let encrypted = objects.security().is_some() && !self.part;
-        let implemented = !options.allow_loss
-            && options
-                .color_space
-                .is_none_or(|space| space == ColorSpace::Gray)
-            && options.mode == SaveMode::Rewrite
-            && options.optimizations.iter().all(|optimization| {
-                matches!(
-                    optimization,
-                    Optimization::CompressStreams
-                        | Optimization::Deduplicate
-                        | Optimization::ObjectStreams
-                        | Optimization::SubsetFonts
-                )
-            })
-            && options.owner_password.is_empty()
-            && options.recipients.is_empty()
-            && options.restrictions.is_empty()
-            && options.standards.is_empty()
-            && options.user_password.is_empty()
-            && options.version.is_none()
-            && options
-                .cipher
-                .is_none_or(|cipher| cipher == Cipher::Unencrypted);
+        // No source whose objects and trailer an update keeps (7.5.6).
+        let unkept = self.part || objects.rebuilt() || objects.salvaged_trailer();
         // Image and colour work and subsetting need the renderer's decoders.
         let rendered = options.color_space.is_some()
             || options.image_quality.is_some()
@@ -1304,7 +1291,12 @@ impl Document {
         } else if options.mode != SaveMode::Rewrite && self.overlay.redacted() {
             // The source's bytes still hold what was redacted (7.5.6).
             Err(PdfError::new(ErrorCode::IncrementalRefused, SAVE))
-        } else if !implemented {
+        } else if options.mode == SaveMode::Incremental && (unkept || options.rewrites()) {
+            Err(PdfError::new(ErrorCode::IncrementalRefused, SAVE))
+        } else if options.mode == SaveMode::Incremental && !options.allow_loss {
+            writer::append(objects, &self.overlay, (encrypted, told), sink)
+                .map(|length| (Vec::new(), length))
+        } else if !options.implemented() {
             Err(PdfError::new(ErrorCode::NotImplemented, SAVE))
         } else if rendered && !cfg!(feature = "rendering") {
             Err(PdfError::new(ErrorCode::CapabilityMissing, SAVE))
@@ -2152,6 +2144,51 @@ pub struct SaveOptions {
     pub user_password: String,
     /// Write this PDF version.
     pub version: Option<Version>,
+}
+
+impl SaveOptions {
+    /// Whether they ask for a rewrite [`Document::save`] implements.
+    fn implemented(&self) -> bool {
+        !self.allow_loss
+            && self
+                .color_space
+                .is_none_or(|space| space == ColorSpace::Gray)
+            && self.mode == SaveMode::Rewrite
+            && self.optimizations.iter().all(|optimization| {
+                matches!(
+                    optimization,
+                    Optimization::CompressStreams
+                        | Optimization::Deduplicate
+                        | Optimization::ObjectStreams
+                        | Optimization::SubsetFonts
+                )
+            })
+            && self.owner_password.is_empty()
+            && self.recipients.is_empty()
+            && self.restrictions.is_empty()
+            && self.standards.is_empty()
+            && self.user_password.is_empty()
+            && self.version.is_none()
+            && self
+                .cipher
+                .is_none_or(|cipher| cipher == Cipher::Unencrypted)
+    }
+
+    /// Whether an option rewrites the source's objects, which an incremental save keeps (ISO
+    /// 32000-2:2020, 7.5.6).
+    const fn rewrites(&self) -> bool {
+        self.cipher.is_some()
+            || self.color_space.is_some()
+            || self.image_quality.is_some()
+            || self.image_resolution.is_some()
+            || !self.optimizations.is_empty()
+            || !self.owner_password.is_empty()
+            || !self.recipients.is_empty()
+            || !self.restrictions.is_empty()
+            || !self.standards.is_empty()
+            || !self.user_password.is_empty()
+            || self.version.is_some()
+    }
 }
 
 impl Debug for SaveOptions {

@@ -17,11 +17,14 @@ from conformance import (
     IMPOSE,
     IMPOSE_KIND,
     IMPOSED,
+    INFO,
     OPEN,
     READS,
+    ROOT,
     SAVE,
     SPLIT,
     SUITE_DIR,
+    TURNS,
     after,
     boxes,
     combine,
@@ -45,7 +48,7 @@ from conformance import (
 )
 from conformance.bookmarks import bookmarks
 from conformance.insert import insert_pages
-from conformance.optimize import layout, size
+from conformance.optimize import layout, size, update
 from conformance.redact import annotate, redact
 from conformance.render import render, within_render
 
@@ -58,8 +61,9 @@ if TYPE_CHECKING:
 def family_given(family: str, options: list[str]) -> dict[str, str]:
     """Return the keys and values of `options` that `family` takes."""
     if family == "save":
-        reads = {"read": one_of({"layout", "size", "warnings"})}
-        return parse(options, OPEN | SAVE | {"closed", "read"}, set(), reads)
+        reads = {"read": one_of({"layout", "size", "update", "warnings"})}
+        edits = TURNS | {f"set_{key}" for key in INFO}
+        return parse(options, OPEN | SAVE | edits | {"closed", "read"}, set(), reads)
     if family == "split":
         return parse(options, OPEN | SPLIT | {"closed"}, set())
     if family == "impose":
@@ -90,7 +94,7 @@ def perform(family: str, kind: str, args: list[str], expected: str = "") -> str:
     if family in {"save", "split"} and "closed" in given:
         document.close()
     if family == "save" and "read" in given:
-        return save_read(document, given, expected, made)
+        return save_read(document, given, expected, (made, path))
     if family == "save":
         report = save(document, starlightpdf.Sink.in_memory(), given)
         return ",".join(report.broken_signatures) or "ok"
@@ -128,13 +132,16 @@ def save_read(
     document: starlightpdf.Document,
     given: dict[str, str],
     expected: str,
-    made: starlightpdf.Source,
+    origin: tuple[starlightpdf.Source, str],
 ) -> str:
-    """Read what a save with `given` does as `read=` says, `made` the source."""
+    """Read what a save with `given` does as `read=` says, of the source and path."""
+    made, path = origin
     if given["read"] == "size":
         return size(document, given, expected)
     if given["read"] == "layout":
         return layout(twice(document, given))
+    if given["read"] == "update":
+        return update((ROOT / path).read_bytes(), twice(document, given))
     if given["read"] == "warnings":
         return within_render(document, open_document(made, given), given, expected)
     msg = f"save cannot read {given['read']}"

@@ -29,10 +29,15 @@ use std::sync::{Mutex, PoisonError};
 #[cfg(feature = "rendering")]
 use std::thread;
 
+use starlightpdf::annotations::DeleteAnnotationOptions;
 #[cfg(feature = "rendering")]
 use starlightpdf::annotations::{AddAnnotationOptions, AnnotationKind};
-use starlightpdf::arrange::{InsertPagesOptions, SplitBy, SplitOptions};
-use starlightpdf::document::{Document, OpenOptions, Optimization, PageOptions, SaveOptions};
+use starlightpdf::arrange::{InsertBlankPageOptions, InsertPagesOptions, SplitBy, SplitOptions};
+use starlightpdf::compliance::Standard;
+use starlightpdf::document::{
+    CreateOptions, Document, OpenOptions, Optimization, PageOptions, SaveMode, SaveOptions,
+    SaveReport,
+};
 #[cfg(feature = "rendering")]
 use starlightpdf::edit::ApplyRedactionsOptions;
 use starlightpdf::input::{BytesSourceOptions, FileSourceOptions, Source};
@@ -42,10 +47,9 @@ use starlightpdf::objects::{ObjectId, ObjectOptions, StreamDataOptions};
 use starlightpdf::output::{Append, AppendSinkOptions, FileSinkOptions, MemorySinkOptions, Sink};
 use starlightpdf::page::RotateByOptions;
 use starlightpdf::progress::Progress;
-#[cfg(feature = "rendering")]
 use starlightpdf::rendering::ColorSpace;
-use starlightpdf::security::Cipher;
-use starlightpdf::{ErrorCode, PdfError};
+use starlightpdf::security::{Cipher, Permission};
+use starlightpdf::{ErrorCode, PdfError, Version};
 
 /// An AESV2 file whose content, shown "Not encrypted" eight times, the `Identity` crypt filter
 /// leaves plain before `ASCIIHexDecode` (ISO 32000-2:2020, 7.6.6).
@@ -711,6 +715,18 @@ impl Drop for Scratch {
     }
 }
 
+/// A cross-reference table read here, and its trailer (ISO 32000-2:2020, 7.5.4, 7.5.5).
+struct Section {
+    /// By object number: the offset, or the next free object's number; the generation; whether
+    /// in use.
+    entries: BTreeMap<u32, (u64, u16, bool)>,
+    /// The trailer dictionary.
+    trailer: Dictionary,
+}
+
+/// Sets a save option.
+type Setting = fn(&mut SaveOptions);
+
 /// A token (7.2.3).
 enum Token {
     /// `]`.
@@ -1231,6 +1247,432 @@ fn an_edited_encrypted_document_saves_encrypted_and_reads_back() -> Result<(), S
     Ok(())
 }
 
+/// An incremental save appends an update to the source's bytes (ISO 32000-2:2020, 7.5.6).
+///
+/// After the source's bytes come the changed page under the source's number and generation, a
+/// cross-reference table locating it, a trailer whose `Prev` is the source's `startxref`, and a
+/// `startxref` naming the table (7.5.4, 7.5.5).
+///
+/// # Errors
+///
+/// If a call fails or the output is not so.
+#[test]
+fn an_incremental_save_appends_an_update_to_the_sources_bytes() -> Result<(), String> {
+    let path = corpus("page-count/one-page.pdf");
+    let source = read(&path)?;
+    let document = open(&path)?;
+    let _options = rotated(&document).map_err(|error| failure(&error))?;
+    let bytes = incremental(&document)?.1;
+    let _added = update(&source, &bytes)?;
+    let at = startxref(&bytes)?;
+    ensure(at >= source.len(), "startxref names the source's table")?;
+    let section = table(&bytes, at)?;
+    let &(offset, generation, in_use) = section.entries.get(&3).ok_or("no entry for the page")?;
+    ensure(
+        in_use && generation == 0,
+        "the page's entry is not in use, generation 0",
+    )?;
+    let start = usize::try_from(offset).map_err(|error| error.to_string())?;
+    ensure(start >= source.len(), "the page's entry names the source")?;
+    let (object, kept, page) = indirect(&bytes, start)?;
+    ensure((object, kept) == (3, 0), "the entry names another object")?;
+    ensure(
+        page.dictionary()
+            .and_then(|entries| entries.get(b"Rotate".as_slice()).cloned())
+            == Some(number("90")),
+        "the appended page is not turned",
+    )?;
+    ensure(
+        section.trailer.get(b"Prev".as_slice()) == Some(&number(&startxref(&source)?.to_string())),
+        "Prev is not the source's startxref",
+    )?;
+    ensure(
+        section.trailer.get(b"Root".as_slice()) == Some(&Value::Reference(1)),
+        "Root is not the source's",
+    )
+}
+
+/// An incremental save encrypts with the source's key (ISO 32000-2:2020, 7.6.2, 7.6.3).
+///
+/// An encrypted source edited with a new string and new streams saves after its bytes; the update
+/// holds neither in plain text, and the file opens with the source's passwords and reads both
+/// back.
+///
+/// # Errors
+///
+/// If a call fails or a check does not hold.
+#[test]
+fn an_incremental_save_encrypts_with_the_sources_key() -> Result<(), String> {
+    const TITLE: &str = "Appended title";
+    for (path, user, owner, cipher) in ENCRYPTED {
+        let checked = || -> Result<(), String> {
+            let source = read(&corpus(path))?;
+            let document = opened(source.clone(), user).map_err(|error| failure(&error))?;
+            let mut info = SetInfoDictionaryOptions::default();
+            info.title = Some(String::from(TITLE));
+            document
+                .set_info_dictionary(&info)
+                .map_err(|error| failure(&error))?;
+            let _options = inserted(&document).map_err(|error| failure(&error))?;
+            let bytes = incremental(&document)?.1;
+            let added = update(&source, &bytes)?;
+            ensure(!holds(added, TITLE), "the new title is in plain text")?;
+            ensure(
+                !holds(added, "(Inserted) Tj"),
+                "the new content is in plain text",
+            )?;
+            let reopened = kept(&bytes, (user, owner), cipher)?;
+            ensure(
+                title(&reopened)? == TITLE,
+                "the new title does not read back",
+            )?;
+            let pages = parse(&plain(&reopened)?)?.pages()?;
+            ensure(
+                pages.len() == 2
+                    && pages
+                        .get(1)
+                        .is_some_and(|page| page.contents == [INSERTED.to_vec()]),
+                "the inserted page does not read back",
+            )
+        };
+        checked().map_err(|error| format!("{path}: {error}"))?;
+    }
+    Ok(())
+}
+
+/// An object no longer reached is freed in the update (ISO 32000-2:2020, 7.5.4).
+///
+/// Here an annotation removed from its page (12.5.2): its entry is free with the next generation,
+/// and object 0's entry heads the free list through it to the source's head; the file opens
+/// strict without it.
+///
+/// # Errors
+///
+/// If a call fails or a check does not hold.
+#[test]
+fn an_incremental_save_frees_a_deleted_object() -> Result<(), String> {
+    let path = corpus("redact/annotations.pdf");
+    let source = read(&path)?;
+    let annots = first_page(&parse(&source)?)?
+        .get(b"Annots".as_slice())
+        .and_then(Value::array)
+        .ok_or("no Annots")?;
+    let Some(&Value::Reference(deleted)) = annots.first() else {
+        return Err(String::from("the first annotation is not indirect"));
+    };
+    let listed = table(&source, startxref(&source)?)?.entries;
+    let &(head, _, _) = listed.get(&0).ok_or("the source has no entry 0")?;
+    let &(_, generation, _) = listed
+        .get(&deleted)
+        .ok_or("the source has no entry for the annotation")?;
+    let document = open(&path)?;
+    document
+        .page(&PageOptions::default())
+        .and_then(|page| page.annotations())
+        .and_then(|annotations| annotations.next())
+        .map_err(|error| failure(&error))?
+        .ok_or("no annotation")?
+        .delete(&DeleteAnnotationOptions::default())
+        .map_err(|error| failure(&error))?;
+    let bytes = incremental(&document)?.1;
+    let _added = update(&source, &bytes)?;
+    let entries = table(&bytes, startxref(&bytes)?)?.entries;
+    let free: Vec<u32> = entries
+        .iter()
+        .filter(|entry| !entry.1.2)
+        .map(|entry| *entry.0)
+        .collect();
+    ensure(
+        free == [0, deleted],
+        &format!("free entries {free:?}, not 0 and {deleted}"),
+    )?;
+    ensure(
+        entries.get(&0) == Some(&(u64::from(deleted), 0xFFFF, false)),
+        "entry 0 does not head the free list at the annotation",
+    )?;
+    ensure(
+        entries.get(&deleted) == Some(&(head, generation.saturating_add(1), false)),
+        "the annotation's entry does not lead to the source's head with the next generation",
+    )?;
+    let reopened = strict(bytes, "")?;
+    let annotations = reopened
+        .page(&PageOptions::default())
+        .and_then(|page| page.annotations())
+        .map_err(|error| failure(&error))?;
+    let mut count = 0_usize;
+    while annotations
+        .next()
+        .map_err(|error| failure(&error))?
+        .is_some()
+    {
+        count = count.saturating_add(1);
+    }
+    ensure(
+        count.saturating_add(1) == annots.len(),
+        &format!("{count} annotations, not one fewer than {}", annots.len()),
+    )?;
+    unwarned(&reopened)
+}
+
+/// An incremental save that cannot keep the source's objects fails `IncrementalRefused` with
+/// nothing written (ISO 32000-2:2020, 7.5.6).
+///
+/// So after redaction, for a created document, a split part or a source rebuilt from damage, and
+/// with each option that rewrites the source's objects.
+///
+/// # Errors
+///
+/// If a call fails, or a save does not fail so or writes bytes.
+#[test]
+fn an_incremental_save_is_refused_with_nothing_written() -> Result<(), String> {
+    let options: [(&str, Setting); 10] = [
+        ("cipher Unencrypted", |options| {
+            options.cipher = Some(Cipher::Unencrypted);
+        }),
+        ("cipher Aes256", |options| {
+            options.cipher = Some(Cipher::Aes256);
+        }),
+        ("optimizations", |options| {
+            options.optimizations = vec![Optimization::CompressStreams];
+        }),
+        ("color_space", |options| {
+            options.color_space = Some(ColorSpace::Gray);
+        }),
+        ("image_quality", |options| options.image_quality = Some(50)),
+        ("image_resolution", |options| {
+            options.image_resolution = Some(72);
+        }),
+        ("version", |options| {
+            let mut version = Version::default();
+            version.major = 1;
+            version.minor = 7;
+            options.version = Some(version);
+        }),
+        ("passwords", |options| {
+            options.user_password = String::from("user");
+            options.owner_password = String::from("owner");
+        }),
+        ("restrictions", |options| {
+            options.restrictions = vec![Permission::Print];
+        }),
+        ("standards", |options| {
+            options.standards = vec![Standard::PdfA2B];
+        }),
+    ];
+    let turned = |relative: &str| -> Result<Document, String> {
+        let document = open(&corpus(relative))?;
+        let _options = rotated(&document).map_err(|error| failure(&error))?;
+        Ok(document)
+    };
+    let mut incremental = SaveOptions::default();
+    incremental.mode = SaveMode::Incremental;
+    let created =
+        Document::create(None, &CreateOptions::default()).map_err(|error| failure(&error))?;
+    drop(
+        created
+            .insert_blank_page(&InsertBlankPageOptions::default())
+            .map_err(|error| failure(&error))?,
+    );
+    let part = open(&corpus("split/pages.pdf"))?
+        .split(&by_pages(1))
+        .and_then(|parts| parts.next())
+        .map_err(|error| failure(&error))?
+        .ok_or("no part")?;
+    let mut cases = vec![
+        ("create", created, incremental.clone()),
+        ("split", part, incremental.clone()),
+        (
+            "rebuilt",
+            turned("repair/xref-missing.pdf")?,
+            incremental.clone(),
+        ),
+    ];
+    #[cfg(feature = "rendering")]
+    {
+        let document = opened(read(&corpus(EDITED))?, "user").map_err(|error| failure(&error))?;
+        let _options = redacted(&document).map_err(|error| failure(&error))?;
+        cases.push(("apply_redactions", document, incremental.clone()));
+    }
+    for (name, set) in options {
+        let mut chosen = incremental.clone();
+        set(&mut chosen);
+        cases.push((name, turned("page-count/one-page.pdf")?, chosen));
+    }
+    for (name, document, chosen) in cases {
+        let sink =
+            Sink::in_memory(&MemorySinkOptions::default()).map_err(|error| failure(&error))?;
+        let got = document
+            .save(&sink, None, &chosen)
+            .map_or_else(|error| error.code().name(), |_report| "ok");
+        ensure(
+            got == ErrorCode::IncrementalRefused.name(),
+            &format!("{name}: {got}, not IncrementalRefused"),
+        )?;
+        ensure(
+            sink.take_bytes()
+                .map_err(|error| failure(&error))?
+                .is_empty(),
+            &format!("{name}: bytes written"),
+        )?;
+    }
+    Ok(())
+}
+
+/// A signed file, changed and saved incrementally without `break_signatures`, saves, reports no
+/// broken signature, and keeps every byte each signature's `ByteRange` covers (ISO 32000-2:2020,
+/// 12.8.1).
+///
+/// # Errors
+///
+/// If a call fails, a signature is reported broken or a covered byte changes.
+#[test]
+fn an_incremental_save_keeps_signatures() -> Result<(), String> {
+    let path = corpus("save/signed.pdf");
+    let source = read(&path)?;
+    let ranges: Vec<Vec<Value>> = parse(&source)?
+        .objects
+        .values()
+        .filter_map(|object| {
+            object
+                .value
+                .dictionary()?
+                .get(b"ByteRange".as_slice())?
+                .array()
+        })
+        .collect();
+    ensure(ranges.len() == 2, "the source has not two signatures")?;
+    let document = open(&path)?;
+    let _options = rotated(&document).map_err(|error| failure(&error))?;
+    let (report, bytes) = incremental(&document)?;
+    ensure(
+        report.broken_signatures.is_empty(),
+        &format!("broken: {}", report.broken_signatures.join(",")),
+    )?;
+    for range in ranges {
+        let (pairs, rest) = range.as_chunks::<2>();
+        ensure(rest.is_empty(), "ByteRange not of pairs")?;
+        for pair in pairs {
+            let [start, length] = pair.clone().map(|value| match value {
+                Value::Number(text) => text.parse::<usize>().ok(),
+                Value::Array(_)
+                | Value::Bool(_)
+                | Value::Dictionary(_)
+                | Value::Name(_)
+                | Value::Null
+                | Value::Reference(_)
+                | Value::String(_) => None,
+            });
+            let covered = start
+                .zip(length)
+                .and_then(|(from, count)| Some(from..from.checked_add(count)?))
+                .ok_or("ByteRange not of whole numbers")?;
+            ensure(
+                source.get(covered.clone()).is_some()
+                    && bytes.get(covered.clone()) == source.get(covered.clone()),
+                &format!("bytes {covered:?} changed"),
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// A page turned and saved incrementally opens strict, without warnings, and reads its rotation
+/// (ISO 32000-2:2020, 7.5.6, 7.7.3.3).
+///
+/// # Errors
+///
+/// If a call fails, the rotation does not read back or a warning is listed.
+#[test]
+fn an_incremental_save_opens_strict_and_reads_the_rotation() -> Result<(), String> {
+    let document = open(&corpus("page-count/one-page.pdf"))?;
+    let _options = rotated(&document).map_err(|error| failure(&error))?;
+    let reopened = strict(incremental(&document)?.1, "")?;
+    let rotation = reopened
+        .page(&PageOptions::default())
+        .and_then(|page| page.rotation())
+        .map_err(|error| failure(&error))?;
+    ensure(rotation == 90, &format!("rotation {rotation}, not 90"))?;
+    unwarned(&reopened)
+}
+
+/// An update's cross-reference section is of the kind of the source's last (ISO 32000-2:2020,
+/// 7.5.4, 7.5.8).
+///
+/// A table after a table, a cross-reference stream after a stream, each with `Prev` the source's
+/// `startxref` (7.5.6); both open strict and read the change.
+///
+/// # Errors
+///
+/// If a call fails or a check does not hold.
+#[test]
+fn an_incremental_update_keeps_the_sources_cross_reference_kind() -> Result<(), String> {
+    for (relative, is_table) in [
+        ("page-count/one-page.pdf", true),
+        ("page-count/xref-stream.pdf", false),
+    ] {
+        let checked = || -> Result<(), String> {
+            let source = read(&corpus(relative))?;
+            let document = open(&corpus(relative))?;
+            let _options = rotated(&document).map_err(|error| failure(&error))?;
+            let bytes = incremental(&document)?.1;
+            let _added = update(&source, &bytes)?;
+            let at = startxref(&bytes)?;
+            ensure(at >= source.len(), "startxref names the source's section")?;
+            let trailer = if is_table {
+                table(&bytes, at)?.trailer
+            } else {
+                let dictionary = indirect(&bytes, at)?
+                    .2
+                    .dictionary()
+                    .ok_or("the section is not a stream")?;
+                ensure(
+                    dictionary.get(b"Type".as_slice()) == Some(&name("XRef")),
+                    "the section is not a cross-reference stream",
+                )?;
+                dictionary
+            };
+            ensure(
+                trailer.get(b"Prev".as_slice()) == Some(&number(&startxref(&source)?.to_string())),
+                "Prev is not the source's startxref",
+            )?;
+            let reopened = strict(bytes, "")?;
+            let rotation = reopened
+                .page(&PageOptions::default())
+                .and_then(|page| page.rotation())
+                .map_err(|error| failure(&error))?;
+            ensure(rotation == 90, &format!("rotation {rotation}, not 90"))?;
+            unwarned(&reopened)
+        };
+        checked().map_err(|error| format!("{relative}: {error}"))?;
+    }
+    Ok(())
+}
+
+/// An opened document with no change saves incrementally as its source's bytes exactly (ISO
+/// 32000-2:2020, 7.5.6).
+///
+/// # Errors
+///
+/// If a call fails or the output differs from the source.
+#[test]
+fn an_unchanged_document_saves_incrementally_as_its_source() -> Result<(), String> {
+    for (relative, password) in [
+        ("page-count/one-page.pdf", ""),
+        ("page-count/xref-stream.pdf", ""),
+        ("save/signed.pdf", ""),
+        ("encryption/r4-aes-128.pdf", "user"),
+    ] {
+        let source = read(&corpus(relative))?;
+        let document = opened(source.clone(), password).map_err(|error| failure(&error))?;
+        let (report, bytes) = incremental(&document)?;
+        ensure(
+            bytes == source && u64::try_from(source.len()) == Ok(report.length),
+            &format!("{relative}: not the source's bytes"),
+        )?;
+    }
+    Ok(())
+}
+
 /// Adds the bookmark Kept to page 1 (ISO 32000-2:2020, 12.3.3).
 ///
 /// # Errors
@@ -1637,6 +2079,51 @@ fn image(file: &File) -> Result<Dictionary, String> {
         .filter_map(|object| object.value.dictionary())
         .find(|entries| file.get(entries, "Subtype") == name("Image"))
         .ok_or_else(|| String::from("no image"))
+}
+
+/// `document` saved incrementally to memory: the report and the bytes (ISO 32000-2:2020, 7.5.6).
+///
+/// # Errors
+///
+/// When the save fails.
+fn incremental(document: &Document) -> Result<(SaveReport, Vec<u8>), String> {
+    let mut options = SaveOptions::default();
+    options.mode = SaveMode::Incremental;
+    let sink = Sink::in_memory(&MemorySinkOptions::default()).map_err(|error| failure(&error))?;
+    let report = document
+        .save(&sink, None, &options)
+        .map_err(|error| failure(&error))?;
+    Ok((report, sink.take_bytes().map_err(|error| failure(&error))?))
+}
+
+/// The indirect object whose `n g obj` begins exactly at `at` in `bytes`: its number,
+/// generation and value, or a stream's dictionary (ISO 32000-2:2020, 7.3.10).
+///
+/// # Errors
+///
+/// When no object begins there.
+fn indirect(bytes: &[u8], at: usize) -> Result<(u32, u16, Value), String> {
+    ensure(
+        bytes.get(at).is_some_and(u8::is_ascii_digit),
+        &format!("no object at {at}"),
+    )?;
+    let mut lexer = Lexer { at, bytes };
+    let (Some(Token::Number(number)), Some(Token::Number(generation)), Some(Token::Keyword(word))) =
+        (lexer.token(), lexer.token(), lexer.token())
+    else {
+        return Err(format!("no object at {at}"));
+    };
+    ensure(word == b"obj", &format!("no object at {at}"))?;
+    let next = lexer.token().ok_or("empty object")?;
+    Ok((
+        number
+            .parse()
+            .map_err(|_err| String::from("bad object number"))?,
+        generation
+            .parse()
+            .map_err(|_err| String::from("bad generation"))?,
+        lexer.value(next)?,
+    ))
 }
 
 /// The data of each stream in `file`, inflated when its filter is `FlateDecode` (RFC 1950).
@@ -2762,6 +3249,125 @@ fn split_parts_keep_streams_byte_for_byte() -> Result<(), String> {
     Ok(())
 }
 
+/// The offset the last `startxref` of `bytes` gives; only `%%EOF` and white space may follow it
+/// (ISO 32000-2:2020, 7.5.5).
+///
+/// # Errors
+///
+/// When there is none, or more follows.
+fn startxref(bytes: &[u8]) -> Result<usize, String> {
+    let at = bytes
+        .windows(9)
+        .rposition(|window| window == b"startxref")
+        .ok_or("no startxref")?;
+    let mut lexer = Lexer {
+        at: at.saturating_add(9),
+        bytes,
+    };
+    let Some(Token::Number(offset)) = lexer.token() else {
+        return Err(String::from("startxref without offset"));
+    };
+    ensure(
+        bytes.get(lexer.at..).unwrap_or_default().trim_ascii() == b"%%EOF",
+        "startxref not followed by %%EOF alone",
+    )?;
+    offset
+        .parse()
+        .map_err(|_err| String::from("startxref offset not a whole number"))
+}
+
+/// Opens `bytes` with `password`, failing at the first deviation (ISO 32000-2:2020, 7.5).
+///
+/// # Errors
+///
+/// When the file cannot be opened so.
+fn strict(bytes: Vec<u8>, password: &str) -> Result<Document, String> {
+    let mut source = BytesSourceOptions::default();
+    source.bytes = Arc::new(bytes);
+    let mut options = OpenOptions::default();
+    options.password = String::from(password);
+    options.strict = true;
+    Source::from_bytes(&source)
+        .and_then(|opened| Document::open(&opened, None, &options))
+        .map_err(|error| failure(&error))
+}
+
+/// The cross-reference table whose `xref` begins exactly at `at` in `bytes`, and its trailer (ISO
+/// 32000-2:2020, 7.5.4, 7.5.5).
+///
+/// # Errors
+///
+/// When no table begins there or it is malformed.
+fn table(bytes: &[u8], at: usize) -> Result<Section, String> {
+    ensure(
+        bytes
+            .get(at..)
+            .is_some_and(|rest| rest.starts_with(b"xref")),
+        &format!("no xref at {at}"),
+    )?;
+    let mut lexer = Lexer {
+        at: at.saturating_add(4),
+        bytes,
+    };
+    let mut entries = BTreeMap::new();
+    loop {
+        match lexer.token().ok_or("table without trailer")? {
+            Token::Keyword(word) if word == b"trailer" => break,
+            Token::Number(first) => {
+                let Some(Token::Number(count)) = lexer.token() else {
+                    return Err(String::from("subsection without count"));
+                };
+                let start: u32 = first
+                    .parse()
+                    .map_err(|_err| String::from("bad subsection start"))?;
+                let end = count
+                    .parse::<u32>()
+                    .ok()
+                    .and_then(|counted| start.checked_add(counted))
+                    .ok_or("bad subsection count")?;
+                for number in start..end {
+                    let (
+                        Some(Token::Number(offset)),
+                        Some(Token::Number(generation)),
+                        Some(Token::Keyword(kind)),
+                    ) = (lexer.token(), lexer.token(), lexer.token())
+                    else {
+                        return Err(format!("entry {number} malformed"));
+                    };
+                    let in_use = match kind.as_slice() {
+                        b"n" => true,
+                        b"f" => false,
+                        _ => return Err(format!("entry {number} neither n nor f")),
+                    };
+                    let entry = (
+                        offset
+                            .parse()
+                            .map_err(|_err| format!("entry {number}: bad offset"))?,
+                        generation
+                            .parse()
+                            .map_err(|_err| format!("entry {number}: bad generation"))?,
+                        in_use,
+                    );
+                    let _old = entries.insert(number, entry);
+                }
+            }
+            Token::ArrayEnd
+            | Token::ArrayStart
+            | Token::DictionaryEnd
+            | Token::DictionaryStart
+            | Token::Keyword(_)
+            | Token::Name(_)
+            | Token::String(_) => return Err(String::from("table malformed")),
+        }
+    }
+    let next = lexer.token().ok_or("empty trailer")?;
+    let trailer = lexer
+        .value(next)?
+        .dictionary()
+        .ok_or("trailer not a dictionary")?;
+    Ok(Section { entries, trailer })
+}
+
 /// The title of `document`'s Info.
 ///
 /// # Errors
@@ -2832,6 +3438,36 @@ fn unencrypted_metadata_stays_plain_when_saved() -> Result<(), String> {
         checked().map_err(|error| format!("{path}: {error}"))?;
     }
     Ok(())
+}
+
+/// Fails if `document` lists a warning.
+///
+/// # Errors
+///
+/// When the warnings cannot be read or one is listed.
+fn unwarned(document: &Document) -> Result<(), String> {
+    let warnings = document.warnings().map_err(|error| failure(&error))?;
+    let mut clauses = Vec::new();
+    while let Some(deviation) = warnings.next().map_err(|error| failure(&error))? {
+        clauses.push(format!("{} {}", deviation.clause, deviation.message));
+    }
+    ensure(
+        clauses.is_empty(),
+        &format!("warnings {}", clauses.join("; ")),
+    )
+}
+
+/// What `output` holds after the `source` bytes it begins with (ISO 32000-2:2020, 7.5.6).
+///
+/// # Errors
+///
+/// When `output` does not begin with `source` or adds nothing.
+fn update<'output>(source: &[u8], output: &'output [u8]) -> Result<&'output [u8], String> {
+    let added = output
+        .strip_prefix(source)
+        .ok_or("the output does not begin with the source's bytes")?;
+    ensure(!added.is_empty(), "nothing appended")?;
+    Ok(added)
 }
 
 /// The corpus file `relative` opened with the password user and saved with the default options.

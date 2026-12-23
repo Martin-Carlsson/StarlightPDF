@@ -1197,9 +1197,12 @@ def inserted(args: list[str]) -> str:
 def created(args: list[str]) -> str:
     """Create a document of `version=`, insert each `page=[WxH][@I]`: its version.
 
-    With `saved`, it is saved twice and reopened first.
+    With `saved`, it is saved twice with its `mode=` and reopened first.
     """
-    found, given = sheets(args, {"saved", "version"})
+    found, given = sheets(args, {"mode", "saved", "version"})
+    if "mode" in given and "saved" not in given:
+        msg = "mode= needs saved"
+        raise ValueError(msg)
     document = (
         starlightpdf.Document.create(version=pair(given["version"], ".", (U8, U8)))
         if "version" in given
@@ -1208,7 +1211,8 @@ def created(args: list[str]) -> str:
     for options in found:
         document.insert_blank_page(**options)
     if "saved" in given:
-        document = reopen(twice(document, {}), {})
+        saving = {key: value for key, value in given.items() if key == "mode"}
+        document = reopen(twice(document, saving), {})
     return version(document)
 
 

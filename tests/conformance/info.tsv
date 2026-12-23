@@ -164,3 +164,10 @@ info_bytes	tests/corpus/repair/no-trailer-info-no-producer.pdf	key=title	none
 info_file	tests/corpus/repair/no-trailer-info-no-producer.pdf	key=title	none
 info_bytes	tests/corpus/repair/trailer-without-info.pdf	key=title	none
 info_file	tests/corpus/repair/trailer-without-info.pdf	key=title	none
+# 7.6: an encrypted source saved incrementally opens with the same password and reads the new title
+info_bytes	tests/corpus/encryption/r2-rc4-40.pdf	password=user	set_title=New	saved	mode=Incremental	key=title	New
+info_file	tests/corpus/encryption/r2-rc4-40.pdf	password=user	set_title=New	saved	mode=Incremental	key=title	New
+info_bytes	tests/corpus/encryption/r4-aes-128.pdf	password=user	set_title=New	saved	mode=Incremental	strict	key=title	New
+info_file	tests/corpus/encryption/r4-aes-128.pdf	password=user	set_title=New	saved	mode=Incremental	strict	key=title	New
+info_bytes	tests/corpus/encryption/r4-aes-128-object-stream.pdf	password=user	set_title=New	saved	mode=Incremental	strict	key=title	New
+info_file	tests/corpus/encryption/r4-aes-128-object-stream.pdf	password=user	set_title=New	saved	mode=Incremental	strict	key=title	New
