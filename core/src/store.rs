@@ -1315,11 +1315,12 @@ impl<'store> Objects<'store> {
 
     /// The offset and length of the data of the stream in object `number`, where known, whose
     /// dictionary `reader` has just read, its `Length` where `lengths` allows. A wrong or missing
-    /// `Length` is a deviation: the data then ends before `endstream` (ISO 32000-2:2020, 7.3.8).
+    /// `Length` is a deviation: the data then ends before `endstream`, or with none at the end of
+    /// the file (ISO 32000-2:2020, 7.3.8).
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::Malformed`] for damaged syntax, no `stream`, no end of line after it or no `endstream`, or when strict for a `Length` wrong or missing, `endstream` missing or `stream` followed by spaces or tabs or ended by CR alone, [`ErrorCode::Unsupported`] for an object or cross-reference stream in a filter it cannot decode, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
+    /// [`ErrorCode::Malformed`] for damaged syntax, no `stream` or no end of line after it, or when strict for a `Length` wrong or missing, `endstream` missing or `stream` followed by spaces or tabs or ended by CR alone, [`ErrorCode::Unsupported`] for an object or cross-reference stream in a filter it cannot decode, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn extent<I>(
         self,
         reader: &mut Reader<I>,
@@ -1359,7 +1360,10 @@ impl<'store> Objects<'store> {
             number,
             Some(start),
         )?;
-        let end = self.find_endstream(start, size)?;
+        let end = match self.find_endstream(start, size) {
+            Err(error) if error.code() == ErrorCode::Malformed => size,
+            found => found?,
+        };
         Ok((start, end.saturating_sub(start)))
     }
 

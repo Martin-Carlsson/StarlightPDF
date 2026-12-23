@@ -462,18 +462,36 @@ pub(crate) struct Written<'run> {
 }
 
 impl<'run> Written<'run> {
-    /// Object `number` of `run`, as written before changes.
+    /// Object `number` of `run`, as written before changes; null with a warning unless strict
+    /// where it cannot be parsed (ISO 32000-2:2020, 7.3.10).
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::StaleHandle`] once a part's source changed.
+    /// [`ErrorCode::Malformed`] for a damaged object when strict, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::StaleHandle`] once a part's source changed.
     fn get(&mut self, run: &Rewrite<'run>, number: u32) -> Result<Object, PdfError> {
-        match run
+        let read = match run
             .overlay
-            .get_in(run.objects, number, None, &mut self.viewed)?
+            .get_in(run.objects, number, None, &mut self.viewed)
         {
-            Some((_, found)) => Ok(found),
-            None => source(run, number, &mut self.sequence),
+            Ok(Some((_, found))) => Ok(found),
+            Ok(None) => source(run, number, &mut self.sequence),
+            Err(error) => Err(error),
+        };
+        match read {
+            Err(error)
+                if error.code() == ErrorCode::Malformed
+                    && error.object_number == Some(number)
+                    && !run.objects.strict() =>
+            {
+                run.objects.within(run.bounds).deviation(
+                    "7.3.10",
+                    "unparsable object written as null",
+                    Some(number),
+                    error.offset,
+                )?;
+                Ok(Object::Null)
+            }
+            other => other,
         }
     }
 

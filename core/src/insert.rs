@@ -104,7 +104,7 @@ impl Import {
     }
 
     /// Object `number`, as numbered here, read as `objects` reads, and its generation; `None`
-    /// when free or missing.
+    /// when free or missing. An error of its read names it so numbered.
     ///
     /// # Errors
     ///
@@ -116,7 +116,13 @@ impl Import {
     ) -> Result<Option<(u16, Object)>, PdfError> {
         let from = self.from(objects);
         let local = number.saturating_sub(self.base);
-        let Some((generation, object)) = read(from, &self.source, local)? else {
+        let found = read(from, &self.source, local).map_err(|mut error| {
+            if error.object_number == Some(local) {
+                error.object_number = Some(number);
+            }
+            error
+        });
+        let Some((generation, object)) = found? else {
             return Ok(None);
         };
         Ok(Some((generation, self.moved(from, object)?)))

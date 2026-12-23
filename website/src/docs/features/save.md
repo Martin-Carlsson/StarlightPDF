@@ -1,6 +1,6 @@
 # Save
 
-`Document.save` writes the document, with your changes, to a sink.
+`Document.save` writes the document, with your changes, to a sink. Unless opened `strict`, an object that cannot be parsed is written as `null`, with a warning.
 
 ```rust
 use std::io::{self, Write as _};
