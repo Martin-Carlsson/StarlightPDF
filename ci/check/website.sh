@@ -6,7 +6,7 @@ cd "$(dirname "$0")/../.."
 . ci/lib.sh
 need wasm-bindgen website
 need_node_24
-sh ci/wasm-package.sh target/website without-rendering
+sh ci/wasm-package.sh target/website
 cd website
 # pnpm (MIT): installs the website's packages; blocks install scripts.
 npx --offline -y pnpm@12.30.1 install --frozen-lockfile --offline
@@ -22,7 +22,7 @@ cd ..
 cp target/website/package/LICENSE website/build
 # The site's module and the npm packages in its JavaScript and CSS, which vite build lists.
 "$(python_311)" ci/notices.py --manifest-path Cargo.toml --package starlightpdf-javascript \
-  --target wasm32-unknown-unknown --no-default-features --npm target/website/npm-packages.txt \
+  --target wasm32-unknown-unknown --npm target/website/npm-packages.txt \
   --output website/build/THIRD-PARTY-NOTICES.txt
 node --test --test-reporter=./bindings/javascript/tests/reporter.mts --test-reporter-destination=stdout --test-reporter=spec --test-reporter-destination=stderr website/tests/site.test.mts website/tests/docs.test.mts \
   website/tests/npm-packages.test.mts website/tests/dev.test.mts website/tests/stars.test.mts

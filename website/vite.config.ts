@@ -9,7 +9,7 @@ const logger = createLogger();
 const npm = listNpmPackages(path("../target/website/npm-packages.txt"), [
   // The site's own code: its sources and the library.
   path("src/"),
-  path("../target/website/package/without-rendering/"),
+  path("../target/website/package/"),
 ]);
 
 // The pages' load reads src/docs on the server alone, whose changes Vite does not take to the browser.
@@ -70,10 +70,10 @@ export default defineConfig({
       experimental: { forkPreloads: true },
     }),
   ],
-  // The library without rendering, built by ci/wasm-package.sh; "paths" in tsconfig.json names it for types.
+  // The library, built by ci/wasm-package.sh; "paths" in tsconfig.json names it for types.
   resolve: {
     alias: {
-      starlightpdf: path("../target/website/package/without-rendering/index.js"),
+      starlightpdf: path("../target/website/package/index.js"),
     },
   },
   // The library imports node:fs/promises only where it runs in Node.js, never in a browser.
@@ -84,5 +84,5 @@ export default defineConfig({
     rolldownOptions: { external: ["node:fs/promises"] },
   },
   // The dev server serves the library's WebAssembly module from outside the site.
-  server: { fs: { allow: [path("../target/website/package/without-rendering/")] } },
+  server: { fs: { allow: [path("../target/website/package/")] } },
 });
