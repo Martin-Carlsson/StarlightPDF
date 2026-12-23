@@ -1,5 +1,6 @@
 #!/bin/sh
 # os: macos
+# nightly
 # The conformance suite on a Safari page's main thread.
 set -eu -o pipefail
 cd "$(dirname "$0")/../.."

@@ -1,5 +1,6 @@
 #!/bin/sh
 # os: linux
+# nightly
 # The conformance suite on a Firefox worker.
 set -eu -o pipefail
 cd "$(dirname "$0")/../.."

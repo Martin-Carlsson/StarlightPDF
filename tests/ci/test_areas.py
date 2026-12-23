@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from os import environ
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 # Files every area depends on.
@@ -56,12 +57,13 @@ JAVASCRIPT = {
 }
 
 
-def areas(*paths: str) -> set[str]:
-    """Return the areas ci/areas.sh selects for `paths`."""
+def areas(*paths: str, event: str = "") -> set[str]:
+    """Return the areas ci/areas.sh selects for `paths` on `event`."""
     stdin = "".join(f"{path}\n" for path in paths)
     out = subprocess.run(
-        ["sh", "ci/areas.sh"],
+        ["sh", "-c", 'exec sh ci/areas.sh "${EVENT}"'],
         cwd=ROOT,
+        env={**environ, "EVENT": event},
         input=stdin,
         capture_output=True,
         text=True,
@@ -455,6 +457,19 @@ class AreasTest(unittest.TestCase):
         for path in ("bindings/javascript/tests/api.test.mts", "ci/check/core.sh"):
             with self.subTest(path=path):
                 self.assertLessEqual({"core", "javascript-node"}, areas(path))
+
+    def test_firefox_and_safari_only_nightly_or_by_hand(self) -> None:
+        """A JavaScript path selects them, but on no pull request or push."""
+        path = "bindings/javascript/lib/index.ts"
+        others = {a for a in JAVASCRIPT if not a.endswith(("-firefox", "-safari"))}
+        for event, expected in {
+            "schedule": JAVASCRIPT,
+            "workflow_dispatch": JAVASCRIPT,
+            "pull_request": others,
+            "push": others,
+        }.items():
+            with self.subTest(event=event):
+                self.assertEqual(expected, JAVASCRIPT & areas(path, event=event))
 
     def test_systems(self) -> None:
         """Each area runs on its systems; one naming none fails to list."""

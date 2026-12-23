@@ -1,5 +1,6 @@
 #!/bin/sh
-# Changed paths on stdin, one per line; prints the areas to run, sorted.
+# Changed paths on stdin, one per line; prints the areas to run, sorted. Given the event pull_request or push, leaves out
+# those whose script has a line "# nightly": only the nightly and runs by hand run them.
 set -eu -o pipefail
 cd "$(dirname "$0")/.."
 # shellcheck source=ci/lib.sh
@@ -240,4 +241,12 @@ case ${nl}${selected} in
   *"${nl}core${nl}"* | *"${nl}javascript-node${nl}"*) select_areas core javascript-node ;;
   *) ;;
 esac
-printf '%s' "${selected}" | awk 'NF' | LC_ALL=C sort -u
+: >"${tmp}/skipped"
+case ${1-} in
+  pull_request | push)
+    awk '$0 == "# nightly" { a = FILENAME; gsub(/^.*\/|\.sh$/, "", a); print a }' ci/check/*.sh >"${tmp}/skipped"
+    ;;
+  *) ;;
+esac
+printf '%s' "${selected}" >"${tmp}/selected"
+awk 'FILENAME == ARGV[1] { skipped[$0]; next } NF && !($0 in skipped)' "${tmp}/skipped" "${tmp}/selected" | LC_ALL=C sort -u
