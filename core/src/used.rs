@@ -497,7 +497,7 @@ fn simple(
 /// # Errors
 ///
 /// As [`crate::store::Meter::take`]: [`ErrorCode::LimitExceeded`] out of work, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
-fn spend(objects: Objects<'_>, units: u64) -> Result<(), PdfError> {
+pub(crate) fn spend(objects: Objects<'_>, units: u64) -> Result<(), PdfError> {
     objects
         .work()
         .map_or(Ok(()), |work| work.take(units, objects.operation()))
