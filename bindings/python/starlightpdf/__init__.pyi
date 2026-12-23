@@ -36,8 +36,12 @@ __all__ = [
     "Rect",
     "ResourcePolicy",
     "SaveReport",
+    "Signature",
+    "SignatureInfo",
+    "Signatures",
     "Sink",
     "Source",
+    "Verification",
     "capabilities",
     "header_version",
     "library_version",
@@ -72,8 +76,10 @@ _Boundary: TypeAlias = Literal["Art", "Bleed", "Crop", "Media", "Trim"]
 _Capability: TypeAlias = Literal[
     "Conversion", "Ocr", "Printing", "Rendering", "Signing"
 ]
+_ChangeStatus: TypeAlias = Literal["Allowed", "Disallowed", "Unchanged"]
 _Cipher: TypeAlias = Literal["Aes128", "Aes256", "Rc4", "Unencrypted"]
 _ColorSpace: TypeAlias = Literal["Cmyk", "Gray", "Rgb"]
+_Digest: TypeAlias = Literal["Sha1", "Sha256", "Sha384", "Sha512"]
 _ErrorCode: TypeAlias = Literal[
     "BudgetExceeded",
     "Busy",
@@ -149,7 +155,15 @@ class _Reader(Protocol):
     def seekable(self) -> bool: ...
 
 _RenderUsage: TypeAlias = Literal["Display", "Print"]
+_Revocation: TypeAlias = Literal["Good", "Revoked", "Unknown"]
 _SaveMode: TypeAlias = Literal["InPlace", "Incremental", "Rewrite"]
+_SignatureKind: TypeAlias = Literal[
+    "Approval",
+    "Certification",
+    "CertificationAnnotations",
+    "CertificationForms",
+    "DocumentTimestamp",
+]
 _SplitBy: TypeAlias = Literal["Bookmarks", "Pages", "Ranges", "Size"]
 _Standard: TypeAlias = Literal[
     "FacturX",
@@ -476,6 +490,66 @@ class SaveReport:
     def length(self) -> int: ...
 
 @final
+class SignatureInfo:
+    @override
+    def __eq__(self, other: object, /) -> bool: ...
+    @override
+    def __hash__(self) -> int: ...
+    @property
+    def certificates(self) -> bytes: ...
+    @property
+    def contact(self) -> str: ...
+    @property
+    def digest(self) -> _Digest: ...
+    @property
+    def field(self) -> str: ...
+    @property
+    def kind(self) -> _SignatureKind: ...
+    @property
+    def location(self) -> str: ...
+    @property
+    def reason(self) -> str: ...
+    @property
+    def signer(self) -> str: ...
+    @property
+    def signing_time(self) -> str: ...
+    @property
+    def timestamp_time(self) -> str: ...
+
+@final
+class Verification:
+    @override
+    def __eq__(self, other: object, /) -> bool: ...
+    @override
+    def __hash__(self) -> int: ...
+    @property
+    def changes(self) -> _ChangeStatus: ...
+    @property
+    def intact(self) -> bool: ...
+    @property
+    def revocation(self) -> _Revocation: ...
+    @property
+    def trusted(self) -> bool: ...
+
+@final
+class Signature:
+    @property
+    def info(self) -> SignatureInfo: ...
+    def verify(
+        self,
+        *,
+        crls: bytes = b"",
+        ocsp: bytes = b"",
+        roots: bytes = b"",
+        time: str = "",
+    ) -> Verification: ...
+
+@final
+class Signatures:
+    def __iter__(self) -> Self: ...
+    def __next__(self) -> Signature: ...
+
+@final
 class Documents:
     def __iter__(self) -> Self: ...
     def __next__(self) -> Document: ...
@@ -609,6 +683,8 @@ class Document:
         user_password: str = "",
         version: tuple[int, int] | None = None,
     ) -> SaveReport: ...
+    @property
+    def signatures(self) -> Signatures: ...
     def split(
         self,
         *,
