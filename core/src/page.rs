@@ -18,9 +18,7 @@ use crate::annotations::{self, AddAnnotationOptions, Annotation, Annotations};
 use crate::drawing::{
     DrawBarcodeOptions, DrawChartOptions, DrawImageOptions, DrawPathOptions, DrawTextOptions,
 };
-use crate::extract::{
-    BlockUnit, Blocks, BlocksOptions, Tables, TablesOptions, TextOptions, TextSpans,
-};
+use crate::extract::{Blocks, BlocksOptions, Tables, TablesOptions, TextOptions, TextSpans};
 use crate::forms::{AddFieldOptions, Field};
 use crate::images::Images;
 use crate::input::Source;
@@ -397,19 +395,16 @@ impl Page {
         annotations::list(self.id, (&self.store, &self.overlay))
     }
 
-    /// Characters, words, lines, paragraphs or columns, with headings. Only characters are
-    /// implemented: each with its Unicode text and its box, on every layer and in form `XObjects`
-    /// where drawn (ISO 32000-2:2020, 8.10, 9.4.3, 9.10).
+    /// Characters, words, lines, paragraphs or columns, each with its Unicode text and its box, on
+    /// every layer and in form `XObjects` where drawn (ISO 32000-2:2020, 8.10, 9.4.3, 9.10); all
+    /// but characters in reading order.
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::NotImplemented`] for a unit other than characters, [`ErrorCode::BudgetExceeded`], [`ErrorCode::CapabilityMissing`] without rendering built in, [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`] also past the work limit, [`ErrorCode::Malformed`] also for a warning under strict, [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`] for a Type 3 font's code without a width, vertical writing, and under strict text that makes [`Page::render`] fail so.
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::CapabilityMissing`] without rendering built in, [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`] also past the work limit, [`ErrorCode::Malformed`] also for a warning under strict, [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`] for a Type 3 font's code without a width, vertical writing, and under strict text that makes [`Page::render`] fail so.
     pub fn blocks(&self, options: &BlocksOptions) -> Result<Blocks, PdfError> {
         /// The operation.
         const BLOCKS: &str = "Page::blocks";
-        if options.unit != BlockUnit::Character {
-            return Err(PdfError::new(ErrorCode::NotImplemented, BLOCKS));
-        }
         self.overlay.ensure_open(BLOCKS)?;
         #[cfg(feature = "rendering")]
         {
@@ -419,11 +414,14 @@ impl Page {
                 overlay: &self.overlay,
                 store: &self.store,
             };
-            let found = render::characters::list(&target, &mut held)?;
+            let found = render::characters::list(&target, options.unit, &mut held)?;
             Ok(Blocks::new(found, held, Arc::clone(&self.overlay)))
         }
         #[cfg(not(feature = "rendering"))]
-        Err(PdfError::new(ErrorCode::CapabilityMissing, BLOCKS))
+        {
+            let _: &BlocksOptions = options;
+            Err(PdfError::new(ErrorCode::CapabilityMissing, BLOCKS))
+        }
     }
 
     /// A page boundary, in default user space: `MediaBox` and `CropBox` inherited, `CropBox`

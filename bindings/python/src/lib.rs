@@ -1418,11 +1418,11 @@ impl Page {
             .into_py_result()
     }
 
-    /// The blocks of `unit`: `"Character"`, `"Column"`, `"Line"`, `"Paragraph"` or `"Word"`.
+    /// The blocks of `unit`: `"Character"`, `"Column"`, `"Line"`, `"Paragraph"` or `"Word"`; characters in content order, the others in reading order.
     ///
     /// # Errors
     ///
-    /// A `ValueError` for an unknown `unit`; else a `PdfError` from [`page::Page::blocks`]: [`ErrorCode::NotImplemented`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
+    /// A `ValueError` for an unknown `unit`; else a `PdfError` from [`page::Page::blocks`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     #[pyo3(signature = (*, unit = "Paragraph"))]
     fn blocks(&self, py: Python<'_>, unit: &str) -> PyResult<Blocks> {
         let options = record!(BlocksOptions { unit: value(unit)? });

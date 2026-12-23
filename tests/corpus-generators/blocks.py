@@ -187,6 +187,24 @@ def type3() -> bytes:
     )
 
 
+def flat() -> bytes:
+    """Return a page showing AB, BA 5 after, AB 15 lower in a Type 3 font of no height.
+
+    Its FontBBox is all 0 and FontMatrix 0.01; A and B are 50 units, 0.5 em, wide.
+    """
+    return single(
+        "/MediaBox [0 0 200 200] /Resources << /Font << /F 5 0 R >> >>",
+        b"BT /F 10 Tf 20 100 Td [(AB) -500 (BA)] TJ 0 -15 Td (AB) Tj ET",
+        (
+            "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 0 0] "
+            "/FontMatrix [0.01 0 0 0.01 0 0] /FirstChar 65 /LastChar 66 "
+            "/Widths [50 50] /Encoding << /Differences [65 /A /B] >> "
+            "/CharProcs << /A 6 0 R /B 6 0 R >> /Resources << >> >>"
+        ),
+        stream("<< ", b"50 0 d0 0 0 50 80 re f"),
+    )
+
+
 def builtin() -> bytes:
     """Return a page showing Symbol's alpha, parenlefttp, ZapfDingbats' a1, a71.
 
@@ -248,6 +266,7 @@ def files() -> dict[str, bytes]:
             standard("Helvetica", 65, 65),
         ),
         "blocks/extent-type3.pdf": type3(),
+        "blocks/flat.pdf": flat(),
         "blocks/to-unicode.pdf": single(
             "/MediaBox [0 0 200 200] /Resources << /Font << /F 5 0 R >> >>",
             b"BT /F 10 Tf 20 100 Td (ABCDEF) Tj ET",

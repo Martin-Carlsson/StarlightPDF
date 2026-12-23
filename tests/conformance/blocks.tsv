@@ -393,3 +393,12 @@ blocks_bytes	tests/corpus/blocks/many.pdf	memory_budget=65536	index=0	unit=Word	
 blocks_file	tests/corpus/blocks/many.pdf	memory_budget=65536	index=0	unit=Word	BudgetExceeded
 blocks_bytes	tests/corpus/blocks/many.pdf	memory_budget=65536	index=0	BudgetExceeded
 blocks_file	tests/corpus/blocks/many.pdf	memory_budget=65536	index=0	BudgetExceeded
+# ISO 32000-2:2020, 9.6.4: a Type 3 font's FontBBox may be all 0. flat.pdf's characters, 5 wide, have no height: AB at
+#   20, then BA 5 after by TJ -500, past 0.25 x 10 but within 2 x 10, so one line of two words, top 200 - 100 = 100; AB
+#   15 = 1.5 x 10 lower, top 115, joins its paragraph.
+blocks_bytes	tests/corpus/blocks/flat.pdf	index=0	unit=Line	U+0041+U+0042+U+0020+U+0042+U+0041 20 100 25 0;U+0041+U+0042 20 115 10 0
+blocks_file	tests/corpus/blocks/flat.pdf	index=0	unit=Line	U+0041+U+0042+U+0020+U+0042+U+0041 20 100 25 0;U+0041+U+0042 20 115 10 0
+blocks_bytes	tests/corpus/blocks/flat.pdf	index=0	unit=Word	U+0041+U+0042 20 100 10 0;U+0042+U+0041 35 100 10 0;U+0041+U+0042 20 115 10 0
+blocks_file	tests/corpus/blocks/flat.pdf	index=0	unit=Word	U+0041+U+0042 20 100 10 0;U+0042+U+0041 35 100 10 0;U+0041+U+0042 20 115 10 0
+blocks_bytes	tests/corpus/blocks/flat.pdf	index=0	unit=Paragraph	U+0041+U+0042+U+0020+U+0042+U+0041+U+0020+U+0041+U+0042 20 100 25 15
+blocks_file	tests/corpus/blocks/flat.pdf	index=0	unit=Paragraph	U+0041+U+0042+U+0020+U+0042+U+0041+U+0020+U+0041+U+0042 20 100 25 15

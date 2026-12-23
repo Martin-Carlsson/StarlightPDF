@@ -131,7 +131,6 @@ These operations work, but the listed values fail `NotImplemented`. Columns JS a
 | `Page.render`         | `format` `Tiff` or `Heif`                                                                   | Yes               | Yes               |
 |                       | `color_space` `Cmyk`                                                                        | Yes               | Yes               |
 |                       | `hidden_layers` not empty                                                                   | Yes               | Yes               |
-| `Page.blocks`         | `unit` other than `Character`, including the default `Paragraph`                            | Yes               | Yes               |
 | `Page.add_annotation` | `kind` other than `Redact`, including the default `Note`                                    | Yes               | Yes               |
 | `Page.draw_image`     | `mask`, `layer` or `opacity` set                                                            | `mask`, `opacity` | `mask`, `opacity` |
 | `Document.split`      | `by` `Bookmarks` or `Size`                                                                  | Yes               | Yes               |

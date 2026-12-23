@@ -10,11 +10,13 @@ use crate::overlay::Overlay;
 use crate::store::Held;
 use crate::{ErrorCode, PdfError};
 
-/// A character, word, line, paragraph or column.
+/// A character, word, line, paragraph or column; the text of a line, paragraph or column is its
+/// words joined by U+0020.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct Block {
-    /// Heading level, 0 for none.
+    /// Of a line or paragraph, 1 to 6 ranking its size among those larger than the page's most
+    /// common, largest first; else 0.
     pub heading: u8,
     /// Height in points.
     pub height: f64,
@@ -35,14 +37,17 @@ pub enum BlockUnit {
     /// Characters: one per character code shown, in content order, its box the glyph's advance
     /// from the font's descent to its ascent (ISO 32000-2:2020, 9.4.3, 9.8, 9.10).
     Character,
-    /// Columns.
+    /// Columns: paragraphs one below another whose horizontal extents overlap by more than half
+    /// the wider.
     Column,
-    /// Lines.
+    /// Lines: characters in one direction that overlap across it by more than half the smaller
+    /// height, at most 2 × size apart, size being the font size as displayed.
     Line,
-    /// Paragraphs.
+    /// Paragraphs: lines one below another that overlap horizontally, have the same size and lie
+    /// at most 1.5 × size apart.
     #[default]
     Paragraph,
-    /// Words.
+    /// Words: a line cut at each space and each gap wider than 0.25 × size.
     Word,
 }
 

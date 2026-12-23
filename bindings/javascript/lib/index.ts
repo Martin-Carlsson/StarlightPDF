@@ -884,7 +884,10 @@ export class Page {
     );
   }
 
-  /** The blocks in `unit`, unset `Paragraph`, as the page shows them now; only `Character` is implemented. */
+  /**
+   * The blocks in `unit`, unset `Paragraph`, as the page shows them now: characters in content order, the others in
+   * reading order.
+   */
   blocks(options: { readonly unit?: BlockUnit } = {}): AsyncIterable<Block> {
     return cursor(
       this,
