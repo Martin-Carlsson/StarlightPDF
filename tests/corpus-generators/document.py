@@ -232,16 +232,19 @@ def square() -> bytes:
 
 
 def highlighted(annots: str, *rest: str) -> bytes:
-    """Return a 200 by 100 page of Annots `annots`, then objects `rest`, 4 on (12.5.6.10).
+    """Return a 200 by 100 page of Annots `annots`; `rest` is objects 4 on (12.5.6.10).
 
-    For a scale: an annotation listed twice is read once, and QuadPoints that annotations
+    For a scale: an annotation listed twice is read once; QuadPoints that annotations
     share are scaled once (12.5.2).
     """
     return write(
         [
             "<< /Type /Catalog /Pages 2 0 R >>",
             "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-            f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Annots [{annots}] >>",
+            (
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] "
+                f"/Annots [{annots}] >>"
+            ),
             *rest,
         ]
     )
