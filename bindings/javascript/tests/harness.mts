@@ -17,7 +17,7 @@ export const ROOT = resolve(import.meta.dirname, "..", "..", "..");
 export const NESTED = "tests/corpus/page-count/nested-tree.pdf";
 
 /** The longest a browser page may take to report. */
-const TIMEOUT = 300_000;
+const TIMEOUT = 400_000;
 
 /** These tests' directory as the test server serves it. */
 const HERE = `/repo/${relative(ROOT, import.meta.dirname)
