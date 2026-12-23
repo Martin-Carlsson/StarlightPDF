@@ -24,5 +24,12 @@ cp target/website/package/LICENSE website/build
 "$(python_311)" ci/notices.py --manifest-path Cargo.toml --package starlightpdf-javascript \
   --target wasm32-unknown-unknown --npm target/website/npm-packages.txt \
   --output website/build/THIRD-PARTY-NOTICES.txt
-node --test --test-reporter=./bindings/javascript/tests/reporter.mts --test-reporter-destination=stdout --test-reporter=spec --test-reporter-destination=stderr website/tests/site.test.mts website/tests/docs.test.mts \
-  website/tests/npm-packages.test.mts website/tests/dev.test.mts website/tests/stars.test.mts website/tests/arrange.test.mts
+# Runs the test files.
+run() {
+  node --test --test-reporter=./bindings/javascript/tests/reporter.mts --test-reporter-destination=stdout --test-reporter=spec --test-reporter-destination=stderr "$@" || failed=1
+}
+# By itself, as the browsers of the other tests starve the dev server.
+run website/tests/dev.test.mts
+run website/tests/site.test.mts website/tests/docs.test.mts website/tests/npm-packages.test.mts \
+  website/tests/stars.test.mts website/tests/tool-*.test.mts
+[ -z "${failed}" ]

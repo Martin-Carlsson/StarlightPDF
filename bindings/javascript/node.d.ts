@@ -103,3 +103,7 @@ declare module "node:test" {
 declare module "node:url" {
   export function pathToFileURL(path: string): URL;
 }
+
+declare module "node:zlib" {
+  export function crc32(data: Uint8Array): number;
+}
