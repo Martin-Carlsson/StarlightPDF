@@ -55,10 +55,8 @@ pub(crate) struct Display {
     #[cfg(feature = "rendering")]
     pub missing_media: bool,
     /// The displayed width and height, in units of default user space.
-    #[cfg(feature = "rendering")]
     pub size: [i128; 2],
     /// Points per unit of default user space.
-    #[cfg(feature = "rendering")]
     pub unit: i128,
 }
 
@@ -219,7 +217,6 @@ pub(crate) fn display(
             inherited(objects, overlay, dictionary, b"MediaBox")?,
             Object::Null
         ),
-        #[cfg(feature = "rendering")]
         size: {
             // Saturating: a box too large to render still takes an image.
             let (across, down) = (right.saturating_sub(left), top.saturating_sub(bottom));
@@ -229,7 +226,6 @@ pub(crate) fn display(
                 [across, down]
             }
         },
-        #[cfg(feature = "rendering")]
         unit,
     })
 }

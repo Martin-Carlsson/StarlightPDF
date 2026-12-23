@@ -1,6 +1,19 @@
 // Runs `blocks_*` cases: each block of a page as `TEXT X Y WIDTH HEIGHT`, `;`-separated, or `none`.
 import { missing } from "./render.mjs";
-import { OPEN, U32, integer, oneOf, open, parse, rounded, sourceOf } from "../runner.mjs";
+import {
+  IMPOSE,
+  IMPOSING,
+  OPEN,
+  U32,
+  combine,
+  imposed,
+  integer,
+  oneOf,
+  open,
+  parse,
+  rounded,
+  sourceOf,
+} from "../runner.mjs";
 
 /**
  * @import { Environment } from "../runner.mjs"
@@ -37,8 +50,8 @@ async function listed(page, unit) {
 }
 
 /**
- * The blocks of page `index=` of the file first in `args` in `unit=`, or without it in the default unit; without
- * rendering a case passes on `CapabilityMissing`, and fails on any error before the blocks.
+ * The blocks of page `index=` of the file first in `args` in `unit=`, or without it in the default unit, with `imposed`
+ * of it imposed; without rendering a case passes on `CapabilityMissing`, and fails on any error before the blocks.
  * @param {Api} api
  * @param {Environment} environment
  * @param {boolean} file
@@ -51,7 +64,13 @@ export async function blocks(api, environment, file, args, expected) {
   if (path === undefined) {
     throw new Error("takes a path");
   }
-  const given = parse(options, new Set([...OPEN, "index", "unit"]), ["index"], [["unit", oneOf(UNITS)]]);
+  const given = parse(
+    options,
+    new Set([...OPEN, "index", "unit", "imposed", ...IMPOSE]),
+    ["index"],
+    [["unit", oneOf(UNITS)], ...IMPOSING],
+  );
+  combine(given);
   const unit = /** @type {BlockUnit | undefined} */ (given.get("unit"));
   const needs = !(await api.capabilities()).includes("Rendering");
   /** @type {Page} */
@@ -64,7 +83,8 @@ export async function blocks(api, environment, file, args, expected) {
       }
       return made;
     }
-    const document = await open(api, made, given);
+    const opened = await open(api, made, given);
+    const document = given.has("imposed") ? await imposed(api, opened, given) : opened;
     page = await document.page({ index: integer(given.get("index"), U32) });
   } catch (error) {
     if (needs && error instanceof api.PdfError) {

@@ -4,7 +4,10 @@ use starlightpdf::PdfError;
 use starlightpdf::document::{Document, PageOptions};
 use starlightpdf::extract::{Block, BlockUnit, BlocksOptions};
 
-use crate::{OPEN, failed, integer, open, parse, render, round, source};
+use crate::{
+    Failure, IMPOSED, OPEN, combine, failed, has, integer, open, parse, render, round, sheets,
+    source,
+};
 
 /// Each block of page `index` of `document` with `options`, as [`shown`] gives it, `;`-separated, or `none`.
 ///
@@ -26,7 +29,8 @@ fn blocks(document: &Document, index: u32, options: BlocksOptions) -> Result<Str
     })
 }
 
-/// The blocks of page `index=` of the file at `relative` in `unit=`, or without a unit in the default one.
+/// The blocks of page `index=` of the file at `relative` in `unit=`, or without a unit in the default one, with
+/// `imposed` of its [`sheets`].
 ///
 /// Without rendering a case passes on `CapabilityMissing`.
 ///
@@ -57,17 +61,29 @@ pub(crate) fn call(
     let Some(index) = page else {
         return Err(format!("{operation} needs index="));
     };
-    let case = parse(operation, &OPEN, &others)?;
+    let case = parse(operation, &[OPEN.as_slice(), &IMPOSED].concat(), &others)?;
+    combine(operation, "blocks", &case)?;
     let mut options = BlocksOptions::default();
     if let Some(unit) = named {
         options.unit = unit;
     }
-    let document = match source(relative, file)?.and_then(|found| open(&found, &case)) {
+    let opened = source(relative, file)?
+        .and_then(|found| open(&found, &case))
+        .map_err(Failure::Pdf)
+        .and_then(|document| {
+            if has(&case, "imposed") {
+                sheets(&document, &case, None)
+            } else {
+                Ok(document)
+            }
+        });
+    let document = match opened {
         Ok(document) => document,
-        Err(error) if cfg!(feature = "rendering") => {
+        Err(Failure::Case(why)) => return Err(format!("{operation}: {why}")),
+        Err(Failure::Pdf(error)) if cfg!(feature = "rendering") => {
             return Ok(failed(&error, expected));
         }
-        Err(error) => {
+        Err(Failure::Pdf(error)) => {
             return Err(format!(
                 "{operation}: {} before the blocks",
                 error.code().name()
