@@ -18,13 +18,17 @@ const POINTS: [&[u8]; 6] = [b"Rect", b"QuadPoints", b"L", b"Vertices", b"CL", b"
 /// The operation errors name.
 const SCALE_BY: &str = "Page::scale_by";
 
+/// An annotation scaled: its id when indirect, its place in `Annots`, it, and its values that
+/// refer to copies.
+type Annotated = (Option<ObjectId>, usize, Object, Vec<Pending>);
+
 /// An object's number and generation.
 type Key = (u32, u16);
 
 /// What an object reached through references was, as first read.
 enum Met {
-    /// An array of paths, each of numbers, scaled, and the arrays of numbers it refers to.
-    Ink(Object, Vec<Key>),
+    /// An array of paths, each of numbers, scaled, and where it refers to copies.
+    Ink(Object, Vec<Slot>),
     /// A reference, to the object at the end of its chain.
     Link(Key),
     /// A number, in fixed point.
@@ -35,9 +39,16 @@ enum Met {
     Points(Object),
 }
 
-/// The objects the annotations reach through references, each read once, and the arrays of them to
-/// write scaled (ISO 32000-2:2020, 7.3.10).
+/// A value of an annotation that refers to copies: its key, it, and the places of the references.
+type Pending = (&'static [u8], Object, Vec<Slot>);
+
+/// The objects the annotations reach through references, each read once, and those to copy scaled.
+///
+/// An array an annotation reaches may have other referrers, which keep it as it is
+/// (ISO 32000-2:2020, 7.3.10).
 struct Reached<'view> {
+    /// The arrays an annotation keeps, to copy scaled.
+    copied: BTreeSet<Key>,
     /// What each object reached was.
     met: BTreeMap<Key, Met>,
     /// The objects read.
@@ -46,47 +57,49 @@ struct Reached<'view> {
     overlay: &'view Overlay,
     /// The scale, in fixed point.
     scale: i128,
-    /// The arrays an annotation keeps, to write scaled.
-    written: BTreeSet<Key>,
 }
 
 impl Reached<'_> {
-    /// `annotation` with its points scaled; entries not numbers as they are (ISO 32000-2:2020,
-    /// 12.5.2, 12.5.6).
+    /// `annotation` with its points scaled, and its values that refer to copies; entries not
+    /// numbers as they are (ISO 32000-2:2020, 12.5.2, 12.5.6).
     ///
     /// # Errors
     ///
     /// As [`Self::points`].
-    fn annotation(&mut self, mut annotation: Object) -> Result<Object, PdfError> {
+    fn annotation(&mut self, mut annotation: Object) -> Result<(Object, Vec<Pending>), PdfError> {
+        let mut pending = Vec::new();
         for key in POINTS {
             let value = annotation.get(key).unwrap_or(Object::Null);
-            if let Some((scaled, keys)) = self.points(&value)? {
-                annotation.set(key, Some(scaled));
-                self.written.extend(keys);
+            match self.points(&value)? {
+                Some((scaled, None)) => annotation.set(key, Some(scaled)),
+                Some((scaled, Some(copy))) => pending.push((key, scaled, vec![(None, copy)])),
+                None => {}
             }
         }
         let value = annotation.get(b"InkList").unwrap_or(Object::Null);
-        if let Some((scaled, keys)) = self.ink(&value)? {
-            annotation.set(b"InkList", Some(scaled));
-            self.written.extend(keys);
+        if let Some((scaled, slots)) = self.ink(&value)? {
+            if slots.is_empty() {
+                annotation.set(b"InkList", Some(scaled));
+            } else {
+                pending.push((b"InkList", scaled, slots));
+            }
         }
-        Ok(annotation)
+        for slot in pending.iter().flat_map(|entry| &entry.2) {
+            let _new = self.copied.insert(slot.1);
+        }
+        Ok((annotation, pending))
     }
 
-    /// Scales the annotations `items` lists on page `page`, a direct one in place, each once; the
-    /// indirect ones and the arrays they keep scaled, by id.
+    /// The annotations `items` lists on page `page` scaled, each once; the arrays they keep, and
+    /// those these refer to, to copy.
     ///
     /// # Errors
     ///
     /// As [`Self::points`].
-    fn annotations(
-        mut self,
-        items: &mut [Object],
-        page: u32,
-    ) -> Result<Vec<(ObjectId, Object)>, PdfError> {
+    fn annotations(&mut self, items: &[Object], page: u32) -> Result<Vec<Annotated>, PdfError> {
         let numbered = |error: PdfError| error.in_object(page);
-        let mut changed = Vec::new();
-        for item in items {
+        let mut annotated = Vec::new();
+        for (index, item) in items.iter().enumerate() {
             let (found, read) = match self.follow(item).map_err(numbered)? {
                 None => (item.clone(), None),
                 Some((_, None)) => continue,
@@ -98,34 +111,23 @@ impl Reached<'_> {
             if !matches!(found, Object::Dictionary(_)) {
                 continue;
             }
-            match read {
-                Some(id) => {
-                    let scaled = self
-                        .annotation(found)
-                        .map_err(|error| error.in_object(id.number))?;
-                    changed.push((id, scaled));
-                }
-                None => *item = self.annotation(found).map_err(numbered)?,
-            }
+            let (scaled, pending) = self
+                .annotation(found)
+                .map_err(|error| error.in_object(read.map_or(page, |id| id.number)))?;
+            annotated.push((read, index, scaled, pending));
         }
-        // The arrays of numbers that arrays of paths written refer to are written too.
         let inked: Vec<Key> = self
-            .written
+            .copied
             .iter()
             .filter_map(|key| self.met.get(key))
             .filter_map(|met| match *met {
-                Met::Ink(_, ref paths) => Some(paths.iter().copied()),
+                Met::Ink(_, ref slots) => Some(slots.iter().map(|slot| slot.1)),
                 Met::Link(_) | Met::Number(_) | Met::Other | Met::Points(_) => None,
             })
             .flatten()
             .collect();
-        self.written.extend(inked);
-        for key in self.written {
-            if let Some(Met::Ink(array, _) | Met::Points(array)) = self.met.remove(&key) {
-                changed.push((id_of(key), array));
-            }
-        }
-        Ok(changed)
+        self.copied.extend(inked);
+        Ok(annotated)
     }
 
     /// The object the references of `value` lead to, stopping at one met before, and the object
@@ -165,13 +167,13 @@ impl Reached<'_> {
         Err(PdfError::unended(self.objects.operation()))
     }
 
-    /// `value`, an array of paths, each of numbers, or references to one, scaled, as
-    /// [`Self::points`].
+    /// `value`, an array of paths, each of numbers, or references to one, scaled, and where it
+    /// refers to copies; none for anything else.
     ///
     /// # Errors
     ///
     /// As [`Self::points`].
-    fn ink(&mut self, value: &Object) -> Result<Option<(Object, Vec<Key>)>, PdfError> {
+    fn ink(&mut self, value: &Object) -> Result<Option<(Object, Vec<Slot>)>, PdfError> {
         Ok(match self.follow(value)? {
             None => {
                 if let Object::Array(ref paths) = *value {
@@ -181,17 +183,17 @@ impl Reached<'_> {
                 }
             }
             Some((key, None)) => matches!(self.met.get(&key), Some(&Met::Ink(..)))
-                .then(|| (value.clone(), vec![key])),
+                .then(|| (Object::Null, vec![(None, key)])),
             Some((key, Some(found))) => {
                 let ink = if let Object::Array(ref paths) = found {
                     self.paths(paths)?
-                        .map_or(Met::Other, |(scaled, keys)| Met::Ink(scaled, keys))
+                        .map_or(Met::Other, |(scaled, slots)| Met::Ink(scaled, slots))
                 } else {
                     met(&found)
                 };
                 let inked = matches!(ink, Met::Ink(..));
                 let _new = self.met.insert(key, ink);
-                inked.then(|| (value.clone(), vec![key]))
+                inked.then(|| (Object::Null, vec![(None, key)]))
             }
         })
     }
@@ -232,41 +234,42 @@ impl Reached<'_> {
         times(&found, self.scale).map(Some)
     }
 
-    /// `paths`, each an array of numbers or references to one, scaled, as [`Self::points`].
+    /// `paths`, each an array of numbers or references to one, scaled, and where they refer to
+    /// copies; none unless each is.
     ///
     /// # Errors
     ///
     /// As [`Self::points`].
-    fn paths(&mut self, paths: &[Object]) -> Result<Option<(Object, Vec<Key>)>, PdfError> {
-        let (mut scaled, mut keys) = (Vec::with_capacity(paths.len()), Vec::new());
-        for path in paths {
-            let Some((value, more)) = self.points(path)? else {
+    fn paths(&mut self, paths: &[Object]) -> Result<Option<(Object, Vec<Slot>)>, PdfError> {
+        let (mut scaled, mut slots) = (Vec::with_capacity(paths.len()), Vec::new());
+        for (index, path) in paths.iter().enumerate() {
+            let Some((value, copy)) = self.points(path)? else {
                 return Ok(None);
             };
             scaled.push(value);
-            keys.extend(more);
+            slots.extend(copy.map(|key| (Some(index), key)));
         }
-        Ok(Some((Object::Array(scaled), keys)))
+        Ok(Some((Object::Array(scaled), slots)))
     }
 
-    /// `value`, an array of numbers or references to one, scaled: what takes its place, the
-    /// references themselves where they lead to one, and the arrays they lead to, to write; none for
-    /// anything else.
+    /// `value`, an array of numbers or references to one, scaled: what takes its place, null for the
+    /// reference to the copy of the array the references lead to, and that array; none for anything
+    /// else.
     ///
     /// # Errors
     ///
     /// [`ErrorCode::InvalidArgument`] for a number that overflows; as [`Self::follow`].
-    fn points(&mut self, value: &Object) -> Result<Option<(Object, Vec<Key>)>, PdfError> {
+    fn points(&mut self, value: &Object) -> Result<Option<(Object, Option<Key>)>, PdfError> {
         Ok(match self.follow(value)? {
             None => {
                 if let Object::Array(ref items) = *value {
-                    self.numbers(items)?.map(|scaled| (scaled, Vec::new()))
+                    self.numbers(items)?.map(|scaled| (scaled, None))
                 } else {
                     None
                 }
             }
             Some((key, None)) => matches!(self.met.get(&key), Some(&Met::Points(_)))
-                .then(|| (value.clone(), vec![key])),
+                .then_some((Object::Null, Some(key))),
             Some((key, Some(found))) => {
                 let points = if let Object::Array(ref items) = found {
                     self.numbers(items)?.map_or(Met::Other, Met::Points)
@@ -275,19 +278,66 @@ impl Reached<'_> {
                 };
                 let kept = matches!(points, Met::Points(_));
                 let _new = self.met.insert(key, points);
-                kept.then(|| (value.clone(), vec![key]))
+                kept.then_some((Object::Null, Some(key)))
             }
         })
     }
+
+    /// Adds the copies, then writes `annotated`, an indirect one as its object, a direct one in
+    /// `items`, its values referring to the copies.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] out of object numbers, [`ErrorCode::BudgetExceeded`] where an
+    /// entry does not fit.
+    fn write(self, annotated: Vec<Annotated>, items: &mut [Object]) -> Result<(), PdfError> {
+        let (mut met, overlay) = (self.met, self.overlay);
+        let (mut points, mut inks) = (Vec::new(), Vec::new());
+        for key in self.copied {
+            match met.remove(&key) {
+                Some(Met::Points(array)) => points.push((key, array)),
+                Some(Met::Ink(array, slots)) => inks.push((key, array, slots)),
+                Some(Met::Link(_) | Met::Number(_) | Met::Other) | None => {}
+            }
+        }
+        // Arrays of numbers first, as the arrays of paths copied refer to their copies.
+        let mut copies = BTreeMap::new();
+        for (key, array) in points {
+            let _new = copies.insert(key, overlay.add(array, SCALE_BY)?);
+        }
+        for (key, mut array, slots) in inks {
+            refer(&mut array, &slots, &copies);
+            let _new = copies.insert(key, overlay.add(array, SCALE_BY)?);
+        }
+        for (id, index, mut annotation, pending) in annotated {
+            for (key, mut value, slots) in pending {
+                refer(&mut value, &slots, &copies);
+                annotation.set(key, Some(value));
+            }
+            match id {
+                Some(found) => overlay.set(found, annotation, SCALE_BY)?,
+                None => {
+                    if let Some(item) = items.get_mut(index) {
+                        *item = annotation;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
 }
+
+/// Where in a value a reference to the copy of an object goes: the value itself, or its element at
+/// an index; and the object.
+type Slot = (Option<usize>, Key);
 
 /// Scales `page`, its boundaries, content and annotations, by `by` about the origin of
 /// default user space; `Rotate` and `UserUnit` stay (ISO 32000-2:2020, 7.7.3.3, 12.5.2, 14.11.2).
 ///
 /// The page's own `MediaBox` is written, its `CropBox` where it has or inherits one, the others
 /// where its own; the content is wrapped in `q` and `cm` … `Q`; each annotation in `Annots` is
-/// scaled once, its appearance fitted to its `Rect`, and each array of numbers it reaches through
-/// references once, in place. A failure changes nothing.
+/// scaled once, its appearance fitted to its `Rect`; an array it reaches through references is copied
+/// scaled, once, and left as it is for other referrers. A failure changes nothing.
 ///
 /// # Errors
 ///
@@ -336,23 +386,29 @@ pub(super) fn by(page: &Page, by: f64) -> Result<(), PdfError> {
         | Object::Stream(..)
         | Object::String(_) => None,
     };
-    let reached = Reached {
+    let mut reached = Reached {
+        copied: BTreeSet::new(),
         met: BTreeMap::new(),
         objects,
         overlay,
         scale,
-        written: BTreeSet::new(),
     };
-    let changed = reached.annotations(annots.as_deref_mut().unwrap_or_default(), page.id.number)?;
+    let annotated = reached.annotations(annots.as_deref().unwrap_or_default(), page.id.number)?;
+    let indirect = annotated.iter().filter(|each| each.0.is_some()).count();
     let wrap = if existing.is_empty() {
         None
     } else {
         let factor = decimal(scale);
         Some(format!("q {factor} 0 0 {factor} 0 0 cm\n").into_bytes())
     };
-    // Two content streams, the annotations and arrays changed, their array and the page, paid first,
-    // so that a failure changes nothing.
-    overlay.room(changed.len().saturating_add(4), SCALE_BY)?;
+    // Two content streams, the annotations, the copies, their array and the page, paid first, so
+    // that a failure changes nothing.
+    overlay.room(
+        indirect
+            .saturating_add(reached.copied.len())
+            .saturating_add(4),
+        SCALE_BY,
+    )?;
     if let Some(first) = wrap {
         let content = |bytes: Vec<u8>| {
             overlay.add(
@@ -365,9 +421,7 @@ pub(super) fn by(page: &Page, by: f64) -> Result<(), PdfError> {
         items.push(Object::Reference(content(b"Q\n".to_vec())?));
         dictionary.set(b"Contents", Some(Object::Array(items)));
     }
-    for (id, object) in changed {
-        overlay.set(id, object, SCALE_BY)?;
-    }
+    reached.write(annotated, annots.as_deref_mut().unwrap_or_default())?;
     if let Some(items) = annots {
         match held {
             Some(id) => overlay.set(id, Object::Array(items), SCALE_BY)?,
@@ -396,6 +450,25 @@ fn invalid() -> PdfError {
 /// What a number or anything but an array, `found`, is.
 fn met(found: &Object) -> Met {
     units(found).map_or(Met::Other, Met::Number)
+}
+
+/// Puts in `value`, at each of `slots`, a reference to the copy of its object in `copies`.
+fn refer(value: &mut Object, slots: &[Slot], copies: &BTreeMap<Key, ObjectId>) {
+    for &(at, key) in slots {
+        let Some(&id) = copies.get(&key) else {
+            continue;
+        };
+        match at {
+            None => *value = Object::Reference(id),
+            Some(index) => {
+                if let Object::Array(ref mut items) = *value
+                    && let Some(item) = items.get_mut(index)
+                {
+                    *item = Object::Reference(id);
+                }
+            }
+        }
+    }
 }
 
 /// The box `value` times `scale`; none when null.

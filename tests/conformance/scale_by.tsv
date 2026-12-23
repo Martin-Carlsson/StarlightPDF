@@ -18,9 +18,11 @@ boundary_bytes	tests/corpus/pages/square.pdf	scale_by=1@2	index=2	box=Media	0 0 
 annotate_bytes	tests/corpus/redact/annotations.pdf	scale_by=0@2	index=0	Link 120,140,60,40;Note 240,40,40,40;Popup 300,280,80,80;Widget 200,180,80,40;Note 20,340,40,40;Redact 100,40,200,160
 annotate_bytes	tests/corpus/redact/mark-quads.pdf	scale_by=0@2	index=0	Redact 16,176,308,108 q=16,176,164,176,16,204,164,204,176,256,324,256,176,284,324,284
 annotate_file	tests/corpus/redact/mark-quads.pdf	scale_by=0@2	index=0	saved	Redact 16,176,308,108 q=16,176,164,176,16,204,164,204,176,256,324,256,176,284,324,284
-# 12.5.2, 12.5.6.10: QuadPoints two annotations share, object 6, are doubled once where they are, so that a scale
-#   holds and writes each array once
-object_bytes	tests/corpus/pages/scale-shared-quads.pdf	scale_by=0@2	id=6 0	[20 80 60 80 20 40 60 40]
+# 12.5.2, 12.5.6.10: QuadPoints two annotations share, object 6, are copied doubled once, which both then refer to;
+#   object 6, which others may refer to, stays as it was
+object_bytes	tests/corpus/pages/scale-shared-quads.pdf	scale_by=0@2	id=6 0	[10 40 30 40 10 20 30 20]
+object_bytes	tests/corpus/pages/scale-shared-quads.pdf	scale_by=0@2	path=Pages/Kids/0/Annots/0/QuadPoints	[20 80 60 80 20 40 60 40]
+object_bytes	tests/corpus/pages/scale-shared-quads.pdf	scale_by=0@2	path=Pages/Kids/0/Annots/1/QuadPoints	[20 80 60 80 20 40 60 40]
 # 12.5.2: an annotation listed twice is read and scaled once: its Rect and QuadPoints double, not quadruple
 object_bytes	tests/corpus/pages/scale-listed-twice.pdf	scale_by=0@2	path=Pages/Kids/0/Annots/1	<< /Type /Annot /Subtype /Highlight /Rect [20 40 60 80] /QuadPoints [20 80 60 80 20 40 60 40] >>
 # 7.7.3.3, 14.11.2: Rotate and UserUnit stay: a page at 90 stays at 90, and a displayed point of the page of UserUnit 2 stays
