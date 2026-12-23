@@ -23,6 +23,7 @@ TYPED = {
     "Cipher",
     "ColorSpace",
     "ErrorCode",
+    "FieldKind",
     "ImageFormat",
     "Optimization",
     "Permission",

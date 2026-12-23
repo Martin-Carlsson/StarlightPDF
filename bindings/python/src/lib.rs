@@ -53,6 +53,7 @@ use starlightpdf::document::{CreateOptions, OpenOptions, PageOptions, SaveOption
 use starlightpdf::drawing::DrawImageOptions;
 use starlightpdf::edit::ApplyRedactionsOptions;
 use starlightpdf::extract::BlocksOptions;
+use starlightpdf::forms::{DeleteFieldOptions, SetValueOptions};
 use starlightpdf::input::{FileSourceOptions, ReadAt, ReadAtSourceOptions};
 use starlightpdf::limits::ResourcePolicyOptions;
 use starlightpdf::metadata::SetInfoDictionaryOptions;
@@ -63,8 +64,8 @@ use starlightpdf::page::{BoundaryOptions, RotateByOptions, SetRotationOptions};
 use starlightpdf::progress::Progress;
 use starlightpdf::rendering::RenderOptions;
 use starlightpdf::{
-    Capability, ErrorCode, Version, annotations, compliance, document, extract, input, limits,
-    navigation, objects, output, page,
+    Capability, ErrorCode, Version, annotations, compliance, document, extract, forms, input,
+    limits, navigation, objects, output, page,
 };
 
 create_exception!(
@@ -739,6 +740,19 @@ impl Document {
         })
     }
 
+    /// The terminal form fields, in field tree order.
+    ///
+    /// # Errors
+    ///
+    /// A `PdfError` from [`document::Document::fields`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::Unsupported`].
+    #[getter]
+    fn fields(slf: &Bound<'_, Self>, py: Python<'_>) -> PyResult<Fields> {
+        let document = &slf.get().inner;
+        py.detach(|| document.fields())
+            .map(|found| Fields(found, slf.clone().unbind()))
+            .into_py_result()
+    }
+
     /// Whether the document differs from its source: an edit, or made by `create` or `split`.
     ///
     /// # Errors
@@ -1150,6 +1164,180 @@ impl Encryption {
             "Encryption",
             &["cipher", "certificate", "restrictions"],
         )
+    }
+}
+
+/// A form field, and its document.
+#[pyclass(frozen, module = "starlightpdf")]
+struct Field {
+    /// Its document, kept.
+    _document: Py<Document>,
+    /// The field.
+    field: forms::Field,
+}
+
+#[pymethods]
+impl Field {
+    /// Removes the field, its widgets from their pages and it from the form's calculation order.
+    ///
+    /// # Errors
+    ///
+    /// A `PdfError` from [`forms::Field::delete`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
+    fn delete(&self, py: Python<'_>) -> PyResult<()> {
+        py.detach(|| self.field.delete(&DeleteFieldOptions::default()))
+            .into_py_result()
+    }
+
+    /// Its kind, name, value, choices, flags, tooltip, scripts and first widget's page and place.
+    ///
+    /// # Errors
+    ///
+    /// A `PdfError` from [`forms::Field::info`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
+    #[getter]
+    fn info(&self, py: Python<'_>) -> PyResult<FieldInfo> {
+        let found = py.detach(|| self.field.info()).into_py_result()?;
+        Ok(FieldInfo {
+            calculation_script: found.calculation_script,
+            choices: found.choices,
+            format_script: found.format_script,
+            height: found.height,
+            kind: found.kind.name(),
+            name: found.name,
+            page: found.page,
+            read_only: found.read_only,
+            required: found.required,
+            tooltip: found.tooltip,
+            validation_script: found.validation_script,
+            value: found.value,
+            width: found.width,
+            x: found.x,
+            y: found.y,
+        })
+    }
+
+    /// Fills the field with `value`: text, a choice, several of a multi-select list's separated by line feeds, or a
+    /// checkbox's or radio button's export value or `"Off"`.
+    ///
+    /// # Errors
+    ///
+    /// A `TypeError` unless `value` is a string; else a `PdfError` from [`forms::Field::set_value`]: [`ErrorCode::InvalidArgument`] for a value the field cannot take, [`ErrorCode::Unsupported`] for a value or field that cannot be drawn, [`ErrorCode::CapabilityMissing`] for text or a choice without rendering built in, [`ErrorCode::BudgetExceeded`], [`ErrorCode::Busy`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
+    #[pyo3(signature = (*, value))]
+    fn set_value(&self, py: Python<'_>, value: String) -> PyResult<()> {
+        let options = record!(SetValueOptions { value: value });
+        py.detach(|| self.field.set_value(&options))
+            .into_py_result()
+    }
+}
+
+/// A form field's kind, name, value, choices, flags, tooltip, scripts and first widget's page and place in points
+/// from the top-left.
+#[pyclass(eq, frozen, module = "starlightpdf")]
+#[derive(PartialEq)]
+struct FieldInfo {
+    /// JavaScript that computes the value, never run.
+    #[pyo3(get)]
+    calculation_script: String,
+    /// A dropdown's or list's choices.
+    #[pyo3(get)]
+    choices: Vec<String>,
+    /// JavaScript that formats the value, never run.
+    #[pyo3(get)]
+    format_script: String,
+    /// The first widget's height.
+    #[pyo3(get)]
+    height: f64,
+    /// The kind, such as `"Text"`.
+    #[pyo3(get)]
+    kind: &'static str,
+    /// The fully qualified name.
+    #[pyo3(get)]
+    name: String,
+    /// The first widget's page index; `None` for no widget.
+    #[pyo3(get)]
+    page: Option<u32>,
+    /// Not editable.
+    #[pyo3(get)]
+    read_only: bool,
+    /// Must be filled.
+    #[pyo3(get)]
+    required: bool,
+    /// The tooltip.
+    #[pyo3(get)]
+    tooltip: String,
+    /// JavaScript that checks a new value, never run.
+    #[pyo3(get)]
+    validation_script: String,
+    /// The value.
+    #[pyo3(get)]
+    value: String,
+    /// The first widget's width.
+    #[pyo3(get)]
+    width: f64,
+    /// The first widget's left edge.
+    #[pyo3(get)]
+    x: f64,
+    /// The first widget's top edge.
+    #[pyo3(get)]
+    y: f64,
+}
+
+#[pymethods]
+impl FieldInfo {
+    /// `FieldInfo(name=..., ...)`.
+    ///
+    /// # Errors
+    ///
+    /// When getting or showing a field raises.
+    fn __repr__(slf: &Bound<'_, Self>) -> PyResult<String> {
+        shown(
+            slf,
+            "FieldInfo",
+            &[
+                "name",
+                "kind",
+                "value",
+                "choices",
+                "read_only",
+                "required",
+                "tooltip",
+                "calculation_script",
+                "format_script",
+                "validation_script",
+                "page",
+                "x",
+                "y",
+                "width",
+                "height",
+            ],
+        )
+    }
+}
+
+/// A document's form fields, iterated, and their document.
+#[pyclass(frozen, module = "starlightpdf")]
+struct Fields(forms::Fields, Py<Document>);
+
+#[pymethods]
+impl Fields {
+    /// Itself.
+    const fn __iter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
+        slf
+    }
+
+    /// The next field.
+    ///
+    /// # Errors
+    ///
+    /// A `PdfError` from [`forms::Fields::next`]: [`ErrorCode::DocumentClosed`].
+    fn __next__(&self, py: Python<'_>) -> PyResult<Option<Field>> {
+        py.detach(|| self.0.next())
+            .map(|found| {
+                found.map(|each| Field {
+                    _document: self.1.clone_ref(py),
+                    field: each,
+                })
+            })
+            .into_py_result()
     }
 }
 
@@ -2014,6 +2202,9 @@ fn init(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<Document>()?;
     module.add_class::<Documents>()?;
     module.add_class::<Encryption>()?;
+    module.add_class::<Field>()?;
+    module.add_class::<FieldInfo>()?;
+    module.add_class::<Fields>()?;
     module.add_class::<InfoDictionary>()?;
     module.add_class::<ObjectId>()?;
     module.add_class::<Page>()?;
