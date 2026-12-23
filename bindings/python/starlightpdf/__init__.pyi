@@ -28,6 +28,7 @@ __all__ = [
     "Documents",
     "Encryption",
     "InfoDictionary",
+    "Matrix",
     "ObjectId",
     "Page",
     "Pages",
@@ -239,6 +240,23 @@ class Rect:
     def height(self) -> float: ...
 
 @final
+class Matrix:
+    @override
+    def __eq__(self, other: object, /) -> bool: ...
+    @property
+    def m11(self) -> float: ...
+    @property
+    def m12(self) -> float: ...
+    @property
+    def m21(self) -> float: ...
+    @property
+    def m22(self) -> float: ...
+    @property
+    def dx(self) -> float: ...
+    @property
+    def dy(self) -> float: ...
+
+@final
 class AnnotationInfo:
     @override
     def __eq__(self, other: object, /) -> bool: ...
@@ -372,7 +390,19 @@ class Page:
     def rotate_by(self, *, degrees: int) -> None: ...
     @property
     def rotation(self) -> int: ...
+    def scale_by(self, *, scale: float) -> None: ...
+    def set_boundary(
+        self,
+        *,
+        kind: _Boundary = "Crop",
+        x: float,
+        y: float,
+        width: float,
+        height: float,
+    ) -> None: ...
     def set_rotation(self, *, degrees: int) -> None: ...
+    @property
+    def user_space_matrix(self) -> Matrix: ...
 
 @final
 class Pages:

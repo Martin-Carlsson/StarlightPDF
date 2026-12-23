@@ -8,10 +8,10 @@ from typing import TYPE_CHECKING, TypedDict, cast
 import starlightpdf
 
 from conformance import (
+    EDITS,
     OPEN,
     SAVE,
     SPLIT,
-    TURNS,
     after,
     chosen,
     decode,
@@ -149,7 +149,7 @@ def render(kind: str, args: list[str], expected: str) -> str:
     named = ["cancel" if arg.startswith("cancel=") else arg for arg in options]
     values = {"format": one_of(RASTERS), "read": one_of({"warnings"})}
     given = parse(
-        named, OPEN | RENDER | {"details", "part"} | SPLIT | TURNS, set(), values
+        named, OPEN | RENDER | {"details", "part"} | SPLIT | EDITS, set(), values
     )
     reads = given.get("read")
     if (given.keys() & SPLIT and "part" not in given) or (
@@ -163,7 +163,7 @@ def render(kind: str, args: list[str], expected: str) -> str:
         raise ValueError(msg)
     chosen = render_options(given)
     document = open_document(source(kind, path), given)
-    turned(document, given)
+    turned(document, named)
     if "part" in given:
         document = picked(document, given)
     if "counted" in given:
@@ -207,7 +207,7 @@ def compared(made: starlightpdf.Source, options: list[str], expected: str) -> st
     ours = [arg for arg in options if arg.partition("=")[0] in own]
     chosen = render_options(parse(ours, own, set()))
     others = [arg for arg in options if arg.partition("=")[0] not in own]
-    given = parse(others, OPEN | SAVE | {"set_title"} | TURNS, set())
+    given = parse(others, OPEN | SAVE | {"set_title"} | EDITS, set())
     mode, _, allowed = holds.partition("~")
     tolerance = int(allowed) if allowed else 0
     if tolerance > MOST_TOLERANCE:
@@ -217,7 +217,7 @@ def compared(made: starlightpdf.Source, options: list[str], expected: str) -> st
     document = open_document(made, given)
     if "set_title" in given:
         document.set_info_dictionary(title=given["set_title"])
-    turned(document, given)
+    turned(document, others)
     chosen["color_space"] = "Gray" if grey else "Rgb"
     before = every_page(document, chosen)
     saved = reopen(twice(document, given), given)
