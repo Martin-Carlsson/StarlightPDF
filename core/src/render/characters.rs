@@ -104,7 +104,7 @@ impl content::Walker for Frame<'_, '_> {
 ///
 /// # Errors
 ///
-/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) where `render` fails, for a code of unknown advance and for a font it cannot read or that writes downwards; [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object or, under strict, a deviation, [`ErrorCode::Io`](crate::ErrorCode::Io) when the file cannot be read, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`.
+/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for a Type 3 font's code without a width and for a font that writes downwards, under strict also where `render` fails and for a font it cannot read; [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object or, under strict, a deviation, [`ErrorCode::Io`](crate::ErrorCode::Io) when the file cannot be read, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`.
 fn codes(
     run: &mut Run<'_, '_>,
     found: &mut Found<'_>,
@@ -213,7 +213,7 @@ fn form(run: &mut Run<'_, '_>, found: &mut Found<'_>, key: &[u8]) -> Result<(), 
 ///
 /// # Errors
 ///
-/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) where `render` fails on text, for a code of unknown advance and for text in a font it cannot read or that writes downwards; [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged page or, under strict, a deviation, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or the work, [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
+/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for a Type 3 font's code without a width and for text in a font that writes downwards, under strict also where `render` fails on text and for text in a font it cannot read; [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged page or, under strict, a deviation, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or the work, [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
 pub(crate) fn list(target: &Subject<'_>, held: &mut Held) -> Result<Vec<Block>, PdfError> {
     let bounds = Bounds::default();
     let unbounded = target.store.objects(OPERATION);

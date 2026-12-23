@@ -411,8 +411,8 @@ impl Font {
         drawn(job, &mut run.caches.fonts.loaded, &held, glyph)
     }
 
-    /// What characters take of it, read once: its `ToUnicode` `CMap`, its codes' text by their
-    /// names and its extent (9.8, 9.10).
+    /// What characters take of it, read once: its `ToUnicode` `CMap`, its codes' text by its
+    /// encoding or program and its extent (9.8, 9.10).
     ///
     /// # Errors
     ///
@@ -610,7 +610,7 @@ impl Tables {
 pub(crate) struct Texts {
     /// Descent and ascent of a character's box, in text space units of size 1.
     extent: [Fixed; 2],
-    /// A simple font's codes' text by their glyph names.
+    /// A simple font's codes' text by its encoding or program.
     names: Vec<Option<char>>,
     /// `ToUnicode`.
     unicode: Option<Cmap>,
@@ -633,8 +633,8 @@ impl Texts {
         self.extent
     }
 
-    /// The text of the code `bytes`: `ToUnicode`'s, else a simple font's by its glyph name, else
-    /// U+FFFD (9.10.2, 9.10.3).
+    /// The text of the code `bytes`: `ToUnicode`'s, else a simple font's by its encoding or
+    /// program, else U+FFFD (9.10.2, 9.10.3).
     pub(crate) fn text(&self, bytes: &[u8]) -> String {
         let mapped = self.unicode.as_ref().and_then(|cmap| cmap.text(bytes));
         let named = || {
