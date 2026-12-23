@@ -2,8 +2,8 @@
 import { spawn } from "node:child_process";
 import { chrome, SWITCHES } from "./chrome.mts";
 
-/** Where safaridriver listens. */
-const [HOST, PORT] = ["http://localhost", "4444"];
+/** The port safaridriver listens on. */
+const PORT = "4444";
 
 /** A started browser. */
 export interface Started {
@@ -36,18 +36,17 @@ function start(file: string, args: readonly string[]): Started {
   };
 }
 
-/** The value safaridriver answers `method` on `path` with (WebDriver, 6). */
-async function command(method: string, path: string, body?: unknown): Promise<unknown> {
+/** The JSON safaridriver answers `method` on `path` with (WebDriver, 6). */
+async function command(method: string, path: string, body?: unknown): Promise<string> {
   const response = await fetch(
-    `${HOST}:${PORT}${path}`,
+    `http://localhost:${PORT}${path}`,
     body === undefined ? { method } : { body: JSON.stringify(body), method },
   );
   const text = await response.text();
   if (!response.ok) {
     throw new Error(`safaridriver: ${method} ${path}: ${text}`);
   }
-  const answer: { readonly value: unknown } = JSON.parse(text);
-  return answer.value;
+  return text;
 }
 
 /** Waits, at most 10 seconds, until safaridriver answers. */
@@ -71,11 +70,10 @@ function safari(url: string): Started {
   let session: string | undefined;
   const open = async (): Promise<void> => {
     await ready();
-    const made = await command("POST", "/session", { capabilities: { alwaysMatch: { browserName: "Safari" } } });
-    if (typeof made !== "object" || made === null || !("sessionId" in made)) {
-      throw new Error(`safaridriver made no session: ${JSON.stringify(made)}`);
-    }
-    session = `/session/${String(made.sessionId)}`;
+    const made: { readonly value: { readonly sessionId: string } } = JSON.parse(
+      await command("POST", "/session", { capabilities: { alwaysMatch: { browserName: "Safari" } } }),
+    );
+    session = `/session/${made.value.sessionId}`;
     await command("POST", `${session}/url`, { url });
   };
   return {
@@ -90,7 +88,7 @@ function safari(url: string): Started {
   };
 }
 
-/** Each browser's start on a URL with a fresh profile directory. */
+/** Starts each browser on a URL with a fresh profile directory. */
 const BROWSERS = new Map<string, (url: string, profile: string) => Started>([
   ["chrome", (url, profile) => start(chrome(), [...SWITCHES, `--user-data-dir=${profile}`, url])],
   ["firefox", (url, profile) => start("firefox", ["--headless", "--no-remote", "--profile", profile, url])],
@@ -100,14 +98,12 @@ const BROWSERS = new Map<string, (url: string, profile: string) => Started>([
 /** The name of the browser to test. */
 export const BROWSER = process.env["STARLIGHTPDF_BROWSER"] ?? "chrome";
 
-/** Starts {@link BROWSER} on `url` with the fresh `profile`. */
-export function launch(url: string, profile: string): Started {
-  const starts = BROWSERS.get(BROWSER);
-  if (starts === undefined) {
-    throw new Error(`STARLIGHTPDF_BROWSER: no browser ${BROWSER}`);
-  }
-  return starts(url, profile);
+const starts = BROWSERS.get(BROWSER);
+if (starts === undefined) {
+  throw new Error(`STARLIGHTPDF_BROWSER: no browser ${BROWSER}`);
 }
+/** Starts {@link BROWSER} on a URL with a fresh profile directory. */
+export const launch = starts;
 
 /** The browser whose user agent is `agent`: Chrome's also says Safari, after its own name. */
 export function named(agent: string): string | undefined {
