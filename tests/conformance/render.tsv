@@ -709,6 +709,47 @@ render_bytes	tests/corpus/render/text-cff-subroutine-loop.pdf	strict	LimitExceed
 render_bytes	tests/corpus/render/text-truetype-composite-loop.pdf	100x100 25,50=ffffff 70,50=ff0000
 render_bytes	tests/corpus/render/text-truetype-composite-loop.pdf	read=warnings	ISO 32000-2:2020, 9.9
 render_bytes	tests/corpus/render/text-truetype-composite-loop.pdf	strict	LimitExceeded
+# ISO 32000-2:2020, 9.9: a damaged program other readers tolerate draws its glyphs and warns; strict fails. (A) at 20
+#   points from 50, 40: glyph A, the square 100..900 x 0..800, covers x 52 to 68 and y 40 to 56, so columns 52 to 67
+#   and rows 44 to 59. ISO/IEC 14496-22, 5.1: a collection draws its first font, or the one whose name ID 6 is the
+#   BaseFont, here the second; the first's A is a bar 200 high, white at 60,52.
+render_bytes	tests/corpus/render/text-truetype-collection.pdf	200x100 60,52=ff0000 52,44=ff0000 67,59=ff0000 51,52=ffffff 68,52=ffffff 60,43=ffffff 60,60=ffffff
+render_bytes	tests/corpus/render/text-truetype-collection.pdf	read=warnings	ISO 32000-2:2020, 9.9
+render_bytes	tests/corpus/render/text-truetype-collection.pdf	strict	Malformed
+render_bytes	tests/corpus/render/text-truetype-collection-named.pdf	200x100 60,52=ff0000 52,44=ff0000 67,59=ff0000 51,52=ffffff 68,52=ffffff 60,43=ffffff 60,60=ffffff
+render_bytes	tests/corpus/render/text-truetype-collection-named.pdf	read=warnings	ISO 32000-2:2020, 9.9
+render_bytes	tests/corpus/render/text-truetype-collection-named.pdf	strict	Malformed
+# Adobe TN 5176, 4: a malformed real in the Top or Private DICT, or an operand the Private DICT ends within, reads
+#   as absent.
+render_bytes	tests/corpus/render/text-cff-real-top.pdf	200x100 60,52=ff0000 52,44=ff0000 67,59=ff0000 51,52=ffffff 68,52=ffffff 60,43=ffffff 60,60=ffffff
+render_bytes	tests/corpus/render/text-cff-real-top.pdf	read=warnings	ISO 32000-2:2020, 9.9
+render_bytes	tests/corpus/render/text-cff-real-top.pdf	strict	Malformed
+render_bytes	tests/corpus/render/text-cff-real-private.pdf	200x100 60,52=ff0000 52,44=ff0000 67,59=ff0000 51,52=ffffff 68,52=ffffff 60,43=ffffff 60,60=ffffff
+render_bytes	tests/corpus/render/text-cff-real-private.pdf	read=warnings	ISO 32000-2:2020, 9.9
+render_bytes	tests/corpus/render/text-cff-real-private.pdf	strict	Malformed
+render_bytes	tests/corpus/render/text-cff-private-cut.pdf	200x100 60,52=ff0000 52,44=ff0000 67,59=ff0000 51,52=ffffff 68,52=ffffff 60,43=ffffff 60,60=ffffff
+render_bytes	tests/corpus/render/text-cff-private-cut.pdf	read=warnings	ISO 32000-2:2020, 9.9
+render_bytes	tests/corpus/render/text-cff-private-cut.pdf	strict	Malformed
+# ISO/IEC 14496-22, 5.3.3: a glyph whose loca offset is above the next draws from it to glyf's end; one past glyf
+#   draws nothing, and the blue square after it draws.
+render_bytes	tests/corpus/render/text-truetype-loca-descending.pdf	200x100 60,52=ff0000 52,44=ff0000 67,59=ff0000 51,52=ffffff 68,52=ffffff 60,43=ffffff 60,60=ffffff
+render_bytes	tests/corpus/render/text-truetype-loca-descending.pdf	read=warnings	ISO 32000-2:2020, 9.9
+render_bytes	tests/corpus/render/text-truetype-loca-descending.pdf	strict	Malformed
+render_bytes	tests/corpus/render/text-truetype-loca-past.pdf	200x100 60,52=ffffff 52,44=ffffff 67,59=ffffff 52,59=ffffff 160,20=0000ff
+render_bytes	tests/corpus/render/text-truetype-loca-past.pdf	read=warnings	ISO 32000-2:2020, 9.9
+render_bytes	tests/corpus/render/text-truetype-loca-past.pdf	strict	Malformed
+# ISO 32000-2:2020, 9.8.2, 9.9: a simple font whose program cannot be used, a CFF without CharStrings (Adobe TN 5176,
+#   4) or an empty stream, draws as one not embedded, in the sans face Flags 32 picks. At resolution 288 from 200,240 a
+#   unit is 0.08 pixel: Helvetica's A, 667 wide in the box 14 0 654 718, has ink at its apex (331, 694) and legs (206,
+#   406) and (456, 406), none between its legs at (331, 44), left of its apex at (156, 694), right of its box at (806,
+#   406) or above it at (331, 756), all of which the square covers.
+render_bytes	tests/corpus/render/text-cff-real-charstrings.pdf	resolution=288	800x400 226,184=ff0000 216,207=ff0000 236,207=ff0000 226,236=ffffff 212,184=ffffff 264,207=ffffff 226,179=ffffff
+render_bytes	tests/corpus/render/text-cff-real-charstrings.pdf	read=warnings	ISO 32000-2:2020, 9.9
+render_bytes	tests/corpus/render/text-cff-real-charstrings.pdf	strict	Malformed
+render_bytes	tests/corpus/render/text-program-empty.pdf	resolution=288	800x400 226,184=ff0000 216,207=ff0000 236,207=ff0000 226,236=ffffff 212,184=ffffff 264,207=ffffff 226,179=ffffff
+render_bytes	tests/corpus/render/text-program-empty.pdf	read=warnings	ISO 32000-2:2020, 9.9
+render_bytes	tests/corpus/render/text-program-empty.pdf	strict	Malformed
+render_bytes	tests/corpus/render/text-program-absent.pdf	resolution=288	800x400 226,184=ff0000 216,207=ff0000 236,207=ff0000 226,236=ffffff 212,184=ffffff 264,207=ffffff 226,179=ffffff
 # ISO 32000-2:2020, 9.7.5.3: a CMap whose UseCMap is itself never ends: it warns, the rest is drawn, invisible text
 #   (9.3.6, mode 3) included; strict fails LimitExceeded.
 render_bytes	tests/corpus/render/text-type0-cmap-use-loop-mode-3.pdf	100x100 80,20=00ff00

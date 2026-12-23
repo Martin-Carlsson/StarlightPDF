@@ -1,5 +1,8 @@
 """Corpus files of how text finds its glyphs."""
 
+import struct
+from collections.abc import Sequence
+
 from pdf import BINARY, document, stream
 from redact import ID, described, program, truetype, type0
 
@@ -149,7 +152,167 @@ def twice(name: str) -> list[str | bytes]:
     ]
 
 
+def index(items: Sequence[bytes]) -> bytes:
+    """Return a CFF INDEX of `items`, its offsets one byte (Adobe TN 5176, 5)."""
+    if not items:
+        return b"\0\0"
+    offsets = [1]
+    for item in items:
+        offsets.append(offsets[-1] + len(item))
+    return struct.pack(">HB", len(items), 1) + bytes(offsets) + b"".join(items)
+
+
+def integer(value: int) -> bytes:
+    """Return `value` as a CFF DICT operand of 5 bytes (Adobe TN 5176, 4)."""
+    return b"\x1d" + struct.pack(">i", value)
+
+
+def cff(
+    *, top: bytes = b"", private: bytes = b"", charstrings: bytes | None = None
+) -> bytes:
+    """Return a bare CFF program (Adobe TN 5176) of SLTest: glyph 1, A, the square.
+
+    `top` starts its Top DICT, `private` ends its Private DICT and `charstrings`, if
+    given, is its CharStrings operand. Without them it is render/font-cff.cff.
+    """
+    # 1000 endchar; 1000 100 0 rmoveto 800 hlineto 800 vlineto -800 hlineto endchar.
+    glyphs = index(
+        [
+            b"\x1c\x03\xe8\x0e",
+            b"\x1c\x03\xe8\xef\x8b\x15\x1c\x03\x20\x06\x1c\x03\x20\x07\x1c\xfc\xe0\x06\x0e",
+        ]
+    )
+    # defaultWidthX 1000, nominalWidthX 0.
+    dictionary = integer(1000) + b"\x14" + integer(0) + b"\x15" + private
+
+    def topped(charset: int) -> bytes:
+        """Return the Top DICT INDEX, the charset at `charset`, the rest after it."""
+        where = charstrings or integer(charset + 3)
+        return index(
+            [
+                top
+                + integer(charset)
+                + b"\x0f"
+                + where
+                + b"\x11"
+                + integer(len(dictionary))
+                + integer(charset + 3 + len(glyphs))
+                + b"\x12"
+            ]
+        )
+
+    head = b"\x01\x00\x04\x04" + index([b"SLTest"])
+    # Empty String and Global Subr INDEXes; charset format 0 naming glyph 1 A, SID 34.
+    charset = len(head) + len(topped(0)) + 4
+    return head + topped(charset) + b"\0\0\0\0" + b"\0\0\x22" + glyphs + dictionary
+
+
+def name(postscript: str) -> bytes:
+    """Return a name table of `postscript` as name ID 6 (ISO/IEC 14496-22, 5.2.7)."""
+    text = postscript.encode("utf-16-be")
+    return struct.pack(">3H6H", 0, 1, 18, 3, 1, 0x409, 6, len(text), 0) + text
+
+
+def collection(*fonts: bytes) -> bytes:
+    """Return a TrueType collection 1.0 of `fonts` (ISO/IEC 14496-22, 5.1)."""
+    starts, body = [], b""
+    for font in fonts:
+        starts.append(12 + 4 * len(fonts) + len(body))
+        count = int.from_bytes(font[4:6])
+        body += font[:12]
+        for at in range(12, 12 + 16 * count, 16):
+            moved = int.from_bytes(font[at + 8 : at + 12]) + starts[-1]
+            body += (
+                font[at : at + 8] + struct.pack(">I", moved) + font[at + 12 : at + 16]
+            )
+        body += font[12 + 16 * count :]
+    head = struct.pack(f">4s2HI{len(fonts)}I", b"ttcf", 1, 0, len(fonts), *starts)
+    return head + body
+
+
+def program_page(
+    file: str, program: bytes | None, after: bytes = b""
+) -> list[str | bytes]:
+    """Return objects 3 on: (A) at 20 points from 50, 40, then `after`, in SLTest.
+
+    Its `program` is the stream `file`, FontFile2 or FontFile3 of Type1C, if any.
+    """
+    subtype, extra = ("TrueType", "/Length1 {} ")
+    if file == "FontFile3":
+        subtype, extra = ("Type1", "/Subtype /Type1C ")
+    return [
+        page("200 100", "/F 5 0 R"),
+        stream("<< ", b"1 0 0 rg BT /F 20 Tf 50 40 Td (A) Tj ET" + after),
+        (
+            f"<< /Type /Font /Subtype /{subtype} /BaseFont /SLTest /FirstChar 65 "
+            "/LastChar 65 /Widths [1000] /Encoding /WinAnsiEncoding "
+            "/FontDescriptor 6 0 R >>"
+        ),
+        (
+            "<< /Type /FontDescriptor /FontName /SLTest /Flags 32 /FontBBox [0 0 1000 "
+            "1000] /ItalicAngle 0 /Ascent 800 /Descent 0 /CapHeight 800 /StemV 80"
+            f"{'' if program is None else f' /{file} 7 0 R'} >>"
+        ),
+        *(
+            []
+            if program is None
+            else [stream("<< " + extra.format(len(program)), program)]
+        ),
+    ]
+
+
+# truetype()'s square, and a bar of it 200 high.
+SQUARE = struct.pack(
+    ">5h2H4B8h", 1, 100, 0, 900, 800, 3, 0, 1, 1, 1, 1, 100, 0, 800, 0, 0, 800, 0, -800
+)
+BAR = struct.pack(
+    ">5h2H4B8h", 1, 100, 0, 900, 200, 3, 0, 1, 1, 1, 1, 100, 0, 800, 0, 0, 200, 0, -200
+)
 FILES: dict[str, list[str | bytes]] = {
+    # ISO/IEC 14496-22, 5.1: one font in a collection; of two, the one named SLTest.
+    "render/text-truetype-collection.pdf": program_page(
+        "FontFile2", collection(truetype())
+    ),
+    "render/text-truetype-collection-named.pdf": program_page(
+        "FontFile2",
+        collection(
+            truetype(changed={b"glyf": BAR + b"\0\0", b"name": name("SLTest-Bar")}),
+            truetype(changed={b"name": name("SLTest")}),
+        ),
+    ),
+    # Adobe TN 5176, 4: malformed reals in the Top and Private DICTs, a Private DICT
+    # cut within an operand, and a malformed CharStrings operand.
+    "render/text-cff-real-top.pdf": program_page(
+        "FontFile3", cff(top=b"\x1e\xff\x0c\x03")
+    ),
+    "render/text-cff-real-private.pdf": program_page(
+        "FontFile3", cff(private=b"\x1e\xdf\x0a")
+    ),
+    "render/text-cff-private-cut.pdf": program_page(
+        "FontFile3", cff(private=b"\x1c\x03")
+    ),
+    "render/text-cff-real-charstrings.pdf": program_page(
+        "FontFile3", cff(charstrings=b"\x1e\xdf")
+    ),
+    # ISO/IEC 14496-22, 5.3.3: glyph 1's offset above the next, then past glyf; a
+    # blue square after the text.
+    "render/text-truetype-loca-descending.pdf": program_page(
+        "FontFile2",
+        truetype(
+            changed={
+                b"glyf": bytes(4) + SQUARE + b"\0\0",
+                b"loca": struct.pack(">3I", 0, 4, 0),
+            }
+        ),
+    ),
+    "render/text-truetype-loca-past.pdf": program_page(
+        "FontFile2",
+        truetype(changed={b"loca": struct.pack(">3I", 0, 100, len(SQUARE) + 2)}),
+        b" 0 0 1 rg 150 70 20 20 re f",
+    ),
+    # An empty program, and none.
+    "render/text-program-empty.pdf": program_page("FontFile2", b""),
+    "render/text-program-absent.pdf": program_page("FontFile2", None),
     # A symbolic font whose only cmap is (3,1), mapping 0xF041, not 0x41, to the square.
     "render/text-truetype-symbol-unicode.pdf": [
         page("100 100", "/F 5 0 R"),

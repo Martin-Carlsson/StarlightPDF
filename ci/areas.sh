@@ -1,5 +1,6 @@
 #!/bin/sh
-# Changed paths on stdin, one per line; prints the areas to run, sorted.
+# Changed paths on stdin, one per line; prints the areas to run, sorted. Given the event pull_request or push, leaves out
+# those whose script has a line "# nightly": only the nightly and runs by hand run them.
 set -eu -o pipefail
 cd "$(dirname "$0")/.."
 # shellcheck source=ci/lib.sh
@@ -17,6 +18,11 @@ select_areas() {
 # Selects the areas that check the documentation's code.
 select_docs() {
   select_areas docs-javascript docs-python docs-rust
+}
+# Selects the areas that test the JavaScript package.
+select_javascript() {
+  select_areas javascript javascript-join javascript-main-thread javascript-main-thread-firefox \
+    javascript-main-thread-safari javascript-node javascript-worker javascript-worker-firefox javascript-worker-safari
 }
 # Saves the area list once.
 list_areas() {
@@ -96,15 +102,16 @@ while IFS= read -r path || [ -n "${path}" ]; do
     ci/check/corpus.sh) select_areas ci-areas ci-corpus ci-deploy corpus ;;
     ci/check/website-dependencies.sh) select_areas ci-areas ci-deploy ci-website-dependencies website-dependencies ;;
     ci/wasm-package.sh)
-      select_areas docs-javascript javascript javascript-join javascript-main-thread javascript-node javascript-worker \
-        website
+      select_areas docs-javascript website
+      select_javascript
       ;;
     ci/notices.py)
-      select_areas ci-notices docs-javascript docs-python javascript javascript-join javascript-main-thread \
-        javascript-node javascript-worker python website
+      select_areas ci-notices docs-javascript docs-python python website
+      select_javascript
       ;;
     ci/javascript-package.sh)
-      select_areas docs-javascript javascript javascript-join javascript-main-thread javascript-node javascript-worker
+      select_areas docs-javascript
+      select_javascript
       ;;
     ci/docs.py)
       select_areas ci-docs
@@ -151,8 +158,8 @@ while IFS= read -r path || [ -n "${path}" ]; do
       fi
       ;;
     Cargo.lock)
-      select_areas advisories audits ci-dependencies core memory memory-pages dependencies dependency-licenses \
-        javascript javascript-join javascript-main-thread javascript-node javascript-worker python website
+      select_areas advisories audits ci-dependencies core memory memory-pages dependencies dependency-licenses python website
+      select_javascript
       select_docs
       select_fuzz
       ;;
@@ -160,23 +167,26 @@ while IFS= read -r path || [ -n "${path}" ]; do
     ci/tools/*) select_areas tool-dependencies ;;
     supply-chain/*) select_areas audits ;;
     bindings/javascript/Cargo.toml | bindings/javascript/package.json | bindings/javascript/tsconfig.json | bindings/javascript/lib/* | bindings/javascript/node.d.ts | bindings/javascript/src/*)
-      select_areas docs-javascript javascript javascript-join javascript-main-thread javascript-node javascript-worker \
-        website
+      select_areas docs-javascript website
+      select_javascript
       ;;
     bindings/javascript/tests/chrome.mts | bindings/javascript/tests/reporter.mts)
-      select_areas javascript javascript-join javascript-main-thread javascript-node javascript-worker website
+      select_areas website
+      select_javascript
       ;;
     bindings/javascript/.prettierrc.json)
-      select_areas docs-javascript javascript javascript-join javascript-main-thread javascript-node javascript-worker
+      select_areas docs-javascript
+      select_javascript
       ;;
     bindings/javascript/*)
-      select_areas javascript javascript-join javascript-main-thread javascript-node javascript-worker
+      select_javascript
       ;;
     bindings/python/requirements-dev.txt) select_areas dependencies docs-python python ;;
     bindings/python/tests/*) select_areas python ;;
     bindings/python/*) select_areas docs-python python ;;
     LICENSE)
-      select_areas javascript javascript-join javascript-main-thread javascript-node javascript-worker python website
+      select_areas python website
+      select_javascript
       ;;
     tests/ci/* | tests/corpus-generators/*) ;;
     core/tests/conformance/inflate.rs | core/tests/support/syntax.rs) select_areas core fuzz fuzz-redact ;;
@@ -184,27 +194,27 @@ while IFS= read -r path || [ -n "${path}" ]; do
     core/tests/*) select_areas core ;;
     tests/memory/*) select_areas memory memory-pages ;;
     core/*)
-      select_areas core memory memory-pages javascript javascript-join javascript-main-thread javascript-node \
-        javascript-worker python website
+      select_areas core memory memory-pages python website
+      select_javascript
       select_docs
       select_fuzz
       ;;
     tests/corpus/*)
-      select_areas core memory memory-pages javascript javascript-join javascript-main-thread javascript-node \
-        javascript-worker python
+      select_areas core memory memory-pages python
+      select_javascript
       printf '0 %s\n' "${path#tests/corpus/}" >>"${tmp}/corpus"
       # A file the examples read.
       if grep -qF "\"${path#tests/corpus/}\"" ci/docs.py; then select_docs; fi
       ;;
     .cargo/*)
-      select_areas audits core memory memory-pages dependency-licenses javascript javascript-join \
-        javascript-main-thread javascript-node javascript-worker python website
+      select_areas audits core memory memory-pages dependency-licenses python website
+      select_javascript
       select_docs
       select_fuzz
       ;;
     tests/* | ci/*)
-      select_areas core memory memory-pages javascript javascript-join javascript-main-thread javascript-node \
-        javascript-worker python
+      select_areas core memory memory-pages python
+      select_javascript
       ;;
     fuzz/*) select_fuzz ;;
     # Need no area but those above.
@@ -213,8 +223,8 @@ while IFS= read -r path || [ -n "${path}" ]; do
     # Unknown: every area.
     */*) select_every ;;
     *.toml)
-      select_areas core memory memory-pages javascript javascript-join javascript-main-thread javascript-node \
-        javascript-worker python website
+      select_areas core memory memory-pages python website
+      select_javascript
       select_docs
       select_fuzz
       ;;
@@ -231,4 +241,12 @@ case ${nl}${selected} in
   *"${nl}core${nl}"* | *"${nl}javascript-node${nl}"*) select_areas core javascript-node ;;
   *) ;;
 esac
-printf '%s' "${selected}" | awk 'NF' | LC_ALL=C sort -u
+: >"${tmp}/skipped"
+case ${1-} in
+  pull_request | push)
+    awk '$0 == "# nightly" { a = FILENAME; gsub(/^.*\/|\.sh$/, "", a); print a }' ci/check/*.sh >"${tmp}/skipped"
+    ;;
+  *) ;;
+esac
+printf '%s' "${selected}" >"${tmp}/selected"
+awk 'FILENAME == ARGV[1] { skipped[$0]; next } NF && !($0 in skipped)' "${tmp}/skipped" "${tmp}/selected" | LC_ALL=C sort -u

@@ -64,8 +64,14 @@ function isDetails(reason: unknown): reason is Details {
 
 /** The package's worker, or why it failed; once it failed, every call rejects. */
 let worker: Worker | string | undefined;
-/** The rejections, given why the worker failed, of calls it has yet to answer. */
-const pending = new Set<(why: string) => void>();
+/** A call the worker has yet to answer: takes its answer, or rejects given why the worker failed. */
+interface Waiting {
+  readonly answer: (event: MessageEvent) => void;
+  readonly reject: (why: string) => void;
+}
+/** Each call the worker has yet to answer, by id. */
+const pending = new Map<number, Waiting>();
+let calls = 0;
 
 /** `name`'s failure as the core's `Io` because the package failed `why`. */
 function unloaded<K extends Name>(name: K, arg: Signatures[K][0], why: string): PdfError {
@@ -182,11 +188,17 @@ function start(): Worker | string {
   } catch (error) {
     return `the StarlightPDF worker failed to start: ${String(error)}`;
   }
+  started.addEventListener("message", (event: MessageEvent<{ id: number }>) => {
+    const { id } = event.data;
+    const waiting = pending.get(id);
+    pending.delete(id);
+    waiting?.answer(event);
+  });
   started.addEventListener("error", () => {
     started.terminate();
     const why = "the StarlightPDF worker failed";
     worker = why;
-    for (const reject of pending) {
+    for (const { reject } of pending.values()) {
       reject(why);
     }
     pending.clear();
@@ -211,20 +223,21 @@ async function call<K extends Name>(
     if (typeof worker === "string") {
       throw unloaded(name, arg, worker);
     }
-    const { port1, port2 } = new MessageChannel();
     type Reply = { ok: Signatures[K][1] } | { error: unknown } | { unloaded: string };
     const reply = Promise.withResolvers<Reply>();
-    const reject = (why: string): void => {
-      reply.reject(unloaded(name, arg, why));
-    };
-    port1.onmessage = (event: MessageEvent<Reply>) => {
-      pending.delete(reject);
-      port1.close();
-      reply.resolve(event.data);
-    };
-    worker.postMessage({ arg, name, port: port2 }, [...transfer, port2]);
-    // After posting, so a failed post leaves nothing pending; the worker's `error` event comes later.
-    pending.add(reject);
+    calls += 1;
+    const id = calls;
+    // No port per call: Safari goes through every port not yet collected for each message on one.
+    worker.postMessage({ arg, id, name }, [...transfer]);
+    // After posting, so a failed post leaves nothing pending; the worker's events come later.
+    pending.set(id, {
+      answer: (event: MessageEvent<Reply>) => {
+        reply.resolve(event.data);
+      },
+      reject: (why) => {
+        reply.reject(unloaded(name, arg, why));
+      },
+    });
     const replied = await reply.promise;
     if ("unloaded" in replied) {
       throw unloaded(name, arg, replied.unloaded);

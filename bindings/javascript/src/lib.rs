@@ -767,7 +767,8 @@ impl Drop for Input {
 
 impl ReadAt for Input {
     fn read_at(&self, offset: u64, buffer: &mut [u8]) -> io::Result<usize> {
-        if offset >= self.size {
+        // Size 0 may be a file that is gone; only reading it tells.
+        if offset >= self.size && self.size > 0 {
             return Ok(0);
         }
         if buffer.len() >= WINDOW {

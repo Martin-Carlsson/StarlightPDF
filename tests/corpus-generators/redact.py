@@ -1,7 +1,7 @@
 """Corpus files of tests/corpus/redact."""
 
 import struct
-from collections.abc import Collection, Iterable, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from fractions import Fraction
 
 import security
@@ -129,10 +129,16 @@ SLTEST: list[str | bytes] = [
 ]
 
 
-def truetype(character: int = 0x41, *, metrics: int = 2) -> bytes:
+def truetype(
+    character: int = 0x41,
+    *,
+    metrics: int = 2,
+    changed: Mapping[bytes, bytes] | None = None,
+) -> bytes:
     """Return a TrueType program whose glyph 1, `character` in its cmap, is a square.
 
     Its `hmtx` holds `metrics`, 1 or 2, advances, each 1000 (ISO/IEC 14496-22, 5.2.4).
+    Tables in `changed` replace or join its own.
     """
     # One contour of four on-curve points: 100,0 100,800 900,800 900,0.
     square = struct.pack(
@@ -166,8 +172,16 @@ def truetype(character: int = 0x41, *, metrics: int = 2) -> bytes:
         b"loca": struct.pack(">3I", 0, 0, len(square) + 2),
         b"maxp": struct.pack(">I14H", 0x10000, 2, 4, 1, 0, 0, 2, *[0] * 8),
         b"post": struct.pack(">2I2h5I", 0x30000, 0, 0, 0, 0, 0, 0, 0, 0),
-    }
-    out = struct.pack(">I4H", 0x10000, len(tables), 128, 3, 0)
+    } | dict(changed or {})
+    power = 1 << (len(tables).bit_length() - 1)
+    out = struct.pack(
+        ">I4H",
+        0x10000,
+        len(tables),
+        16 * power,
+        power.bit_length() - 1,
+        16 * (len(tables) - power),
+    )
     body = b""
     for tag, data in sorted(tables.items()):
         padded = data + b"\0" * (-len(data) % 4)
