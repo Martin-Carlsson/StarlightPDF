@@ -1,6 +1,7 @@
 //! Simple fonts: encodings, widths, standard fonts and substitutes (ISO 32000-2:2020, 9.6).
 
 use alloc::rc::Rc;
+use core::iter;
 
 use crate::PdfError;
 use crate::font_program::encoding::{self, Base};
@@ -199,6 +200,25 @@ fn advance(job: &Job<'_>, face: &Program, glyph: u32) -> Result<Option<Fixed>, P
     Ok(width.map(|units| Fixed::from_bits(units.saturating_mul(0x1_0000))))
 }
 
+/// Each code's advance: that of the glyph of `face` that `glyphs` gives it, but for `.notdef`.
+///
+/// # Errors
+///
+/// As [`advance`].
+fn faced(
+    job: &Job<'_>,
+    face: &Program,
+    glyphs: &[Option<u32>],
+) -> Result<Vec<Option<Fixed>>, PdfError> {
+    glyphs
+        .iter()
+        .map(|glyph| match *glyph {
+            Some(found) if found != 0 => advance(job, face, found),
+            Some(_) | None => Ok(None),
+        })
+        .collect()
+}
+
 /// The `Flags` of `descriptor`, 0 where absent (9.8.2).
 ///
 /// # Errors
@@ -269,6 +289,60 @@ fn glyphs(program: &Program, encoding: &Encoding, symbolic: Option<bool>) -> Vec
         .zip(found)
         .map(|(code, glyph)| glyph.or_else(|| symbol(code)))
         .collect()
+}
+
+/// The program and glyph that draw `character` in a font whose fallback face is `face`: that face's
+/// or, where it lacks the glyph, another's; none where no face holds it (9.8).
+///
+/// # Errors
+///
+/// As `Cache::face`: [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded), [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) under strict, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
+pub(super) fn holder(
+    run: &mut Run<'_, '_>,
+    face: Face,
+    character: char,
+) -> Result<Option<(Rc<Embedded>, u32)>, PdfError> {
+    let job = run.job;
+    job.spend(u64::try_from(encoding::SCANNED >> 3_u32).unwrap_or(u64::MAX))?;
+    for name in encoding::names(character) {
+        for other in iter::once(face).chain(others(face)) {
+            if let Some(held) = run.caches.fonts.loaded.face(job, other)?
+                && let Some(glyph) = held.program.named(name.as_bytes())
+            {
+                return Ok(Some((held, glyph)));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// The fallback face of the font `name` of `descriptor` with `flags`, not a standard one, by what
+/// these say of its style (9.8).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object or, under strict, a deviation, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter of an object stream, [`ErrorCode::Io`](crate::ErrorCode::Io) when the file cannot be read, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`.
+fn likened(
+    job: &Job<'_>,
+    (name, descriptor): (&[u8], &Object),
+    flags: i64,
+) -> Result<Face, PdfError> {
+    let set = |bit: i64| flags & bit != 0;
+    let number = |key: &[u8]| -> Result<Fixed, PdfError> {
+        let found = data::entry(job, descriptor, key)?;
+        Ok(Fixed::from_object(found.value()).unwrap_or_default())
+    };
+    let says = |word: &[u8]| name.windows(word.len()).any(|part| part == word);
+    // FixedPitch, Serif, Italic and ForceBold, or what the name and descriptor say.
+    Ok(picked([
+        set(1),
+        set(2),
+        set(0x40)
+            || number(b"ItalicAngle")? != Fixed::default()
+            || says(b"Italic")
+            || says(b"Oblique"),
+        set(0x4_0000) || number(b"FontWeight")? >= Fixed::from_i64(600) || says(b"Bold"),
+    ]))
 }
 
 /// Each code's advance: the width `program` gives the glyph `glyphs` gives it (9.6.2.2).
@@ -500,13 +574,7 @@ pub(super) fn simple(
             stand_in?
         };
         if let Some(held) = program.as_ref().filter(|_held| metrics.is_some()) {
-            let mut made = Vec::with_capacity(tables.glyphs.len());
-            for glyph in &tables.glyphs {
-                made.push(match *glyph {
-                    Some(found) if found != 0 => advance(job, &held.program, found)?,
-                    Some(_) | None => None,
-                });
-            }
+            let made = faced(job, &held.program, &tables.glyphs)?;
             tables.advances(&made);
         }
         if let Some(held) = program.as_ref() {
@@ -550,6 +618,22 @@ pub(super) fn simple(
     }
     stood(run, tables, &held)?;
     Ok(Some(held))
+}
+
+/// The fallback face of the `CIDFont` `owner`, that of a simple font of its name and descriptor.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object or, under strict, a deviation, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter of an object stream, [`ErrorCode::Io`](crate::ErrorCode::Io) when the file cannot be read, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`.
+pub(super) fn stand_in(job: &Job<'_>, owner: &Object) -> Result<Face, PdfError> {
+    let listed = data::entry(job, owner, b"BaseFont")?;
+    let name = untagged(data::name(listed.value()).unwrap_or_default());
+    if let Some(found) = Standard::of(name) {
+        return Ok(found.face);
+    }
+    let descriptor = data::entry(job, owner, b"FontDescriptor")?;
+    let flags = flags(job, descriptor.value())?;
+    likened(job, (name, descriptor.value()), flags)
 }
 
 /// Gives each code of `tables` without a known advance that of the glyph that draws it, `program`'s
@@ -627,22 +711,7 @@ fn substituted(
     let face = if let Some(found) = standard {
         found.face
     } else {
-        let set = |bit: i64| flags & bit != 0;
-        let number = |key: &[u8]| -> Result<Fixed, PdfError> {
-            let found = data::entry(job, descriptor, key)?;
-            Ok(Fixed::from_object(found.value()).unwrap_or_default())
-        };
-        let says = |word: &[u8]| name.windows(word.len()).any(|part| part == word);
-        // FixedPitch, Serif, Italic and ForceBold, or what the name and descriptor say.
-        picked([
-            set(1),
-            set(2),
-            set(0x40)
-                || number(b"ItalicAngle")? != Fixed::default()
-                || says(b"Italic")
-                || says(b"Oblique"),
-            set(0x4_0000) || number(b"FontWeight")? >= Fixed::from_i64(600) || says(b"Bold"),
-        ])
+        likened(job, (name, descriptor), flags)?
     };
     tables.face = Some(face);
     let program = run.caches.fonts.loaded.face(job, face)?;

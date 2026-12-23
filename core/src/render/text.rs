@@ -222,7 +222,7 @@ fn drawable(job: &Job<'_>, shown: &Font, code: &font::Code, lost: bool) -> Resul
     if !shown.is_embedded() && shown.is_blank(code) {
         Ok(false)
     } else if code.placed && !held && !job.objects.strict() {
-        // Drawn as nothing; the advance still places what follows.
+        // Drawn as nothing, or by what stands in; the advance still places what follows.
         let (clause, message) = shown.unheld();
         job.warn(clause, message)?;
         Ok(false)
@@ -394,7 +394,7 @@ fn knockout(run: &mut Run<'_, '_>, text: &mut Block, touched: Area) -> Result<()
     Ok(())
 }
 
-/// Marks what `code` selects at the text matrix.
+/// Marks what `code`, the code `bytes`, selects at the text matrix.
 ///
 /// # Errors
 ///
@@ -403,7 +403,7 @@ fn mark(
     run: &mut Run<'_, '_>,
     text: &mut Block,
     shown: &Font,
-    code: &font::Code,
+    (code, bytes): (&font::Code, &[u8]),
     marking: Marking,
 ) -> Result<(), PdfError> {
     let job = run.job;
@@ -411,7 +411,9 @@ fn mark(
     if flat(&space.then(&text.matrix).then(&run.state.matrix)) {
         return Ok(());
     }
-    if !drawable(job, shown, code, text.lost)? {
+    let held = drawable(job, shown, code, text.lost)?;
+    let substitute = shown.substitute(run, bytes)?;
+    if !held && substitute.is_none() {
         return Ok(());
     }
     // Decided before anything is culled, else pixels would depend on the bands.
@@ -434,7 +436,10 @@ fn mark(
         let matrix = procedures.matrix().then(&space).then(&text.matrix);
         return type3::show(run, procedures, id, matrix);
     }
-    let found = shown.outline(job, &mut run.caches.fonts.loaded, code)?;
+    let found = match substitute {
+        Some(found) => Some(found),
+        None => shown.outline(job, &mut run.caches.fonts.loaded, code)?,
+    };
     let Some((traced, units)) = found else {
         return Ok(());
     };
@@ -632,7 +637,8 @@ fn show(run: &mut Run<'_, '_>, text: &mut Block, bytes: &[u8]) -> Result<(), Pdf
         };
         stood(job, &shown, &code)?;
         if marking.draws() {
-            mark(run, text, &shown, &code, marking)?;
+            let taken = rest.get(..code.length).unwrap_or_default();
+            mark(run, text, &shown, (&code, taken), marking)?;
         }
         let settings = &run.state.text;
         let mut spacing = settings.character;

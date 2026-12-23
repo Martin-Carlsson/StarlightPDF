@@ -99,14 +99,7 @@ impl Composite {
         } else {
             return Err(job.objects.malformed());
         };
-        let listed = data::array(job, owner, b"DescendantFonts", 1)?;
-        let Some(cid_font) = listed
-            .into_iter()
-            .next()
-            .filter(|found| matches!(*found.value(), Object::Dictionary(_)))
-        else {
-            return Err(job.objects.malformed());
-        };
+        let cid_font = descendant(job, owner)?;
         let member = cid_font.value();
         let default = data::entry(job, member, b"DW")?;
         let downward = job.tolerate(
@@ -160,6 +153,19 @@ impl Composite {
         };
         Ok((composite, cid_font))
     }
+}
+
+/// The `CIDFont` of the Type 0 font `owner` (9.7.6.1).
+///
+/// # Errors
+///
+/// As `data::array`: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed), also without one, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported), [`ErrorCode::Io`](crate::ErrorCode::Io), [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded), [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded), [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
+pub(super) fn descendant(job: &Job<'_>, owner: &Object) -> Result<Resolved, PdfError> {
+    data::array(job, owner, b"DescendantFonts", 1)?
+        .into_iter()
+        .next()
+        .filter(|found| matches!(*found.value(), Object::Dictionary(_)))
+        .ok_or_else(|| job.objects.malformed())
 }
 
 /// The ranges of `W` or `W2` of `owner`, `COUNT` numbers to a CID, counted beside `held`
