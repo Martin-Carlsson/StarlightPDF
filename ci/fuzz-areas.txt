@@ -5,6 +5,7 @@
 fuzz render/cmap*.txt cmap 3000
 fuzz render/content*.txt content 2000
 fuzz *.jpg dct 3000
+fuzz draw/*.txt draw 10000
 fuzz render/function*.txt function 3500
 fuzz render/icc-*.icc icc 3500
 fuzz render/image-codec-*.bin image-codec 2500
