@@ -930,12 +930,7 @@ fn verified(
         None => (false, false),
     };
     let end = range.and_then(|[_, _, start, length]| start.checked_add(length));
-    let changes = changes::changes(
-        objects,
-        overlay,
-        end,
-        applying(objects, overlay, dictionary)?,
-    )?;
+    let changes = changes::changes(objects, end, applying(objects, overlay, dictionary)?)?;
     Ok(Verification {
         changes,
         intact,
