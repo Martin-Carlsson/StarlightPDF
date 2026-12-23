@@ -200,6 +200,23 @@ fn advance(job: &Job<'_>, face: &Program, glyph: u32) -> Result<Option<Fixed>, P
     Ok(width.map(|units| Fixed::from_bits(units.saturating_mul(0x1_0000))))
 }
 
+/// What `read` took of the descriptor of a font with neither `Widths` nor a usable program; none,
+/// with a warning, where it cannot be read: the font still loads, as redaction fails on its text.
+///
+/// # Errors
+///
+/// `read`'s but [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) and, outside strict, [`ErrorCode::Malformed`](crate::ErrorCode::Malformed); as `Job::warn`.
+fn excused<T>(job: &Job<'_>, read: Result<T, PdfError>) -> Result<Option<T>, PdfError> {
+    let (clause, message) = ("9.8.1", "a font descriptor is malformed");
+    match read {
+        Err(error) if error.code() == crate::ErrorCode::Unsupported => {
+            job.warn(clause, message)?;
+            Ok(None)
+        }
+        Ok(_) | Err(_) => job.tolerate(read, clause, message),
+    }
+}
+
 /// Each code's advance: that of the glyph of `face` that `glyphs` gives it, but for `.notdef`.
 ///
 /// # Errors
@@ -320,15 +337,13 @@ pub(super) fn holder(
 ///
 /// # Errors
 ///
-/// As [`flags`], for a font without a `usable` program [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) only under strict.
+/// As [`flags`], for a font without a `usable` program as [`excused`].
 fn is_symbolic(job: &Job<'_>, descriptor: &Object, usable: bool) -> Result<bool, PdfError> {
     let read = flags(job, descriptor);
     let set = if usable {
         read?
     } else {
-        // The font still loads, as redaction places its text.
-        job.tolerate(read, "9.8.1", "a font descriptor is malformed")?
-            .unwrap_or_default()
+        excused(job, read)?.unwrap_or_default()
     };
     Ok(set & 0x24 == 4)
 }
@@ -586,9 +601,7 @@ pub(super) fn simple(
             standard.as_ref(),
         );
         let program = if absent {
-            // The font still loads, as redaction fails on its text.
-            job.tolerate(stand_in, "9.8.1", "a font descriptor is malformed")?
-                .flatten()
+            excused(job, stand_in)?.flatten()
         } else {
             stand_in?
         };

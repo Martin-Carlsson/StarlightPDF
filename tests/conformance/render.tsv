@@ -1031,6 +1031,11 @@ render_bytes	tests/corpus/redact/text-widths-absent.pdf	strict	Malformed
 render_bytes	tests/corpus/render/widths-absent-embedded.pdf	100x100 20,42=0000ff 36,42=ffffff 46,42=0000ff 58,42=0000ff 62,42=ffffff
 render_bytes	tests/corpus/render/widths-absent-embedded.pdf	read=warnings	ISO 32000-2:2020, 9.6.2.1
 render_bytes	tests/corpus/render/widths-absent-embedded.pdf	strict	Malformed
+#   Flags in an object stream of an unknown filter (7.5.7) do not fail text in a font whose program cannot be used (9.9),
+#   nor in one not embedded: nothing draws it.
+render_bytes	tests/corpus/render/widths-absent-flags-unreadable.pdf	100x100 14,42=ffffff 17,45=ffffff
+render_bytes	tests/corpus/render/widths-absent-flags-unreadable.pdf	read=warnings	ISO 32000-2:2020, 9.9;ISO 32000-2:2020, 9.6.2.1;ISO 32000-2:2020, 9.8.1;ISO 32000-2:2020, 9.8
+render_bytes	tests/corpus/render/widths-absent-flags-unreadable.pdf	strict	Malformed
 # ISO 32000-2:2020, 9.3.6 and 8.11.3: invisible or hidden text paints nothing, so its font is not needed.
 render_bytes	tests/corpus/render/text-mode-3-not-embedded.pdf	100x100 90,10=ff0000 20,20=ffffff 20,80=ffffff
 # ISO 32000-2:2020, 9.3.6 and Annex D: space and nonbreakingspace paint nothing, so their font need not be embedded.

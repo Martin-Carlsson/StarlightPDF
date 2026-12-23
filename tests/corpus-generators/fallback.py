@@ -4,8 +4,9 @@ import struct
 from collections.abc import Sequence
 
 from blocks import to_unicode
-from pdf import BINARY, document, stream
+from pdf import BINARY, document, objects, stream
 from redact import ID, SLTEST, described, program, truetype, type0
+from xref import FREE, ending, member, used
 
 # The 12 standard fonts not Symbol or ZapfDingbats (9.6.2.2).
 LATIN = [
@@ -227,6 +228,37 @@ def absent(name: str) -> list[str | bytes]:
             "/WinAnsiEncoding >>"
         ),
     )
+
+
+def flags_unreadable() -> bytes:
+    """Return a file of A in F, whose program cannot be used, and in G, not embedded.
+
+    Both are TrueType without Widths; the Flags of their descriptors, object 12, are in
+    an object stream of an unknown filter (7.5.7).
+    """
+    font = (
+        "<< /Type /Font /Subtype /TrueType /BaseFont /SLTest /FontDescriptor {} 0 R >>"
+    )
+    descriptor = "<< /Type /FontDescriptor /FontName /SLTest /Flags 12 0 R {}>>"
+    out = bytearray(b"%PDF-2.0\n" + BINARY)
+    offsets = objects(
+        out,
+        [
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            *line(
+                "(A) Tj /G 20 Tf (A)",
+                font.format(6),
+                descriptor.format("/FontFile2 7 0 R "),
+                stream("<< ", b"no font program"),
+                font.format(9),
+                descriptor.format(""),
+                named="/F 5 0 R /G 8 0 R",
+            ),
+            stream("<< /Type /ObjStm /N 1 /First 5 /Filter /Unknown ", b"12 0 32"),
+        ],
+    )
+    return ending(out, FREE + b"".join(map(used, offsets)), member(10, 0))
 
 
 def own(rest: str = "", descriptor: int = 6) -> str:
@@ -770,4 +802,4 @@ def files() -> dict[str, bytes]:
             trailer=f"<< /Size {{size}} /Root 1 0 R /ID [{ID} {ID}] >>",
         )
         for name, bodies in FILES.items()
-    }
+    } | {"render/widths-absent-flags-unreadable.pdf": flags_unreadable()}

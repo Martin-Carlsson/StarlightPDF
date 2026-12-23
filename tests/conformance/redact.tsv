@@ -594,6 +594,7 @@ redact_bytes	tests/corpus/render/widths-absent-calibri.pdf	marks=0@5,45,90,30	re
 redact_bytes	tests/corpus/render/widths-absent-arialmt.pdf	marks=0@5,45,90,30	read=ok	Unsupported
 redact_bytes	tests/corpus/render/widths-absent-lent.pdf	marks=0@5,45,90,30	read=ok	Unsupported
 redact_bytes	tests/corpus/render/widths-absent-embedded.pdf	marks=0@5,45,90,30	read=ok	Unsupported
+redact_bytes	tests/corpus/render/widths-absent-flags-unreadable.pdf	marks=0@5,45,90,30	read=ok	Unsupported
 redact_bytes	tests/corpus/render/composite-to-unicode.pdf	marks=0@5,45,90,30	read=ok	Unsupported
 redact_bytes	tests/corpus/render/composite-to-unicode-undrawn.pdf	marks=0@5,45,90,30	read=ok	Unsupported
 redact_bytes	tests/corpus/render/composite-to-unicode-fixed.pdf	marks=0@5,45,90,30	read=ok	Unsupported
