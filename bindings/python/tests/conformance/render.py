@@ -8,6 +8,9 @@ from typing import TYPE_CHECKING, TypedDict, cast
 import starlightpdf
 
 from conformance import (
+    IMPOSE,
+    IMPOSE_KIND,
+    IMPOSED,
     OPEN,
     SAVE,
     SPLIT,
@@ -15,6 +18,7 @@ from conformance import (
     after,
     chosen,
     decode,
+    imposed,
     integer,
     one_of,
     open_document,
@@ -131,6 +135,26 @@ def matched(image: decode.Image, token: str) -> str:
     return token if close else f"{place}={found.hex()}"
 
 
+def combined(given: dict[str, str]) -> None:
+    """Fail unless split options have `part=`, impose ones `imposed`, not both.
+
+    And `details` has `read=warnings`.
+    """
+    part, imposing, shared = "part" in given, "imposed" in given, {"allow_loss"}
+    if (
+        (part and imposing)
+        or (given.keys() & (SPLIT - shared) and not part)
+        or (given.keys() & (IMPOSE - shared) and not imposing)
+        or ("allow_loss" in given and not part and not imposing)
+        or ("details" in given and "read" not in given)
+    ):
+        msg = (
+            "split options need part=, impose options imposed, not both; "
+            "details read=warnings"
+        )
+        raise ValueError(msg)
+
+
 def render(kind: str, args: list[str], expected: str) -> str:
     """Render the page as `args` say; its size and the pixels `expected` names.
 
@@ -147,16 +171,15 @@ def render(kind: str, args: list[str], expected: str) -> str:
         raise ValueError(msg)
     allowed = [integer(count) for count in counts]
     named = ["cancel" if arg.startswith("cancel=") else arg for arg in options]
-    values = {"format": one_of(RASTERS), "read": one_of({"warnings"})}
+    values = {"format": one_of(RASTERS), "read": one_of({"warnings"})} | IMPOSE_KIND
     given = parse(
-        named, OPEN | RENDER | {"details", "part"} | SPLIT | TURNS, set(), values
+        named,
+        OPEN | RENDER | {"details", "part"} | SPLIT | IMPOSED | TURNS,
+        set(),
+        values,
     )
     reads = given.get("read")
-    if (given.keys() & SPLIT and "part" not in given) or (
-        "details" in given and not reads
-    ):
-        msg = "split options need part=, details read=warnings"
-        raise ValueError(msg)
+    combined(given)
     code = expected.isascii() and expected.isalpha()
     if reads is None and not code and not re.fullmatch(PIXELS, expected):
         msg = f"bad expected value {expected!r}"
@@ -166,6 +189,8 @@ def render(kind: str, args: list[str], expected: str) -> str:
     turned(document, given)
     if "part" in given:
         document = picked(document, given)
+    elif "imposed" in given:
+        document = imposed(document, given)
     if "counted" in given:
         _ = document.page_count
     shown = document.page(index=integer(given.get("index", "0")))

@@ -187,6 +187,12 @@ use starlightpdf::arrange::ImposeOptions;
 let sheets = second.impose(None, &ImposeOptions::default())?;
 writeln!(io::stdout(), "{} sheets", sheets.page_count()?)?; // 3
 ```
+```python
+import sys
+
+sheets = second.impose()
+sys.stdout.write(f"{sheets.page_count} sheets\n")  # 3
+```
 
 ### Accept losses
 
@@ -310,6 +316,20 @@ Puts the pages on sheets, several to a sheet, in a new document.
 
 ```rust
 pub fn impose(&self, progress: Option<&dyn Progress>, options: &ImposeOptions) -> Result<Document, PdfError>
+```
+```python
+def impose(
+    self,
+    progress: Callable[[int, int], bool] | None = None,
+    *,
+    columns: int | None = None,
+    rows: int | None = None,
+    margin: float = 0.0,
+    sheet_width: float | None = None,
+    sheet_height: float | None = None,
+    kind: Imposition = "NUp",
+    allow_loss: bool = False,
+) -> Document
 ```
 
 | Option         | Type                                             | Default                | Description                                               |

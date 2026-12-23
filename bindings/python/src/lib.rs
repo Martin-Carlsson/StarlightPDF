@@ -48,7 +48,9 @@ use pyo3::pybacked::PyBackedBytes;
 use pyo3::pyclass::{PyTraverseError, PyVisit};
 use pyo3::types::{PyBool, PyBytes, PyDict, PyList, PyNone, PyTuple};
 use starlightpdf::annotations::{AddAnnotationOptions, DeleteAnnotationOptions};
-use starlightpdf::arrange::{InsertBlankPageOptions, InsertPagesOptions, SplitOptions};
+use starlightpdf::arrange::{
+    ImposeOptions, InsertBlankPageOptions, InsertPagesOptions, SplitOptions,
+};
 use starlightpdf::document::{CreateOptions, OpenOptions, PageOptions, SaveOptions};
 use starlightpdf::drawing::DrawImageOptions;
 use starlightpdf::edit::ApplyRedactionsOptions;
@@ -747,6 +749,45 @@ impl Document {
     #[getter]
     fn has_changes(&self, py: Python<'_>) -> PyResult<bool> {
         py.detach(|| self.inner.has_changes()).into_py_result()
+    }
+
+    /// A new document whose sheets hold the pages, `columns` × `rows` a sheet; `progress(done, total)` returns
+    /// `True` to go on; anything else cancels. After this document's next edit, it fails `StaleHandle`.
+    ///
+    /// # Errors
+    ///
+    /// The exception `progress` raised; a `TypeError` for an unknown keyword or a value of the wrong type; a `ValueError` for an unknown name; else a `PdfError` from [`document::Document::impose`]: [`ErrorCode::InvalidArgument`], also for an integer out of range, [`ErrorCode::NotImplemented`] for `kind` other than `"NUp"`, [`ErrorCode::Cancelled`] when `progress` returns other than `True`, [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::LossRefused`] unless `allow_loss`, [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
+    #[pyo3(signature = (progress = None, **keywords))]
+    fn impose(
+        slf: &Bound<'_, Self>,
+        py: Python<'_>,
+        progress: Option<Py<PyAny>>,
+        keywords: Option<Bound<'_, PyDict>>,
+    ) -> PyResult<Self> {
+        /// The operation.
+        const IMPOSE: &str = "Document.impose";
+        let options = keywords!(keywords, |given, key| ImposeOptions {
+            allow_loss: given.get(key, false)?,
+            columns: given.integer(key, IMPOSE)?,
+            kind: value(&given.get(key, String::from("NUp"))?)?,
+            margin: given.get(key, 0.0_f64)?,
+            rows: given.integer(key, IMPOSE)?,
+            sheet_height: given.get(key, None)?,
+            sheet_width: given.get(key, None)?,
+        });
+        let callback = progress.map(Callback::new);
+        let document = &slf.get().inner;
+        let result = py.detach(|| {
+            document.impose(
+                callback.as_ref().map::<&dyn Progress, _>(|each| each),
+                &options,
+            )
+        });
+        checked(result, &[callback.as_ref()]).map(|found| Self {
+            inner: found,
+            kept: Mutex::new(vec![slf.clone().into_any().unbind()]),
+            source: None,
+        })
     }
 
     /// The document information dictionary.
