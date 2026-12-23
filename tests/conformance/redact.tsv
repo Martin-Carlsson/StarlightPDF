@@ -550,25 +550,28 @@ redact_bytes	tests/corpus/redact/standard-built-in.pdf	marks=0@58,90,70,30	read=
 redact_bytes	tests/corpus/redact/standard-built-in.pdf	marks=0@58,90,70,30	read=text	bytes=4b454550	present
 # So is text in a font whose program is damaged or cannot be used: at size 20 from 50, 40 its A, 1000 wide by Widths,
 #   spans 50 to 70; a mark from 68.5 to 69.9, past both the square's 68 and the bundled A's 63.34, takes it, one from
-#   100 does not (12.5.6.23, 9.2.4).
-redact_bytes	tests/corpus/render/text-truetype-collection.pdf	marks=0@68.5,42,1.4,8	read=text	bytes=41	absent
-redact_bytes	tests/corpus/render/text-truetype-collection.pdf	marks=0@100,42,20,8	read=text	bytes=41	present
-redact_bytes	tests/corpus/render/text-truetype-collection-named.pdf	marks=0@68.5,42,1.4,8	read=text	bytes=41	absent
-redact_bytes	tests/corpus/render/text-truetype-collection-named.pdf	marks=0@100,42,20,8	read=text	bytes=41	present
-redact_bytes	tests/corpus/render/text-cff-real-top.pdf	marks=0@68.5,42,1.4,8	read=text	bytes=41	absent
-redact_bytes	tests/corpus/render/text-cff-real-top.pdf	marks=0@100,42,20,8	read=text	bytes=41	present
-redact_bytes	tests/corpus/render/text-cff-real-private.pdf	marks=0@68.5,42,1.4,8	read=text	bytes=41	absent
-redact_bytes	tests/corpus/render/text-cff-real-private.pdf	marks=0@100,42,20,8	read=text	bytes=41	present
-redact_bytes	tests/corpus/render/text-cff-private-cut.pdf	marks=0@68.5,42,1.4,8	read=text	bytes=41	absent
-redact_bytes	tests/corpus/render/text-cff-private-cut.pdf	marks=0@100,42,20,8	read=text	bytes=41	present
-redact_bytes	tests/corpus/render/text-cff-real-charstrings.pdf	marks=0@68.5,42,1.4,8	read=text	bytes=41	absent
-redact_bytes	tests/corpus/render/text-cff-real-charstrings.pdf	marks=0@100,42,20,8	read=text	bytes=41	present
-redact_bytes	tests/corpus/render/text-truetype-loca-descending.pdf	marks=0@68.5,42,1.4,8	read=text	bytes=41	absent
-redact_bytes	tests/corpus/render/text-truetype-loca-descending.pdf	marks=0@100,42,20,8	read=text	bytes=41	present
-redact_bytes	tests/corpus/render/text-truetype-loca-past.pdf	marks=0@68.5,42,1.4,8	read=text	bytes=41	absent
-redact_bytes	tests/corpus/render/text-truetype-loca-past.pdf	marks=0@100,42,20,8	read=text	bytes=41	present
-redact_bytes	tests/corpus/render/text-program-empty.pdf	marks=0@68.5,42,1.4,8	read=text	bytes=41	absent
-redact_bytes	tests/corpus/render/text-program-empty.pdf	marks=0@100,42,20,8	read=text	bytes=41	present
+#   100 does not (12.5.6.23, 9.2.4). The square fills columns 52 to 67 and rows 44 to 59.
+redact_bytes	tests/corpus/render/text-truetype-collection.pdf	marks=0@68.5,42,1.4,8	read=render	index=0	200x100 60,52=ffffff 52,44=ffffff 67,59=ffffff
+redact_bytes	tests/corpus/render/text-truetype-collection.pdf	marks=0@100,42,20,8	read=render	index=0	200x100 60,52=ff0000 52,44=ff0000 67,59=ff0000
+redact_bytes	tests/corpus/render/text-truetype-collection-named.pdf	marks=0@68.5,42,1.4,8	read=render	index=0	200x100 60,52=ffffff 52,44=ffffff 67,59=ffffff
+redact_bytes	tests/corpus/render/text-truetype-collection-named.pdf	marks=0@100,42,20,8	read=render	index=0	200x100 60,52=ff0000 52,44=ff0000 67,59=ff0000
+redact_bytes	tests/corpus/render/text-cff-real-top.pdf	marks=0@68.5,42,1.4,8	read=render	index=0	200x100 60,52=ffffff 52,44=ffffff 67,59=ffffff
+redact_bytes	tests/corpus/render/text-cff-real-top.pdf	marks=0@100,42,20,8	read=render	index=0	200x100 60,52=ff0000 52,44=ff0000 67,59=ff0000
+redact_bytes	tests/corpus/render/text-cff-real-private.pdf	marks=0@68.5,42,1.4,8	read=render	index=0	200x100 60,52=ffffff 52,44=ffffff 67,59=ffffff
+redact_bytes	tests/corpus/render/text-cff-real-private.pdf	marks=0@100,42,20,8	read=render	index=0	200x100 60,52=ff0000 52,44=ff0000 67,59=ff0000
+redact_bytes	tests/corpus/render/text-cff-private-cut.pdf	marks=0@68.5,42,1.4,8	read=render	index=0	200x100 60,52=ffffff 52,44=ffffff 67,59=ffffff
+redact_bytes	tests/corpus/render/text-cff-private-cut.pdf	marks=0@100,42,20,8	read=render	index=0	200x100 60,52=ff0000 52,44=ff0000 67,59=ff0000
+redact_bytes	tests/corpus/render/text-truetype-loca-descending.pdf	marks=0@68.5,42,1.4,8	read=render	index=0	200x100 60,52=ffffff 52,44=ffffff 67,59=ffffff
+redact_bytes	tests/corpus/render/text-truetype-loca-descending.pdf	marks=0@100,42,20,8	read=render	index=0	200x100 60,52=ff0000 52,44=ff0000 67,59=ff0000
+#   The bundled A (9.8.2), by Helvetica's box 14 0 654 718, inks some of pixels 51,59 (x 50 to 100, y 0 to 50 of its
+#   units: the left leg), 62,59 (600 to 650: the right) and 56,46 (300 to 350, 650 to 700: the apex): ~127 from
+#   ff7f7f admits any ink but no white.
+redact_bytes	tests/corpus/render/text-cff-real-charstrings.pdf	marks=0@68.5,42,1.4,8	read=render	index=0	200x100 51,59=ffffff 62,59=ffffff 56,46=ffffff
+redact_bytes	tests/corpus/render/text-cff-real-charstrings.pdf	marks=0@100,42,20,8	read=render	index=0	200x100 51,59=ff7f7f~127 62,59=ff7f7f~127 56,46=ff7f7f~127
+redact_bytes	tests/corpus/render/text-program-empty.pdf	marks=0@68.5,42,1.4,8	read=render	index=0	200x100 51,59=ffffff 62,59=ffffff 56,46=ffffff
+redact_bytes	tests/corpus/render/text-program-empty.pdf	marks=0@100,42,20,8	read=render	index=0	200x100 51,59=ff7f7f~127 62,59=ff7f7f~127 56,46=ff7f7f~127
+#   A glyph past glyf draws nothing, so no render tells; redacting it does not fail.
+redact_bytes	tests/corpus/render/text-truetype-loca-past.pdf	marks=0@68.5,42,1.4,8	read=ok	ok
 redact_bytes	tests/corpus/redact/standard-built-in.pdf	marks=1@58,90,70,30	read=ok	Unsupported
 # Widths that give a code no number fail only text that shows it; a FirstChar that is no integer leaves them unusable, an
 #   integral real does not (9.6.2.1).
