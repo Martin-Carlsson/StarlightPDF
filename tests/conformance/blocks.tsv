@@ -154,6 +154,11 @@ blocks_file	tests/corpus/render/text-truetype-symbolic-only.pdf	index=0	unit=Cha
 #   A nonsymbolic one's is by StandardEncoding, A and, for 27, quoteright; then Differences give B for A.
 blocks_bytes	tests/corpus/render/text-truetype-nonsymbolic.pdf	index=0	unit=Character	U+0041 10 34 20 16;U+2019 30 34 20 16;U+0042 50 34 20 16;U+2019 70 34 20 16
 blocks_file	tests/corpus/render/text-truetype-nonsymbolic.pdf	index=0	unit=Character	U+0041 10 34 20 16;U+2019 30 34 20 16;U+0042 50 34 20 16;U+2019 70 34 20 16
+#   So is one's whose program cannot be used (9.9). Strict fails.
+blocks_bytes	tests/corpus/render/text-truetype-nonsymbolic-unusable.pdf	index=0	unit=Character	U+0041 10 34 20 16;U+2019 30 34 20 16
+blocks_file	tests/corpus/render/text-truetype-nonsymbolic-unusable.pdf	index=0	unit=Character	U+0041 10 34 20 16;U+2019 30 34 20 16
+blocks_bytes	tests/corpus/render/text-truetype-nonsymbolic-unusable.pdf	strict	index=0	unit=Character	Malformed
+blocks_file	tests/corpus/render/text-truetype-nonsymbolic-unusable.pdf	strict	index=0	unit=Character	Malformed
 # ISO 32000-2:2020, 9.3.6: invisible text fails as visible text would: under strict, a glyph named zzzz that no bundled
 #   face holds, though its font has Widths.
 blocks_bytes	tests/corpus/blocks/unheld-invisible.pdf	strict	index=0	unit=Character	Unsupported

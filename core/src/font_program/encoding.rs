@@ -92,6 +92,19 @@ pub(crate) const EXPERT_SUBSET: [(u16, u16); 23] = [
     (327, 20),
 ];
 
+/// Unicode of the bundled faces' glyphs whose names the lists here lack, which name no text.
+const FACES: [(&str, u16); 9] = [
+    ("Gcaron", 0x01E6),
+    ("IJ", 0x0132),
+    ("Idot", 0x0130),
+    ("Scedilla", 0x015E),
+    ("gcaron", 0x01E7),
+    ("ij", 0x0133),
+    ("lira", 0x20A4),
+    ("prescription", 0x211E),
+    ("scedilla", 0x015F),
+];
+
 /// CFF's `ISOAdobe` charset, as a run of SIDs.
 pub(crate) const ISO_ADOBE: [(u16, u16); 1] = [(0, 229)];
 
@@ -2054,7 +2067,7 @@ pub(crate) const fn macintosh_glyphs() -> &'static [&'static str] {
     &MACINTOSH
 }
 
-/// The names of `character`, that of `WinAnsiEncoding` first (Annex D).
+/// The names of `character`, that of `WinAnsiEncoding` first (Annex D), a bundled face's last.
 pub(crate) fn names(character: char) -> impl Iterator<Item = &'static str> {
     let value = u32::from(character);
     let coded = u8::try_from(value).ok().and_then(ascii);
@@ -2066,6 +2079,7 @@ pub(crate) fn names(character: char) -> impl Iterator<Item = &'static str> {
     let listed = OTHERS
         .iter()
         .chain(&NAMED)
+        .chain(&FACES)
         .filter(move |entry| u32::from(entry.1) == value)
         .map(|entry| entry.0);
     coded.into_iter().chain(further).chain(listed)

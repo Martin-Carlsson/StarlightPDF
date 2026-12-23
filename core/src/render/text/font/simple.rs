@@ -316,6 +316,23 @@ pub(super) fn holder(
     Ok(None)
 }
 
+/// Whether `Flags` of `descriptor` make a font symbolic, and not nonsymbolic as well (9.8.2).
+///
+/// # Errors
+///
+/// As [`flags`], for a font without a `usable` program [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) only under strict.
+fn is_symbolic(job: &Job<'_>, descriptor: &Object, usable: bool) -> Result<bool, PdfError> {
+    let read = flags(job, descriptor);
+    let set = if usable {
+        read?
+    } else {
+        // The font still loads, as redaction places its text.
+        job.tolerate(read, "9.8.1", "a font descriptor is malformed")?
+            .unwrap_or_default()
+    };
+    Ok(set & 0x24 == 4)
+}
+
 /// The fallback face of the font `name` of `descriptor` with `flags`, not a standard one, by what
 /// these say of its style (9.8).
 ///
@@ -582,18 +599,17 @@ pub(super) fn simple(
         }
         return Ok(program);
     }
-    let Some(held) = embedded else {
-        return Ok(None);
-    };
     let symbolic = if truetype {
-        // Symbolic, and not Nonsymbolic as well (9.8.2).
-        Some(flags(job, descriptor.value())? & 0x24 == 4)
+        Some(is_symbolic(job, descriptor.value(), embedded.is_some())?)
     } else {
         None
     };
     if symbolic == Some(false) {
         tables.built_in = Some(Base::Standard);
     }
+    let Some(held) = embedded else {
+        return Ok(None);
+    };
     looked_up(job)?;
     tables.glyphs = glyphs(&held.program, &encoding, symbolic);
     if symbolic.is_some() {

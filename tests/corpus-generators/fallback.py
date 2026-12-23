@@ -159,22 +159,26 @@ def line(shown: str, *fonts: str | bytes, named: str = "/F 5 0 R") -> list[str |
     ]
 
 
-def serif(shown: str, *fonts: str | bytes, file: str = "") -> list[str | bytes]:
-    """Return line()'s of `fonts` and the descriptor of a serif font, object 6."""
+def serif(
+    shown: str, *fonts: str | bytes, file: str = "", flags: int = 6
+) -> list[str | bytes]:
+    """Return line()'s of `fonts` and the descriptor of `flags`, serif, object 6."""
     font, *rest = fonts
     return line(
         shown,
         font,
         (
-            "<< /Type /FontDescriptor /FontName /SLSerif /Flags 6 /FontBBox [0 0 1000 "
-            "1000] /ItalicAngle 0 /Ascent 800 /Descent 0 /CapHeight 800 /StemV 80 "
-            f"{file}>>"
+            f"<< /Type /FontDescriptor /FontName /SLSerif /Flags {flags} /FontBBox [0 "
+            "0 1000 1000] /ItalicAngle 0 /Ascent 800 /Descent 0 /CapHeight 800 /StemV "
+            f"80 {file}>>"
         ),
         *rest,
     )
 
 
-def composite(shown: str, *pairs: str, program: bytes = b"") -> list[str | bytes]:
+def composite(
+    shown: str, *pairs: str, program: bytes = b"", flags: int = 6
+) -> list[str | bytes]:
     """Return serif()'s in a Type 0 font, `pairs` its ToUnicode, of any `program`.
 
     CIDs 1 to 3 are 300, 400 and 700 wide, others 1000.
@@ -193,6 +197,16 @@ def composite(shown: str, *pairs: str, program: bytes = b"") -> list[str | bytes
         stream("<< ", to_unicode(*pairs)),
         *([stream(f"<< /Length1 {len(program)} ", program)] if program else []),
         file="/FontFile2 9 0 R " if program else "",
+        flags=flags,
+    )
+
+
+def nine(codes: list[str]) -> str:
+    """Return operands of `codes`, four, four 30 above and one 30 below the first."""
+    first, second, last = codes[:4], codes[4:8], codes[8:]
+    return (
+        f"<{''.join(first)}> Tj 0 30 Td <{''.join(second)}> Tj 0 -60 Td "
+        f"<{''.join(last)}>"
     )
 
 
@@ -226,6 +240,20 @@ OWN = (
     b"dup 1 /A put\ndup 65 /eacute put\nreadonly"
 )
 THOUSAND = b"\xfa\x7c"
+# The glyphs only the fixed-pitch bundled faces hold, by the character each shows.
+FIXED = {
+    0x15E: "Scedilla",
+    0x15F: "scedilla",
+    0x130: "Idot",
+    0x1E6: "Gcaron",
+    0x1E7: "gcaron",
+    0x132: "IJ",
+    0x133: "ij",
+    0x20A4: "lira",
+    0x211E: "prescription",
+}
+# FixedPitch and ForceBold (9.8.2).
+FIXED_BOLD = 0x40001
 
 
 def mapped(
@@ -233,9 +261,10 @@ def mapped(
 ) -> list[str | bytes]:
     """Return line()'s in an embedded TrueType font of `cmaps` without Encoding.
 
-    G is the same font, `differing` in that its Differences name code 65 B.
+    G is the same font, `differing` in that its Differences name code 65 B. Without
+    `cmaps` its program cannot be used.
     """
-    ttf = truetype(cmaps=cmaps)
+    ttf = truetype(cmaps=cmaps) if cmaps else b"no font program"
     widths = " ".join(["1000"] * 142)
     font = (
         "<< /Type /Font /Subtype /TrueType /BaseFont /SLTest /FirstChar 1 /LastChar "
@@ -496,6 +525,20 @@ FILES: dict[str, list[str | bytes]] = {
         "<0003> <0041>",
         "<0004> <0414>",
     ),
+    "render/composite-to-unicode-fixed.pdf": composite(
+        nine([f"{cid:04X}" for cid in range(4, 13)]),
+        *(f"<{cid:04X}> <{character:04X}>" for cid, character in enumerate(FIXED, 4)),
+        flags=FIXED_BOLD,
+    ),
+    "render/composite-to-unicode-fixed-simple.pdf": serif(
+        nine([f"{code:02X}" for code in range(65, 74)]),
+        (
+            "<< /Type /Font /Subtype /Type1 /BaseFont /SLSerif /FirstChar 65 /LastChar "
+            f"73 /Widths [{' '.join(['1000'] * 9)}] /Encoding << /Differences [65 "
+            f"/{' /'.join(FIXED.values())}] >> /FontDescriptor 6 0 R >>"
+        ),
+        flags=FIXED_BOLD,
+    ),
     # Squares, G's, on three lines, the first also with one of 90ms-RKSJ-H before it.
     "render/predefined-cmap-lost.pdf": [
         page("100 100", "/F 5 0 R /G 10 0 R"),
@@ -546,6 +589,7 @@ FILES: dict[str, list[str | bytes]] = {
         (3, 1, [0x41, 0x42, 0x2019]),
         differing=True,
     ),
+    "render/text-truetype-nonsymbolic-unusable.pdf": mapped("(A')", 32),
 }
 
 

@@ -572,11 +572,13 @@ redact_bytes	tests/corpus/render/widths-absent-lent.pdf	marks=0@5,45,90,30	read=
 redact_bytes	tests/corpus/render/widths-absent-embedded.pdf	marks=0@5,45,90,30	read=ok	Unsupported
 redact_bytes	tests/corpus/render/composite-to-unicode.pdf	marks=0@5,45,90,30	read=ok	Unsupported
 redact_bytes	tests/corpus/render/composite-to-unicode-undrawn.pdf	marks=0@5,45,90,30	read=ok	Unsupported
+redact_bytes	tests/corpus/render/composite-to-unicode-fixed.pdf	marks=0@5,45,90,30	read=ok	Unsupported
 redact_bytes	tests/corpus/render/predefined-cmap-lost.pdf	marks=0@5,45,90,30	read=ok	Unsupported
 #   A composite font whose program cannot be used is placed by W: a mark over a corner of its first code's box, no outline,
 #   takes it (12.5.6.23, 9.9), as in a simple font not embedded.
 redact_bytes	tests/corpus/render/composite-to-unicode-unusable.pdf	marks=0@10,60,2,4	read=text	bytes=000300030003	absent
 redact_bytes	tests/corpus/render/composite-to-unicode-simple.pdf	marks=0@10,60,2,4	read=text	bytes=414141	absent
+redact_bytes	tests/corpus/render/composite-to-unicode-fixed-simple.pdf	marks=0@5,45,90,30	read=text	bytes=41424344	absent
 #   An embedded font without Encoding by Widths (9.6.5).
 redact_bytes	tests/corpus/render/text-own-encoding-type1.pdf	marks=0@5,45,90,30	read=text	bytes=014102	absent
 redact_bytes	tests/corpus/render/text-own-encoding-differences.pdf	marks=0@5,45,90,30	read=text	bytes=0141	absent
@@ -585,6 +587,7 @@ redact_bytes	tests/corpus/render/text-truetype-symbolic-unicode.pdf	marks=0@5,45
 redact_bytes	tests/corpus/render/text-truetype-symbolic-roman.pdf	marks=0@5,45,90,30	read=text	bytes=8e41	absent
 redact_bytes	tests/corpus/render/text-truetype-symbolic-only.pdf	marks=0@5,45,90,30	read=text	bytes=4142	absent
 redact_bytes	tests/corpus/render/text-truetype-nonsymbolic.pdf	marks=0@5,45,90,30	read=text	bytes=4127	absent
+redact_bytes	tests/corpus/render/text-truetype-nonsymbolic-unusable.pdf	marks=0@5,45,90,30	read=text	bytes=4127	absent
 # What cannot be removed fails and leaves the document unchanged: a composite font not embedded (9.7.4, 9.9), an image of an unknown filter (7.4), text in a pattern cell (8.7.3); so does a cancel.
 redact_bytes	tests/corpus/redact/composite-not-embedded.pdf	marks=0@15,90,60,30	read=ok	Unsupported
 redact_file	tests/corpus/redact/composite-not-embedded.pdf	marks=0@15,90,60,30	read=ok	Unsupported

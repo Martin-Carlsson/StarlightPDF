@@ -948,6 +948,12 @@ render_bytes	tests/corpus/render/composite-to-unicode-unusable.pdf	strict	Malfor
 render_bytes	tests/corpus/render/composite-to-unicode-undrawn.pdf	100x100 54,45=0000ff 55,48=0000ff 48,40=ffffff 20,45=ffffff 21,48=ffffff 26,45=ffffff 27,48=ffffff 34,45=ffffff 35,48=ffffff
 render_bytes	tests/corpus/render/composite-to-unicode-undrawn.pdf	read=warnings	ISO 32000-2:2020, 9.7.4
 render_bytes	tests/corpus/render/composite-to-unicode-undrawn.pdf	strict	Unsupported
+#   The nine glyphs only the fixed-pitch faces hold, by their characters, 1000 wide, in the bold one, read apart from the
+#   library: U+015E, U+015F, U+0130, U+01E6 from 10,50, U+01E7, U+0132, U+0133, U+20A4 from 10,80, U+211E from 10,20.
+render_bytes	tests/corpus/render/composite-to-unicode-fixed.pdf	100x100 15,39=0000ff 15,50=0000ff 15,46=ffffff 35,45=0000ff 35,43=ffffff 56,36=0000ff 56,40=0000ff 78,35=0000ff 71,44=0000ff 14,8=0000ff 11,15=0000ff 31,9=0000ff 36,16=0000ff 52,7=0000ff 60,7=0000ff 73,11=0000ff 75,13=0000ff 14,69=0000ff 18,77=0000ff
+render_bytes	tests/corpus/render/composite-to-unicode-fixed.pdf	strict	Unsupported
+#   The same pixels in a simple font of that descriptor and width, whose Differences name them.
+render_bytes	tests/corpus/render/composite-to-unicode-fixed-simple.pdf	100x100 15,39=0000ff 15,50=0000ff 15,46=ffffff 35,45=0000ff 35,43=ffffff 56,36=0000ff 56,40=0000ff 78,35=0000ff 71,44=0000ff 14,8=0000ff 11,15=0000ff 31,9=0000ff 36,16=0000ff 52,7=0000ff 60,7=0000ff 73,11=0000ff 75,13=0000ff 14,69=0000ff 18,77=0000ff
 # ISO 32000-2:2020, 9.6.2.1: an embedded simple font without Widths advances by its program's, with a warning; strict
 #   fails. Ten squares, 100 to 900 of 1000, at size 10 from 20.
 render_bytes	tests/corpus/redact/text-widths-absent.pdf	200x200 25,96=000000 30,96=ffffff 35,96=000000 115,96=000000 125,96=ffffff
