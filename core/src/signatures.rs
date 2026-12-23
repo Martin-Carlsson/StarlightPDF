@@ -13,7 +13,10 @@ use alloc::collections::BTreeSet;
 use alloc::sync::Arc;
 use core::fmt::{self, Debug, Formatter};
 use std::sync::{Mutex, PoisonError};
-#[cfg(feature = "signing")]
+#[cfg(all(
+    feature = "signing",
+    not(all(target_arch = "wasm32", target_os = "unknown"))
+))]
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::annotations::kept;
@@ -275,15 +278,16 @@ impl Signature {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::CapabilityMissing`] without signing built in, [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`] for a `time` that is no [date](crate#dates), or empty where there is no clock, [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`] for a `SubFilter` other than `adbe.pkcs7.detached` and `ETSI.CAdES.detached`, or a digest, signature algorithm, key type, curve or key size the library cannot check.
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::CapabilityMissing`] without signing built in, [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`] for a `time` that is no [date](crate#dates), or empty where there is no clock, or `roots` that are no certificates, [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`] also past 32 certificate signature checks, [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`] for a `SubFilter` other than `adbe.pkcs7.detached` and `ETSI.CAdES.detached`, or a digest, signature algorithm, key type, curve or key size the library cannot check.
     pub fn verify(&self, options: &VerifyOptions) -> Result<Verification, PdfError> {
         self.overlay.ensure_open(VERIFY)?;
         #[cfg(feature = "signing")]
         {
             let time = moment(&options.time)?;
+            let roots = intact::roots(&options.roots)?;
             self.store.looked_up(VERIFY, |objects| {
                 let (_, dictionary) = self.read(objects)?;
-                verified(objects, &self.overlay, &dictionary, (options, time))
+                verified(objects, &self.overlay, &dictionary, (&roots, time))
             })
         }
         #[cfg(not(feature = "signing"))]
@@ -854,7 +858,9 @@ fn supported(cms: &Cms<'_>, signer: Option<&Certificate<'_>>) -> Result<(), PdfE
     let algorithms = usable(x509::hash(&cms.signer.digest))
         && match scheme {
             Some(Scheme::Ecdsa(hash) | Scheme::Pkcs1(Some(hash))) => usable(Some(hash)),
-            Some(Scheme::Pss { hash, mask }) => usable(Some(hash)) && usable(Some(mask)),
+            Some(Scheme::Pss(parameters)) => {
+                usable(Some(parameters.hash)) && usable(Some(parameters.mask))
+            }
             Some(Scheme::Pkcs1(None)) | None => true,
             Some(Scheme::Other) => false,
         };
@@ -879,8 +885,8 @@ fn supported(cms: &Cms<'_>, signer: Option<&Certificate<'_>>) -> Result<(), PdfE
     }
 }
 
-/// [`Signature::verify`] of the signature dictionary `dictionary` with `options` at `time`, in
-/// seconds since 1970-01-01T00:00:00Z.
+/// [`Signature::verify`] of the signature dictionary `dictionary` with the roots `roots` at
+/// `time`, in seconds since 1970-01-01T00:00:00Z.
 ///
 /// # Errors
 ///
@@ -890,7 +896,7 @@ fn verified(
     objects: Objects<'_>,
     overlay: &Overlay,
     dictionary: &Object,
-    (options, time): (&VerifyOptions, i64),
+    (roots, time): (&[Certificate<'_>], i64),
 ) -> Result<Verification, PdfError> {
     // 12.8.3.3.1: the CMS signs the bytes ByteRange names, not their digest.
     if !matches!(
@@ -918,7 +924,7 @@ fn verified(
             supported(&cms, signer.as_ref())?;
             (
                 intact::intact(objects, (&cms, signer.as_ref()), (range, &contents))?,
-                intact::trusted((signer.as_ref(), &chain), &options.roots, time),
+                intact::trusted((signer.as_ref(), &chain), roots, time)?,
             )
         }
         None => (false, false),

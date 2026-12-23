@@ -8,17 +8,37 @@ use crate::x509::{Algorithm, Certificate, algorithm};
 /// `id-contentType` (RFC 5652, 11.1).
 const CONTENT_TYPE: &[u8] = &[0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x09, 0x03];
 
+/// `id-data` (RFC 5652, 4).
+#[cfg(feature = "signing")]
+const DATA: &[u8] = &[0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x07, 0x01];
+
 /// `id-messageDigest` (RFC 5652, 11.2).
 const MESSAGE_DIGEST: &[u8] = &[0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x09, 0x04];
 
 /// `id-signedData` (RFC 5652, 5.1).
 const SIGNED_DATA: &[u8] = &[0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x07, 0x02];
 
+/// Signed attributes (RFC 5652, 5.3).
+#[cfg(feature = "signing")]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Attributes<'der> {
+    /// The message digest attribute's value (RFC 5652, 11.2).
+    pub digest: &'der [u8],
+    /// The whole encoding, tagged `[0] IMPLICIT`.
+    pub encoding: &'der [u8],
+}
+
 /// `SignedData` and its first `SignerInfo` (RFC 5652, 5.1, 5.3).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Cms<'der> {
     /// The `CertificateSet` contents: `CertificateChoices` one after another (RFC 5652, 10.2.3).
     pub certificates: &'der [u8],
+    /// Whether the content type is `id-data` (RFC 5652, 4).
+    #[cfg(feature = "signing")]
+    pub data: bool,
+    /// Whether the content is absent, as in a detached signature (RFC 5652, 5.2).
+    #[cfg(feature = "signing")]
+    pub detached: bool,
     /// The first signer.
     pub signer: Signer<'der>,
 }
@@ -57,7 +77,7 @@ impl<'der> Cms<'der> {
         let _digest_algorithms = data.expect(SET)?;
         let mut encapsulated = Reader::new(data.expect(SEQUENCE)?);
         let content_type = encapsulated.expect(OID)?;
-        let _content = encapsulated.optional(0xA0);
+        let content = encapsulated.optional(0xA0);
         let certificates = data.optional(0xA0).map_or(&[][..], |found| found.contents);
         let _crls = data.optional(0xA1);
         let mut signers = Reader::new(data.expect(SET)?);
@@ -65,8 +85,14 @@ impl<'der> Cms<'der> {
         {
             return None;
         }
+        #[cfg(not(feature = "signing"))]
+        let _: Option<der::Element<'_>> = content;
         Some(Self {
             certificates,
+            #[cfg(feature = "signing")]
+            data: content_type == DATA,
+            #[cfg(feature = "signing")]
+            detached: content.is_none(),
             signer: Signer::parse(signers.expect(SEQUENCE)?, content_type)?,
         })
     }
@@ -114,10 +140,16 @@ pub(crate) enum Identifier<'der> {
 /// A `SignerInfo` (RFC 5652, 5.3).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Signer<'der> {
+    /// The signed attributes, when present.
+    #[cfg(feature = "signing")]
+    pub attributes: Option<Attributes<'der>>,
     /// The digest algorithm.
     pub digest: Algorithm<'der>,
     /// Which certificate is the signer's.
     pub identifier: Identifier<'der>,
+    /// The signature value.
+    #[cfg(feature = "signing")]
+    pub signature: &'der [u8],
     /// The signature algorithm.
     #[cfg(feature = "signing")]
     pub signature_algorithm: Algorithm<'der>,
@@ -148,57 +180,60 @@ impl<'der> Signer<'der> {
             _ => return None,
         };
         let digest = algorithm(fields.expect(SEQUENCE)?)?;
-        if let Some(attributes) = fields.optional(0xA0)
-            && !signed(attributes.contents, content_type)
-        {
-            return None;
-        }
+        let attributes = match fields.optional(0xA0) {
+            Some(found) => Some((found.encoding, signed(found.contents, content_type)?)),
+            None => None,
+        };
         let signature_algorithm = algorithm(fields.expect(SEQUENCE)?)?;
-        let _signature = fields.expect(OCTET_STRING)?;
+        let signature = fields.expect(OCTET_STRING)?;
         let _unsigned = fields.optional(0xA1);
         if !fields.is_empty() {
             return None;
         }
         #[cfg(not(feature = "signing"))]
-        let _: Algorithm<'_> = signature_algorithm;
+        let _: (Algorithm<'_>, &[u8]) = (signature_algorithm, signature);
+        #[cfg(not(feature = "signing"))]
+        let _: Option<(&[u8], &[u8])> = attributes;
         Some(Self {
+            #[cfg(feature = "signing")]
+            attributes: attributes.map(|(encoding, found)| Attributes {
+                digest: found,
+                encoding,
+            }),
             digest,
             identifier,
+            #[cfg(feature = "signing")]
+            signature,
             #[cfg(feature = "signing")]
             signature_algorithm,
         })
     }
 }
 
-/// Whether signed attributes `contents` hold one content type, equal to `content_type`, and
-/// one message digest (RFC 5652, 5.3, 11.1, 11.2).
-fn signed(contents: &[u8], content_type: &[u8]) -> bool {
+/// The message digest of signed attributes `contents`, when they hold one content type, equal to
+/// `content_type`, and one message digest (RFC 5652, 5.3, 11.1, 11.2).
+fn signed<'der>(contents: &'der [u8], content_type: &[u8]) -> Option<&'der [u8]> {
     let mut reader = Reader::new(contents);
-    let (mut typed, mut digested) = (false, false);
+    let (mut typed, mut digest) = (false, None);
     while !reader.is_empty() {
-        let Some(attribute) = reader.expect(SEQUENCE) else {
-            return false;
-        };
-        let mut fields = Reader::new(attribute);
-        let (Some(oid), Some(values)) = (fields.expect(OID), fields.expect(SET)) else {
-            return false;
-        };
-        let mut set = Reader::new(values);
+        let mut fields = Reader::new(reader.expect(SEQUENCE)?);
+        let oid = fields.expect(OID)?;
+        let mut set = Reader::new(fields.expect(SET)?);
         let one = match oid {
             CONTENT_TYPE if !typed => {
                 typed = true;
-                set.expect(OID) == Some(content_type) && set.is_empty()
+                set.expect(OID)? == content_type && set.is_empty()
             }
-            MESSAGE_DIGEST if !digested => {
-                digested = true;
-                set.expect(OCTET_STRING).is_some() && set.is_empty()
+            MESSAGE_DIGEST if digest.is_none() => {
+                digest = Some(set.expect(OCTET_STRING)?);
+                set.is_empty()
             }
             CONTENT_TYPE | MESSAGE_DIGEST => false,
             _ => true,
         };
         if !one || !fields.is_empty() {
-            return false;
+            return None;
         }
     }
-    typed && digested
+    digest.filter(|_found| typed)
 }

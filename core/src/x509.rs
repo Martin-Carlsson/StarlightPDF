@@ -56,6 +56,20 @@ const P256: &[u8] = &[0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x03, 0x01, 0x07];
 #[cfg(feature = "signing")]
 const P384: &[u8] = &[0x2B, 0x81, 0x04, 0x00, 0x22];
 
+/// Extensions path validation recognizes but does not enforce.
+///
+/// They are `subjectAltName`, `nameConstraints`, `certificatePolicies`, `policyMappings`,
+/// `policyConstraints` and `inhibitAnyPolicy` (RFC 5280, 4.2.1.6, 4.2.1.10, 4.2.1.4, 4.2.1.5,
+/// 4.2.1.11, 4.2.1.14).
+const RECOGNIZED: [&[u8]; 6] = [
+    &[0x55, 0x1D, 0x11],
+    &[0x55, 0x1D, 0x1E],
+    &[0x55, 0x1D, 0x20],
+    &[0x55, 0x1D, 0x21],
+    &[0x55, 0x1D, 0x24],
+    &[0x55, 0x1D, 0x36],
+];
+
 /// `rsaEncryption` (RFC 8017, A.1).
 #[cfg(feature = "signing")]
 const RSA: &[u8] = &[0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x01];
@@ -154,6 +168,9 @@ pub(crate) struct Algorithm<'der> {
 /// A certificate (RFC 5280, 4.1).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Certificate<'der> {
+    /// `basicConstraints`, when present: `cA` and `pathLenConstraint` (RFC 5280, 4.2.1.9).
+    #[cfg(feature = "signing")]
+    pub constraints: Option<(bool, Option<u64>)>,
     /// The whole encoding.
     pub encoding: &'der [u8],
     /// The issuer's `Name`, its whole encoding.
@@ -163,10 +180,32 @@ pub(crate) struct Certificate<'der> {
     pub key: &'der [u8],
     /// The `subjectKeyIdentifier` extension's key identifier (RFC 5280, 4.2.1.2).
     pub key_identifier: Option<&'der [u8]>,
+    /// The end of the validity period, in seconds since 1970-01-01T00:00:00Z (RFC 5280, 4.1.2.5).
+    #[cfg(feature = "signing")]
+    pub not_after: i64,
+    /// The start of the validity period.
+    #[cfg(feature = "signing")]
+    pub not_before: i64,
     /// The serial number, its contents octets.
     pub serial: &'der [u8],
+    /// The signature's octets; `None` with unused bits (RFC 5280, 4.1.1.3).
+    #[cfg(feature = "signing")]
+    pub signature: Option<&'der [u8]>,
+    /// The signature algorithm (RFC 5280, 4.1.1.2).
+    #[cfg(feature = "signing")]
+    pub signature_algorithm: Algorithm<'der>,
     /// The subject's `Name`, its whole encoding.
     pub subject: &'der [u8],
+    /// The `TBSCertificate`, its whole encoding, which the signature signs (RFC 5280, 4.1.1.1).
+    #[cfg(feature = "signing")]
+    pub tbs: &'der [u8],
+    /// Whether a critical extension is neither read nor [recognized](RECOGNIZED)
+    /// (RFC 5280, 4.2).
+    #[cfg(feature = "signing")]
+    pub unknown_critical: bool,
+    /// `keyUsage`, when present, as [`usage`] gives it (RFC 5280, 4.2.1.3).
+    #[cfg(feature = "signing")]
+    pub usage: Option<u16>,
 }
 
 impl<'der> Certificate<'der> {
@@ -176,13 +215,13 @@ impl<'der> Certificate<'der> {
         let mut outer = Reader::new(encoding);
         let whole = outer.element().filter(|found| found.tag == SEQUENCE)?;
         let mut parts = Reader::new(whole.contents);
-        let tbs = parts.expect(SEQUENCE)?;
-        let _signature_algorithm = algorithm(parts.expect(SEQUENCE)?)?;
-        let _signature = der::bits(parts.expect(BIT_STRING)?)?;
+        let tbs = parts.element().filter(|found| found.tag == SEQUENCE)?;
+        let signature_algorithm = algorithm(parts.expect(SEQUENCE)?)?;
+        let (signature, unused) = der::bits(parts.expect(BIT_STRING)?)?;
         if !outer.is_empty() || !parts.is_empty() {
             return None;
         }
-        let mut fields = Reader::new(tbs);
+        let mut fields = Reader::new(tbs.contents);
         if let Some(version) = fields.optional(0xA0) {
             let mut inner = Reader::new(version.contents);
             if der::small(inner.expect(INTEGER)?)? > 2 || !inner.is_empty() {
@@ -193,25 +232,53 @@ impl<'der> Certificate<'der> {
         let _algorithm = algorithm(fields.expect(SEQUENCE)?)?;
         let issuer = fields.element().filter(|found| found.tag == SEQUENCE)?;
         let mut validity = Reader::new(fields.expect(SEQUENCE)?);
-        let _not_before = der::time(&validity.element()?)?;
-        let _not_after = der::time(&validity.element()?)?;
+        let not_before = der::time(&validity.element()?)?;
+        let not_after = der::time(&validity.element()?)?;
         let subject = fields.element().filter(|found| found.tag == SEQUENCE)?;
         let key = fields.expect(SEQUENCE)?;
         let _issuer_unique = fields.optional(0x81);
         let _subject_unique = fields.optional(0x82);
-        let mut key_identifier = None;
-        if let Some(found) = fields.optional(0xA3) {
-            extensions(found.contents, &mut key_identifier)?;
-        }
+        let read = match fields.optional(0xA3) {
+            Some(found) => extensions(found.contents)?,
+            None => Extensions::default(),
+        };
+        #[cfg(not(feature = "signing"))]
+        let _: (Algorithm<'_>, &[u8], u8, (i64, i64), Element<'_>) = (
+            signature_algorithm,
+            signature,
+            unused,
+            (not_before, not_after),
+            tbs,
+        );
+        #[cfg(not(feature = "signing"))]
+        let _: (bool, Option<u16>) = (read.unknown_critical, read.usage);
+        #[cfg(not(feature = "signing"))]
+        let _: Option<(bool, Option<u64>)> = read.constraints;
         (!serial.is_empty() && validity.is_empty() && fields.is_empty() && key_info(key)).then_some(
             Self {
+                #[cfg(feature = "signing")]
+                constraints: read.constraints,
                 encoding: whole.encoding,
                 issuer: issuer.encoding,
                 #[cfg(feature = "signing")]
                 key,
-                key_identifier,
+                key_identifier: read.identifier,
+                #[cfg(feature = "signing")]
+                not_after,
+                #[cfg(feature = "signing")]
+                not_before,
                 serial,
+                #[cfg(feature = "signing")]
+                signature: (unused == 0).then_some(signature),
+                #[cfg(feature = "signing")]
+                signature_algorithm,
                 subject: subject.encoding,
+                #[cfg(feature = "signing")]
+                tbs: tbs.encoding,
+                #[cfg(feature = "signing")]
+                unknown_critical: read.unknown_critical,
+                #[cfg(feature = "signing")]
+                usage: read.usage,
             },
         )
     }
@@ -227,6 +294,19 @@ pub(crate) enum Curve {
     P384,
 }
 
+/// What [`extensions`] reads.
+#[derive(Clone, Copy, Debug, Default)]
+struct Extensions<'der> {
+    /// `basicConstraints`: `cA` and `pathLenConstraint`.
+    constraints: Option<(bool, Option<u64>)>,
+    /// The `subjectKeyIdentifier`'s key identifier.
+    identifier: Option<&'der [u8]>,
+    /// Whether a critical extension is neither read nor [recognized](RECOGNIZED).
+    unknown_critical: bool,
+    /// `keyUsage`.
+    usage: Option<u16>,
+}
+
 /// A digest algorithm (FIPS 180-4).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Hash {
@@ -240,6 +320,18 @@ pub(crate) enum Hash {
     Sha384,
     /// SHA-512.
     Sha512,
+}
+
+/// RSASSA-PSS parameters (RFC 4055, 3.1).
+#[cfg(feature = "signing")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct Pss {
+    /// The digest.
+    pub hash: Hash,
+    /// The digest of MGF1.
+    pub mask: Hash,
+    /// The salt's length in bytes.
+    pub salt: u8,
 }
 
 /// A subject public key (RFC 5280, 4.1.2.7).
@@ -276,12 +368,7 @@ pub(crate) enum Scheme {
     /// the signer's digest algorithm (RFC 5652, 5.4; RFC 3370, 3.2).
     Pkcs1(Option<Hash>),
     /// RSASSA-PSS (RFC 8017, 8.1; RFC 4055, 3.1).
-    Pss {
-        /// The digest.
-        hash: Hash,
-        /// The digest of MGF1.
-        mask: Hash,
-    },
+    Pss(Pss),
 }
 
 /// The `AlgorithmIdentifier` of `SEQUENCE` contents `contents` (RFC 5280, 4.1.1.2).
@@ -387,9 +474,10 @@ fn escape(text: &mut String, value: &str) {
     }
 }
 
-/// Checks `Extensions` contents `contents`, setting `identifier` to the key identifier of the
-/// `subjectKeyIdentifier`; `None` when malformed (RFC 5280, 4.1.2.9, 4.2.1.2, 4.2.1.3, 4.2.1.9).
-fn extensions<'der>(contents: &'der [u8], identifier: &mut Option<&'der [u8]>) -> Option<()> {
+/// The extensions of `Extensions` contents `contents`; `None` when malformed (RFC 5280, 4.1.2.9,
+/// 4.2.1.2, 4.2.1.3, 4.2.1.9).
+fn extensions(contents: &[u8]) -> Option<Extensions<'_>> {
+    let mut read = Extensions::default();
     let mut outer = Reader::new(contents);
     let mut items = Reader::new(outer.expect(SEQUENCE)?);
     if !outer.is_empty() {
@@ -398,7 +486,7 @@ fn extensions<'der>(contents: &'der [u8], identifier: &mut Option<&'der [u8]>) -
     while !items.is_empty() {
         let mut fields = Reader::new(items.expect(SEQUENCE)?);
         let oid = fields.expect(OID)?;
-        let _critical = match fields.optional(BOOLEAN) {
+        let critical = match fields.optional(BOOLEAN) {
             Some(found) => der::boolean(found.contents)?,
             None => false,
         };
@@ -407,23 +495,19 @@ fn extensions<'der>(contents: &'der [u8], identifier: &mut Option<&'der [u8]>) -
             return None;
         }
         match oid {
-            BASIC_CONSTRAINTS => {
-                let _constraints = constraints(value)?;
-            }
-            KEY_USAGE => {
-                let _usage = usage(value)?;
-            }
+            BASIC_CONSTRAINTS => read.constraints = Some(constraints(value)?),
+            KEY_USAGE => read.usage = Some(usage(value)?),
             SUBJECT_KEY_IDENTIFIER => {
                 let mut inner = Reader::new(value);
-                *identifier = Some(inner.expect(OCTET_STRING)?);
+                read.identifier = Some(inner.expect(OCTET_STRING)?);
                 if !inner.is_empty() {
                     return None;
                 }
             }
-            _ => {}
+            _ => read.unknown_critical |= critical && !RECOGNIZED.contains(&oid),
         }
     }
-    Some(())
+    Some(read)
 }
 
 /// The digest algorithm `algorithm` names, its parameters absent or `NULL` (RFC 3370, 2.1;
@@ -453,7 +537,7 @@ fn key_info(info: &[u8]) -> bool {
 
 /// Non-negative `INTEGER` contents `contents` without leading zeros (X.690, 8.3).
 #[cfg(feature = "signing")]
-fn magnitude(contents: &[u8]) -> Option<&[u8]> {
+pub(crate) fn magnitude(contents: &[u8]) -> Option<&[u8]> {
     if contents.first().is_none_or(|&octet| octet & 0x80 != 0) {
         return None;
     }
@@ -505,7 +589,8 @@ fn plain(algorithm: &Algorithm<'_>) -> bool {
 }
 
 /// The RSASSA-PSS scheme of `RSASSA-PSS-params` encoding `encoding` (RFC 4055, 3.1): each field
-/// at its default when absent, the mask MGF1, the trailer field 1.
+/// at its default when absent, the mask MGF1, the trailer field 1; a salt past 255 bytes is
+/// another scheme.
 #[cfg(feature = "signing")]
 fn pss(encoding: &[u8]) -> Option<Scheme> {
     /// The `AlgorithmIdentifier` inside explicitly tagged contents `contents`.
@@ -530,7 +615,7 @@ fn pss(encoding: &[u8]) -> Option<Scheme> {
         Some(found) => Some(inner(found.contents)?),
         None => None,
     };
-    let _salt = match fields.optional(0xA2) {
+    let salt = match fields.optional(0xA2) {
         Some(found) => number(found.contents)?,
         None => 20,
     };
@@ -552,8 +637,12 @@ fn pss(encoding: &[u8]) -> Option<Scheme> {
         None => Some(Some(Hash::Sha1)),
     };
     let named = hash_named.map_or(Some(Hash::Sha1), |found| hash(&found));
-    Some(match (named, mask_hash) {
-        (Some(digest), Some(Some(mask))) if trailer == 1 => Scheme::Pss { hash: digest, mask },
+    Some(match (named, mask_hash, u8::try_from(salt)) {
+        (Some(digest), Some(Some(mask)), Ok(length)) if trailer == 1 => Scheme::Pss(Pss {
+            hash: digest,
+            mask,
+            salt: length,
+        }),
         _ => Scheme::Other,
     })
 }
@@ -656,7 +745,7 @@ fn string(value: &Element<'_>) -> Option<String> {
 
 /// `keyUsage` value `value` (RFC 5280, 4.2.1.3): bit `n` set for named bit `n`, such as 5 for
 /// `keyCertSign`.
-fn usage(value: &[u8]) -> Option<u16> {
+pub(crate) fn usage(value: &[u8]) -> Option<u16> {
     let mut outer = Reader::new(value);
     let (octets, _unused) = der::bits(outer.expect(BIT_STRING)?)?;
     let [first, second] = [0, 1].map(|at| octets.get(at).copied().unwrap_or(0).reverse_bits());
