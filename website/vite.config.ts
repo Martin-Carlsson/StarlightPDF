@@ -9,7 +9,7 @@ const logger = createLogger();
 const npm = listNpmPackages(path("../target/website/npm-packages.txt"), [
   // The site's own code: its sources and the library.
   path("src/"),
-  path("../target/website/package/without-rendering/"),
+  path("../target/website/package/"),
 ]);
 
 // The pages' load reads src/docs on the server alone, whose changes Vite does not take to the browser.
@@ -22,6 +22,18 @@ const reloadDocs: Plugin = {
     if (this.environment.name === "ssr" && modules.length > 0 && file.startsWith(docs)) {
       server.environments.client.hot.send({ type: "full-reload" });
     }
+  },
+};
+
+// Sends every page and script the headers static/_headers gives / and its worker.
+const isolate: Plugin = {
+  name: "isolate",
+  configureServer({ middlewares }) {
+    middlewares.use((_, response, next) => {
+      response.setHeader("Cross-Origin-Opener-Policy", "same-origin");
+      response.setHeader("Cross-Origin-Embedder-Policy", "require-corp");
+      next();
+    });
   },
 };
 
@@ -38,6 +50,7 @@ export default defineConfig({
   },
   plugins: [
     reloadDocs,
+    isolate,
     npm.client,
     tailwindcss(),
     sveltekit({
@@ -51,7 +64,7 @@ export default defineConfig({
           "base-uri": ["none"],
           "connect-src": ["self"],
           "form-action": ["none"],
-          "img-src": ["self"],
+          "img-src": ["self", "blob:"],
           // The inline script of app.html, which puts the saved colour scheme on <html> before the first paint.
           "script-src": ["self", "wasm-unsafe-eval", "sha256-Hw3wXuvvib2FxGi09t4yw/tFqDkd/nxR97Le5LzK+eg="],
           "style-src": ["self"],
@@ -70,10 +83,10 @@ export default defineConfig({
       experimental: { forkPreloads: true },
     }),
   ],
-  // The library without rendering, built by ci/wasm-package.sh; "paths" in tsconfig.json names it for types.
+  // The library, built by ci/wasm-package.sh; "paths" in tsconfig.json names it for types.
   resolve: {
     alias: {
-      starlightpdf: path("../target/website/package/without-rendering/index.js"),
+      starlightpdf: path("../target/website/package/index.js"),
     },
   },
   // The library imports node:fs/promises only where it runs in Node.js, never in a browser.
@@ -84,5 +97,5 @@ export default defineConfig({
     rolldownOptions: { external: ["node:fs/promises"] },
   },
   // The dev server serves the library's WebAssembly module from outside the site.
-  server: { fs: { allow: [path("../target/website/package/without-rendering/")] } },
+  server: { fs: { allow: [path("../target/website/package/")] } },
 });

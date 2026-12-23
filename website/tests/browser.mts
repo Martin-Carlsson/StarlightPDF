@@ -1,5 +1,5 @@
-// Serves website/build to headless Chrome as Cloudflare does (wrangler.jsonc): the headers of build/_headers, no COOP
-// or COEP, and 404.html for an unknown path.
+// Serves website/build to headless Chrome as Cloudflare does (wrangler.jsonc): the headers of build/_headers alone, and
+// 404.html for an unknown path.
 import { spawn } from "node:child_process";
 import { access, mkdtemp, readFile, rm } from "node:fs/promises";
 import { createServer, type IncomingMessage } from "node:http";
@@ -15,6 +15,19 @@ const NO_CONTENT = 204;
 const NOT_FOUND = 404;
 const HTML = "text/html; charset=utf-8";
 const HEADER = /^\s+(?<name>[^:]+):\s*(?<value>.*)$/u;
+const DEVTOOLS = /DevTools listening on (?<address>ws:\/\/\S+)\s/u;
+
+/** Page script: `until`, which waits for what `check` finds. */
+const UNTIL = `const until = async (what, check) => {
+  for (let i = 0; i < 200; i += 1) {
+    const found = check();
+    if (found) {
+      return found;
+    }
+    await new Promise((done) => setTimeout(done, 50));
+  }
+  throw new Error("timed out waiting for " + what);
+};`;
 
 const TYPES = new Map([
   [".html", HTML],
@@ -62,11 +75,17 @@ async function headerRules(): Promise<Rule[]> {
   return rules;
 }
 
+/** The headers of every rule matching `path`; Cloudflare joins the values of one that several set. */
 function headersFor(path: string, rules: Rule[]): Record<string, string> {
   const matching = rules.filter(
     ([pattern]) => path === pattern || (pattern.endsWith("*") && path.startsWith(pattern.slice(0, -1))),
   );
-  return Object.fromEntries(matching.flatMap(([, headers]) => headers));
+  const joined = new Map<string, string>();
+  for (const [name, value] of matching.flatMap(([, headers]) => headers)) {
+    const before = joined.get(name);
+    joined.set(name, before === undefined ? value : `${before}, ${value}`);
+  }
+  return Object.fromEntries(joined);
 }
 
 /** Page-side helpers; `run` is the scenario, which throws to fail. */
@@ -75,16 +94,7 @@ function harness(run: string): string {
 <meta charset="utf-8">
 <title>site</title>
 <script type="module">
-const until = async (what, check) => {
-  for (let i = 0; i < 200; i += 1) {
-    const found = check();
-    if (found) {
-      return found;
-    }
-    await new Promise((done) => setTimeout(done, 50));
-  }
-  throw new Error("timed out waiting for " + what);
-};
+${UNTIL}
 // SvelteKit sets history.state before it hydrates, but history.scrollRestoration only once hydrated, as it starts
 // its router. Until then the page's elements have no handlers.
 const started = (frame, what = "SvelteKit to start") =>
@@ -218,20 +228,21 @@ async function serve(run: string) {
   };
 }
 
-/** Runs `run` (page script, inside an async function) in headless Chrome; the page's report and the requests served. */
-async function browse(run: string, before?: (origin: string) => Promise<void>) {
-  await access(join(SITE, "index.html")).catch(() => {
-    throw new Error(`${SITE} has no index.html: build the site first`);
-  });
-  const site = await serve(run);
+/** What `use` gives beside a new headless Chrome started with `arg`; `use` gets its DevTools address, if it has one. */
+async function withChrome<T>(arg: string, use: (devtools: Promise<string>) => Promise<T>): Promise<T> {
   const profile = await mkdtemp(join(tmpdir(), "starlightpdf-site-"));
-  const browser = spawn(chrome(), [...SWITCHES, `--user-data-dir=${profile}`, `${site.origin}/harness.html`], {
+  const browser = spawn(chrome(), [...SWITCHES, `--user-data-dir=${profile}`, arg], {
     stdio: ["ignore", "ignore", "pipe"],
   });
+  const devtools = Promise.withResolvers<string>();
   const decoder = new TextDecoder();
   let stderr = "";
   browser.stderr?.on("data", (chunk) => {
     stderr = `${stderr}${decoder.decode(chunk, { stream: true })}`.slice(-STDERR_LIMIT);
+    const { address } = DEVTOOLS.exec(stderr)?.groups ?? {};
+    if (address !== undefined) {
+      devtools.resolve(address);
+    }
   });
   const exited = new Promise<never>((_, fail) => {
     browser.once("close", () => {
@@ -246,15 +257,29 @@ async function browse(run: string, before?: (origin: string) => Promise<void>) {
     }, REPORT_LIMIT);
   });
   try {
-    await before?.(site.origin);
-    return { report: await Promise.race([site.reported, exited, late]), served: site.served };
+    return await Promise.race([use(devtools.promise), exited, late]);
   } finally {
     clearTimeout(timer);
     exited.catch(() => undefined);
     browser.kill();
-    await site.close();
     await rm(profile, { force: true, maxRetries: 10, recursive: true });
   }
 }
 
-export { browse, builtFile, NOT_FOUND, OK, SITE, serve };
+/** Runs `run` (page script, inside an async function) in headless Chrome; the page's report and the requests served. */
+async function browse(run: string, before?: (origin: string) => Promise<void>) {
+  await access(join(SITE, "index.html")).catch(() => {
+    throw new Error(`${SITE} has no index.html: build the site first`);
+  });
+  const site = await serve(run);
+  try {
+    return await withChrome(`${site.origin}/harness.html`, async () => {
+      await before?.(site.origin);
+      return { report: await site.reported, served: site.served };
+    });
+  } finally {
+    await site.close();
+  }
+}
+
+export { browse, builtFile, NOT_FOUND, OK, SITE, serve, UNTIL, withChrome };
