@@ -169,6 +169,24 @@ criteria = "safe-to-deploy"
 delta = "6.0.0 -> 7.2.0"
 notes = "Read the whole diff: only new type, constant and GUID definitions (gpt, industry usb/smbios, component-name, usb-io, partition-info, debug-image-info, load options), Status::description and Display, MemoryAttributesTable reserved renamed flags; no new unsafe code, deps, fs, net or process use."
 
+[[audits.regex]]
+who = "Claude Opus 5.5 <noreply@anthropic.com>"
+criteria = "safe-to-deploy"
+version = "1.13.2"
+notes = "Read src in full (11.1k lines), built with feature unicode only (no std; std adds only an Error impl): a front end over regex-automata's meta regex with a cache pool per Regex. Only unsafe: two Pattern impls behind the nightly pattern feature, sound (offsets on char boundaries). No build.rs, fs, net, process, env or logging; the archive holds only text sources, tests and TOML test data. Panics only on documented caller errors (*_at start past the haystack, indexing a missing group). Discretion: as regex-automata (memory of untrusted patterns)."
+
+[[audits.regex-automata]]
+who = "Claude Opus 5.5 <noreply@anthropic.com>"
+criteria = "safe-to-deploy"
+version = "0.4.19"
+notes = "Built through regex with feature unicode only: alloc, syntax, meta, nfa-pikevm, no std, so the PikeVM is the only engine and there are no prefilters. Read pool.rs, lazy.rs, the meta strategy, the Thompson compiler core and the PikeVM in full; grepped the rest for panics, recursion and powerful imports. All 57 unsafe sites read (pool, lazy, dfa wire/dense/sparse/accel/search, hybrid); 2 compile here: the alloc-only spin Mutex's Sync impl and guarded deref (Acquire lock, Release unlock on drop), sound, but it spins rather than blocks under contention. DFA deserialization checks length, alignment and, in from_bytes, contents. No build.rs, FFI, fs, net, process or env use; logging off. Search is O(m*n). Discretion: the PikeVM cache is NFA states x capture slots x 8 bytes per table, outside size_limit, so quadratic in pattern length (4 KB of '()' takes 261 MB; on 32-bit pikevm.rs:2114 can panic); holds where callers bound pattern length or groups or trust patterns. Off here: hybrid reads transitions unchecked, trusting the cache to belong to the DFA, so a cache from another DFA or meta Regex (documented as panics or wrong results) can read out of bounds, but regex never exposes caches; the std pool reuses thread IDs after the counter wraps (2^32 threads on 32-bit)."
+
+[[audits.regex-syntax]]
+who = "Claude Opus 5.5 <noreply@anthropic.com>"
+criteria = "safe-to-deploy"
+version = "0.8.12"
+notes = "Read all non-table code in full (15.7k lines), built with the unicode features only (no std; std adds only Error impls); forbids unsafe; no build.rs, dependencies (arbitrary optional), fs, net, process, env or logging. unicode_tables/ is ucd-generate 0.3.1 output for Unicode 16.0.0, data only, with LICENSE-UNICODE (Unicode-DFS-2016) outside the declared license. Parse, translate, print and drop use heap stacks; nest_limit (250) bounds the derived recursion that remains. No panic reachable from a pattern through regex. Discretion: compile cost grows faster than pattern length (many named groups, (?i) on large classes, alternations of classes), unbounded by size_limit; holds where callers bound pattern length or trust patterns."
+
 [[audits.rustversion]]
 who = "Claude Opus 5.5 <noreply@anthropic.com>"
 criteria = "safe-to-deploy"
