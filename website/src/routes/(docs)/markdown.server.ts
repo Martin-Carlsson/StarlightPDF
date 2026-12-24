@@ -8,7 +8,10 @@ import {
   K_HEADING,
   K_PARAGRAPH,
 } from "@mdsvex/render/html-cursor";
+import check from "@phosphor-icons/core/regular/check.svg?raw";
+import copy from "@phosphor-icons/core/regular/copy.svg?raw";
 import { type ShjLanguage, type ShjToken, tokenize } from "@speed-highlight/core";
+import { icon } from "../../icon.ts";
 import type { Block, Heading, Rendered } from "./types.ts";
 import { MARKERS } from "./unmarked.server.ts";
 
@@ -32,7 +35,7 @@ const RAW = new Set(["html", "html_comment", "mustache", "svelte_tag", "svelte_b
 /** mdsvex's name for the field. */
 const TEMPLATE = "code_template";
 
-const COPY = `<button type="button" class="copy" data-copy aria-label="Copy code"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 3.5v-1a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h1"/></svg><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m3 8.5 3 3 7-7"/></svg></button>`;
+const COPY = `<button type="button" class="copy" data-copy aria-label="Copy code">${icon(copy)}${icon(check)}</button>`;
 
 async function highlight(code: string, grammar: ShjLanguage): Promise<string> {
   const parts: string[] = [];

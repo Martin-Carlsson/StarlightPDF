@@ -45,13 +45,8 @@
   }
 
   & svg {
-    width: 0.875rem;
-    height: 0.875rem;
-    fill: none;
-    stroke: currentColor;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-    stroke-width: 1.5;
+    width: 1rem;
+    height: 1rem;
   }
 
   & svg:last-child {

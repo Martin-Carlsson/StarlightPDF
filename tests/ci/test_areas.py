@@ -1,6 +1,7 @@
 """Checks which areas ci/areas.sh selects for changed paths."""
 
 import pathlib
+import re
 import shutil
 import subprocess
 import tempfile
@@ -167,11 +168,6 @@ class AreasTest(unittest.TestCase):
             },
             "tests/corpus/render/dct-baseline.jpg": {"fuzz", "fuzz-files", "licenses"},
             "tests/corpus/blocks/ab.pdf": {*DOCS, "core", "python"},
-            "tests/corpus/encryption/r4-aes-128.pdf": {"core", "corpus", "website"},
-            "tests/corpus/insert/links.pdf": {"core", "corpus", "website"},
-            "tests/corpus/insert/target.pdf": {"core", "corpus", "website"},
-            "tests/corpus/pages/page-stream.pdf": {"core", "corpus", "website"},
-            "tests/corpus/split/form-fields.pdf": {"core", "corpus", "website"},
             "tests/conformance/open.tsv": {"core", *JAVASCRIPT, "python", "licenses"},
             "tests/corpus/optimize/gray-fn-domain-defect.pdf": {"core", "corpus"},
             "tests/corpus/optimize/gray-mesh-bits.pdf": {"core", "corpus"},
@@ -214,6 +210,7 @@ class AreasTest(unittest.TestCase):
                 "licenses",
             },
             "ci/release.py": {"ci-release", "licenses", "ruff"},
+            "ci/newest.sh": {"ci-deploy", "licenses", "shell"},
             "ci/pypi.py": {"ci-pypi", "licenses", "ruff"},
             "tests/ci/test_pypi.py": {"ci-areas", "ci-pypi", "licenses", "ruff"},
             ".github/workflows/release.yml": {
@@ -292,6 +289,7 @@ class AreasTest(unittest.TestCase):
             },
             "ci/tools/cargo-fuzz/Cargo.lock": {"licenses", "tool-dependencies"},
             "website/src/app.css": {"licenses", "website"},
+            "website/tests/tool.mts": {"ci-areas", "licenses", "website"},
             "bindings/javascript/README.md": {"licenses"},
             "bindings/javascript/tests/api.test.mts": {*JAVASCRIPT, "core", "licenses"},
             ".claude/skills/build/SKILL.md": {"licenses"},
@@ -410,6 +408,29 @@ class AreasTest(unittest.TestCase):
         for path, expected in cases.items():
             with self.subTest(path=path):
                 self.assertEqual(expected, FUZZ & areas(path))
+
+    def test_corpus_file_the_website_opens(self) -> None:
+        """A file the website's tests open selects them; each is named in full."""
+        # library.mts names this one without corpus().
+        opened = {"insert/target.pdf"}
+        for test in (ROOT / "website" / "tests").glob("*.mts"):
+            text = test.read_text(encoding="utf-8")
+            for found in re.finditer(r"(?<!function )\bcorpus\(([^)]*)\)", text):
+                call = found[1]
+                names = re.fullmatch(r'(?:"\.\.", )?"([\w-]+)", "([\w.-]+)"', call)
+                with self.subTest(test=test.name, call=call):
+                    self.assertIsNotNone(names)
+                if names:
+                    opened.add(f"{names[1]}/{names[2]}")
+        self.assertGreater(len(opened), 1)
+        for name in sorted(opened):
+            path = f"tests/corpus/{name}"
+            if name.startswith("corpus-generators/"):
+                path = f"tests/{name}"
+            with self.subTest(path=path):
+                self.assertTrue((ROOT / path).is_file())
+                self.assertIn("website", areas(path))
+        self.assertNotIn("website", areas("tests/corpus/fonts/new.pdf"))
 
     def test_corpus_file_a_fuzz_target_compiles_in(self) -> None:
         """A corpus file a fuzz target compiles in selects the areas building it."""

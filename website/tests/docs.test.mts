@@ -412,7 +412,7 @@ const win = first.contentWindow;
 await started(first);
 const system = win.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
 const before = shown(first);
-first.contentDocument.querySelector('button[aria-label="Toggle theme"]').click();
+first.contentDocument.querySelector('button[aria-label="Theme"]').click();
 const chosen = shown(first);
 const again = await open("/docs");
 const reloaded = shown(again);

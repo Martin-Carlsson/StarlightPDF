@@ -56,13 +56,14 @@ if [ "${area}" = --list ]; then
   cat "${tmp}/areas"
   exit
 fi
-if [ "$#" != 1 ] || ! awk -v a="${area}" '$1 == a { found = 1 } END { exit !found }' "${tmp}/areas"; then
+if [ "$#" != 1 ] && [ "$#:${area}" != 2:website ] || ! awk -v a="${area}" '$1 == a { found = 1 } END { exit !found }' "${tmp}/areas"; then
   usage=$(tr '\n' '|' <"${tmp}/names")
   echo "usage: sh ci/check.sh --list|${usage%|}" >&2
   exit 2
 fi
 if [ -f "ci/check/${area}.sh" ]; then
-  sh "ci/check/${area}.sh"
+  shift
+  sh "ci/check/${area}.sh" "$@"
   exit
 fi
 case ${area} in

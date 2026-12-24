@@ -4,4 +4,4 @@ const starlightpdf = await import("starlightpdf");
 Object.assign(globalThis, { starlightpdf });
 </script>
 
-Version {await starlightpdf.libraryVersion()}
+{await starlightpdf.libraryVersion()}
