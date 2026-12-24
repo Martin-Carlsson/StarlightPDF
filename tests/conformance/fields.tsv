@@ -1,0 +1,39 @@
+# operation	path	argument…	expected
+# fields: the form fields of the file at path (ISO 32000-2:2020, 12.7). Arguments, in order: open options strict and
+#   depth_limit=N; steps, in order:
+#   set=<name>=<value>: Field::set_value with <value>, \n in it a line feed, \r a carriage return and \\ a backslash,
+#     on the first field Document::fields lists whose name is <name>, which has no '='. A failure gives the error's
+#     code, followed by ' changed' when has_changes or the field's info differs from before the call;
+#   delete=<name>: Field::delete on that field;
+#   stale=info, stale=delete: that call on the handle of the field the last delete= deleted;
+#   saved: a save with default options, twice, the bytes the same, reopened with the open options;
+#   then at most one read, else the names:
+#   (none): each field Document::fields lists, in order, by its name, joined by ' | '; - for none;
+#   show=<property>,…: so, each name followed by ' <property>=<value>' for each property: kind (its name), value,
+#     choices (;-joined), read_only and required (true or false), tooltip, calculation_script, format_script,
+#     validation_script, page (an index from 0, - for none), rect (x,y,width,height in page coordinates, each rounded
+#     to 4 fraction digits, trailing zeros and point dropped); text with each backslash as \\ and line feed as \n;
+#   count: how many fields Document::fields lists;
+#   object=<path>: what the path, '/'-separated keys and array indices, reaches from the catalog: null, also past a
+#     missing last key; true or false; a number's shortest decimal; /Name; a string as (text), decoded as a text
+#     string (7.9.2.2) and escaped as above; an array as [item item]; a dictionary as <<text of its T>>, <<>>
+#     without; a reference as what it refers to;
+#   annotations=<index>: page index's annotations as annotate gives them (redact.tsv);
+#   render=<index>: page index rendered with default options, as render.tsv gives it: WxH, then each x,y=colour[~T]
+#     token as it is where the pixel has that colour, else x,y=<its colour>; x,y=!colour[~T] instead holds where some
+#     channel differs by more than T.
+# A library error is its code.
+# Without rendering, set= on a Text, Dropdown or List field must fail CapabilityMissing, and so must render=; the case
+#   then gives its expected value.
+# ISO 32000-2:2020, 12.7.4.2: a text field Name, of value Ada
+fields_bytes	tests/corpus/split/form-fields.pdf	show=value	Name value=Ada
+fields_file	tests/corpus/split/form-fields.pdf	show=value	Name value=Ada
+# 12.7.4.2: the terminal fields in tree order, each named by its ancestors' partial names and its own, joined by
+#   periods, text strings decoded (7.9.2.2); a field of two widgets once
+fields_bytes	tests/corpus/forms/tree.pdf	strict	person.first | person.last | person.address.street | person.address.Malmö | person.phone | Total
+fields_file	tests/corpus/forms/tree.pdf	strict	person.first | person.last | person.address.street | person.address.Malmö | person.phone | Total
+# 12.7.3: no form, or a form without fields, has none
+fields_bytes	tests/corpus/bookmarks/pages.pdf	-
+fields_file	tests/corpus/bookmarks/pages.pdf	-
+fields_bytes	tests/corpus/split/xfa-form.pdf	-
+fields_file	tests/corpus/split/xfa-form.pdf	-

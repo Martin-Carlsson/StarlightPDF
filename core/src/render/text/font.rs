@@ -193,7 +193,7 @@ impl Font {
     }
 
     /// Whether it has a fallback face and none holds the glyph of `code`.
-    pub(super) fn lacks(&self, code: &Code) -> bool {
+    pub(crate) fn lacks(&self, code: &Code) -> bool {
         let index = usize::try_from(code.selector).unwrap_or(usize::MAX);
         self.tables.face.is_some() && self.tables.glyphs.get(index).copied().flatten().is_none()
     }

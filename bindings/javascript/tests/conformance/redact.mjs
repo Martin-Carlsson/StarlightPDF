@@ -106,7 +106,7 @@ function joined(values) {
 }
 
 /** Page `index`'s annotations as a case gives them, and its marks' areas (ISO 32000-2:2020, 12.5.6.23). @type {(document: Document, index: number) => Promise<[string, Area[]]>} */
-async function listing(document, index) {
+export async function listing(document, index) {
   const items = [];
   /** @type {Area[]} */
   const marks = [];
