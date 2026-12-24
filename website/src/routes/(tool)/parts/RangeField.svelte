@@ -1,6 +1,7 @@
 <script lang="ts">
 import { Field, FieldDescription, FieldError, FieldLabel } from "@ui-sdk/svelte/field";
 import { Input } from "@ui-sdk/svelte/input";
+import { steady } from "./steady.svelte.ts";
 
 interface Props {
   description: string;
@@ -13,9 +14,10 @@ interface Props {
 }
 
 let { description, problem, label, placeholder, value = $bindable() }: Props = $props();
+const invalid = steady(() => problem !== undefined);
 </script>
 
-<Field invalid={problem !== undefined}>
+<Field invalid={invalid()}>
   <FieldLabel>{label}</FieldLabel>
   <Input autocomplete="off" {placeholder} bind:value />
   <FieldDescription>{description}</FieldDescription>

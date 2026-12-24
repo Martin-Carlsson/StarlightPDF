@@ -18,6 +18,7 @@ declare module "node:assert/strict" {
 
 declare module "node:child_process" {
   interface Readable {
+    destroy(): this;
     on(event: "data", listener: (chunk: Uint8Array) => void): this;
   }
   export interface ChildProcess {

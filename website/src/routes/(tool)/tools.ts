@@ -1,6 +1,7 @@
 import type { DeskFile } from "./desk/file.ts";
 import type { IconName } from "./parts/icons.ts";
 import { detailed } from "./tools/metadata/scope.svelte.ts";
+import { sheeted } from "./tools/sheets/scope.ts";
 
 /** What the console gives a panel; it reads its targets from the desk (desk/desk.svelte.ts). */
 export interface PanelProps {
@@ -42,6 +43,26 @@ export const TOOLS: readonly Tool[] = [
     surface: "popover",
     takes: "files",
     title: "Split",
+  },
+  {
+    icon: "sheets",
+    id: "sheets",
+    label: "Pages per sheet",
+    load: async () => await import("./tools/sheets/Panel.svelte"),
+    surface: "popover",
+    takes: "pages",
+    targets: sheeted,
+    // As those who know it search for it.
+    title: "Pages per sheet (N-up):",
+  },
+  {
+    icon: "resize",
+    id: "resize",
+    label: "Resize",
+    load: async () => await import("./tools/resize/Panel.svelte"),
+    surface: "popover",
+    takes: "pages",
+    title: "Resize",
   },
   {
     icon: "compress",
@@ -96,7 +117,6 @@ export const PLANNED: readonly Pick<Tool, "icon" | "id" | "label">[] = [
   { icon: "watermark", id: "watermark", label: "Watermark, page numbers" },
   { icon: "forms", id: "forms", label: "Forms, signatures" },
   { icon: "text", id: "text", label: "Text, search, OCR" },
-  { icon: "crop", id: "crop", label: "Crop, resize, N-up" },
   { icon: "annotations", id: "annotations", label: "Annotations" },
   { icon: "convert", id: "convert", label: "Convert" },
 ];

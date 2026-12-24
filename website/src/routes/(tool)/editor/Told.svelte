@@ -5,6 +5,7 @@ import type { Snippet } from "svelte";
 import type { Attachment } from "svelte/attachments";
 import Icon from "../parts/Icon.svelte";
 import type { IconName } from "../parts/icons.ts";
+import { steady } from "../parts/steady.svelte.ts";
 
 // A button with a tooltip: why it is off, or what it does where only its icon says that.
 interface Props {
@@ -24,10 +25,11 @@ interface Props {
 
 const { attach, blocked = null, children, icon, label, onclick, primary = false, tip }: Props = $props();
 const told = $derived(blocked ?? tip);
+const idle = steady(() => told === undefined);
 const name = $derived(label === undefined ? {} : { "aria-label": label });
 </script>
 
-<Tooltip disabled={told === undefined} type="description">
+<Tooltip disabled={idle()} type="description">
   <TooltipTrigger {...name}>
     {#snippet render({ props })}
       <Button

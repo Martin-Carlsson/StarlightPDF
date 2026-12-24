@@ -479,6 +479,45 @@ it("a box little larger than its handles is moved by its middle", { timeout: LIM
   });
 });
 
+it("an image added while a page with a crop box is cropped goes in the middle of it", { timeout: LIMIT }, async () => {
+  await onTool(async (page) => {
+    // 590 by 760 points of 612 by 792, from 10, 12.
+    await page.choose(corpus("blocks", "ab-crop.pdf"));
+    await open(page, "ab-crop.pdf");
+    await page.click("Crop");
+    assert.equal(await page.settled(`${BOARD}.viewBox.baseVal.width`, 612), 612);
+    await chooseImage(page, "quarters.png", QUARTERS);
+    const at = `["x", "y", "width"].map((side) => Number(${IMAGE}?.getAttribute(side)))`;
+    // Around 306, 396 there, less 10, 12.
+    const middle = [281, 369, PLACED];
+    assert.deepEqual(await page.settled(at, middle), middle);
+  });
+});
+
+it("an image that is moved is not said to be resized", { timeout: LIMIT }, async () => {
+  await onTool(async (page) => {
+    await page.choose(PAGES);
+    await open(page, "pages.pdf");
+    // Half as wide as the page of 792 points, so 277.2 high.
+    await chooseImage(
+      page,
+      "wide.png",
+      `const canvas = new OffscreenCanvas(1000, 700);
+canvas.getContext("2d").fillRect(0, 0, 1000, 700);
+return await canvas.convertToBlob();`,
+    );
+    await page.run(`await until("the image", () => ${IMAGE});`);
+    await page.sweep(BOARD, { x: 0.5, y: 0.5 }, { x: 0.6, y: 0.6 });
+    await page.run(`await until("the move", () => Number(${IMAGE}.getAttribute("x")) > 250);`);
+    await use(page, "Undo");
+    assert.equal(
+      await page.run(`await until("Undo", () => ${SAID}.startsWith("Undone"));
+return ${SAID};`),
+      "Undone: image moved",
+    );
+  });
+});
+
 it("what is said does not cover the page", { timeout: LIMIT }, async () => {
   await onTool(async (page) => {
     await page.choose(corpus("blocks", "order.pdf"));
@@ -538,7 +577,7 @@ it("tools to come can be reached and say so", { timeout: LIMIT }, async () => {
     await page.choose(corpus("blocks", "order.pdf"));
     await open(page, "order.pdf");
     await page.reach("Hand");
-    for (const name of ["Text", "Draw", "Highlight and notes", "Sign and fill forms", "Crop"]) {
+    for (const name of ["Text", "Draw", "Highlight and notes", "Sign and fill forms"]) {
       await page.reach(name, "down");
       const told = `[document.activeElement.getAttribute("aria-disabled"),
   [...document.querySelectorAll("[role=tooltip]")].filter((tip) => tip.checkVisibility()).map((tip) => tip.textContent.trim())]`;
@@ -841,6 +880,8 @@ for (const [width, height, least] of [
       assert.ok(found >= least, `${found}`);
       await chooseImage(page, "photo.gif", 'return new Blob(["GIF89a"], { type: "image/gif" });');
       await page.run('await until("a toast", () => document.querySelector("[data-slot=toast]"));');
+      // Off the keys, whose tooltips cover others.
+      await page.hover(BOARD);
       // It slides in.
       await page.run("await new Promise((done) => setTimeout(done, 500));");
       const keys = '[...document.querySelectorAll("[role=dialog] :is(.key, .editor-zoom input, [aria-label=Close])")]';

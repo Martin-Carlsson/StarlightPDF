@@ -69,7 +69,7 @@ function submit(event: SubmitEvent, edit: Listed): void {
             <RangeField
               description={`Of ${payload.file.pages.length}`}
               label="Repeat on"
-              placeholder="1-3, 7-9"
+              placeholder={payload.file.pages.length < 9 ? `1-${Math.min(payload.file.pages.length, 3)}` : "1-3, 7-9"}
               {problem}
               bind:value={
                 () => text,

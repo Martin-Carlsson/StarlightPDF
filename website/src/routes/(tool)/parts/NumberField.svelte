@@ -8,6 +8,7 @@ import {
   NumberInputIncrement,
 } from "@ui-sdk/svelte/number-input";
 import Icon from "./Icon.svelte";
+import { steady } from "./steady.svelte.ts";
 import { keepTyped, wholeProblem } from "./whole.ts";
 
 // A whole number. One that is not, or is out of bounds, stays as it was typed, and the field says what is wrong.
@@ -25,9 +26,10 @@ interface Props {
 
 let { label, less = "Decrease", max, min, more = "Increase", value = $bindable() }: Props = $props();
 const problem = $derived(wholeProblem(value, min, max));
+const invalid = steady(() => problem !== undefined);
 </script>
 
-<Field invalid={problem !== undefined}>
+<Field invalid={invalid()}>
   <FieldLabel>{label}</FieldLabel>
   <!-- Without bounds, which it would silently enforce. -->
   <NumberInput bind:value onValueChange={keepTyped}>

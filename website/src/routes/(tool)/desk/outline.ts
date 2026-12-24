@@ -1,6 +1,6 @@
 // The bookmarks a PDF came with, and those that a file made of its pages keeps.
 import type { BookmarkInfo, Document, Bookmark as Found } from "starlightpdf";
-import { type AddedBookmark, type DeskFile, pdfsOf, pristine } from "./file.ts";
+import { type AddedBookmark, type DeskFile, lossesOf, pdfsOf, pristine } from "./file.ts";
 
 /** A bookmark and those nested in it. */
 export interface Bookmark extends BookmarkInfo {
@@ -11,7 +11,8 @@ export interface Bookmark extends BookmarkInfo {
 
 /** A target on a page: its number, and how it shows there (RFC 8118, 3). */
 const ON_PAGE = /^#page=(?<number>\d+)(?<view>.*)$/u;
-const NAMED = "#nameddest=";
+/** A target by a name, whose page the library does not tell. */
+export const NAMED = "#nameddest=";
 
 async function read(found: AsyncIterable<Found>, prefix: string): Promise<Bookmark[]> {
   const bookmarks: Bookmark[] = [];
@@ -78,6 +79,11 @@ export function outlineOf(file: DeskFile): readonly Bookmark[] {
 export function lostBookmarks(file: DeskFile): { lost: number; of: number } {
   const of = pdfsOf(file).reduce((sum, { outline }) => sum + countOf(outline), 0);
   return { lost: of - countOf(outlineOf(file)), of };
+}
+
+/** What `file` loses once it is remade, as its pages are no longer those of one PDF. */
+export function lostOf(file: DeskFile): string[] {
+  return [...lossesOf(file), ...(lostBookmarks(file).lost > 0 ? ["some bookmarks"] : [])];
 }
 
 /** The added bookmarks whose page `file` still has: a download leaves the others out. */

@@ -1,5 +1,5 @@
 // Images of the pages of sources, made only while something shows them.
-import type { Document } from "starlightpdf";
+import type { Document, Page } from "starlightpdf";
 import { type ImageSource, openSource, type PdfSource } from "./desk/source.ts";
 import { outcomeOf, renderPage } from "./library.ts";
 
@@ -13,16 +13,32 @@ export type Viewable = ImageSource | PdfSource;
 /** The blob URL of an image, or why there is none. */
 export type Outcome = { readonly url: string } | { readonly why: string };
 
-interface Shot {
-  readonly file: Viewable;
+interface Look {
   /** The longer side in pixels. */
   readonly fit: number;
+  /** Whether it is without the page's crop. */
+  readonly whole?: boolean;
+}
+
+interface Shot extends Required<Look> {
+  readonly file: Viewable;
   /** Null until made. */
   outcome: Outcome | null;
   readonly page: number;
   /** Whether its making was ended, as nothing showed it. */
   stopped: boolean;
   readonly watchers: Set<(outcome: Outcome) => void>;
+}
+
+/** `page` as an image without its crop, its longer side `fit` pixels. */
+async function uncropped(page: Page, fit: number, job: Parameters<typeof renderPage>[2]): Promise<Blob> {
+  const crop = await page.boundary();
+  await page.setBoundary(await page.boundary({ kind: "Media" }));
+  try {
+    return await renderPage(page, { fit }, job);
+  } finally {
+    await page.setBoundary(crop);
+  }
 }
 
 /** `image` with its longer side at most `fit` pixels, so that a large one is decoded once. */
@@ -48,8 +64,8 @@ function pixelsOf({ file: { sizes }, fit, page }: Shot): number {
   return (fit * fit * Math.min(height, width)) / Math.max(height, width);
 }
 
-function keyOf(file: Viewable, page: number, fit: number): string {
-  return `${file.id} ${page} ${fit}`;
+function keyOf(file: Viewable, page: number, fit: number, whole = false): string {
+  return `${file.id} ${page} ${fit}${whole ? " whole" : ""}`;
 }
 
 /** The `fit` of a thumbnail on this screen. */
@@ -64,10 +80,10 @@ class Previews {
   readonly #shots = new Map<string, Shot>();
   #making: Promise<void> | null = null;
 
-  /** Tells `show` once there is an image of `page` of `file`, its longer side `fit` pixels, until the function given is called. */
-  watch(file: Viewable, page: number, fit: number, show: (outcome: Outcome) => void): () => void {
-    const key = keyOf(file, page, fit);
-    const shot = this.#shots.get(key) ?? { file, fit, outcome: null, page, stopped: false, watchers: new Set() };
+  /** Tells `show` once there is an image of `page` of `file`, as `look` says, until the function given is called. */
+  watch(file: Viewable, page: number, { fit, whole = false }: Look, show: (outcome: Outcome) => void): () => void {
+    const key = keyOf(file, page, fit, whole);
+    const shot = this.#shots.get(key) ?? { file, fit, outcome: null, page, stopped: false, watchers: new Set(), whole };
     this.#shots.delete(key);
     this.#shots.set(key, shot);
     shot.watchers.add(show);
@@ -128,7 +144,7 @@ class Previews {
   async #makeOf(file: Viewable): Promise<void> {
     const opened: Document[] = [];
     async function make(shot: Shot): Promise<Blob> {
-      const { fit, page, watchers } = shot;
+      const { fit, page, watchers, whole } = shot;
       shot.stopped = false;
       if (file.kind === "image") {
         return await shrink(file.blob, fit);
@@ -141,7 +157,8 @@ class Previews {
         return !shot.stopped;
       }
       const job = fit > thumbnail() ? { report } : null;
-      return await renderPage(await pdf.page({ index: page }), { fit }, job);
+      const from = await pdf.page({ index: page });
+      return await (whole ? uncropped(from, fit, job) : renderPage(from, { fit }, job));
     }
     try {
       for (let shot = this.#next(file); shot?.file === file; shot = this.#next(file)) {

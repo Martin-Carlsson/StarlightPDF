@@ -1,12 +1,12 @@
 // What the editor reads from PDFs, and how it applies what was put on their pages.
-import type { Annotation, AnnotationInfo, Document, Page } from "starlightpdf";
+import type { Annotation, AnnotationInfo, Document, Matrix, Page, Rect } from "starlightpdf";
 import { build, optimizationsOf, remade, saveKept } from "../desk/build.ts";
 import { type DeskFile, pristine, QUARTER, sizeOf, untouched } from "../desk/file.ts";
 import { type ImageSource, openSource, type PdfSource, readImage } from "../desk/source.ts";
 import type { Job } from "../job.svelte.ts";
 import { loadLibrary } from "../library.ts";
 import { inFile } from "../tools/in-file.ts";
-import { hull, type Point, turnedBox } from "./geometry.ts";
+import { boundsOf, hull, near, type Point, turnedBox } from "./geometry.ts";
 import type { Listed } from "./session.svelte.ts";
 
 /** How a JPEG (ISO/IEC 10918-1, B.1.1.3) and a PNG (ISO/IEC 15948:2004, 5.2) start. */
@@ -96,6 +96,43 @@ export async function readMarks(source: PdfSource): Promise<SourceMarks> {
   }
 }
 
+/** The corners of `rect`, whichever way y goes. */
+function cornersOf({ height, width, x, y }: Rect): Point[] {
+  return [
+    { x, y },
+    { x: x + width, y: y + height },
+  ];
+}
+
+/** Where a point of the page as displayed is in default user space. */
+function toUser({ dx, dy, m11, m12, m21, m22 }: Matrix, { x, y }: Point): Point {
+  return { x: m11 * x + m21 * y + dx, y: m12 * x + m22 * y + dy };
+}
+
+/** The other way. */
+function fromUser({ dx, dy, m11, m12, m21, m22 }: Matrix, { x, y }: Point): Point {
+  const by = m11 * m22 - m12 * m21;
+  return { x: (m22 * (x - dx) - m21 * (y - dy)) / by, y: (m11 * (y - dy) - m12 * (x - dx)) / by };
+}
+
+/** What each page of `source` would show without its crop: its media box, in points from its top-left as displayed. */
+export async function readSheets(source: PdfSource): Promise<Rect[]> {
+  const pdf = await openSource(source);
+  try {
+    const sheets: Rect[] = [];
+    const count = await pdf.pageCount();
+    for (let index = 0; index < count; index += 1) {
+      const page = await pdf.page({ index });
+      const matrix = await page.userSpaceMatrix();
+      const media = await page.boundary({ kind: "Media" });
+      sheets.push(boundsOf(cornersOf(media).map((corner) => fromUser(matrix, corner))));
+    }
+    return sheets;
+  } finally {
+    await pdf.close();
+  }
+}
+
 /** `file` as a PDF of its own, with all its changes. */
 async function sourceOf(file: DeskFile, job: Job): Promise<PdfSource> {
   const source = untouched(file) ? pristine(file) : (await remade(file, await build(file, job))).origin;
@@ -170,13 +207,28 @@ async function draw(pdf: Document, { box, image, index, ref, turns }: ImageEdit)
   }
 }
 
+/** Has the page of `edit` show only its box, which is where the media box is if it is that near. */
+async function crop(pdf: Document, { box, index }: Listed): Promise<void> {
+  const page = await pdf.page({ index });
+  const matrix = await page.userSpaceMatrix();
+  const [low, high] = cornersOf(await page.boundary({ kind: "Media" }));
+  const wanted = boundsOf(cornersOf(box).map((corner) => toUser(matrix, corner)));
+  const [from, to] = cornersOf(wanted).map((corner) => ({
+    x: [low?.x, high?.x].find((side) => side !== undefined && near(side, corner.x)) ?? corner.x,
+    y: [low?.y, high?.y].find((side) => side !== undefined && near(side, corner.y)) ?? corner.y,
+  }));
+  if (from && to) {
+    await page.setBoundary(boundsOf([from, to]));
+  }
+}
+
 interface Work {
   readonly edits: readonly Listed[];
   /** What goes, by page. */
   readonly redactions: readonly PageWork[];
 }
 
-/** `file` with its images, then without what is redacted, theirs too; two steps of `job`, from step `done` of `total`. */
+/** `file` with its images, then without what is redacted, theirs too, then cropped; two steps of `job`, from step `done` of `total`. */
 export async function applied(
   job: Job,
   file: DeskFile,
@@ -195,6 +247,10 @@ export async function applied(
     }
     for (const work of redactions) {
       await inFile(`${name}, page ${work.index + 1}`, async () => redact(job, pdf, work));
+    }
+    // Last, as all others are placed on the page as it showed.
+    for (const edit of edits.filter(({ kind }) => kind === "crop")) {
+      await inFile(`${name}, page ${edit.index + 1}`, async () => crop(pdf, edit));
     }
     job.step(done + 1, total);
     const kept = new Set([...(source.optimizations ?? []), ...optimizationsOf(file)]);

@@ -53,7 +53,8 @@ export function keepFocus(...selectors: readonly string[]): (root: Element) => (
     function leave({ target }: Event): void {
       // By then the observer has seen whether it was removed or moved.
       setTimeout(() => {
-        if (last === target && target !== document.activeElement) {
+        // One that is hidden, as styles do before the console changes its keys, did not lose it to the user.
+        if (last === target && target !== document.activeElement && last?.checkVisibility()) {
           last = null;
         }
       });

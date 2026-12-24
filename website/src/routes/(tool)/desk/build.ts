@@ -3,6 +3,7 @@ import type { Bookmark, Document, Optimization, SaveOptions } from "starlightpdf
 import type { Job } from "../job.svelte.ts";
 import { loadLibrary, saveDocument } from "../library.ts";
 import { reportOf } from "../tools/repair/reports.svelte.ts";
+import { isSheets, noteSheets } from "../tools/sheets/made.ts";
 import { bytesOf, type DeskFile, type PageRef, pagesOf, pdfsOf, pristine, QUARTER, untouched } from "./file.ts";
 import { addedUnder, bookmarkAt, outlineOf, writeOutline } from "./outline.ts";
 import { placeImage } from "./place.ts";
@@ -160,6 +161,9 @@ export async function remade(file: DeskFile, blob: Blob, before = bytesOf(file))
     .map(reportOf)
     .some((report) => report.repaired || report.problems.length + report.dropped > 0);
   const source = { ...read, broken: read.signed, optimizations, repaired, signed: false };
+  if (isSheets(file.origin)) {
+    noteSheets(source);
+  }
   const pages = pagesOf(source);
   return {
     ...file,

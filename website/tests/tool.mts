@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { extname, join, resolve } from "node:path";
 import { crc32 } from "node:zlib";
 import { serve, UNTIL } from "./browser.mts";
-import { type Event, evaluate, type Send, withPage } from "./library.mts";
+import { type Event, evaluate, type SendTo, withPage } from "./library.mts";
 
 const CORPUS = resolve(import.meta.dirname, "..", "..", "tests", "corpus");
 /** For one test, which starts Chrome once or twice. */
@@ -131,10 +131,12 @@ function unzip(bytes: Uint8Array): Map<string, Uint8Array> {
 class ToolPage {
   readonly #directory: string;
   readonly #downloads: AsyncIterator<string>;
-  readonly #send: Send;
+  readonly #send: SendTo;
+  readonly #workers: readonly string[];
 
-  constructor(send: Send, directory: string, downloads: AsyncIterator<string>) {
+  constructor(send: SendTo, directory: string, downloads: AsyncIterator<string>, workers: readonly string[]) {
     this.#send = send;
+    this.#workers = workers;
     this.#directory = directory;
     this.#downloads = downloads;
   }
@@ -170,6 +172,15 @@ await started({ contentWindow: window });`);
   async limit(bytes: number): Promise<void> {
     const origin = await this.run("return location.origin;");
     await this.#send("Storage.overrideQuotaForOrigin", { origin, quotaSize: bytes });
+  }
+
+  /** Runs `script` in the worker that started last; only if what is asked of a network is listened to. */
+  async runInWorker(script: string): Promise<unknown> {
+    const worker = this.#workers.at(-1);
+    return await evaluate(
+      async (method, params) => this.#send(method, params, worker),
+      `(async () => {\n${script}\n})()`,
+    );
   }
 
   /** Runs page script, which may use `until` and `named`. */
@@ -584,13 +595,55 @@ function problemOf({ method, params }: Event): string | null {
   return null;
 }
 
-/** Runs `use` on the page at `url`, hydrated and its library loaded; gives what `problemOf` finds meanwhile. */
-async function onToolAt(url: string, use: (page: ToolPage) => Promise<void>): Promise<string[]> {
+/**
+ * What the page or a worker of it asked of a network: `method` is of HTTP, or what is used in its place. A shared or a
+ * service worker counts, as what it asks is not heard.
+ */
+interface Asked {
+  readonly body: boolean;
+  readonly method: string;
+  readonly url: string;
+}
+
+const UNHEARD = new Set(["service_worker", "shared_worker"]);
+/** Of the extensions that Chrome comes with. */
+const EXTENSION = "chrome-extension:";
+
+/** What a DevTools event says was asked of a network, if so. */
+function askedIn({ method, params }: Event): Asked | null {
+  const { request, targetInfo, url } = (params ?? {}) as {
+    request?: { hasPostData?: boolean; method: string; url: string };
+    targetInfo?: { type: string; url: string };
+    url?: string;
+  };
+  if (
+    method === "Target.targetCreated" &&
+    targetInfo &&
+    UNHEARD.has(targetInfo.type) &&
+    !targetInfo.url.startsWith(EXTENSION)
+  ) {
+    return { body: true, method: targetInfo.type, url: targetInfo.url };
+  }
+  if (method === "Network.requestWillBeSent" && request) {
+    return { body: request.hasPostData === true, method: request.method, url: request.url };
+  }
+  return (method === "Network.webSocketCreated" || method === "Network.webTransportCreated") && url !== undefined
+    ? { body: true, method, url }
+    : null;
+}
+
+/**
+ * Runs `use` on the page at `url`, hydrated and its library loaded; gives what `problemOf` finds meanwhile. What is asked
+ * of a network from then on goes to `asked`, if given.
+ */
+async function onToolAt(url: string, use: (page: ToolPage) => Promise<void>, asked?: Asked[]): Promise<string[]> {
   const directory = await mkdtemp(join(tmpdir(), "starlightpdf-downloads-"));
   const { readable, writable } = new TransformStream<string, string>(undefined, undefined, { highWaterMark: 9 });
   const writer = writable.getWriter();
   const problems: string[] = [];
+  const workers: string[] = [];
   let agree: (() => Promise<unknown>) | undefined;
+  let listen: ((sessionId?: string) => Promise<unknown>) | undefined;
   try {
     await withPage(
       url,
@@ -605,7 +658,19 @@ async function onToolAt(url: string, use: (page: ToolPage) => Promise<void>): Pr
         await send("Page.enable", {});
         agree = async () => send("Page.handleJavaScriptDialog", { accept: true });
         await send("Emulation.setDeviceMetricsOverride", WINDOW);
-        const page = new ToolPage(send, directory, readable.values());
+        if (asked) {
+          // Workers wait until they are listened to.
+          const attached = { autoAttach: true, flatten: true, waitForDebuggerOnStart: true };
+          listen = async (sessionId) =>
+            Promise.all([
+              send("Network.enable", {}, sessionId),
+              send("Target.setAutoAttach", attached, sessionId),
+              send("Runtime.runIfWaitingForDebugger", {}, sessionId),
+            ]);
+          await listen();
+          await browser("Target.setDiscoverTargets", { discover: true });
+        }
+        const page = new ToolPage(send, directory, readable.values(), workers);
         await page.run(`await started({ contentWindow: window });
 await until("globalThis.starlightpdf", () => globalThis.starlightpdf);
 await until("it is ready", () => !document.querySelector(".display")?.textContent.includes("Loading"));`);
@@ -616,7 +681,16 @@ await until("it is ready", () => !document.querySelector(".display")?.textConten
         if (event.method === "Page.javascriptDialogOpening") {
           agree?.().catch(() => undefined);
         }
-        const { guid, state } = event.params ?? {};
+        const { guid, sessionId, state } = event.params ?? {};
+        if (event.method === "Target.attachedToTarget") {
+          workers.push(String(sessionId));
+          // One that ends at once needs none.
+          listen?.(String(sessionId)).catch(() => undefined);
+        }
+        const found = askedIn(event);
+        if (found) {
+          asked?.push(found);
+        }
         if (event.method === "Browser.downloadProgress" && state === "completed") {
           writer.write(String(guid)).catch(() => undefined);
         }
@@ -632,14 +706,24 @@ await until("it is ready", () => !document.querySelector(".display")?.textConten
   return problems;
 }
 
-/** Runs `use` on the built root page. */
-async function onTool(use: (page: ToolPage) => Promise<void>): Promise<void> {
+/**
+ * Runs `use` on the built root page, which fails if the page has a problem that `expected` does not match. `asked` is as
+ * for `onToolAt`.
+ */
+async function onTool(
+  use: (page: ToolPage) => Promise<void>,
+  { asked, expected }: { asked?: Asked[]; expected?: RegExp } = {},
+): Promise<void> {
   const site = await serve("");
   try {
-    await onToolAt(`${site.origin}/`, use);
+    const problems = await onToolAt(`${site.origin}/`, use, asked);
+    const wrong = problems.filter((problem) => !expected?.test(problem));
+    if (wrong.length > 0) {
+      throw new Error(`the page has errors or warnings:\n${wrong.join("\n")}`);
+    }
   } finally {
     await site.close();
   }
 }
 
-export { corpus, inTray, LIMIT, onTool, onToolAt, type PdfPage, type Point, pageOf, ToolPage, unzip };
+export { type Asked, corpus, inTray, LIMIT, onTool, onToolAt, type PdfPage, type Point, pageOf, ToolPage, unzip };

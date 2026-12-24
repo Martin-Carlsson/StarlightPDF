@@ -152,7 +152,7 @@ async function press(page: ToolPage): Promise<void> {
 
 /** Presses the key `name` of the page editor, which the console may have too. */
 async function inEditor(page: ToolPage, name: string): Promise<void> {
-  const found = `document.querySelector("[role=dialog] button[aria-label='${name}']:not([aria-disabled=true])")`;
+  const found = `document.querySelector(".editor button[aria-label='${name}']:not([aria-disabled=true])")`;
   await page.run(`await until(${JSON.stringify(name)}, () => ${found});`);
   await tapOn(page, found);
 }
@@ -184,7 +184,7 @@ async function look(page: ToolPage): Promise<void> {
   await tap(page, "Undo");
 }
 
-/** Splits, compresses, checks and makes images of files, with each control of those panels. */
+/** Splits, compresses, resizes, checks and makes images and sheets of files, with each control of those panels. */
 async function workTools(page: ToolPage): Promise<void> {
   await tap(page, "Repair");
   await page.run('await until("a check", () => document.querySelector("[role=dialog] .panel-cancel") === null);');
@@ -212,6 +212,23 @@ async function workTools(page: ToolPage): Promise<void> {
   await tap(page, "Ranges", "radio");
   await page.fill("Page ranges", "1");
   await tap(page, "Split now");
+  await tap(page, "Undo");
+  await tap(page, "Pages per sheet");
+  await tap(page, "Custom", "radio");
+  await tap(page, "Fewer columns");
+  await tap(page, "Fewer rows");
+  await tap(page, "Larger margin");
+  await tap(page, "A3", "radio");
+  await tap(page, "Landscape", "radio");
+  await tap(page, "Make sheets");
+  await page.run('await until("the sheets", () => document.querySelector("[role=dialog]") === null);');
+  await tap(page, "Undo");
+  await tap(page, "Resize");
+  await tap(page, "Letter", "radio");
+  await tap(page, "Percent", "radio");
+  await tap(page, "Larger");
+  await tap(page, "Resize now");
+  await page.run('await until("the end", () => document.querySelector("[role=dialog] .panel-told"));');
   await tap(page, "Undo");
 }
 
@@ -242,6 +259,15 @@ input.dispatchEvent(new Event("change", { bubbles: true }));`);
   await tap(page, "Some pages", "radio");
   await page.fill("Repeat on", "2");
   await tap(page, "Repeat");
+  await tap(page, "Crop");
+  await page.run('await until("the crop", () => document.querySelector("rect[aria-label=Crop]"));');
+  await page.sweep(board, { x: 0.1, y: 0.1 }, { x: 0.9, y: 0.7 });
+  await tap(page, "Repeat on pages…");
+  await tap(page, "Repeat");
+  await tap(page, "Remove crop on page 1");
+  await page.sweep(board, { x: 0.1, y: 0.1 }, { x: 0.9, y: 0.7 });
+  await tap(page, "Show whole page");
+  await page.sweep(board, { x: 0.1, y: 0.1 }, { x: 0.9, y: 0.7 });
   await tap(page, "Apply");
   await page.run(
     'await until("the end", () => document.querySelector(".editor-said").textContent.startsWith("Applied."));',
@@ -275,7 +301,7 @@ async function edit(page: ToolPage): Promise<void> {
 
 /** Opens each panel, and the menu of tools to come. */
 async function openPanels(page: ToolPage): Promise<void> {
-  for (const name of ["Split", "Compress", "Details", "Images", "Repair"]) {
+  for (const name of ["Split", "Pages per sheet", "Resize", "Compress", "Details", "Images", "Repair"]) {
     await tap(page, name);
     await page.run(
       `await until("${name}", () => document.querySelector("[role=dialog] h2")?.textContent.startsWith("${name}"));`,
@@ -321,6 +347,8 @@ async function keep(page: ToolPage): Promise<void> {
   await page.fill("Password", "user");
   await page.press("enter");
   await tap(page, "Download r4-aes-128.pdf");
+  await tap(page, "Read more");
+  await tap(page, "Close");
   await tap(page, "Remember my files in this browser", "switch");
   await tap(page, "Remember my files in this browser", "switch");
   await tap(page, "Remove all files");

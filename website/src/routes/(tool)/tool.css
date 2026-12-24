@@ -126,6 +126,15 @@
       font-weight: 500;
     }
 
+    @media (width < 84rem) {
+      flex-wrap: wrap;
+
+      & .privacy {
+        order: 1;
+        flex-basis: 100%;
+      }
+    }
+
     /* Its links, with a star count when deployed, go under the title. */
     @media (width < 28rem) {
       display: grid;
@@ -141,7 +150,7 @@
         justify-self: start;
       }
 
-      & .kept {
+      & :is(.kept, .keep-saving) {
         grid-row: 2;
         grid-column: 3 / -1;
         justify-self: end;
@@ -150,6 +159,54 @@
       & .masthead-keys {
         grid-row: 1;
         grid-column: 4;
+      }
+
+      & .privacy {
+        grid-row: 3;
+        grid-column: 1 / -1;
+      }
+    }
+  }
+
+  /* What the user is to know first: in the row of the title if there is room, else in one of its own. */
+  & .privacy {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    align-items: center;
+    font-size: 0.8125rem;
+
+    & [data-slot="label"] {
+      font-weight: 500;
+    }
+
+    & .promise-key[data-slot="popover-trigger"] {
+      height: 1.75rem;
+      padding-inline: 0.5rem;
+      font-size: inherit;
+    }
+
+    & .keep-note {
+      flex-basis: 100%;
+      overflow-wrap: anywhere;
+      color: var(--ui-muted-foreground);
+
+      &[data-refused] {
+        color: var(--warn);
+      }
+    }
+  }
+
+  & .promise {
+    display: flex;
+    gap: 0.375rem;
+    align-items: center;
+    font-weight: 600;
+
+    /* So that the key fits beside it. */
+    @media (width < 22rem) {
+      & .icon {
+        display: none;
       }
     }
   }
@@ -161,7 +218,12 @@
     font-variant-numeric: tabular-nums;
   }
 
-  & .kept {
+  /* Most writes end before it can be read. */
+  & .keep-saving {
+    animation: 0s linear 0.2s both keep-saving;
+  }
+
+  & :is(.kept, .keep-saving) {
     display: inline-flex;
     gap: 0.25rem;
     align-items: center;
@@ -324,6 +386,7 @@
     :is(
       .tray-keys button,
       .end-slot button,
+      .desk > .remove-all-key,
       :is([data-slot="popover-close"], [data-slot="dialog-close"], [data-slot="drawer-close"])[aria-label],
       [data-slot="password-input-toggle"]
     ) {
@@ -1110,28 +1173,8 @@
     }
   }
 
-  /* Below the files: whether the browser remembers them */
-  & .keep-strip {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.5rem 1rem;
-    align-items: center;
-    padding: 0.25rem 0.5rem;
-    color: var(--ui-muted-foreground);
-    font-size: 0.8125rem;
-
-    & [data-slot="label"] {
-      font-weight: 400;
-    }
-
-    /* Most writes end before it can be read. */
-    & .keep-saving {
-      animation: 0s linear 0.2s both keep-saving;
-    }
-
-    & .remove-all-key {
-      margin-inline-start: auto;
-    }
+  & .remove-all-key {
+    justify-self: end;
   }
 
   & .empty-desk {
@@ -1538,6 +1581,10 @@
     display: grid;
     gap: 1rem;
     padding-top: 0.5rem;
+
+    & a {
+      text-decoration: underline;
+    }
   }
 
   /* Its heading stays as the rest scrolls. */

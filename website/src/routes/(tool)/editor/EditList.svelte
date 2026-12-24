@@ -2,10 +2,14 @@
 import { Button } from "@ui-sdk/svelte/button";
 import { MediaQuery } from "svelte/reactivity";
 import { desk } from "../desk/desk.svelte.ts";
-import type { DeskFile } from "../desk/file.ts";
+import { type DeskFile, sizeOf } from "../desk/file.ts";
 import { keeper } from "../desk/keep.svelte.ts";
+import { lostOf } from "../desk/outline.ts";
 import Icon from "../parts/Icon.svelte";
-import { fateOf, type Listed, lostOf, type Mark, type Session } from "./session.svelte.ts";
+import { sizeText } from "../parts/papers.ts";
+import SignatureNote from "../parts/SignatureNote.svelte";
+import { sameSize } from "./geometry.ts";
+import { fateOf, type Listed, type Mark, type Session } from "./session.svelte.ts";
 import Told from "./Told.svelte";
 
 // What is on the pages until it is applied, for the side of the editor or its sheet.
@@ -30,12 +34,49 @@ const coarse = new MediaQuery("pointer: coarse", false);
 /** Why the edits cannot change. */
 const busy = $derived(session.applying && desk.job ? `Busy: ${desk.job.label}` : null);
 const redacts = $derived(
-  session.mode === "redact" || session.marks.length > 0 || session.listed.some(({ image }) => image === null),
+  session.mode === "redact" || session.marks.length > 0 || session.listed.some(({ kind }) => kind === "box"),
+);
+const crops = $derived(session.mode === "crop" || session.listed.some(({ kind }) => kind === "crop"));
+/** Of a drag on the page and one of what is on it. */
+const drags = $derived(
+  {
+    crop: [
+      "Drag a side or corner, or draw a crop on the page. Drag the crop to move it.",
+      "Hold Space to drag the page.",
+    ],
+    hand: ["Drag what is on the page to move it, or by a corner to resize it.", ""],
+    redact: [
+      "Drag to draw a box. Drag what is on the page to move it, or by a corner to resize it.",
+      "Hold Space to drag the page.",
+    ],
+  }[session.mode],
 );
 const losing = $derived(
   session.due.map((file) => ({ file, lost: lostOf(file) })).filter(({ lost }) => lost.length > 0),
 );
-const unchosen = $derived(busy ?? (session.chosen ? null : "Select a box or image first"));
+const unchosen = $derived(
+  busy ?? (session.chosen ? null : session.mode === "crop" ? "Crop the page first" : "Select a box or image first"),
+);
+/** Why the crop of the page cannot go. */
+const uncropped = $derived.by(() => {
+  const { crop, ref, sheet } = session;
+  if (!(ref && sheet)) {
+    return "Measuring the pages";
+  }
+  return sameSize(sheet, crop?.box ?? sizeOf(ref)) ? "The whole page shows" : busy;
+});
+
+/** What there is to know of `edit`. */
+function told(edit: Listed): string {
+  const { box, file, image, kind } = edit;
+  const parts = [
+    image?.name,
+    kind === "crop" && (session.isWhole(edit) ? "Whole page" : `${sizeText(box)}, hides the rest`),
+    session.isHidden(edit) && `Outside the crop: ${kind === "box" ? "still removed" : "hidden, not removed"}`,
+    file !== session.file && file.name,
+  ];
+  return parts.filter((part) => typeof part === "string").join(" · ");
+}
 
 /** Names `file` if it is not the one shown. */
 function other(file: DeskFile, before: string): string {
@@ -86,8 +127,8 @@ function remove(id: string, key: HTMLElement): void {
           onclick={() => onReveal(edit)}
         >
           <span>Page {edit.index + 1}, {name}</span>
-          {#if edit.image || edit.file !== session.file}
-            <span class="hint">{edit.image?.name}{other(edit.file, edit.image ? " · " : "")}</span>
+          {#if told(edit)}
+            <span class="hint">{told(edit)}</span>
           {/if}
         </Button>
         <Told
@@ -122,13 +163,19 @@ function remove(id: string, key: HTMLElement): void {
     >
       Add box
     </Told>
+  {:else if session.mode === "crop"}
+    <Told blocked={uncropped} icon="fit-page" onclick={() => session.showWhole()}>Show whole page</Told>
   {/if}
   {#if session.edits.length > 0}
-    <Told blocked={unchosen} icon="duplicate" onclick={() => session.chosen && session.duplicate(session.chosen)}>
-      Duplicate
-    </Told>
+    {#if session.mode !== "crop"}
+      <Told blocked={unchosen} icon="duplicate" onclick={() => session.chosen && session.duplicate(session.chosen)}>
+        Duplicate
+      </Told>
+    {/if}
     <Told
-      blocked={unchosen ?? (session.file?.pages.length === 1 ? "The file has no other page" : null)}
+      blocked={unchosen ??
+        (session.file?.pages.length === 1 ? "The file has no other page" : null) ??
+        (session.unmeasured.length > 0 ? "Measuring the pages" : null)}
       icon="spread"
       onclick={() => session.chosen && onRepeat(session.chosen)}
     >
@@ -145,20 +192,20 @@ function remove(id: string, key: HTMLElement): void {
 </div>
 <div class="help hint" id={hint}>
   {#if coarse.current}
-    <p>
-      {session.mode === "redact" ? "Drag to draw a box." : "Drag to move the page."} Drag what is on it to move it, or
-      by a corner to resize it. Two fingers move and zoom the page.
-    </p>
+    <p>{drags[0]} Two fingers move and zoom the page.</p>
   {:else}
+    <p>{drags.join(" ")}</p>
     <p>
-      Mouse: {session.mode === "redact" ? "drag to draw a box. Drag" : "drag"} what is on the page to move it, or by a
-      corner to resize it. {session.mode === "redact" ? "Hold Space to drag the page." : ""}
-    </p>
-    <p>
-      Keyboard: arrows move what is selected, Shift and arrows resize it, Delete removes it. + and − zoom, 0 is 100%.
+      Keyboard: arrows move what is selected, Shift and arrows resize it, Delete removes it.{session.mode === "crop"
+        ? " Tab goes to its sides, which arrows move alone."
+        : ""}
+      + and − zoom, 0 is 100%.
     </p>
   {/if}
 </div>
+{#if crops}
+  <p class="hint">A crop hides what is outside it, but leaves it in the file. Redact removes it.</p>
+{/if}
 {#if redacts}
   <p class="hint">
     Apply removes what is under the boxes from the file for good. How wide the removed text was can still be worked out.
@@ -172,6 +219,7 @@ function remove(id: string, key: HTMLElement): void {
   </p>
 {/if}
 <div class="edits-end">
+  <SignatureNote files={session.due} />
   {#each losing as { file, lost } (file.id)}
     <p class="loses">
       <Icon name="warning" />

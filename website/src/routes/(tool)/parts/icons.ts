@@ -27,6 +27,7 @@ import eye from "@phosphor-icons/core/regular/eye.svg?raw";
 import fileImage from "@phosphor-icons/core/regular/file-image.svg?raw";
 import filePlus from "@phosphor-icons/core/regular/file-plus.svg?raw";
 import folderSimplePlus from "@phosphor-icons/core/regular/folder-simple-plus.svg?raw";
+import gridFour from "@phosphor-icons/core/regular/grid-four.svg?raw";
 import handPalm from "@phosphor-icons/core/regular/hand-palm.svg?raw";
 import hardDrive from "@phosphor-icons/core/regular/hard-drive.svg?raw";
 import highlighter from "@phosphor-icons/core/regular/highlighter.svg?raw";
@@ -40,6 +41,7 @@ import magnifyingGlassMinus from "@phosphor-icons/core/regular/magnifying-glass-
 import magnifyingGlassPlus from "@phosphor-icons/core/regular/magnifying-glass-plus.svg?raw";
 import minus from "@phosphor-icons/core/regular/minus.svg?raw";
 import plus from "@phosphor-icons/core/regular/plus.svg?raw";
+import resize from "@phosphor-icons/core/regular/resize.svg?raw";
 import scissors from "@phosphor-icons/core/regular/scissors.svg?raw";
 import scribbleLoop from "@phosphor-icons/core/regular/scribble-loop.svg?raw";
 import signature from "@phosphor-icons/core/regular/signature.svg?raw";
@@ -94,8 +96,10 @@ export const ICONS = {
   previous: arrowLeft,
   redact: eraser,
   repair: wrench,
+  resize,
   "rotate-left": arrowCounterClockwise,
   "rotate-right": arrowClockwise,
+  sheets: gridFour,
   split: scissors,
   spread: squaresFour,
   text: textT,

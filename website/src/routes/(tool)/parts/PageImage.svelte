@@ -27,7 +27,7 @@ function watched(element: HTMLElement): (() => void) | undefined {
   const unwatch = whenNear(element, (near) => {
     leave();
     if (near) {
-      stop = previews.watch(wanted, at, thumbnail(), (made) => {
+      stop = previews.watch(wanted, at, { fit: thumbnail() }, (made) => {
         outcome = made;
       });
     }

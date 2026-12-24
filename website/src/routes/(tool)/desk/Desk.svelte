@@ -11,7 +11,7 @@ import { desk } from "./desk.svelte.ts";
 import type { Drop } from "./drop.ts";
 import { isEmpty } from "./empty.ts";
 import { keepFocus, reveal } from "./focus.ts";
-import KeepStrip from "./KeepStrip.svelte";
+import RemoveAll from "./RemoveAll.svelte";
 import { makeSample } from "./sample.ts";
 import { type Drag, Strips, StripsLasso } from "./strips.ts";
 import Tray from "./Tray.svelte";
@@ -111,5 +111,5 @@ async function trySample(): Promise<void> {
     <PageMenu />
     <StripsLasso class="lasso" />
   {/if}
-  <KeepStrip />
+  <RemoveAll />
 </Strips>

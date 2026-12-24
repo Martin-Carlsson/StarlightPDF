@@ -262,6 +262,8 @@ async function withChrome<T>(arg: string, use: (devtools: Promise<string>) => Pr
     clearTimeout(timer);
     exited.catch(() => undefined);
     browser.kill();
+    // What Chrome started, as its updater, may hold it open and so keep this process from ending.
+    browser.stderr?.destroy();
     await rm(profile, { force: true, maxRetries: 10, recursive: true });
   }
 }

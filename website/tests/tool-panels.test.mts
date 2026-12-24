@@ -33,10 +33,10 @@ function says(...parts: readonly string[]): string {
 it("a panel starts in its first field, also where another was open", { timeout: LIMIT }, async () => {
   await onTool(async (page) => {
     await page.choose(TARGET);
-    for (const tool of ["Split", "Compress", "Images", "Details", "Repair"]) {
+    for (const tool of ["Split", "Pages per sheet", "Resize", "Compress", "Images", "Details", "Repair"]) {
       await page.click(tool);
-      const title = 'document.querySelector("[role=dialog] h2")?.textContent.split(" ")[0]';
-      assert.equal(await page.settled(title, tool), tool);
+      const title = 'document.querySelector("[role=dialog] h2")?.textContent ?? ""';
+      assert.equal(await page.settled(`(${title}).startsWith("${tool} ")`, true), true, tool);
       assert.equal(await page.settled(IN_FIELD, true), true, tool);
     }
   });
@@ -125,7 +125,7 @@ it("each tool that would break a signature says so before", { timeout: LIMIT }, 
     const note =
       '[...document.querySelectorAll("[role=dialog] .signature-note")].map((found) => found.textContent.trim())';
     const said: unknown[] = [];
-    for (const tool of ["Split", "Compress", "Details"]) {
+    for (const tool of ["Split", "Resize", "Compress", "Details"]) {
       await page.click(tool);
       // Until its panel is there, the note is that of the one before.
       said.push(
@@ -136,10 +136,71 @@ it("each tool that would break a signature says so before", { timeout: LIMIT }, 
       );
     }
     assert.equal(new Set(said.map(String)).size, 1, said.join());
-    // It makes nothing of the file.
-    await page.click("Images");
-    assert.deepEqual(await page.settled(note, []), []);
+    // They change nothing of the file.
+    for (const tool of ["Images", "Pages per sheet"]) {
+      await page.click(tool);
+      assert.deepEqual(await page.settled(note, []), []);
+    }
   });
+});
+
+it("a password that goes as its pages have changed is said before and after", { timeout: LIMIT }, async () => {
+  for (const [tool, key] of [
+    ["Resize", "Resize now"],
+    ["Compress", "Compress now"],
+  ] as const) {
+    await onTool(async (page) => {
+      await page.choose(corpus("encryption", "r4-aes-128.pdf"));
+      await page.fill("Password", "user");
+      await page.press("enter");
+      await page.pick("r4-aes-128.pdf", 1);
+      await page.click("Duplicate");
+      await page.click(tool);
+      if (tool === "Compress") {
+        await page.click("Grayscale", "switch");
+      }
+      const before = 'document.querySelector("[role=dialog] .loss-note")?.textContent.includes("password")';
+      assert.equal(await page.settled(before, true), true, tool);
+      await page.click(key);
+      const after =
+        'document.querySelector(".panel-cancel") === null && document.querySelector(".display-text").textContent.includes("without password")';
+      assert.equal(await page.settled(after, true), true, tool);
+      assert.equal(await page.settled('document.querySelector("[role=dialog] .loss-note")', null), null, tool);
+    });
+  }
+});
+
+it("a file that fails leaves the others done", { timeout: LIMIT }, async () => {
+  const blank = "const pdf = await Document.create();\nawait pdf.insertBlankPage({ height: 90, width: 90 });";
+  for (const [tool, key, trays] of [
+    ["Resize", "Resize now", ["a.pdf", "b.pdf"]],
+    ["Pages per sheet", "Make sheets", ["a.pdf", "b.pdf", "b (2 per sheet).pdf"]],
+  ] as const) {
+    await onTool(async (page) => {
+      await page.give("a.pdf", blank);
+      await page.give("b.pdf", blank);
+      assert.deepEqual(...(await page.desk(["a.pdf", "Page 1"], ["b.pdf", "Page 1"])));
+      await page.click(tool);
+      await page.run(`const { prototype } = globalThis.starlightpdf.Document;
+const { save } = prototype;
+prototype.save = async function () {
+  prototype.save = save;
+  throw new Error("full");
+};`);
+      await page.click(key);
+      const toast = 'document.querySelector("[data-slot=toast]")?.textContent.includes("a.pdf") ?? false';
+      assert.equal(await page.settled(toast, true), true, tool);
+      assert.deepEqual(...(await page.desk(...trays.map((name) => [name, "Page 1"]))));
+      const [[{ size: a } = { size: null }], [{ size: b } = { size: null }]] = [
+        await page.pages("a.pdf"),
+        await page.pages("b.pdf"),
+      ];
+      assert.deepEqual(a, [90, 90]);
+      // Inside A4 a square is 210 mm wide, an inch being 25.4 mm or 72 points.
+      const side = tool === "Resize" ? Math.round((210 / 25.4) * 72) : 90;
+      assert.deepEqual(b?.map(Math.round), [side, side]);
+    });
+  }
 });
 
 it("every control of a panel fits its width", { timeout: LIMIT }, async () => {
@@ -157,6 +218,8 @@ it("every control of a panel fits its width", { timeout: LIMIT }, async () => {
         ["Images", "JPEG"],
         ["Details", null],
         ["Repair", null],
+        ["Resize", "Percent"],
+        ["Pages per sheet", "Custom"],
       ] as const) {
         if (width === 320) {
           await page.click("More");
@@ -177,6 +240,8 @@ it("a job cancelled at its very end changes nothing", { timeout: LIMIT }, async 
   for (const [tool, key, file, tray] of [
     ["Compress", "Compress now", corpus("bookmarks", "read.pdf"), ["read.pdf", "Page 1", "Page 2", "Page 3", "Page 4"]],
     ["Repair", "Repair now", corpus("repair", "two-faults.pdf"), ["two-faults.pdf", "Page 1"]],
+    ["Resize", "Resize now", TARGET, ["target.pdf", "Page 1", "Page 2"]],
+    ["Pages per sheet", "Make sheets", TARGET, ["target.pdf", "Page 1", "Page 2"]],
   ] as const) {
     await onTool(async (page) => {
       await page.choose(file);
@@ -215,6 +280,7 @@ Document.open = async (...given) => {
       assert.equal(await page.run(`return ${size};`), before);
       const told = 'document.querySelector("[role=dialog] .panel-told")';
       assert.equal(await page.run(`return ${told};`), null);
+      assert.deepEqual(...(await page.desk(tray)));
     });
   }
 });

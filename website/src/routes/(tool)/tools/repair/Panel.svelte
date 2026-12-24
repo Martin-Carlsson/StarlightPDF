@@ -5,7 +5,8 @@ import { desk } from "../../desk/desk.svelte.ts";
 import { pdfsOf, pristine } from "../../desk/file.ts";
 import { counted } from "../../desk/names.ts";
 import type { PdfSource } from "../../desk/source.ts";
-import { namesOf } from "../../parts/text.ts";
+import LossNote from "../../parts/LossNote.svelte";
+import { namesOf, noted } from "../../parts/text.ts";
 import type { PanelProps } from "../../tools.ts";
 import PanelForm from "../PanelForm.svelte";
 import { checker, run } from "./checker.svelte.ts";
@@ -109,7 +110,10 @@ async function apply(): Promise<void> {
         keepUnrepaired(file, report);
       }
       if (made.size > 0) {
-        desk.swap(new Map([...made].map(([file, one]) => [file, [one]])), `Repaired ${counted(made.size, "file")}`);
+        desk.swap(
+          new Map([...made].map(([file, one]) => [file, [one]])),
+          noted(`Repaired ${counted(made.size, "file")}`, [...made.keys()]),
+        );
       } else if (left.size === 0) {
         desk.note = NONE;
       }
@@ -169,6 +173,7 @@ async function apply(): Promise<void> {
   {#if skipped.length > 0}
     <p>Not checked: {namesOf(skipped)}.</p>
   {/if}
+  <LossNote files={damaged} />
 </PanelForm>
 
 <style>

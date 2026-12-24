@@ -11,33 +11,18 @@ import { Label } from "@ui-sdk/svelte/label";
 import { Switch, SwitchThumb } from "@ui-sdk/svelte/switch";
 import { onMount, tick } from "svelte";
 import { editor } from "../editor/open.ts";
-import Tip from "../parts/Tip.svelte";
 import { keptReports } from "../tools/repair/reports.svelte.ts";
 import { desk } from "./desk.svelte.ts";
 import { keeper } from "./keep.svelte.ts";
+import { removal } from "./remove-all.ts";
 
-// Says whether the browser remembers the files, switches that, and removes them all.
+// Switches whether the browser remembers the files, says why if it cannot, and removes them all.
 
+/** The id of what the switch is about. */
+const { about }: { about: string } = $props();
 const uid = $props.id();
 const remembers = $derived(keeper.wanted && keeper.state !== "none");
-/** What the files wait for, if not remembered though they are to be; null if they are. */
-const refusal = $derived.by(() => {
-  if (keeper.state === "none") {
-    return "This browser cannot remember files: download them before you close this page.";
-  }
-  if (keeper.state === "elsewhere" && keeper.wanted) {
-    return "Open in another tab: files here are remembered once it is closed.";
-  }
-  return keeper.missing;
-});
-const told = $derived(
-  remembers
-    ? "Nothing is uploaded. Passwords are not remembered."
-    : "Nothing is uploaded. Files are gone once you close this page.",
-);
-/** Why the files cannot be removed now; null if they can. */
-const busy = $derived(desk.busy ?? (desk.opening.length > 0 || keeper.busy ? "Busy: files are being read" : null));
-let asks = $state(false);
+const note = $derived(keeper.refusal ?? (remembers ? null : "Files are gone once you close this page."));
 
 // Prerendered, the switch's hidden input has a style attribute, which the CSP blocks.
 let mounted = $state(false);
@@ -70,44 +55,28 @@ async function removeAll(): Promise<void> {
   }}
 />
 
-<div class="keep-strip" data-keeping={keeper.state}>
-  <Label>
-    {#if mounted}
-      <Switch
-        aria-describedby={`${uid}-told`}
-        checked={remembers}
-        disabled={keeper.state === "none"}
-        onCheckedChange={(on: boolean) => keeper.turn(on)}
-      >
-        <SwitchThumb />
-      </Switch>
-    {:else}
-      <!-- As large, so that nothing moves. -->
-      <span data-slot="switch"></span>
-    {/if}
-    Remember my files in this browser
-  </Label>
-  <p id={`${uid}-told`} class="hint">{refusal ?? told}</p>
-  {#if keeper.saving}
-    <span class="keep-saving">Saving…</span>
-  {/if}
-  {#if desk.files.length > 0 || keeper.holds}
-    <Tip
-      class="remove-all-key"
-      label="Remove all files"
-      onclick={() => {
-        asks = true;
-      }}
-      plain
-      why={busy}
+<Label class="keep-switch">
+  {#if mounted}
+    <Switch
+      aria-describedby={note === null ? about : `${uid}-note`}
+      checked={remembers}
+      disabled={keeper.state === "none"}
+      onCheckedChange={(on: boolean) => keeper.turn(on)}
     >
-      Remove all files
-    </Tip>
+      <SwitchThumb />
+    </Switch>
+  {:else}
+    <!-- As large, so that nothing moves. -->
+    <span data-slot="switch"></span>
   {/if}
-</div>
+  Remember my files in this browser
+</Label>
+{#if note !== null}
+  <p id={`${uid}-note`} class="keep-note" data-refused={keeper.refusal === null ? undefined : ""}>{note}</p>
+{/if}
 
 <AlertDialog
-  bind:open={asks}
+  controller={removal}
   onOpenChange={(opened, { returnValue }) => {
     if (!opened && returnValue === "confirm") {
       removeAll();
@@ -118,7 +87,12 @@ async function removeAll(): Promise<void> {
   <AlertDialogContent>
     <AlertDialogTitle>Remove all files?</AlertDialogTitle>
     <AlertDialogDescription>
-      This removes them from this page{keeper.state === "on" ? " and from this browser" : ""}. It cannot be undone.
+      {#if keeper.state === "elsewhere" && keeper.wanted}
+        This removes them from this page only: what this browser remembers belongs to the other tab.
+      {:else}
+        This removes them from this page{keeper.state === "on" || keeper.holds ? " and from this browser" : ""}.
+      {/if}
+      It cannot be undone.
     </AlertDialogDescription>
     <div class="actions">
       <AlertDialogClose>Cancel</AlertDialogClose>

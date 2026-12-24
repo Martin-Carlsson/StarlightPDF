@@ -48,5 +48,6 @@ export function titleOf({ label, surface, takes, targets, title }: Tool): string
     const [page] = desk.targetPages;
     return `${title} in ${page && desk.fileWith(page.id)?.name}`;
   }
-  return `${title} ${takes === "pages" ? pagesText() : filesText(targets?.())}`;
+  const paged = takes === "pages" && (desk.chosen.length > 0 || !targets);
+  return `${title} ${paged ? pagesText() : filesText(targets?.())}`;
 }

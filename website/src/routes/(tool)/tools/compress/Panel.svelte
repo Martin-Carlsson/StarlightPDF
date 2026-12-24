@@ -8,9 +8,10 @@ import { desk } from "../../desk/desk.svelte.ts";
 import { bytesOf, type DeskFile } from "../../desk/file.ts";
 import { counted } from "../../desk/names.ts";
 import Icon from "../../parts/Icon.svelte";
+import LossNote from "../../parts/LossNote.svelte";
 import ResolutionField from "../../parts/ResolutionField.svelte";
 import SliderField from "../../parts/SliderField.svelte";
-import { namesOf } from "../../parts/text.ts";
+import { namesOf, noted } from "../../parts/text.ts";
 import type { PanelProps } from "../../tools.ts";
 import PanelForm from "../PanelForm.svelte";
 import { compress } from "./compress.ts";
@@ -54,7 +55,7 @@ async function apply(): Promise<void> {
       if (made.size > 0) {
         desk.swap(
           new Map([...made].map(([file, one]) => [file, [one]])),
-          `Compressed ${counted(made.size, "file")}${names && `, ${names}`}`,
+          `${noted(`Compressed ${counted(made.size, "file")}`, [...made.keys()])}${names && `, ${names}`}`,
         );
       } else if (names !== "") {
         desk.note = `Left alone, ${names}`;
@@ -117,4 +118,5 @@ async function apply(): Promise<void> {
     <Switch bind:checked={settings.grayscale}><SwitchThumb /></Switch>
     Grayscale
   </Label>
+  <LossNote files={desk.targets} />
 </PanelForm>

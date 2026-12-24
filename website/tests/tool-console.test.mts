@@ -4,6 +4,9 @@ import { it } from "node:test";
 import { browse } from "./browser.mts";
 import { corpus, inTray, LIMIT, onTool, unzip } from "./tool.mts";
 
+/** What the browser's console says when the library or a panel does not load. */
+const NO_WORKER = /the StarlightPDF worker failed to start/u;
+const NO_PANEL = /^TypeError: Failed to fetch dynamically imported module/u;
 const TARGET = corpus("insert", "target.pdf");
 const LINKS = corpus("insert", "links.pdf");
 /** Opens with the password `user`. */
@@ -17,13 +20,14 @@ const PLANNED = [
   "Watermark, page numbers",
   "Forms, signatures",
   "Text, search, OCR",
-  "Crop, resize, N-up",
   "Annotations",
   "Convert",
 ];
 /** The name of the key of each, and how its panel's heading starts. */
 const PANELS = [
   ["Split", "Split"],
+  ["Pages per sheet", "Pages per sheet (N-up):"],
+  ["Resize", "Resize"],
   ["Compress", "Compress"],
   ["Details", "Details of"],
   ["Images", "Images of"],
@@ -415,47 +419,53 @@ globalThis.requestIdleCallback = (run) => {
 });
 
 it("without the library the page says so, and tries again", { timeout: LIMIT }, async () => {
-  await onTool(async (page) => {
-    // Before any script runs, nothing looks ready.
-    const text = "document.body.innerText";
-    const early = `const html = await (await fetch("/")).text();
+  await onTool(
+    async (page) => {
+      // Before any script runs, nothing looks ready.
+      const text = "document.body.innerText";
+      const early = `const html = await (await fetch("/")).text();
 const parts = new DOMParser().parseFromString(html, "text/html");
 return [parts.querySelector(".display").textContent.includes("Loading"),
   [...parts.querySelectorAll("button")].filter((key) => ["Add files", "Try a sample"].includes(nameOf(key))).map((key) => key.ariaDisabled)];`;
-    assert.deepEqual(await page.run(early), [true, ["true", "true", "true"]]);
-    // As when its worker does not load.
-    await page.reload("globalThis.Worker = class { constructor() { throw new Error(); } };", false);
-    const failed = "The PDF tools could not be loaded. Check your connection.";
-    assert.equal(await page.settled(`${text}.includes(${JSON.stringify(failed)})`, true), true);
-    const header = 'nameOf(document.querySelector("h1"))';
-    assert.equal(await page.settled(header, "StarlightPDF"), "StarlightPDF");
-    const working = '[...document.querySelectorAll(".console .key:not([aria-disabled=true])")].map(nameOf)';
-    assert.deepEqual(await page.settled(working, ["Later"]), ["Later"]);
-    await page.click("Try again");
-    assert.deepEqual(...(await page.display("No files", "Ready")));
-  });
+      assert.deepEqual(await page.run(early), [true, ["true", "true", "true"]]);
+      // As when its worker does not load.
+      await page.reload("globalThis.Worker = class { constructor() { throw new Error(); } };", false);
+      const failed = "The PDF tools could not be loaded. Check your connection.";
+      assert.equal(await page.settled(`${text}.includes(${JSON.stringify(failed)})`, true), true);
+      const header = 'nameOf(document.querySelector("h1"))';
+      assert.equal(await page.settled(header, "StarlightPDF"), "StarlightPDF");
+      const working = '[...document.querySelectorAll(".console .key:not([aria-disabled=true])")].map(nameOf)';
+      assert.deepEqual(await page.settled(working, ["Later"]), ["Later"]);
+      await page.click("Try again");
+      assert.deepEqual(...(await page.display("No files", "Ready")));
+    },
+    { expected: NO_WORKER },
+  );
 });
 
 it("a panel that fails to load can be tried again", { timeout: LIMIT }, async () => {
-  await onTool(async (page) => {
-    await page.choose(TARGET);
-    assert.deepEqual(...(await page.desk(TWO)));
-    // As in a browser that is never idle, where the panels are not there before.
-    await page.run('await until("it is remembered", () => document.querySelector(".kept"));');
-    await page.reload("globalThis.requestIdleCallback = () => 0;");
-    assert.deepEqual(...(await page.desk(TWO)));
-    await page.block("*/_app/immutable/*");
-    await page.click("Split");
-    await page.run('await named("button", "Try again");');
-    await page.block();
-    await page.reach("Try again");
-    await page.press("enter");
-    await page.run('await named("button", "Split now");');
-    // It has the first field.
-    const first =
-      "document.activeElement === document.querySelector(\"[role=dialog] form [role=radio][tabindex='0']\")";
-    assert.equal(await page.settled(first, true), true);
-  });
+  await onTool(
+    async (page) => {
+      await page.choose(TARGET);
+      assert.deepEqual(...(await page.desk(TWO)));
+      // As in a browser that is never idle, where the panels are not there before.
+      await page.run('await until("it is remembered", () => document.querySelector(".kept"));');
+      await page.reload("globalThis.requestIdleCallback = () => 0;");
+      assert.deepEqual(...(await page.desk(TWO)));
+      await page.block("*/_app/immutable/*");
+      await page.click("Split");
+      await page.run('await named("button", "Try again");');
+      await page.block();
+      await page.reach("Try again");
+      await page.press("enter");
+      await page.run('await named("button", "Split now");');
+      // It has the first field.
+      const first =
+        "document.activeElement === document.querySelector(\"[role=dialog] form [role=radio][tabindex='0']\")";
+      assert.equal(await page.settled(first, true), true);
+    },
+    { expected: NO_PANEL },
+  );
 });
 
 it("on a phone the console is at the bottom, with every key a drawer away", { timeout: LIMIT }, async () => {
@@ -792,6 +802,22 @@ it("a panel stays at its key when pages are picked in a narrow window", { timeou
     assert.deepEqual(...(await page.desk(["target.pdf", "Page 1, page 2 of target.pdf"])));
     // The key that had the focus is gone.
     assert.equal(await page.settled("nameOf(document.activeElement)", "Add files"), "Add files");
+  });
+});
+
+it("a key that goes as the window narrows leaves the focus in the console", { timeout: LIMIT }, async () => {
+  await onTool(async (page) => {
+    await page.choose(TARGET);
+    assert.deepEqual(...(await page.desk(TWO)));
+    // Its order against the frame that hides the key is up to the browser.
+    for (let turn = 0; turn < 5; turn += 1) {
+      await page.resize(1280);
+      await page.run('await until("the bar", () => document.querySelector("[data-layout=bar]"));');
+      await page.pick("target.pdf", 1);
+      await page.run('(await named("button", "Delete")).focus();');
+      await page.resize(390);
+      assert.equal(await page.settled("nameOf(document.activeElement)", "Add files"), "Add files");
+    }
   });
 });
 

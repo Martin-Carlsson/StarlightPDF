@@ -18,6 +18,33 @@ const NAMES = /\/Names (?<number>\d+) (?<generation>\d+) R/u;
 
 /** Lost too, but one by one (outline.ts). */
 const OUTLINE = /\/Outlines\b/u;
+/** The entries that are kept, made anew or lost by name (7.7.2): any other is lost without one. */
+const KNOWN: ReadonlySet<string> = new Set([
+  "AA",
+  "AF",
+  "AcroForm",
+  "Dests",
+  "Extensions",
+  "Lang",
+  "MarkInfo",
+  "Metadata",
+  "Names",
+  "OCProperties",
+  "OpenAction",
+  "Outlines",
+  "OutputIntents",
+  "PageLabels",
+  "PageLayout",
+  "PageMode",
+  "Pages",
+  "StructTreeRoot",
+  "Type",
+  "URI",
+  "Version",
+  "ViewerPreferences",
+]);
+/** What an object is written with (7.3): the library escapes parentheses in strings. */
+const TOKEN = /\((?:\\.|[^\\)])*\)|<<|>>|<[^<>]*>|[[\]]|\/?[^\s()<>[\]/]+/gsu;
 
 interface Origin {
   readonly id: string;
@@ -135,6 +162,27 @@ async function refused(task: Promise<unknown>, code: "LossRefused" | "Signatures
   }
 }
 
+/** The keys of the dictionary written as `object`. */
+export function keysOf(object: string): string[] {
+  const keys: string[] = [];
+  let depth = 0;
+  let valued = true;
+  for (const [token] of object.matchAll(TOKEN)) {
+    if (token === ">>" || token === "]") {
+      depth -= 1;
+    } else {
+      if (depth === 1) {
+        valued = !(valued && token.startsWith("/"));
+        if (!valued) {
+          keys.push(token.slice(1));
+        }
+      }
+      depth += token === "<<" || token === "[" ? 1 : 0;
+    }
+  }
+  return keys;
+}
+
 /** What a file rebuilt from the pages of `pdf` leaves out: the library tells only that it is something. */
 async function lossesOf(pdf: Document, encrypted: boolean): Promise<string[]> {
   const library = await loadLibrary();
@@ -151,7 +199,8 @@ async function lossesOf(pdf: Document, encrypted: boolean): Promise<string[]> {
   const names =
     number === undefined ? "" : await pdf.object({ id: { generation: Number(generation), number: Number(number) } });
   const found = LOST.filter(([entry]) => entry.test(catalog + names)).map(([, name]) => name);
-  return found.length > 0 || encrypted || OUTLINE.test(catalog) ? found : ["document settings"];
+  const told = found.length > 0 || encrypted || OUTLINE.test(catalog);
+  return told && keysOf(catalog).every((key) => KNOWN.has(key)) ? found : [...found, "document settings"];
 }
 
 /** Whether a save would break signatures; it is cancelled before it writes. */

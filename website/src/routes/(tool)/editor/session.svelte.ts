@@ -1,22 +1,35 @@
 // What the editor shows and what is put on pages while it is open, until that is applied; and its own undo.
 import { announce, createUndoStack, type ResizeBox } from "@ui-sdk/core";
 import { desk } from "../desk/desk.svelte.ts";
-import { type DeskFile, lossesOf, type PageRef, pdfsOf, sizeOf } from "../desk/file.ts";
+import { type DeskFile, type PageRef, pdfsOf, sizeOf } from "../desk/file.ts";
 import { counted } from "../desk/names.ts";
-import { lostBookmarks } from "../desk/outline.ts";
 import type { ImageSource, PdfSource } from "../desk/source.ts";
 import type { Size } from "../library.ts";
 import type { Boxes } from "./board.ts";
-import { fitted, type Point, turnedBox, turnedPoint } from "./geometry.ts";
-import { type PageWork, readMarks, type SourceMarks } from "./pdf.ts";
+import {
+  fitted,
+  LEAST_CROP,
+  type Point,
+  sameBox,
+  sameSize,
+  shared,
+  shifted,
+  turnedBox,
+  turnedPoint,
+  widened,
+} from "./geometry.ts";
+import { type PageWork, readMarks, readSheets, type SourceMarks } from "./pdf.ts";
 
-export type Mode = "hand" | "redact";
+export type Mode = "crop" | "hand" | "redact";
 
-/** A box to redact, or if it has an `image`, where that goes; in points from the top-left of the page as displayed. */
+/** A box to redact, where an `image` goes, or what the page is to show; in points from the top-left of the page as displayed. */
 export interface Edit {
+  /** A crop may start before the page does, where it has a crop already. */
   readonly box: Pick<ResizeBox, "height" | "width" | "x" | "y">;
   readonly id: string;
   readonly image: ImageSource | null;
+  /** A page has at most one `crop`, with the same `id` always. */
+  readonly kind: "box" | "crop" | "image";
   /** The `id` of its page. */
   readonly page: string;
   /** The clockwise quarter turns of the image, 0 to 3. */
@@ -67,8 +80,6 @@ const STEPS = 100;
 const FULL_TURN = 4;
 /** In points: how far what would be over another goes, right and down. */
 const BESIDE = 12;
-/** In points: more than a drop is rounded by. */
-const NEAR = 1 / 512;
 
 /** The marks of `source`, which never change, read once. */
 const read = new WeakMap<PdfSource, Promise<SourceMarks>>();
@@ -84,18 +95,36 @@ function idOf({ id, source }: PageRef, number: number): string {
   return `${id} ${source.id} ${number}`;
 }
 
-function sameBox(one: Edit["box"], other: Edit["box"]): boolean {
-  return (["height", "width", "x", "y"] as const).every((side) => Math.abs(one[side] - other[side]) < NEAR);
+/** The sizes of the pages of `source` without their crops, as `readSheets`, read once. */
+const measured = new WeakMap<PdfSource, Promise<readonly Edit["box"][]>>();
+
+async function sheetsOf(source: PdfSource): Promise<readonly Edit["box"][]> {
+  const found = measured.get(source) ?? readSheets(source).catch(() => []);
+  measured.set(source, found);
+  return await found;
+}
+
+function cropId(page: string): string {
+  return `crop ${page}`;
+}
+
+/** All that `ref` shows now. */
+function shownOf(ref: PageRef): Edit["box"] {
+  return { ...sizeOf(ref), x: 0, y: 0 };
+}
+
+/** `edits` with `box` as what `ref` is to show, or without if it does already. */
+function withCrop(edits: readonly Edit[], ref: PageRef, box: Edit["box"]): Edit[] {
+  const id = cropId(ref.id);
+  const others = edits.filter((edit) => edit.id !== id);
+  return sameBox(box, shownOf(ref))
+    ? others
+    : [...others, { box, id, image: null, kind: "crop", page: ref.id, turns: 0 }];
 }
 
 /** What becomes of a mark, in words. */
 export function fateOf({ left, pared }: Mark): string {
   return left ? (pared ? "Keeps only its place and colour" : "Stays as it is") : "Already in file";
-}
-
-/** What `file` loses once it is remade, as its pages are no longer those of one PDF. */
-export function lostOf(file: DeskFile): string[] {
-  return [...lossesOf(file), ...(lostBookmarks(file).lost > 0 ? ["some bookmarks"] : [])];
 }
 
 export class Session {
@@ -120,6 +149,8 @@ export class Session {
   readonly start: string;
   /** By source. */
   #marks: ReadonlyMap<PdfSource, SourceMarks> = $state.raw(new Map());
+  /** By source, as `readSheets`. */
+  #sheets: ReadonlyMap<PdfSource, readonly Edit["box"][]> = $state.raw(new Map());
   #moment: Moment;
   readonly #stack: ReturnType<typeof createUndoStack<Moment>>;
   /** Counts the changes of `#stack`, which is not reactive. */
@@ -133,29 +164,63 @@ export class Session {
     const byPage = Map.groupBy(this.edits, ({ page }) => page);
     return desk.files.flatMap((file) =>
       file.pages.flatMap((ref, index) => {
-        const [images, boxes] = [true, false].map((image) =>
-          (byPage.get(ref.id) ?? []).filter((edit) => (edit.image !== null) === image),
-        );
+        const {
+          box: boxes = [],
+          crop: crops = [],
+          image: images = [],
+        } = Object.groupBy(byPage.get(ref.id) ?? [], ({ kind }) => kind);
         return [
-          ...(boxes ?? []).map((edit, at) => ({ ...edit, file, index, name: `Box ${at + 1}`, ref })),
-          ...(images ?? []).map((edit, at) => ({ ...edit, file, index, name: `Image ${at + 1}`, ref })),
+          ...boxes.map((edit, at) => ({ ...edit, file, index, name: `Box ${at + 1}`, ref })),
+          ...images.map((edit, at) => ({ ...edit, file, index, name: `Image ${at + 1}`, ref })),
+          ...crops.map((edit) => ({ ...edit, file, index, name: "Crop", ref })),
         ];
       }),
     );
   });
-  /** Those of the page shown, the boxes over the images, as they are applied. */
+  /** What is put on the page shown, the boxes over the images, as they are applied. */
   readonly shown: readonly Listed[] = $derived.by(() => {
     const here = this.listed.filter(({ page }) => page === this.page);
-    return [...here.filter(({ image }) => image !== null), ...here.filter(({ image }) => image === null)];
+    return [...here.filter(({ kind }) => kind === "image"), ...here.filter(({ kind }) => kind === "box")];
   });
-  readonly boxes: Boxes = $derived(Object.fromEntries(this.shown.map(({ box, id }) => [id, box])));
-  readonly chosen: Listed | undefined = $derived(this.shown.find(({ id }) => id === this.selected));
+  /** How the page shown is to be cropped, if it is. */
+  readonly crop: Listed | undefined = $derived(
+    this.listed.find(({ kind, page }) => kind === "crop" && page === this.page),
+  );
+  /** All that the page shown could show, while the user crops; null until that is known. */
+  readonly sheet: Edit["box"] | null = $derived(
+    this.mode === "crop" && this.ref ? (this.sheetOf(this.ref) ?? null) : null,
+  );
+  /** What can be moved, by `id`; of `sheet` if there is one, else of the page. */
+  readonly boxes: Boxes = $derived.by(() => {
+    const { crop, mode, ref, sheet } = this;
+    if (mode !== "crop") {
+      return Object.fromEntries(this.shown.map(({ box, id }) => [id, box]));
+    }
+    return ref && sheet ? { [cropId(ref.id)]: shifted(crop?.box ?? shownOf(ref), { x: -sheet.x, y: -sheet.y }) } : {};
+  });
+  readonly chosen: Listed | undefined = $derived(
+    this.mode === "crop" ? this.crop : this.shown.find(({ id }) => id === this.selected),
+  );
+  /** The PDFs whose pages are to be measured without their crops. */
+  readonly unmeasured: readonly PdfSource[] = $derived(
+    [
+      ...new Set(
+        desk.files
+          .filter(
+            (file) =>
+              (file === this.file && this.mode === "crop") ||
+              this.listed.some((edit) => edit.file === file && edit.kind === "crop"),
+          )
+          .flatMap(pdfsOf),
+      ),
+    ].filter((source) => !this.#sheets.has(source)),
+  );
   /** The files whose marks go too: those with a box, and the one shown while the user redacts. */
   readonly #redacted: readonly DeskFile[] = $derived(
     desk.files.filter(
       (file) =>
         (file === this.file && this.mode === "redact") ||
-        this.listed.some((edit) => edit.file === file && edit.image === null),
+        this.listed.some((edit) => edit.file === file && edit.kind === "box"),
     ),
   );
   /** The PDFs whose marks are to be read. */
@@ -193,6 +258,50 @@ export class Session {
     this.#marks = new Map([...this.#marks, [source, found]]);
   }
 
+  /** Measures the pages of `source` without their crops. */
+  async measure(source: PdfSource): Promise<void> {
+    const found = await sheetsOf(source);
+    this.#sheets = new Map([...this.#sheets, [source, found]]);
+  }
+
+  /** All that `ref` could show without its crop, from the top-left of what it shows now; undefined until that is known. */
+  sheetOf(ref: PageRef): Edit["box"] | undefined {
+    const { index, source, turns } = ref;
+    if (source.kind !== "pdf") {
+      return shownOf(ref);
+    }
+    const sheets = this.#sheets.get(source);
+    const size: Size = source.sizes[index] ?? { height: 1, width: 1 };
+    return sheets && turnedBox(sheets[index] ?? { ...size, x: 0, y: 0 }, size, turns);
+  }
+
+  /** Whether `edit` is a crop to all there is. */
+  isWhole({ box, ref }: Listed): boolean {
+    const sheet = this.sheetOf(ref);
+    return sheet !== undefined && sameBox(box, sheet);
+  }
+
+  /** Whether nothing of `edit` shows once its page is cropped. */
+  isHidden({ box, kind, page }: Edit): boolean {
+    const crop = this.edits.find(({ id }) => id === cropId(page));
+    return kind !== "crop" && crop !== undefined && shared(box, crop.box) === null;
+  }
+
+  /** Takes up another tool. */
+  use(mode: Mode): void {
+    if (mode !== this.mode && (mode === "crop" || this.mode === "crop")) {
+      this.selected = null;
+    }
+    this.mode = mode;
+  }
+
+  /** Takes up the tool that `kind` takes. */
+  #takeUpFor(kind: Edit["kind"]): void {
+    if ((kind === "crop") !== (this.mode === "crop")) {
+      this.use(kind === "crop" ? "crop" : "hand");
+    }
+  }
+
   #marksIn(file: DeskFile): Mark[] {
     return file.pages.flatMap((ref, index) => {
       const { id: page, index: from, source, turns } = ref;
@@ -201,7 +310,7 @@ export class Session {
       const here = found.filter((mark) => mark.index === from);
       const goes =
         here.some(({ number }) => !this.left.has(idOf(ref, number))) ||
-        this.edits.some((edit) => edit.page === page && edit.image === null);
+        this.edits.some((edit) => edit.page === page && edit.kind === "box");
       return here.map(({ areas, number }) => {
         const id = idOf(ref, number);
         const left = this.left.has(id);
@@ -223,7 +332,7 @@ export class Session {
   redactionsIn(file: DeskFile): PageWork[] {
     const lacking = this.#lacking.includes(file);
     return file.pages.flatMap(({ id }, index) => {
-      const boxes = this.listed.filter(({ image, page }) => page === id && image === null);
+      const boxes = this.listed.filter(({ kind, page }) => page === id && kind === "box");
       const marks = this.marks.filter(({ page }) => page === id);
       const left = new Set(marks.filter((mark) => mark.left).map(({ number }) => number));
       const some = boxes.length > 0 || marks.length > left.size || (lacking && left.size === 0);
@@ -384,10 +493,11 @@ export class Session {
   // Edits
 
   /** Shows and focuses an edit. */
-  reveal({ id, page }: Edit): void {
+  reveal({ id, kind, page }: Edit): void {
     if (page !== this.page) {
       this.show(page);
     }
+    this.#takeUpFor(kind);
     this.marked = null;
     this.wanted = id;
   }
@@ -397,17 +507,26 @@ export class Session {
     if (page !== this.page) {
       this.show(page);
     }
+    this.#takeUpFor("box");
     this.selected = null;
     this.marked = id;
     announce(`Page ${index + 1}, mark ${number}`);
   }
 
   #nameOf(id: string): string {
-    return this.edits.find((edit) => edit.id === id)?.image ? "image" : "box";
+    return this.edits.find((edit) => edit.id === id)?.kind ?? "box";
   }
 
-  /** Takes `boxes` as those of the page shown, and focuses a new one; changes `typed` by keys in a row are one step. */
+  /** Takes `boxes` as those of the page shown; changes `typed` by keys in a row are one step. */
   update(boxes: Boxes, typed: boolean): void {
+    const { ref, sheet } = this;
+    if (this.mode === "crop") {
+      const box = ref && boxes[cropId(ref.id)];
+      if (box && sheet) {
+        this.#cropTo(ref, shifted(box, sheet), typed);
+      }
+      return;
+    }
     const known = new Map(this.edits.map((edit) => [edit.id, edit]));
     const [changed] = Object.entries(boxes).filter(([key, now]) => known.get(key)?.box !== now);
     if (!changed) {
@@ -416,19 +535,31 @@ export class Session {
     const [id, box] = changed;
     const before = known.get(id);
     if (!before) {
-      this.edits = [...this.edits, { box, id, image: null, page: this.page, turns: 0 }];
-      this.wanted = id;
+      this.edits = [...this.edits, { box, id, image: null, kind: "box", page: this.page, turns: 0 }];
       this.#record("box added");
       return;
     }
     this.edits = this.edits.map((edit) => (edit.id === id ? { ...edit, box } : edit));
-    const sized = before.box.width !== box.width || before.box.height !== box.height;
-    this.#record(`${this.#nameOf(id)} ${sized ? "resized" : "moved"}`, typed ? { group: id } : {});
+    this.#record(`${this.#nameOf(id)} ${sameSize(before.box, box) ? "moved" : "resized"}`, typed ? { group: id } : {});
+  }
+
+  #cropTo(ref: PageRef, box: Edit["box"], typed: boolean): void {
+    if (!sameBox(box, this.crop?.box ?? shownOf(ref))) {
+      this.edits = withCrop(this.edits, ref, box);
+      this.#record("crop changed", typed ? { group: cropId(ref.id) } : {});
+    }
+  }
+
+  /** Has the page shown show all there is. */
+  showWhole(): void {
+    if (this.ref && this.sheet) {
+      this.#cropTo(this.ref, this.sheet, false);
+    }
   }
 
   /** `box` on the page `ref`, further right and down as long as something is exactly there. */
   #beside(box: Edit["box"], ref: PageRef): Edit["box"] {
-    const there = this.edits.filter(({ page }) => page === ref.id).map((edit) => edit.box);
+    const there = this.edits.filter(({ kind, page }) => page === ref.id && kind !== "crop").map((edit) => edit.box);
     const places = there.reduce<Edit["box"][]>(
       ([last = box, ...others]) => [
         fitted({ ...last, x: last.x + BESIDE, y: last.y + BESIDE }, sizeOf(ref)),
@@ -445,7 +576,10 @@ export class Session {
     const ref = desk.fileWith(page)?.pages.find(({ id }) => id === page);
     if (ref) {
       const id = crypto.randomUUID();
-      this.edits = [...this.edits, { box: this.#beside(box, ref), id, image, page, turns }];
+      this.edits = [
+        ...this.edits,
+        { box: this.#beside(box, ref), id, image, kind: image ? "image" : "box", page, turns },
+      ];
       if (page === this.page) {
         this.wanted = id;
       }
@@ -457,22 +591,55 @@ export class Session {
     this.add(page, box, image, turns);
   }
 
+  /** Crops `ref` as `edit` does its page: to all there is, or to the same place on it, whatever each shows now. */
+  #cropLike(edit: Listed, ref: PageRef): void {
+    const [from, to] = [this.sheetOf(edit.ref), this.sheetOf(ref)];
+    if (from && to) {
+      const alike = fitted(shifted(edit.box, { x: -from.x, y: -from.y }), to);
+      const place = widened(alike, { least: LEAST_CROP, size: to });
+      this.edits = withCrop(this.edits, ref, this.isWhole(edit) ? to : shifted(place, to));
+    }
+  }
+
+  /** Crops the pages `ids` as `edit` does its own; gives how many of them that changes. */
+  #repeatCrop(edit: Listed, pages: readonly PageRef[]): number {
+    const before = new Map(this.edits.map((other) => [other.id, other.box]));
+    for (const ref of pages) {
+      this.#cropLike(edit, ref);
+    }
+    const after = new Map(this.edits.map((other) => [other.id, other.box]));
+    return pages.filter((ref) => {
+      const [was, now] = [before, after].map((boxes) => boxes.get(cropId(ref.id)) ?? shownOf(ref));
+      return was && now && !sameBox(was, now);
+    }).length;
+  }
+
   /** Puts a copy of `edit` in the same place on each other of the pages `ids` that lacks one. */
   repeat(edit: Listed, ids: readonly string[]): void {
-    const { box, file, image, turns } = edit;
-    const pages = file.pages.filter(({ id }) => id !== edit.page && ids.includes(id));
+    const pages = edit.file.pages.filter(({ id }) => id !== edit.page && ids.includes(id));
+    const count = edit.kind === "crop" ? this.#repeatCrop(edit, pages) : this.#copyTo(edit, pages);
+    if (count > 0) {
+      this.#record(`${edit.kind} repeated on ${counted(count, "page")}`);
+    }
+    this.said = count > 0 ? `Repeated on ${counted(count, "page")}` : "Already on those pages";
+  }
+
+  /** Puts a copy of `edit` on each of `pages` that lacks one; gives how many. */
+  #copyTo({ box, image, kind, turns }: Edit, pages: readonly PageRef[]): number {
     const made = pages.flatMap((ref) => {
       const fit = fitted(box, sizeOf(ref));
       const there = this.edits.some(
-        (other) => other.page === ref.id && other.image === image && other.turns === turns && sameBox(other.box, fit),
+        (other) =>
+          other.page === ref.id &&
+          other.kind === kind &&
+          other.image === image &&
+          other.turns === turns &&
+          sameBox(other.box, fit),
       );
-      return there ? [] : [{ box: fit, id: crypto.randomUUID(), image, page: ref.id, turns }];
+      return there ? [] : [{ box: fit, id: crypto.randomUUID(), image, kind, page: ref.id, turns }];
     });
-    if (made.length > 0) {
-      this.edits = [...this.edits, ...made];
-      this.#record(`${this.#nameOf(edit.id)} repeated on ${counted(made.length, "page")}`);
-    }
-    this.said = made.length > 0 ? `Repeated on ${counted(made.length, "page")}` : "Already on those pages";
+    this.edits = [...this.edits, ...made];
+    return made.length;
   }
 
   remove(id: string): void {

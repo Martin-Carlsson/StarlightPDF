@@ -389,8 +389,18 @@
       }
     }
 
-    & .picture {
+    & :is(.picture, .still, .cropped) {
       pointer-events: none;
+    }
+
+    & .still {
+      fill: rgb(0 0 0 / 0.6);
+    }
+
+    /* What a crop hides. */
+    & .cropped {
+      fill: rgb(40 40 40 / 0.55);
+      fill-rule: evenodd;
     }
 
     & rect[data-slot="board-box"] {
@@ -406,10 +416,19 @@
         stroke-dasharray: 4 3;
       }
 
-      &[data-selected] {
+      &:is([data-selected], [data-kind="crop"]) {
         stroke: var(--ui-primary);
         stroke-dasharray: none;
         stroke-width: 2;
+      }
+
+      &[data-kind="crop"] {
+        fill: transparent;
+      }
+
+      /* It cannot be moved: a drag draws another. */
+      &[data-all] {
+        pointer-events: none;
       }
 
       /* An outline would scale with the page. */
@@ -437,6 +456,25 @@
 
       &:is([data-corner="ne"], [data-corner="sw"]) {
         cursor: nesw-resize;
+      }
+    }
+
+    & [data-slot="board-side"] {
+      cursor: ew-resize;
+      fill: transparent;
+
+      &[aria-orientation="horizontal"] {
+        cursor: ns-resize;
+      }
+
+      &:focus {
+        outline: none;
+      }
+
+      &:focus-visible {
+        stroke: var(--ui-ring);
+        stroke-width: 2;
+        vector-effect: non-scaling-stroke;
       }
     }
   }

@@ -6,5 +6,4 @@ export const LATER: readonly { readonly icon: IconName; readonly label: string; 
   { icon: "draw", label: "Draw", legend: "Draw" },
   { icon: "highlight", label: "Highlight and notes", legend: "Highlight" },
   { icon: "forms", label: "Sign and fill forms", legend: "Sign" },
-  { icon: "crop", label: "Crop", legend: "Crop" },
 ];

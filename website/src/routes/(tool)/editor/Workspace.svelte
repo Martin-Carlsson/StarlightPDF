@@ -19,12 +19,14 @@ import { onDestroy, tick, untrack } from "svelte";
 import { MediaQuery } from "svelte/reactivity";
 import Key from "../console/Key.svelte";
 import { desk } from "../desk/desk.svelte.ts";
-import { type DeskFile, sizeOf } from "../desk/file.ts";
+import { type DeskFile, pdfsOf, sizeOf } from "../desk/file.ts";
 import { counted } from "../desk/names.ts";
+import { lostOf } from "../desk/outline.ts";
 import type { Job } from "../job.svelte.ts";
 import { plainly, type Size } from "../library.ts";
 import FileSelect from "../parts/FileSelect.svelte";
 import Icon from "../parts/Icon.svelte";
+import { namesOf } from "../parts/text.ts";
 import Board from "./Board.svelte";
 import { createBoardController, ZOOM_STEP, type Zoom } from "./board.ts";
 import EditList from "./EditList.svelte";
@@ -33,7 +35,7 @@ import { boundsOf, type Point } from "./geometry.ts";
 import Leave from "./Leave.svelte";
 import { applied, readStamp } from "./pdf.ts";
 import Repeat from "./Repeat.svelte";
-import { type Listed, lostOf, type Mark, type Session } from "./session.svelte.ts";
+import type { Listed, Mark, Session } from "./session.svelte.ts";
 import { LATER } from "./tools.ts";
 import ZoomField from "./Zoom.svelte";
 
@@ -46,6 +48,13 @@ interface Props {
 const ADDED: Size = { height: 24, width: 120 };
 /** The most of a page's side that an image added takes, and points per pixel of a small one: 96 to the inch. */
 const [SHARE, POINTS] = [0.5, 0.75];
+/** What Apply does and did where all edits are of a kind; for several, as for an image. */
+const WORDS = {
+  box: ["Redacting", "redacted"],
+  crop: ["Cropping", "cropped"],
+  image: ["Applying edits", "edited"],
+  whole: ["Removing crops", "uncropped"],
+} as const;
 /** How long what just happened shows, in milliseconds. */
 const SAID = 6000;
 const LIST = new Intl.ListFormat("en");
@@ -82,12 +91,15 @@ let own: Job | null = null;
 const pages = $derived(session.file?.pages ?? []);
 const total = $derived(pages.length);
 const edited = $derived(new Set(session.edits.map(({ page }) => page)));
-const listing = $derived(session.mode === "redact" || session.edits.length > 0);
+const listing = $derived(session.mode !== "hand" || session.edits.length > 0);
 const busy = $derived(desk.job ? `Busy: ${desk.job.label}` : null);
 /** Why Apply cannot run. */
 const blocked = $derived.by(() => {
   if (session.unread.length > 0) {
     return "Reading the marks already in the file";
+  }
+  if (session.unmeasured.length > 0) {
+    return "Measuring the pages";
   }
   return session.due.length === 0 ? "Nothing to apply" : busy;
 });
@@ -95,6 +107,9 @@ const blocked = $derived.by(() => {
 $effect(() => {
   for (const source of session.unread) {
     session.read(source);
+  }
+  for (const source of session.unmeasured) {
+    session.measure(source);
   }
 });
 
@@ -146,13 +161,20 @@ async function apply(): Promise<boolean> {
       { edits: listed.filter((edit) => edit.file === file), redactions: session.redactionsIn(file) },
     ]),
   );
-  const redactsOnly = listed.every(({ image }) => image === null);
-  const label = redactsOnly ? "Redacting" : "Applying edits";
+  const kinds = new Set(listed.map(({ kind }) => kind));
+  if ([...work.values()].some(({ redactions }) => redactions.length > 0)) {
+    kinds.add("box");
+  }
+  const [only] = kinds;
+  const hides = listed.some((edit) => edit.kind === "crop" && !session.isWhole(edit));
+  const all = kinds.size === 1 && only ? only : "image";
+  const [label, did] = WORDS[all === "crop" && !hides ? "whole" : all];
   const lost = due.flatMap((file) => {
     const its = lostOf(file);
     return its.length === 0 ? [] : [`${file.name} lost its ${LIST.format(its)}.`];
   });
   const without = [...new Set(due.flatMap(lostOf))];
+  const signed = due.filter((file) => pdfsOf(file).some((source) => source.signed));
   let done = false;
   let cancelled = false;
   closeSheet();
@@ -174,7 +196,7 @@ async function apply(): Promise<boolean> {
     const [first] = due;
     const what = due.length === 1 ? first?.name : counted(due.length, "file");
     const less = without.length === 0 ? "" : `, without ${LIST.format(without)}`;
-    desk.swap(made, `${what} ${redactsOnly ? "redacted" : "edited"}${less}`);
+    desk.swap(made, `${what} ${did}${less}`);
     session.settle(
       listed,
       new Map(due.flatMap(({ pages: before }) => before.map((page) => [page.id, page]))),
@@ -187,7 +209,9 @@ async function apply(): Promise<boolean> {
   own = null;
   session.applying = false;
   if (done) {
-    session.said = ["Applied.", ...lost, "Undo brings the original back."].join(" ");
+    const broken = signed.length > 0 ? [`The signatures of ${namesOf(signed)} are broken.`] : [];
+    const hidden = hides ? ["What is outside a crop is hidden, not removed."] : [];
+    session.said = ["Applied.", ...hidden, ...broken, ...lost, "Undo brings the original back."].join(" ");
   } else if (cancelled) {
     session.said = "Cancelled. Nothing was changed.";
   } else {
@@ -197,8 +221,13 @@ async function apply(): Promise<boolean> {
   return done;
 }
 
+/** A point of what the board shows, from the top-left of the page. */
+function located({ x, y }: Point): Point {
+  return { x: x + (session.sheet?.x ?? 0), y: y + (session.sheet?.y ?? 0) };
+}
+
 /** Of `size` around `middle`, else the middle of what shows of the page, but on it, in whole points. */
-function around(size: Size, page: Size, { x, y }: Point = board.middle()): Size & Point {
+function around(size: Size, page: Size, { x, y }: Point = located(board.middle())): Size & Point {
   const [height, width] = [Math.min(size.height, page.height), Math.min(size.width, page.width)];
   return {
     height,
@@ -229,19 +258,29 @@ async function addImage(file: File, middle?: Point): Promise<void> {
     const image = await readStamp(file);
     const [size = ADDED] = image.sizes;
     const room = sizeOf(ref);
+    const at = middle ?? located(board.middle());
+    if (session.mode === "crop") {
+      session.use("hand");
+    }
     const scale = Math.min(POINTS, (SHARE * room.width) / size.width, (SHARE * room.height) / size.height);
-    session.add(page, around({ height: size.height * scale, width: size.width * scale }, room, middle), image);
+    session.add(page, around({ height: size.height * scale, width: size.width * scale }, room, at), image);
   } catch (error) {
     desk.refuse(`Cannot add ${file.name}`, plainly(error));
   }
 }
 
 function added({ clientX: x, clientY: y }: DragEvent): Point | undefined {
-  return board.find({ x, y }) ?? undefined;
+  const at = board.find({ x, y });
+  return at ? located(at) : undefined;
 }
 
 /** Removes an edit of the page shown and focuses the one before it. */
 function removeShown(id: string): void {
+  if (session.mode === "crop") {
+    // What the page shows now stays there, to change.
+    session.remove(id);
+    return;
+  }
   const ids = session.shown.map((edit) => edit.id);
   const next = ids[ids.indexOf(id) - 1] ?? ids[ids.indexOf(id) + 1];
   if (next !== undefined) {
@@ -306,7 +345,7 @@ function command(event: KeyboardEvent): boolean {
       redo();
     }
   } else if (matchesShortcut(event, "mod+d")) {
-    if (session.chosen && !session.applying) {
+    if (session.chosen && session.chosen.kind !== "crop" && !session.applying) {
       session.duplicate(session.chosen);
     }
   } else {
@@ -475,7 +514,7 @@ async function settled(): Promise<boolean> {
         label="Hand"
         legend="Hand"
         onclick={() => {
-          session.mode = "hand";
+          session.use("hand");
         }}
         pressed={session.mode === "hand"}
       />
@@ -485,9 +524,17 @@ async function settled(): Promise<boolean> {
         label="Redact"
         legend="Redact"
         onclick={() => {
-          session.mode = "redact";
+          session.use("redact");
         }}
         pressed={session.mode === "redact"}
+      />
+      <Key
+        hint="Choose what of the page shows"
+        icon="crop"
+        label="Crop"
+        legend="Crop"
+        onclick={() => session.use("crop")}
+        pressed={session.mode === "crop"}
       />
       <Key
         blocked={session.applying ? busy : null}

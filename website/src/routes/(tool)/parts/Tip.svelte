@@ -2,6 +2,7 @@
 import { Button } from "@ui-sdk/svelte/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@ui-sdk/svelte/tooltip";
 import type { Snippet } from "svelte";
+import { steady } from "./steady.svelte.ts";
 
 // A button with a tooltip: why it is disabled, else its label if that does not show.
 interface Props {
@@ -19,9 +20,11 @@ interface Props {
 }
 
 const { children, class: name = "", label, onclick, plain = false, trigger, why = null }: Props = $props();
+const idle = steady(() => plain && why === null);
+const type = steady(() => (why === null ? "label" : "description"));
 </script>
 
-<Tooltip disabled={plain && why === null} type={why === null ? "label" : "description"}>
+<Tooltip disabled={idle()} type={type()}>
   <TooltipTrigger aria-label={label}>
     {#snippet render({ props })}
       {#if trigger}

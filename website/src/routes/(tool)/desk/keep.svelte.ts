@@ -27,7 +27,7 @@ const preference = createPreference({
   values: ["off", "on"],
 });
 
-/** `elsewhere`: another tab has the desk that is kept. `none`: this browser cannot. */
+/** `elsewhere`: another tab has the desk that is kept. `none`: this browser cannot, or what it has cannot be read. */
 export type Keeping = "elsewhere" | "none" | "off" | "on" | "starting";
 
 /** What a tab asks the others, and what the one that has the turn says. */
@@ -133,6 +133,11 @@ function reasonOf(error: unknown): string {
   return isFull(error) ? "the browser has no room left" : plainly(error);
 }
 
+const STILL_THERE = "Your files are still in this browser";
+
+/** How many files are named at most. */
+const NAMED = 3;
+
 /** What is told by one message that says how things are now. */
 const ABOUT = "keep";
 
@@ -197,7 +202,8 @@ class Keeper {
   holds = $state(false);
   /** The ids of those that were, and of seals. */
   readonly #kept = new Set<string>();
-  #failing = $state(false);
+  /** Why the last changes could not be written, as text; null if they were. */
+  #failing: string | null = $state(null);
   /** The files that the user was told are not kept. */
   #missed = "";
   #store: Store | null = null;
@@ -219,7 +225,20 @@ class Keeper {
     const [why] = files.flatMap((file) => [file, ...sourcesOf(file)]).flatMap(({ id }) => this.unkept.get(id) ?? []);
     return why === undefined
       ? null
-      : `${LIST.format(files.map(({ name }) => name))} ${files.length === 1 ? "is" : "are"} not remembered: ${why}.`;
+      : `${files.length > NAMED ? counted(files.length, "file") : LIST.format(files.map(({ name }) => name))} ${files.length === 1 ? "is" : "are"} not remembered: ${why}.`;
+  });
+
+  /** Why files are not remembered though they are to be, or cannot be, as text; null if nothing is in the way. */
+  readonly refusal: string | null = $derived.by(() => {
+    if (this.state === "none") {
+      return this.holds
+        ? "What was remembered cannot be read, so files are not remembered. Remove all files to start again."
+        : "This browser cannot remember files: download them before you close this page.";
+    }
+    if (this.state === "elsewhere") {
+      return this.wanted ? "Open in another tab: files here are remembered once it is closed." : null;
+    }
+    return this.missing ?? (this.#failing && `Your last changes are not remembered: ${this.#failing}.`);
   });
 
   /** Whether files are being written, or are about to be. */
@@ -229,7 +248,7 @@ class Keeper {
 
   /** Whether closing the page loses files, or the last changes to them. */
   readonly loses: boolean = $derived(
-    desk.files.length > 0 && (this.state !== "on" || this.missing !== null || this.#failing || this.#pending),
+    desk.files.length > 0 && (this.state !== "on" || this.missing !== null || this.#failing !== null || this.#pending),
   );
 
   /** Whether part of `file` could not be written. */
@@ -268,18 +287,26 @@ class Keeper {
   }
 
   async #begin(store: Store, whence: string): Promise<void> {
-    try {
-      if (this.wanted) {
-        await this.#restore(store, whence);
-      } else {
-        await store.clear();
+    this.#store = store;
+    this.state = "starting";
+    await this.#do(async () => {
+      const { wanted } = this;
+      try {
+        if (wanted) {
+          await this.#restore(store, whence);
+        } else {
+          await store.clear();
+        }
+        this.state = wanted ? "on" : "off";
+      } catch (error) {
+        // They may be there still.
+        this.holds = true;
+        this.#stayOut("none", "This browser cannot remember files");
+        desk.refuse(wanted ? "Cannot bring back your files" : STILL_THERE, reasonOf(error));
       }
-      this.#store = store;
-      this.state = this.wanted ? "on" : "off";
-    } catch (error) {
-      this.#stayOut("none", "This browser cannot remember files");
-      desk.refuse("Cannot bring back your files", reasonOf(error));
-    }
+    });
+    // It may have been switched meanwhile. Not waited for, as that waits for the desk, which waits for this.
+    this.#turning = this.#turning.then(async () => await this.#follow());
   }
 
   #stayOut(state: "elsewhere" | "none", note: string): void {
@@ -384,9 +411,9 @@ class Keeper {
       this.#tell();
       await this.#tidy(store);
     } catch (error) {
-      if (!this.#failing) {
-        this.#failing = true;
-        desk.refuse("Your last changes are not remembered", reasonOf(error), undefined, ABOUT);
+      if (this.#failing === null) {
+        this.#failing = reasonOf(error);
+        desk.refuse("Your last changes are not remembered", this.#failing, undefined, ABOUT);
       }
     }
     this.#tellMissing();
@@ -394,8 +421,8 @@ class Keeper {
 
   /** Takes back that the last changes are not remembered. */
   #recover(): void {
-    if (this.#failing) {
-      this.#failing = false;
+    if (this.#failing !== null) {
+      this.#failing = null;
       // Told of again, if they are still.
       this.#missed = "";
       toast.dismiss(ABOUT);
@@ -457,7 +484,7 @@ class Keeper {
     this.#missed = told;
     const [only] = names;
     if (only === undefined) {
-      if (!this.#failing) {
+      if (this.#failing === null) {
         toast.dismiss(ABOUT);
       }
       return;
@@ -540,14 +567,19 @@ class Keeper {
 
   /** Deletes all that is on the device, which nothing may read. */
   async #wipe(store: Store): Promise<void> {
-    await store.clear();
+    // First, so that if it fails halfway all is written again.
     this.#kept.clear();
+    this.#written = nothingWritten();
+    await store.clear();
     this.unkept = new Map();
     this.#recover();
     this.#tellMissing();
     this.holds = false;
-    this.#written = nothingWritten();
     this.told = false;
+    if (this.state === "none") {
+      // What could not be read is gone.
+      this.state = this.wanted ? "on" : "off";
+    }
   }
 
   /** Runs `task`, with `failed` for the title if it fails. */
@@ -573,21 +605,22 @@ class Keeper {
     if (this.wanted && this.state === "off") {
       this.state = "on";
     }
-    if (this.wanted || this.state !== "on") {
+    if (this.wanted || !(this.state === "on" || this.holds)) {
       return;
     }
-    await this.#exclusively("Your files are still in this browser", async (store) => {
+    await this.#exclusively(STILL_THERE, async (store) => {
       await Promise.all([...desk.sources()].filter(({ id }) => this.#kept.has(id)).map(takeOff));
       // What is read from now on is in memory.
       await still();
       if (this.wanted) {
         return;
       }
-      this.state = "off";
       await this.#wipe(store);
+      this.state = "off";
     });
     if (this.state === "on" && !this.wanted) {
       preference.set("on");
+      this.changed();
     }
   }
 
@@ -595,7 +628,7 @@ class Keeper {
   async clear(): Promise<void> {
     desk.happened = { kind: "delete" };
     desk.clear("All files removed");
-    await this.#exclusively("Your files are still in this browser", async (store) => {
+    await this.#exclusively(STILL_THERE, async (store) => {
       await still();
       await this.#wipe(store);
     });

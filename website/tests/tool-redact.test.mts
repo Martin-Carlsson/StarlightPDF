@@ -469,11 +469,11 @@ it("boxes can be added, moved, resized and removed by keyboard alone", { timeout
 
 it("a page that cannot be shown says why", { timeout: LIMIT }, async () => {
   await onTool(async (page) => {
-    // Its font has no Widths.
-    await page.choose(corpus("redact", "text-widths-absent.pdf"));
+    // It declares an image larger than the library decodes (tests/conformance/render.tsv).
+    await page.choose(corpus("render", "image-decoded-limit-jpx-declared.pdf"));
     await page.click("Redact");
     const why =
-      'document.querySelector("[role=dialog]")?.textContent.includes("Cannot show the page: It uses something that is not supported yet.")';
+      'document.querySelector("[role=dialog]")?.textContent.includes("Cannot show the page: It is too large or too complex.")';
     assert.equal(await page.settled(why, true), true);
   });
 });

@@ -16,13 +16,14 @@ const FORM_PAGE: PdfPage = { content: "0 0 m 100 100 l S", rotation: 0, size: [2
 const TITLE = "return (await pdf.infoDictionary()).title;";
 const CIPHER = "return (await pdf.encryption()).cipher;";
 const TOASTS = `[...document.querySelectorAll("[data-slot=toast]")].map((toast) => toast.textContent).join()`;
-/** Page expression: whether the switch can be used, and what is said of it. */
+/** Page expression: whether the switch, in the top row, can be used, and what is said of it there for all to see. */
 const REMEMBERS = `((found) => found && [
   !found.matches(":disabled, [aria-disabled=true]"),
-  document.getElementById(found.getAttribute("aria-describedby"))?.textContent.trim(),
-])(document.querySelector("[role=switch]"))`;
+  [document.getElementById(found.getAttribute("aria-describedby"))].find((told) =>
+    told?.checkVisibility({ visibilityProperty: true }))?.textContent.trim(),
+])(document.querySelector("header [role=switch]"))`;
 
-const KEEPS = "Nothing is uploaded. Passwords are not remembered.";
+const KEEPS = "Your files stay on your device";
 
 /** Page script: `stored`, which gives the text of each file on the device, by its path. */
 const STORED = `const stored = async (directory, path = "", found = {}) => {
@@ -53,11 +54,12 @@ throw new Error("timed out waiting for ${check.replaceAll('"', "'")} in " + JSON
   >;
 }
 
-/** Waits until the desk kept has files of `names`. */
+/** Waits until the desk kept has files of `names`, and no write is under way, for which Chrome has a file beside it. */
 async function kept(page: ToolPage, ...names: string[]): Promise<Record<string, string>> {
   const list = names.map((name) => `"name":${JSON.stringify(name)}`);
   const files = `((found["desk/desk.json"] ?? "").split('"sources":[')[0].match(/"name":"[^"]*"/gu)?.join() ?? "")`;
-  return await stored(page, `${files} === ${JSON.stringify(list.join())}`);
+  const written = '!Object.keys(found).some((path) => path.endsWith(".crswap"))';
+  return await stored(page, `${written} && ${files} === ${JSON.stringify(list.join())}`);
 }
 
 /** A PNG of one pixel, in Base64. */
@@ -392,6 +394,129 @@ it("a file that the browser has no room for is named once, and remembered when t
   });
 });
 
+it("with no room left, switching off still deletes what is remembered", { timeout: LIMIT }, async () => {
+  await onTool(async (page) => {
+    await page.choose(TARGET);
+    await kept(page, "target.pdf");
+    await page.limit(1);
+    await page.choose(LINKS);
+    const why = [true, "links.pdf is not remembered: the browser has no room left."];
+    assert.deepEqual(await page.settled(REMEMBERS, why), why);
+    await page.click(REMEMBER, "switch");
+    await stored(page, NOTHING);
+    assert.deepEqual(await page.pages("target.pdf"), [FIRST, SECOND]);
+  });
+});
+
+it("switched off while the files are being brought back, none stays in the browser", { timeout: LIMIT }, async () => {
+  await onTool(async (page) => {
+    await page.choose(TARGET);
+    await kept(page, "target.pdf");
+    await saved(page);
+    await page.reload(hold("FileSystemDirectoryHandle.prototype", "getFileHandle"));
+    await page.run(REACHED);
+    await page.click(REMEMBER, "switch");
+    await page.run("globalThis.go();");
+    await stored(page, NOTHING);
+    assert.deepEqual(await page.pages("target.pdf"), [FIRST, SECOND]);
+  });
+});
+
+/** Page script: has `name` of `holder` fail once if its first argument is `given`, if that is not undefined. */
+function failOnce(holder: string, name: string, given?: string): string {
+  return `{
+  const held = ${holder}.${name};
+  ${holder}.${name} = async function (...all) {
+    if (${given === undefined} || all[0] === ${JSON.stringify(given)}) {
+      ${holder}.${name} = held;
+      throw new DOMException("Not now", "InvalidStateError");
+    }
+    return await held.apply(this, all);
+  };
+}`;
+}
+
+it("what cannot be read when the page opens can be deleted, and files are remembered again", {
+  timeout: LIMIT,
+}, async () => {
+  await onTool(async (page) => {
+    await page.choose(TARGET);
+    await kept(page, "target.pdf");
+    await saved(page);
+    await page.reload(failOnce("FileSystemFileHandle.prototype", "getFile"));
+    const why = [
+      false,
+      "What was remembered cannot be read, so files are not remembered. Remove all files to start again.",
+    ];
+    assert.deepEqual(await page.settled(REMEMBERS, why), why);
+    await page.click("Remove all files");
+    await page.click("Remove all");
+    await stored(page, NOTHING);
+    assert.deepEqual(await page.settled(REMEMBERS, [true, KEEPS]), [true, KEEPS]);
+    await page.choose(LINKS);
+    await kept(page, "links.pdf");
+  });
+});
+
+it("if the files cannot be deleted, the switch stays on and they stay remembered", { timeout: LIMIT }, async () => {
+  await onTool(async (page) => {
+    await page.choose(TARGET);
+    await kept(page, "target.pdf");
+    await saved(page);
+    await page.run(failOnce("FileSystemDirectoryHandle.prototype", "removeEntry", "desk"));
+    await page.click(REMEMBER, "switch");
+    const told = ["Your files are still in this browser"];
+    assert.deepEqual(await page.settled(TITLES, told), told);
+    const on = 'document.querySelector("header [role=switch]").ariaChecked';
+    assert.equal(await page.settled(on, "true"), "true");
+    await kept(page, "target.pdf");
+    await page.click(REMEMBER, "switch");
+    await stored(page, NOTHING);
+  });
+});
+
+it("a second tab can switch remembering off for all, but removes only its own files", {
+  timeout: LIMIT,
+}, async () => {
+  await onTool(async (page) => {
+    await page.choose(TARGET);
+    await kept(page, "target.pdf");
+    await page.run('document.querySelector("h1").onclick = () => { globalThis.tab ??= open("/"); };');
+    await page.doubleClick('document.querySelector("h1")');
+    // In the other tab.
+    const there = `const all = (selector) => [...tab.document.querySelectorAll(selector)];
+const press = async (name) => (await until(name, () => all("button").find((key) => key.textContent.trim() === name))).click();
+const flip = () => all("[role=switch]")[0].click();
+`;
+    await page.run(`await until("the other page", () => tab.document?.querySelector("[data-keeping=elsewhere]"));
+${there}
+const files = new tab.DataTransfer();
+files.items.add(new tab.File([Uint8Array.fromBase64("${DOT}")], "dot.png"));
+const input = all("input[type=file]")[0];
+input.files = files.files;
+input.dispatchEvent(new tab.Event("change", { bubbles: true }));
+await until("its tray", () => all(".tray")[0]);
+flip();`);
+    await stored(page, NOTHING);
+    const off = [true, "Files are gone once you close this page."];
+    assert.deepEqual(await page.settled(REMEMBERS, off), off);
+    assert.deepEqual(await page.pages("target.pdf"), [FIRST, SECOND]);
+    await page.run(`${there}flip();`);
+    const before = await kept(page, "target.pdf");
+    const said = await page.run(`${there}
+await press("Read more");
+const panel = await until("the panel", () => all("[role=dialog]")[0]?.innerText);
+await press("Remove all files");
+const asked = await until("the question", () => all("[role=alertdialog]")[0]?.innerText);
+await press("Remove all");
+await until("no files", () => all(".tray").length === 0);
+return [panel, asked].map((text) => text.includes("from this page only") && text.includes("the other tab"));`);
+    assert.deepEqual(said, [true, true]);
+    assert.deepEqual(await kept(page, "target.pdf"), before);
+    assert.deepEqual(...(await page.desk(["target.pdf", "Page 1", "Page 2"])));
+  });
+});
+
 it("the browser asks before the page closes only if files would be lost", { timeout: LIMIT }, async () => {
   await onTool(async (page) => {
     assert.equal(await page.run(`return ${ASKS};`), false);
@@ -530,6 +655,8 @@ it("that the last changes are not remembered is told until they are", { timeout:
     await page.click("Rotate right");
     const told = ["Your last changes are not remembered"];
     assert.deepEqual(await page.settled(TITLES, told), told);
+    const why = [true, "Your last changes are not remembered: the browser has no room left."];
+    assert.deepEqual(await page.settled(REMEMBERS, why), why);
     assert.equal(await page.settled(ASKS, true), true);
     await page.limit(100_000_000);
     await page.click("Rotate right");

@@ -4,6 +4,7 @@ import { Tooltip, TooltipContent, TooltipShortcut, TooltipTrigger } from "@ui-sd
 import type { Snippet } from "svelte";
 import Icon from "../parts/Icon.svelte";
 import { shownKeys } from "../parts/keys.ts";
+import { steady } from "../parts/steady.svelte.ts";
 import type { Action } from "./actions.ts";
 
 interface Props extends Pick<Action, "icon" | "label" | "longest" | "shortcut"> {
@@ -37,6 +38,7 @@ const {
 const disabled = $derived(blocked !== null);
 const told = $derived(blocked ?? hint);
 const keys = $derived(shownKeys(shortcut));
+const type = steady(() => (told === undefined ? "label" : "description"));
 </script>
 
 {#snippet face()}
@@ -46,7 +48,7 @@ const keys = $derived(shownKeys(shortcut));
   {/if}
 {/snippet}
 
-<Tooltip type={told === undefined ? "label" : "description"} {...keys === undefined ? {} : { shortcut: keys }}>
+<Tooltip type={type()} {...keys === undefined ? {} : { shortcut: keys }}>
   <TooltipTrigger aria-label={label}>
     {#snippet render({ props })}
       {#if trigger}

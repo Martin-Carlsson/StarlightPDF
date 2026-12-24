@@ -397,7 +397,8 @@ class Desk {
 
   /**
    * Puts the files that `made` gives for a file in its place, all as one step: how a tool applies what it did. Throws if
-   * one of them has changed since or is gone; a new name does not count. Several for one are a cut.
+   * one of them has changed since or is gone; a new name does not count. Several for one are a cut,
+   * unless it is one of them: then the first of the others is shown.
    */
   swap(made: ReadonlyMap<DeskFile, readonly DeskFile[]>, note: string): void {
     const byId = new Map([...made].map(([file, parts]) => [file.id, { file, parts }]));
@@ -416,12 +417,19 @@ class Desk {
       }
       return found.parts.map((part) => (part.name === found.file.name ? { ...part, name: now.name } : part));
     });
-    if ([...made.values()].some((parts) => parts.length > 1)) {
+    if ([...made].some(([file, parts]) => parts.length > 1 && !parts.includes(file))) {
       this.#happen("cut");
     } else {
       this.job?.made();
     }
     this.change(files, note);
+    // One made beside it is to be seen.
+    const [page] = [...made].flatMap(([file, parts]) =>
+      parts.includes(file) ? parts.filter((part) => part !== file).flatMap(({ pages }) => pages) : [],
+    );
+    if (page) {
+      this.made = { focus: false, page: page.id };
+    }
   }
 
   #happen(kind: Happening): void {

@@ -11,14 +11,24 @@ import {
   type ResizeBox,
   type ResizeDraft,
   type ResizeHandle,
-  resizeMessage,
   type Viewport,
 } from "@ui-sdk/core";
 import { createParts } from "@ui-sdk/svelte/primitive";
 import type { Size } from "../library.ts";
-import { drawn, MARGIN, type Point, placed, pointOn, pulled, scaled } from "./geometry.ts";
+import {
+  drawn,
+  MARGIN,
+  millimetres,
+  type Point,
+  placed,
+  pointOn,
+  pulled,
+  type Side,
+  scaled,
+  sideOf,
+} from "./geometry.ts";
 
-/** Points an arrow key moves by, and once held. */
+/** Points an arrow key moves by, and once held, or for a side with Shift. */
 const STEP = 1;
 const HELD_STEP = 10;
 /** What a drop rounds to, in points: too little to see, as a box must cover what was drawn over. */
@@ -27,6 +37,8 @@ const FINE_STEP = 1 / 1024;
 const PAN = 60;
 /** CSS pixels per point at 100%. */
 const PIXELS = 96 / 72;
+/** CSS pixels that a slip of the pointer goes at most. */
+const SLIP = 8;
 const ZOOM_STEP = 1.25;
 /** The least and most zoom, unless the whole page needs less, or more than a quarter of it. */
 const [LEAST_ZOOM, MOST_ZOOM] = [0.1, 8];
@@ -56,11 +68,17 @@ interface BoardOptions {
   controller?: ReturnType<typeof createBoardController>;
   /** Whether a drag on the page draws a box; else it pans. */
   drawing?: boolean;
+  /** The key of what a drag draws, if it is always the same one. */
+  draws?: string | null;
   /** Whether a box keeps its proportions. */
   keeps?: (key: string) => boolean;
   /** What screen readers hear for a box's key. */
   label?: (key: string) => string;
+  /** The least width and height of a box, in points; what is drawn smaller both ways is then dropped. */
+  least?: number | undefined;
   onBoxesChange?: (boxes: Boxes, details: ChangeDetails) => void;
+  /** A box was drawn, also one with the key of one before. */
+  onDrawn?: (key: string) => void;
   /** Delete or Backspace was pressed on a box. */
   onRemove?: (key: string) => void;
   onSelectedChange?: (selected: string | null, details: ChangeDetails) => void;
@@ -93,6 +111,12 @@ interface HandleProps {
   box: string;
   corner: ResizeHandle;
   id: string;
+}
+
+interface SideProps {
+  box: string;
+  id: string;
+  side: Side;
 }
 
 const WHOLE: Viewport = { x: 0, y: 0, zoom: 1 };
@@ -128,6 +152,8 @@ const board = definePrimitive({
     const { store } = context;
     let grip: Grip | null = null;
     let held = false;
+    /** Whether a press is about to focus what it is on: of a tap that is once the finger is up. */
+    let focusing = false;
     /** The key of the box drawn last, until that is told. */
     let fresh: string | null = null;
     /** The fingers on the frame, as last seen. */
@@ -198,6 +224,12 @@ const board = definePrimitive({
     function keeps(key: string): boolean {
       return context.options().keeps?.(key) ?? false;
     }
+    /** Whether `box`, just drawn, is but a slip of the pointer. */
+    function slipped({ height, width }: ResizeBox): boolean {
+      const { least } = context.options();
+      const slip = Math.max(least ?? 0, SLIP / (PIXELS * (store.get().view?.zoom ?? 1)));
+      return least !== undefined && Math.max(height, width) - slip < FINE_STEP;
+    }
     const resize = createResize<BoardState>(context, {
       aspect: (key) => {
         const box = store.get().boxes[key];
@@ -212,17 +244,25 @@ const board = definePrimitive({
           fresh = null;
           return `${rest.label} drawn.`;
         }
-        return resizeMessage({
-          ...rest,
-          box: {
-            height: Math.round(box.height),
-            width: Math.round(box.width),
-            x: Math.round(box.x),
-            y: Math.round(box.y),
-          },
-        });
+        const { height, width, x, y } = box;
+        return rest.handle === "move"
+          ? `${rest.label} moved to ${millimetres(x)}, ${millimetres(y)} mm.`
+          : `${rest.label} resized to ${millimetres(width)} by ${millimetres(height)} mm.`;
       },
-      set: (boxes, details) => change("boxes", boxes, details),
+      min: (key) => {
+        const { least = 1 } = context.options();
+        const { height = least, width = least } = store.get().boxes[key] ?? {};
+        return { height: Math.min(least, height), width: Math.min(least, width) };
+      },
+      set: (boxes, details) => {
+        const key = grip?.box === null && details.reason === "drag" ? fresh : null;
+        const box = key === null ? undefined : boxes[key];
+        const done = !(box && slipped(box)) && change("boxes", boxes, details);
+        if (done && key !== null) {
+          context.options().onDrawn?.(key);
+        }
+        return done;
+      },
       // UI SDK follows the pointer in the window, which is not where the page is once it is panned or zoomed.
       snap: (box, { event }) => {
         if (grip === null) {
@@ -230,12 +270,13 @@ const board = definePrimitive({
         }
         const { x, y } = pointAt(event);
         const by = { x: x - grip.from.x, y: y - grip.from.y };
+        const limits = { least: context.options().least, size: size() };
         if (grip.box === null) {
-          return drawn(grip.from, by, size());
+          return drawn(grip.from, by, limits);
         }
         return grip.keeps && grip.handle !== "move"
           ? scaled(grip.box, grip.handle, by, size())
-          : pulled(grip.box, grip.handle, by, size());
+          : pulled(grip.box, grip.handle, by, limits);
       },
       step: () => FINE_STEP,
     });
@@ -286,6 +327,17 @@ const board = definePrimitive({
         const early = { capture: true, signal: stop.signal };
         el.addEventListener("pointerdown", press, early);
         el.addEventListener(
+          "mousedown",
+          () => {
+            focusing = true;
+            // The focus moves before any other task.
+            setTimeout(() => {
+              focusing = false;
+            });
+          },
+          early,
+        );
+        el.addEventListener(
           "pointermove",
           (event) => {
             held &&= event.buttons > 0;
@@ -314,7 +366,7 @@ const board = definePrimitive({
         };
       },
       draw(event: PointerEvent, el: HTMLElement): void {
-        const key = crypto.randomUUID();
+        const key = context.options().draws ?? crypto.randomUUID();
         fresh = key;
         resize.surfacePointerdown(event, key, hold(event, "se"), el);
       },
@@ -326,17 +378,20 @@ const board = definePrimitive({
       fit(fit: "page" | "width"): void {
         show({ x: MARGIN, y: MARGIN, zoom: zoomFor(fit) }, fit);
       },
-      /** Has the page take keys, as a press does not focus it. */
-      focus(): void {
-        context.element("page")?.focus({ preventScroll: true });
+      /** Has the page take keys, or the box `key`, as a press does not focus them. */
+      focus(key?: string): void {
+        const el = key === undefined ? context.element("page") : context.element("box", key);
+        el?.focus({ preventScroll: true });
       },
       grab(event: PointerEvent, key: string, handle: ResizeHandle, el: HTMLElement): void {
+        fresh = null;
         hold(event, handle, key);
         resize.pointerdown(event, key, handle, el);
       },
       /** A key on a box. */
       handle(event: KeyboardEvent, key: string): void {
         const arrow = ARROWS.get(event.key);
+        fresh = null;
         if (event.key === "Delete" || event.key === "Backspace") {
           event.preventDefault();
           context.options().onRemove?.(key);
@@ -348,6 +403,8 @@ const board = definePrimitive({
         }
       },
       held: () => held,
+      /** Whether a press, not a key, moves the focus now. */
+      pressed: () => held || focusing,
       keydown(event: KeyboardEvent): boolean {
         if (room().width === 0) {
           // Not shown.
@@ -381,6 +438,22 @@ const board = definePrimitive({
         };
       },
       pan,
+      /** A key on a side of a box. */
+      pull(event: KeyboardEvent, key: string, side: Side): void {
+        const arrow = ARROWS.get(event.key);
+        if (!arrow || event.altKey || event.ctrlKey || event.metaKey) {
+          this.handle(event, key);
+          return;
+        }
+        // Along the side too, which else turned the page.
+        event.preventDefault();
+        fresh = null;
+        const by = event.repeat || event.shiftKey ? HELD_STEP : STEP;
+        const [x, y] = arrow;
+        if ((side === "e" || side === "w" ? x : y) !== 0) {
+          resize.resizeBy(key, side, x * by, y * by, { event, reason: "resize-key" });
+        }
+      },
       refit,
       restart(): void {
         const { fit, view } = store.get();
@@ -390,10 +463,10 @@ const board = definePrimitive({
           show({ ...view, y: MARGIN }, null);
         }
       },
-      reveal(key: string): void {
+      reveal(key: string, side?: Side): void {
         const box = store.get().boxes[key];
         if (box) {
-          bring(box);
+          bring(side ? sideOf(box, side) : box);
         }
       },
       select(selected: string | null, event: Event, reason: "focus-in" | "item-press" = "item-press"): void {
@@ -415,9 +488,12 @@ const board = definePrimitive({
     boxes: "value",
     controller: "value",
     drawing: "boolean",
+    draws: "string",
     keeps: "action",
     label: "action",
+    least: "number",
     onBoxesChange: "callback",
+    onDrawn: "callback",
     onRemove: "callback",
     onSelectedChange: "callback",
     onZoom: "callback",
@@ -435,7 +511,10 @@ const board = definePrimitive({
       on: {
         focus: (event, { api, key }) => {
           api.select(key, event, "focus-in");
-          api.reveal(key);
+          // A press is on what shows of it already.
+          if (!api.pressed()) {
+            api.reveal(key);
+          }
         },
         keydown: (event, { api, key }) => {
           api.handle(event, key);
@@ -455,12 +534,13 @@ const board = definePrimitive({
     handle: slot<HandleProps>({
       attrs: (_state, { props }) => ({ "aria-hidden": "true", "data-corner": props.corner }),
       on: {
-        // Leaves the focus on the box.
+        // Leaves the focus on its box.
         mousedown: (event) => {
           event.preventDefault();
         },
         pointerdown: (event, { api, el, props }) => {
           if (el) {
+            api.focus(props.box);
             api.grab(event, props.box, props.corner, el);
           }
         },
@@ -485,6 +565,36 @@ const board = definePrimitive({
         boxes: draft ? { ...boxes, [draft.key]: draft.box } : boxes,
         scale: view ? 1 / (PIXELS * view.zoom) : 0,
       }),
+    }),
+    /** A side of a box, to pull it by; its name and value are for who shows it. */
+    side: slot<SideProps>({
+      attrs: (_state, { props }) => ({
+        "aria-orientation": props.side === "e" || props.side === "w" ? "vertical" : "horizontal",
+        "data-side": props.side,
+        tabindex: "0",
+      }),
+      focus: "tab-stop",
+      on: {
+        focus: (event, { api, props }) => {
+          api.select(props.box, event, "focus-in");
+          api.reveal(props.box, props.side);
+        },
+        keydown: (event, { api, props }) => {
+          api.pull(event, props.box, props.side);
+        },
+        // As of a handle.
+        mousedown: (event) => {
+          event.preventDefault();
+        },
+        pointerdown: (event, { api, el, props }) => {
+          if (el) {
+            api.focus(props.box);
+            api.grab(event, props.box, props.side, el);
+          }
+        },
+      },
+      props: { box: "string", id: "string", side: "string" },
+      role: "separator",
     }),
     root: slot({
       attrs: ({ drawing }) => ({ "data-drawing": drawing ? "" : undefined }),
@@ -531,7 +641,8 @@ export { ZOOM_STEP };
 /** Its page's content is given `boxes`, those to render, a box being drawn included, and `scale`, points per CSS pixel. */
 export const {
   Root: BoardFrame,
+  Side: BoardSide,
   Page: BoardPage,
   Box: BoardBox,
   Handle: BoardHandle,
-} = createParts(board, { box: "rect", handle: "rect", page: "svg", root: "div" });
+} = createParts(board, { box: "rect", handle: "rect", page: "svg", root: "div", side: "rect" });
