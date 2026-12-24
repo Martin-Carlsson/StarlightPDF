@@ -206,7 +206,7 @@ use crate::names::names;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum Capability {
-    /// Conversion in and out.
+    /// Conversion out to plain text, Markdown and HTML.
     Conversion,
     /// Text recognition.
     Ocr,
@@ -485,11 +485,14 @@ pub struct Version {
 /// The parts this build includes.
 #[must_use]
 pub fn capabilities() -> Vec<Capability> {
-    if cfg!(feature = "rendering") {
-        vec![Capability::Rendering]
-    } else {
-        Vec::new()
+    let mut found = Vec::new();
+    if cfg!(feature = "conversion") {
+        found.push(Capability::Conversion);
     }
+    if cfg!(feature = "rendering") {
+        found.push(Capability::Rendering);
+    }
+    found
 }
 
 /// Compressor steps the calling thread has taken. For tests only; outside semver.
