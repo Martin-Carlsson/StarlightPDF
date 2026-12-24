@@ -1,14 +1,15 @@
 //! A document's text as plain text, Markdown (`CommonMark` 0.31.2) or HTML.
 
 use alloc::sync::Arc;
+use core::cell::Cell;
 
 use crate::extract::{Block, BlockUnit, OutputFormat};
 use crate::output::Sink;
-use crate::overlay::Overlay;
+use crate::overlay::{Overlay, Reading};
 use crate::page;
 use crate::progress::Progress;
 use crate::render::grouping::spaced;
-use crate::render::job::Pace;
+use crate::render::job::{Pace, WORK_STEP};
 use crate::render::{Subject, characters};
 use crate::store::{Bounds, Held, Objects, Store, work_limit};
 use crate::used::spend;
@@ -175,16 +176,23 @@ where
     Ok((written.text.unwrap_or_default(), value))
 }
 
-/// The pace of `done` of `total` pages, `work` each, in `bounds`, told to `progress`.
+/// The pace of `done` of `total` pages, `work` each, in `bounds`, stale once `reading` is, told to
+/// `progress`.
 fn paced<'run>(
     bounds: &'run Bounds,
-    (overlay, progress): (&Arc<Overlay>, Option<&'run dyn Progress>),
+    (reading, progress): (&Reading, Option<&'run dyn Progress>),
     (work, done, total): (u64, u64, u64),
 ) -> Pace<'run> {
-    let pace = Pace::new(bounds, overlay, progress, (work, OPERATION));
-    pace.done.set(done);
-    pace.height.set(total);
-    pace
+    bounds.work.set(work);
+    Pace {
+        checkpoint: Cell::new(work.saturating_sub(WORK_STEP)),
+        done: Cell::new(done),
+        height: Cell::new(total),
+        operation: OPERATION,
+        overlay: reading.again(),
+        progress,
+        work: &bounds.work,
+    }
 }
 
 /// Adds a page of `blocks`, each line apart, as plain text to `out`, spending through `objects`,
@@ -239,7 +247,8 @@ pub(crate) fn write(
         |listed| u64::try_from(listed.len()).unwrap_or(u64::MAX),
     );
     let before = Bounds::default();
-    let told = paced(&before, (overlay, progress), (work, 0, total));
+    let reading = Reading::new(overlay);
+    let told = paced(&before, (&reading, progress), (work, 0, total));
     told.report()?;
     let html_out = format == OutputFormat::Html;
     if html_out {
@@ -262,7 +271,7 @@ pub(crate) fn write(
         .map_or_else(|| all.next(), |indices| indices.next().copied())
     {
         let bounds = Bounds::default();
-        let pace = paced(&bounds, (overlay, progress), (work, done, total));
+        let pace = paced(&bounds, (&reading, progress), (work, done, total));
         let target = Subject {
             id: page::find(store, overlay, index)?.object(),
             overlay,

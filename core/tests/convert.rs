@@ -14,8 +14,10 @@ use std::fs;
 #[cfg(feature = "conversion")]
 use std::io;
 #[cfg(feature = "conversion")]
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, Once, PoisonError};
 
+#[cfg(feature = "conversion")]
+use starlightpdf::arrange::InsertBlankPageOptions;
 #[cfg(feature = "conversion")]
 use starlightpdf::document::{Document, OpenOptions, PageOptions};
 #[cfg(feature = "conversion")]
@@ -27,6 +29,30 @@ use starlightpdf::output::{Append, AppendSinkOptions, MemorySinkOptions, Sink};
 #[cfg(feature = "conversion")]
 use starlightpdf::progress::Progress;
 use starlightpdf::{Capability, capabilities};
+#[cfg(feature = "conversion")]
+use starlightpdf::{ErrorCode, PdfError};
+
+/// A sink that, on its first write, inserts a page at the start of its document.
+#[cfg(feature = "conversion")]
+struct Editor {
+    /// The document edited.
+    document: Document,
+    /// Set once the page is inserted.
+    edited: Once,
+}
+
+#[cfg(feature = "conversion")]
+impl Append for Editor {
+    fn append(&self, _bytes: &[u8]) -> io::Result<()> {
+        let mut result = Ok(());
+        self.edited.call_once(|| {
+            let mut options = InsertBlankPageOptions::default();
+            options.index = Some(0);
+            result = self.document.insert_blank_page(&options).map(drop);
+        });
+        result.map_err(io::Error::other)
+    }
+}
 
 /// What reached the sink or the progress callback, in order.
 #[cfg(feature = "conversion")]
@@ -68,6 +94,30 @@ impl Progress for Log {
         self.push(Event::Done(done));
         true
     }
+}
+
+/// An edit made while `convert_to` writes fails it `StaleHandle`, here one made as the HTML head is
+/// written (handles ADR).
+///
+/// # Errors
+///
+/// If a call fails otherwise or the conversion does not fail `StaleHandle`.
+#[cfg(feature = "conversion")]
+#[test]
+fn an_edit_during_conversion_fails_stale_handle() -> Result<(), Box<dyn Error>> {
+    let document = corpus("convert/pages.pdf")?;
+    let append: Arc<dyn Append> = Arc::new(Editor {
+        document: document.clone(),
+        edited: Once::new(),
+    });
+    let sink = Sink::from_append(&append, &AppendSinkOptions::default())?;
+    let mut options = ConvertToOptions::default();
+    options.format = OutputFormat::Html;
+    let converted = document.convert_to(&sink, None, &options);
+    if converted.as_ref().err().map(PdfError::code) != Some(ErrorCode::StaleHandle) {
+        return Err(format!("converted: {converted:?}").into());
+    }
+    Ok(())
 }
 
 /// `capabilities` lists `Conversion` exactly where it is built in
