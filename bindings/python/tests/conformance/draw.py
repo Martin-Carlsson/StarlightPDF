@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, TypedDict, cast
 import starlightpdf
 
 from conformance import (
+    EDITS,
     IMAGE_READS,
     any_real,
     blocks,
@@ -23,6 +24,7 @@ from conformance import (
     real_number,
     reopen,
     source,
+    turned,
     twice,
     warnings,
 )
@@ -262,14 +264,16 @@ def drawn(args: list[str], expected: str) -> str:
     """Draw the image first in `args` `draws=` times on a page; save, reopen, read."""
     path, *options = args
     values = {"format": one_of(FORMATS), "read": one_of(IMAGE_READS | {"render"})}
-    given = parse(options, IMAGE, {"read"}, values)
+    given = parse(options, IMAGE | EDITS, {"read"}, values)
     index = integer(given.get("index", "0"))
     if "on" in given:
         document = open_document(source("bytes", given["on"]), given)
+        turned(document, options)
         page = document.page(index=index)
     else:
         document = starlightpdf.Document.create(policy_of(given))
         page = blank(document, given)
+        turned(document, options)
     image = source("bytes", path)
     mask = source("bytes", given["mask"]) if "mask" in given else None
     drawing = cast("ImageOptions", chosen(given, IMAGE_VALUES))

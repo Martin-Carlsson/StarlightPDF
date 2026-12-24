@@ -56,7 +56,9 @@ use starlightpdf::metadata::SetInfoDictionaryOptions;
 use starlightpdf::navigation::AddBookmarkOptions;
 use starlightpdf::objects::{ObjectId, ObjectOptions, StreamDataOptions};
 use starlightpdf::output::{Append, AppendSinkOptions, MemorySinkOptions};
-use starlightpdf::page::{BoundaryOptions, RotateByOptions, SetRotationOptions};
+use starlightpdf::page::{
+    BoundaryOptions, RotateByOptions, ScaleByOptions, SetBoundaryOptions, SetRotationOptions,
+};
 use starlightpdf::progress::Progress;
 use starlightpdf::rendering::RenderOptions;
 use starlightpdf::{
@@ -1067,6 +1069,36 @@ impl Page {
         self.0.rotation().map_err(|error| to_js(&error))
     }
 
+    /// Scales the page, its boundaries, content and annotations by `scale` about the origin of default user space.
+    ///
+    /// # Errors
+    ///
+    /// The core's, as details; a `TypeError` for a wrong option.
+    #[wasm_bindgen(js_name = scaleBy)]
+    pub fn scale_by(&self, options: &JsValue) -> Result<(), JsValue> {
+        let made = options!(|key| ScaleByOptions {
+            scale: real(options, key)?.ok_or_else(|| wrong(key, "a number"))?,
+        });
+        self.0.scale_by(&made).map_err(|error| to_js(&error))
+    }
+
+    /// Sets a boundary with the `SetBoundaryOptions` fields of `options`.
+    ///
+    /// # Errors
+    ///
+    /// The core's, as details; a `TypeError` for a wrong option.
+    #[wasm_bindgen(js_name = setBoundary)]
+    pub fn set_boundary(&self, options: &JsValue) -> Result<(), JsValue> {
+        let made = options!(|key| SetBoundaryOptions {
+            height: real(options, key)?.unwrap_or_default(),
+            kind: choice(options, key)?.unwrap_or_default(),
+            width: real(options, key)?.unwrap_or_default(),
+            x: real(options, key)?.unwrap_or_default(),
+            y: real(options, key)?.unwrap_or_default(),
+        });
+        self.0.set_boundary(&made).map_err(|error| to_js(&error))
+    }
+
     /// Sets the rotation clockwise to `degrees`.
     ///
     /// # Errors
@@ -1078,6 +1110,27 @@ impl Page {
             degrees: needed(options, key, "Page.setRotation")?,
         });
         self.0.set_rotation(&made).map_err(|error| to_js(&error))
+    }
+
+    /// The matrix from displayed coordinates to default user space.
+    ///
+    /// # Errors
+    ///
+    /// The core's, as details.
+    #[wasm_bindgen(
+        js_name = userSpaceMatrix,
+        unchecked_return_type = "{ dx: number; dy: number; m11: number; m12: number; m21: number; m22: number }"
+    )]
+    pub fn user_space_matrix(&self) -> Result<JsValue, JsValue> {
+        let matrix = self.0.user_space_matrix().map_err(|error| to_js(&error))?;
+        record([
+            ("dx", matrix.dx.into()),
+            ("dy", matrix.dy.into()),
+            ("m11", matrix.m11.into()),
+            ("m12", matrix.m12.into()),
+            ("m21", matrix.m21.into()),
+            ("m22", matrix.m22.into()),
+        ])
     }
 }
 

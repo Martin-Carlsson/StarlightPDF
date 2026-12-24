@@ -96,6 +96,13 @@ def streams() -> bytes:
     return write(bodies, f"<< /Size {{size}} /Root 1 0 R /ID {ids} >>")
 
 
+def direct_info() -> bytes:
+    """Return a file whose trailer holds its Info directly (7.5.5, Table 15)."""
+    info = "<< /Title (Direct title) /Notes [(Nested note)] >>"
+    bodies: list[str | bytes] = [CATALOG, TREE, PAGE.format(200, 200)]
+    return write(bodies, f"<< /Size {{size}} /Root 1 0 R /Info {info} >>")
+
+
 def generations() -> bytes:
     """Return a page referring to objects 4 to 6, 5 and 6 of generation 1 (7.3.10).
 
@@ -198,6 +205,7 @@ def files() -> dict[str, bytes]:
         "save/object-stream-adler-damaged-late.pdf": adler_damaged(
             ["A" * 1012, "B" * 200]
         ),
+        "save/info-direct.pdf": direct_info(),
         "save/packed-resources-past-limit.pdf": past_limit(),
         "save/signed.pdf": signed(),
         "save/small-size.pdf": sized(3, 300, 400),

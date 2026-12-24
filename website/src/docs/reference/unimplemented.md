@@ -22,18 +22,15 @@ Each table lists methods that always fail. A cursor or item type you can only ge
 
 ### Pages
 
-| Method                                   | Planned for                                        |
-| ---------------------------------------- | -------------------------------------------------- |
-| `Page.delete`                            | Deleting a page                                    |
-| `Page.index`, `Page.set_index`           | Reading and moving a page's position               |
-| `Page.label`                             | The page label                                     |
-| `Page.scale_by`                          | Scaling                                            |
-| `Page.set_boundary`                      | Setting a page boundary                            |
-| `Page.superimpose`                       | Drawing another page onto this one                 |
-| `Page.transition`, `Page.set_transition` | Presentation transitions                           |
-| `Page.user_space_matrix`                 | Converting between page and user-space coordinates |
-| `Document.impose`                        | Booklets, posters, tiles                           |
-| `Document.insert_toc`                    | A generated table of contents                      |
+| Method                                   | Planned for                          |
+| ---------------------------------------- | ------------------------------------ |
+| `Page.delete`                            | Deleting a page                      |
+| `Page.index`, `Page.set_index`           | Reading and moving a page's position |
+| `Page.label`                             | The page label                       |
+| `Page.superimpose`                       | Drawing another page onto this one   |
+| `Page.transition`, `Page.set_transition` | Presentation transitions             |
+| `Document.impose`                        | Booklets, posters, tiles             |
+| `Document.insert_toc`                    | A generated table of contents        |
 
 To move or delete pages today, build a new document with `Document.insert_pages`: see [Combine and split](/docs/features/arrange).
 
@@ -123,8 +120,7 @@ These operations work, but the listed values fail `NotImplemented`. Columns JS a
 | `Document.save`       | `mode` `Incremental` or `InPlace`                                                             | Yes    | Yes    |
 |                       | `optimizations` with `Linearize`                                                              | Yes    | Yes    |
 |                       | `color_space` `Rgb` or `Cmyk`                                                                 | Yes    | Yes    |
-|                       | `cipher` other than `Unencrypted`                                                             | Yes    | Yes    |
-|                       | `owner_password`, `user_password`, `recipients`, `restrictions`, `standards`, `version` set   | Yes    | Yes    |
+|                       | `recipients`, `standards`, `version` set                                                      | Yes    | Yes    |
 |                       | `allow_loss` `true`                                                                           | Yes    | Yes    |
 | `Page.render`         | `format` `Tiff` or `Heif`                                                                     | Yes    | Yes    |
 |                       | `color_space` `Cmyk`                                                                          | Yes    | Yes    |

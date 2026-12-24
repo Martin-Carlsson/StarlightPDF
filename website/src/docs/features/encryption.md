@@ -1,6 +1,6 @@
 # Encryption
 
-Open password-protected PDFs, see how they are protected, and save them decrypted. The examples read the password from the environment variable `PDF_PASSWORD`.
+Open password-protected PDFs, see how they are protected, and save them protected or decrypted. The examples read the password from the environment variable `PDF_PASSWORD`.
 
 ```rust
 use std::env;
@@ -89,6 +89,64 @@ with Document.open(Source.from_file("input.pdf")) as document:
     sys.stdout.write(f"encrypted: {encrypted}\n")
 ```
 
+### Protect with passwords
+
+Save with `cipher` and `user_password`, `owner_password` or both.
+
+```rust
+use std::env;
+
+use starlightpdf::document::{Document, OpenOptions, SaveOptions};
+use starlightpdf::input::{FileSourceOptions, Source};
+use starlightpdf::output::{FileSinkOptions, Sink};
+use starlightpdf::security::Cipher;
+
+let mut file = FileSourceOptions::default();
+file.file = "input.pdf".into();
+let document = Document::open(&Source::from_file(&file)?, None, &OpenOptions::default())?;
+
+let mut output = FileSinkOptions::default();
+output.file = "output.pdf".into();
+let mut options = SaveOptions::default();
+options.cipher = Some(Cipher::Aes256);
+options.user_password = env::var("PDF_PASSWORD")?;
+drop(document.save(&Sink::from_file(&output)?, None, &options)?);
+```
+```ts
+import { readFile, writeFile } from "node:fs/promises";
+import { Document, Sink, Source } from "starlightpdf";
+
+const userPassword = process.env["PDF_PASSWORD"];
+if (userPassword === undefined) throw new Error("PDF_PASSWORD is not set");
+await using document = await Document.open(await Source.fromBytes(await readFile("input.pdf")));
+
+const sink = await Sink.inMemory();
+await document.save(sink, null, { cipher: "Aes256", userPassword });
+await writeFile("output.pdf", await sink.takeBytes());
+```
+```python
+import os
+
+from starlightpdf import Document, Sink, Source
+
+password = os.environ["PDF_PASSWORD"]
+with Document.open(Source.from_file("input.pdf")) as document:
+    document.save(Sink.from_file("output.pdf"), cipher="Aes256", user_password=password)
+```
+
+`restrictions` deny permissions to whoever opens the file without the owner password. Denying `Print` also denies `PrintHighQuality`, and denying `FillForms` also denies `Annotate`.
+
+- Only `user_password`: it is the owner password too.
+- Only `owner_password`: the file opens without a password, restricted.
+
+| `cipher` | Writes (ISO 32000-2:2020, 7.6) | PDF version, at least | Password characters             |
+| -------- | ------------------------------ | --------------------- | ------------------------------- |
+| `Aes256` | `V` 5, `R` 6                   | 2.0                   | What SASLprep (RFC 4013) allows |
+| `Aes128` | `V` 4, `R` 4                   | 1.6                   | PDFDocEncoding                  |
+| `Rc4`    | `V` 2, `R` 3, 128-bit          | 1.4                   | PDFDocEncoding                  |
+
+Other password characters, a password or restriction without one of these ciphers, and one of them without a password fail `InvalidArgument`; nothing is written.
+
 ### Remove encryption
 
 Save with `cipher` set to `Unencrypted`. The result opens without a password.
@@ -169,10 +227,9 @@ Fails `DocumentClosed` after close.
 
 `restrictions` are reported, not enforced: StarlightPDF lets you do anything once the file is open. Respecting them is up to you.
 
-Opening options are on [Open](/docs/features/open); the `cipher` save option on [Save](/docs/features/save).
+Opening options are on [Open](/docs/features/open); saving options on [Save](/docs/features/save).
 
 ## Limits
 
-- Encrypting is not implemented: a save `cipher` other than `Unencrypted`, `owner_password`, `user_password`, `recipients` and `restrictions` fail `NotImplemented`. You cannot add or change passwords.
-- Certificate-encrypted files cannot be opened: they fail `Unsupported`.
+- Certificate-encrypted files cannot be opened or written: opening fails `Unsupported`, saving with `recipients` `NotImplemented`.
 - Removing hidden data (`sanitize`) is not implemented.

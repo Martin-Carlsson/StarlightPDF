@@ -122,7 +122,7 @@ A bookmark's properties, from [`Bookmark.info`](/docs/features/bookmarks) (ISO 3
 
 ## Boundary
 
-A page boundary for [`Page.boundary`](/docs/features/pages) (ISO 32000-2:2020, 14.11.2): `Art`, `Bleed`, `Crop` (default), `Media`, `Trim`. All work.
+A page boundary for [`Page.boundary`](/docs/features/pages) and [`Page.set_boundary`](/docs/features/pages) (ISO 32000-2:2020, 14.11.2): `Art`, `Bleed`, `Crop` (default), `Media`, `Trim`. All work.
 
 ## Capability
 
@@ -134,7 +134,7 @@ Only `Rendering` exists today: builds with rendering report `[Rendering]`, build
 
 An encryption algorithm: `Aes128`, `Aes256`, `Rc4`, `Unencrypted`.
 
-[`Document.encryption`](/docs/features/encryption) reports every value. In `save`'s `cipher` option, only `Unencrypted` (remove encryption) works; unset keeps the source's encryption; the others fail `NotImplemented`.
+[`Document.encryption`](/docs/features/encryption) reports every value. In `save`'s `cipher` option, unset keeps the source's encryption, `Unencrypted` removes it and the others [protect with passwords](/docs/features/encryption#protect-with-passwords).
 
 ## ColorSpace
 
@@ -200,6 +200,19 @@ The document information dictionary, from [`Document.info_dictionary`](/docs/fea
 | `created`  | Creation date.                             |
 | `modified` | Last modification date.                    |
 
+## Matrix
+
+An affine transform, from [`Page.user_space_matrix`](/docs/features/pages): x' = m11·x + m21·y + dx, y' = m12·x + m22·y + dy.
+
+| Field | Type  | Description             |
+| ----- | ----- | ----------------------- |
+| `m11` | float | Scale of x into x'.     |
+| `m12` | float | Share of x in y'.       |
+| `m21` | float | Share of y in x'.       |
+| `m22` | float | Scale of y into y'.     |
+| `dx`  | float | Horizontal translation. |
+| `dy`  | float | Vertical translation.   |
+
 ## ObjectId
 
 An indirect object's number and generation, from [`Document.catalog`](/docs/features/objects) and [`Page.id`](/docs/features/pages), and taken by [`Document.object`](/docs/features/objects) and [`Document.stream_data`](/docs/features/objects).
@@ -225,7 +238,7 @@ A whole-file optimization in [`Document.save`](/docs/features/save)'s `optimizat
 
 ## Permission
 
-A user permission (ISO 32000-2:2020, 7.6.4.2): `Annotate`, `Assemble`, `Copy`, `Edit`, `FillForms`, `Print`, `PrintHighQuality`. Reported in [`Encryption`](#encryption)'s `restrictions`. Setting restrictions in `save` fails `NotImplemented`.
+A user permission (ISO 32000-2:2020, 7.6.4.2): `Annotate`, `Assemble`, `Copy`, `Edit`, `FillForms`, `Print`, `PrintHighQuality`. Reported in [`Encryption`](#encryption)'s `restrictions`, denied by `save`'s `restrictions`.
 
 ## RasterFormat
 

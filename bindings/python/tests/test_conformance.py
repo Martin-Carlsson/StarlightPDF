@@ -86,7 +86,7 @@ def perform(family: str, kind: str, args: list[str], expected: str = "") -> str:
     made = source(kind, path)
     document = open_document(made, given)
     set_info(document, given)
-    turned(document, given)
+    turned(document, options)
     if family in {"save", "split"} and "closed" in given:
         document.close()
     if family == "save" and "read" in given:
