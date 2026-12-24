@@ -16,7 +16,8 @@ publish = false
 crate-type = ["cdylib"]
 
 [features]
-default = ["rendering"]
+default = ["conversion", "rendering"]
+conversion = ["starlightpdf/conversion"]
 rendering = ["starlightpdf/rendering"]
 
 [dependencies]
