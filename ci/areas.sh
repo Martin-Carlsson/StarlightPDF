@@ -188,6 +188,10 @@ while IFS= read -r path || [ -n "${path}" ]; do
       select_areas python website
       select_javascript
       ;;
+    # The modules bindings/python/tests/test_protection.py imports.
+    tests/corpus-generators/pdf.py | tests/corpus-generators/security.py | tests/corpus-generators/xref.py)
+      select_areas python
+      ;;
     tests/ci/* | tests/corpus-generators/*) ;;
     core/tests/conformance/inflate.rs | core/tests/support/syntax.rs) select_areas core fuzz fuzz-redact ;;
     core/tests/support/pdf.rs) select_areas core memory memory-pages ;;

@@ -2,13 +2,13 @@
 //!
 //! Numbers are fixed point, [`SCALE`] units per point, so placement is exact to that unit.
 
-use alloc::collections::BTreeSet;
 use alloc::sync::Arc;
 use core::iter;
 
 use super::Page;
-use super::display::{Affine, SCALE, decimal, display, fixed, inherited, product, streams};
-use crate::drawing::DrawImageOptions;
+use super::append::{Resource, append, opacity};
+use super::display::{Affine, SCALE, decimal, fixed};
+use crate::drawing::{BlendMode, DrawImageOptions};
 use crate::input::Source;
 use crate::objects::ObjectId;
 use crate::overlay::{Data, Dictionary, Object, Overlay, Produce};
@@ -19,9 +19,6 @@ use crate::{ErrorCode, PdfError};
 
 /// The operation errors name.
 const DRAW: &str = "Page::draw_image";
-
-/// The end of a content stream drawn here.
-const PAINT: &[u8] = b" Do Q\n";
 
 /// A stream of an image file.
 #[derive(Clone, Copy, Debug)]
@@ -84,39 +81,12 @@ impl Produce for Part {
     }
 }
 
-/// The entries of the dictionary `value`; none when null.
+/// Draws the image file in `source` on `page` as `options` say (ISO 32000-2:2020, 8.8, 8.9.5): an
+/// image `XObject` painted as [`append`] does.
 ///
 /// # Errors
 ///
-/// [`ErrorCode::Malformed`] for other than null or a dictionary or a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::StaleHandle`] for a part of a document since changed.
-fn dictionary_entries(
-    objects: Objects<'_>,
-    overlay: &Overlay,
-    value: Object,
-) -> Result<Dictionary, PdfError> {
-    match overlay.direct(objects, value)? {
-        Object::Null => Ok(Vec::new()),
-        Object::Dictionary(entries) => Ok(entries),
-        Object::Array(_)
-        | Object::Boolean(_)
-        | Object::Integer(_)
-        | Object::Name(_)
-        | Object::Real(_)
-        | Object::Reference(_)
-        | Object::Stream(..)
-        | Object::String(_) => Err(objects.malformed()),
-    }
-}
-
-/// Draws the image file in `source` on `page` as `options` say (ISO 32000-2:2020, 7.8.2, 8.4.2,
-/// 8.8, 8.9.5).
-///
-/// An image `XObject` named in the page's resources, painted by a content stream appended after the
-/// page's content, which is wrapped in `q` … `Q` so its graphics state does not reach the image.
-///
-/// # Errors
-///
-/// [`ErrorCode::InvalidArgument`] for a size not positive, a corner or size not finite or out of range, or a `frame` other than 0, [`ErrorCode::NotSeekable`] for a forward-only source, [`ErrorCode::Unsupported`] for an image format or feature not read or an object stream in an unknown filter, [`ErrorCode::Malformed`] for a damaged image file, page, resources, contents or object, a page tree node its own ancestor under strict, or an image's ICC profile not of its colour space under strict, [`ErrorCode::LimitExceeded`] past a limit, a placement past the fixed-point range, or out of object numbers, under strict also for a page tree deeper than the depth limit, [`ErrorCode::Io`] if a source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::StaleHandle`] for a part of a document since changed.
+/// [`ErrorCode::InvalidArgument`] for a size not positive, a corner or size not finite or out of range, an opacity outside 0 to 1, or a `frame` other than 0, [`ErrorCode::NotSeekable`] for a forward-only source, [`ErrorCode::Unsupported`] for an image format or feature not read, [`ErrorCode::Malformed`] for a damaged image file or, under strict, an ICC profile not of its colour space, [`ErrorCode::LimitExceeded`] past a limit or a placement past the fixed-point range, [`ErrorCode::Io`] if a source fails, else as [`append`].
 pub(super) fn draw(
     page: &Page,
     source: &Source,
@@ -136,13 +106,8 @@ pub(super) fn draw(
     if options.frame != 0 {
         return Err(invalid());
     }
+    let shown = opacity(options.opacity, DRAW)?;
     let objects = page.store.objects(DRAW);
-    let overlay = &*page.overlay;
-    let numbered = |error: PdfError| error.in_object(page.id.number);
-    let mut dictionary = overlay.resolve(objects, page.id).map_err(numbered)?;
-    if !matches!(dictionary, Object::Dictionary(_)) {
-        return Err(numbered(objects.malformed()));
-    }
     let image = raster::read(source, options.format, objects.decoded_limit())?;
     if image.dropped_profile() {
         objects.deviation(
@@ -157,87 +122,35 @@ pub(super) fn draw(
     } else {
         image.orientation()
     };
-    let placed = place(
-        &image,
-        orientation,
-        size,
-        (left, top),
-        display(objects, overlay, &dictionary)
-            .map_err(numbered)?
-            .matrix,
+    let placed = place(&image, orientation, size, (left, top))
+        .ok_or_else(|| PdfError::new(ErrorCode::LimitExceeded, DRAW))?;
+    let shared = Arc::new(image);
+    let painted = Resource {
+        category: b"XObject",
+        count: 3,
+        make: &|| xobject(&page.overlay, &shared).map(Object::Reference),
+        prefix: "Im",
+        same: None,
+    };
+    append(
+        page,
+        DRAW,
+        (shown, BlendMode::Normal),
+        (&format!("{} cm /", placed.map(decimal).join(" ")), " Do"),
+        Some(&painted),
     )
-    .ok_or_else(|| PdfError::new(ErrorCode::LimitExceeded, DRAW))?;
-    let mut resources = dictionary_entries(
-        objects,
-        overlay,
-        inherited(objects, overlay, &dictionary, b"Resources").map_err(numbered)?,
-    )
-    .map_err(numbered)?;
-    let held = resources
-        .iter()
-        .find(|entry| entry.0 == b"XObject")
-        .map_or(Object::Null, |entry| entry.1.clone());
-    let mut xobjects = dictionary_entries(objects, overlay, held)?;
-    let label = {
-        let taken: BTreeSet<&[u8]> = xobjects.iter().map(|entry| entry.0.as_slice()).collect();
-        (1..=xobjects.len().saturating_add(1))
-            .map(|number| format!("Im{number}").into_bytes())
-            .find(|label| !taken.contains(label.as_slice()))
-            .ok_or_else(|| PdfError::new(ErrorCode::LimitExceeded, DRAW))?
-    };
-    let existing = streams(objects, overlay, dictionary.get(b"Contents"))?;
-    // Content ending in a stream drawn here leaves the graphics state as it found it.
-    let drawn = match existing.last() {
-        Some(&Object::Reference(id)) => matches!(
-            overlay.get(objects, id.number)?,
-            Some((_, Object::Stream(_, Data::Bytes(bytes)))) if bytes.ends_with(PAINT)
-        ),
-        Some(_) | None => false,
-    };
-    let wrap = !existing.is_empty() && !drawn;
-    let mut operators = Vec::from(if wrap { "Q\nq" } else { "q" });
-    for number in placed {
-        operators.push(b' ');
-        operators.extend_from_slice(decimal(number).as_bytes());
-    }
-    operators.extend_from_slice(b" cm /");
-    operators.extend_from_slice(&label);
-    operators.extend_from_slice(PAINT);
-    // Two content streams, the image's three and the page at most, paid first, so that a failure
-    // changes nothing.
-    overlay.room(6, DRAW)?;
-    let content =
-        |bytes: Vec<u8>| overlay.add(Object::Stream(Vec::new(), Data::Bytes(bytes.into())), DRAW);
-    let contents = if existing.is_empty() {
-        Object::Reference(content(operators)?)
-    } else {
-        let mut items = Vec::new();
-        if wrap {
-            items.push(Object::Reference(content(b"q\n".to_vec())?));
-        }
-        items.extend(existing);
-        items.push(Object::Reference(content(operators)?));
-        Object::Array(items)
-    };
-    xobjects.push((label, Object::Reference(xobject(overlay, image)?)));
-    resources.retain(|entry| entry.0 != b"XObject");
-    resources.push((b"XObject".to_vec(), Object::Dictionary(xobjects)));
-    dictionary.set(b"Resources", Some(Object::Dictionary(resources)));
-    dictionary.set(b"Contents", Some(contents));
-    overlay.set(page.id, dictionary, DRAW)
 }
 
 /// The `cm` operands that paint the unit square as `image` shown in Exif `orientation`
 /// (CIPA DC-008-2019, 4.6.4 A).
 ///
-/// Its top-left corner at `corner` and `size` points on the page as displayed, which `display` maps
-/// to user space; `None` past the fixed-point range.
+/// Its top-left corner at `corner` and `size` points on the page as displayed; `None` past the
+/// fixed-point range.
 fn place(
     image: &Image,
     orientation: u8,
     size: (Option<i128>, Option<i128>),
     corner: (i128, i128),
-    display: Affine,
 ) -> Option<Affine> {
     let (columns, rows) = (i128::from(image.width()), i128::from(image.height()));
     // The displayed fraction across and down, constant, u and v terms, of unit square u, v,
@@ -274,31 +187,19 @@ fn place(
     };
     let [x0, xu, xv] = terms(corner.0, width, across)?;
     let [y0, yu, yv] = terms(corner.1, height, down)?;
-    let [m11, m12, m21, m22, dx, dy] = display;
-    let apply = |row: i128, column: i128, horizontal: i128, vertical: i128| {
-        product(row, horizontal)?.checked_add(product(column, vertical)?)
-    };
-    Some([
-        apply(m11, m21, xu, yu)?,
-        apply(m12, m22, xu, yu)?,
-        apply(m11, m21, xv, yv)?,
-        apply(m12, m22, xv, yv)?,
-        dx.checked_add(apply(m11, m21, x0, y0)?)?,
-        dy.checked_add(apply(m12, m22, x0, y0)?)?,
-    ])
+    Some([xu, yu, xv, yv, x0, y0])
 }
 
-/// Adds `image` as an image `XObject`, with its soft mask and ICC profile, its data read from the
+/// Adds `shared` as an image `XObject`, with its soft mask and ICC profile, its data read from the
 /// file at save (ISO 32000-2:2020, 7.4.4.4, 7.4.8, 8.6.5.5, 8.6.6.3, 8.9.5, 11.6.5.3).
 ///
 /// # Errors
 ///
 /// [`ErrorCode::Malformed`] for a palette of fewer than three bytes, [`ErrorCode::LimitExceeded`] out of object numbers.
-fn xobject(overlay: &Overlay, image: Image) -> Result<ObjectId, PdfError> {
-    let shared = Arc::new(image);
+fn xobject(overlay: &Overlay, shared: &Arc<Image>) -> Result<ObjectId, PdfError> {
     let part = |kind| {
         Data::Produced(Arc::new(Part {
-            image: Arc::clone(&shared),
+            image: Arc::clone(shared),
             kind,
         }))
     };

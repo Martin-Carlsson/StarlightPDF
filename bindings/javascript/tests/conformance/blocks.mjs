@@ -41,7 +41,7 @@ function shown(block) {
  * Each block of `page` in `unit`, or the default unit when it is undefined, `;`-separated, or `none`.
  * @type {(page: Page, unit: BlockUnit | undefined) => Promise<string>}
  */
-async function listed(page, unit) {
+export async function listed(page, unit) {
   const found = [];
   for await (const block of page.blocks(unit === undefined ? {} : { unit })) {
     found.push(shown(block));

@@ -14,7 +14,11 @@ use crate::{
 /// # Errors
 ///
 /// The failure of the first call that fails.
-fn blocks(document: &Document, index: u32, options: BlocksOptions) -> Result<String, PdfError> {
+pub(crate) fn blocks(
+    document: &Document,
+    index: u32,
+    options: BlocksOptions,
+) -> Result<String, PdfError> {
     let mut at = PageOptions::default();
     at.index = index;
     let found = document.page(&at)?.blocks(&options)?;

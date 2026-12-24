@@ -31,7 +31,7 @@ const DEFAULTS: [&[u8]; 3] = [b"DefaultCMYK", b"DefaultGray", b"DefaultRGB"];
 
 /// Tokens of an inline image's entries a render reads as here: their names and objects hold far
 /// less than a render lets operands hold.
-const ENTRY_TOKENS: usize = 1024;
+pub(crate) const ENTRY_TOKENS: usize = 1024;
 
 /// The categories whose resources may run content.
 const RUNNING: [&[u8]; 4] = [b"ExtGState", b"Font", b"Pattern", b"XObject"];
@@ -141,16 +141,24 @@ fn appearances(
 ///
 /// # Errors
 ///
-/// [`ErrorCode::Malformed`] for entries nested twice or not a dictionary's, as [`entry`] and
-/// [`named`].
-fn entries(
+/// [`ErrorCode::Malformed`] for entries nested twice, not a dictionary's or of over `most` tokens,
+/// as [`entry`] and [`named`].
+pub(crate) fn entries(
     objects: Objects<'_>,
     reader: &mut Reader<Feeder<'_>>,
+    most: usize,
     found: &mut dyn FnMut(&[u8]),
 ) -> Result<(Dictionary, (usize, bool)), PdfError> {
     let (mut entries, mut tally) = (Dictionary::new(), (0, false));
+    let mut entry = |from: &mut Reader<Feeder<'_>>| {
+        if tally.0 < most {
+            entry(objects, from, &mut tally)
+        } else {
+            Err(objects.malformed())
+        }
+    };
     loop {
-        let key = match entry(objects, reader, &mut tally)? {
+        let key = match entry(reader)? {
             Token::Name(key) => key,
             Token::Keyword(Keyword::Other) if reader.word() == b"ID" => break,
             Token::ArrayEnd
@@ -163,11 +171,11 @@ fn entries(
             | Token::Reference(_)
             | Token::String(_) => return Err(objects.malformed()),
         };
-        let value = match entry(objects, reader, &mut tally)? {
+        let value = match entry(reader)? {
             Token::ArrayStart => {
                 let mut items = Vec::new();
                 loop {
-                    match entry(objects, reader, &mut tally)? {
+                    match entry(reader)? {
                         Token::ArrayEnd => break Object::Array(items),
                         item @ (Token::ArrayStart
                         | Token::DictionaryEnd
@@ -184,10 +192,10 @@ fn entries(
             Token::DictionaryStart => {
                 let mut pairs = Dictionary::new();
                 loop {
-                    match entry(objects, reader, &mut tally)? {
+                    match entry(reader)? {
                         Token::DictionaryEnd => break Object::Dictionary(pairs),
                         Token::Name(inner) => {
-                            let item = entry(objects, reader, &mut tally)?;
+                            let item = entry(reader)?;
                             pairs.push((inner, simple(objects, item, found)?));
                         }
                         Token::ArrayEnd
@@ -256,7 +264,7 @@ fn image(
     defaulted: bool,
     found: &mut dyn FnMut(&[u8]),
 ) -> Result<(), PdfError> {
-    let (read, tally) = entries(objects, reader, found)?;
+    let (read, tally) = entries(objects, reader, usize::MAX, found)?;
     let dictionary = Object::Dictionary(expanded(read));
     let value = |key: &[u8]| Ok(dictionary.get(key).unwrap_or(Object::Null));
     let count = |number: &Object| match *number {
@@ -359,7 +367,7 @@ fn names(
 /// # Errors
 ///
 /// [`ErrorCode::Unsupported`] for an image or unknown filter, [`ErrorCode::Malformed`] for damage, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
-fn opened<'doc>(
+pub(crate) fn opened<'doc>(
     (objects, overlay): (Objects<'doc>, &Overlay),
     stream: &Object,
 ) -> Result<Option<Box<dyn Pull + 'doc>>, PdfError> {
@@ -498,7 +506,7 @@ fn simple(
 /// # Errors
 ///
 /// As [`crate::store::Meter::take`]: [`ErrorCode::LimitExceeded`] out of work, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
-fn spend(objects: Objects<'_>, units: u64) -> Result<(), PdfError> {
+pub(crate) fn spend(objects: Objects<'_>, units: u64) -> Result<(), PdfError> {
     objects
         .work()
         .map_or(Ok(()), |work| work.take(units, objects.operation()))

@@ -132,6 +132,33 @@ def chain(key: bytes, iv: bytes, data: bytes) -> bytes:
     return bytes(out)
 
 
+def decipher(keys: list[list[int]], block: bytes) -> bytes:
+    """Return `block` decrypted with the round `keys` (FIPS 197, 5.3)."""
+    first, *middle, last = (b"".join(w.to_bytes(4, "big") for w in k) for k in keys)
+    state = bytes(a ^ b for a, b in zip(block, last, strict=True))
+    for key in (*reversed(middle), first):
+        # InvShiftRows and InvSubBytes, then AddRoundKey.
+        moved = (SBOX.index(state[(i - i % 4 * 4) % 16]) for i in range(16))
+        state = bytes(a ^ b for a, b in zip(moved, key, strict=True))
+        if key is not first:
+            # InvMixColumns.
+            state = bytes(
+                gmul(state[i], 14)
+                ^ gmul(state[i // 4 * 4 + (i + 1) % 4], 11)
+                ^ gmul(state[i // 4 * 4 + (i + 2) % 4], 13)
+                ^ gmul(state[i // 4 * 4 + (i + 3) % 4], 9)
+                for i in range(16)
+            )
+    return state
+
+
+def unchain(key: bytes, iv: bytes, data: bytes) -> bytes:
+    """Return `data`, whole blocks, AES-CBC decrypted (NIST SP 800-38A, 6.2)."""
+    keys, before = schedule(key), iv + data
+    out = b"".join(decipher(keys, data[i : i + 16]) for i in range(0, len(data), 16))
+    return bytes(a ^ b for a, b in zip(out, before[: len(data)], strict=True))
+
+
 def cbc(key: bytes, iv: bytes, data: bytes) -> bytes:
     """Return `data` padded (RFC 8018, 6.1.1) and AES-CBC encrypted, `iv` first."""
     pad = 16 - len(data) % 16
@@ -150,12 +177,29 @@ def rounds(key: bytes, data: bytes) -> bytes:
     return data
 
 
-def owner_entry() -> bytes:
-    """Return O for owner password owner, user user (7.6.4.4, Algorithm 3)."""
-    digest = md5((b"owner" + PAD)[:32])
+def owner_key(password: bytes) -> bytes:
+    """Return the key O is encrypted with (7.6.4.4, Algorithm 3 steps a to d)."""
+    digest = md5((password + PAD)[:32])
     for _ in range(50):
         digest = md5(digest)
-    return rounds(digest[:KEY], (b"user" + PAD)[:32])
+    return digest[:KEY]
+
+
+def owner_entry() -> bytes:
+    """Return O for owner password owner, user user (7.6.4.4, Algorithm 3)."""
+    return rounds(owner_key(b"owner"), (b"user" + PAD)[:32])
+
+
+def derived(password: bytes, owner: bytes, p: int, rest: bytes) -> bytes:
+    """Return the file encryption key of user `password` (7.6.4.3.2, Algorithm 2).
+
+    `owner` is O, `p` P and `rest` what steps e and f add.
+    """
+    permissions = (p & 0xFFFF_FFFF).to_bytes(4, "little")
+    digest = md5((password + PAD)[:32] + owner + permissions + rest)
+    for _ in range(50):
+        digest = md5(digest[:KEY])
+    return digest[:KEY]
 
 
 def file_key(identifier: bytes = ID, *, metadata: bool = True) -> bytes:
@@ -163,14 +207,13 @@ def file_key(identifier: bytes = ID, *, metadata: bool = True) -> bytes:
 
     Without `metadata`, step f adds 0xFFFFFFFF.
     """
-    permissions = (P & 0xFFFF_FFFF).to_bytes(4, "little")
     skipped = b"" if metadata else b"\xff" * 4
-    digest = md5(
-        (b"user" + PAD)[:32] + owner_entry() + permissions + identifier + skipped
-    )
-    for _ in range(50):
-        digest = md5(digest[:KEY])
-    return digest[:KEY]
+    return derived(b"user", owner_entry(), P, identifier + skipped)
+
+
+def user_entry(key: bytes, identifier: bytes) -> bytes:
+    """Return the 16 bytes of U that file `key` determines (7.6.4.4, Algorithm 5)."""
+    return rounds(key, md5(PAD + identifier))
 
 
 def encrypted(
@@ -184,7 +227,7 @@ def encrypted(
     Revision 3 is version 2; 4 is 4. Without `identifier` the key takes an empty one.
     """
     first = identifier or b""
-    user = rounds(file_key(first), md5(PAD + first)) + bytes(16)
+    user = user_entry(file_key(first), first) + bytes(16)
     encrypt = (
         f"<< /Filter /Standard /V {revision // 2 * 2} /R {revision} "
         f"/Length 128 {extra} /P {P} /O <{owner_entry().hex()}> /U <{user.hex()}> >>"

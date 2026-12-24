@@ -33,9 +33,6 @@ if TYPE_CHECKING:
         _ColorSpace as ColorSpace,
     )
     from starlightpdf import (
-        _ImageFormat as ImageFormat,
-    )
-    from starlightpdf import (
         _Imposition as Imposition,
     )
     from starlightpdf import (
@@ -89,7 +86,6 @@ UNITS = {"Character", "Column", "Line", "Paragraph", "Word"}
 SPLITS = {"Bookmarks", "Pages", "Ranges", "Size"}
 CIPHERS = {"Aes128", "Aes256", "Rc4", "Unencrypted"}
 COLOR_SPACES = {"Cmyk", "Gray", "Rgb"}
-FORMATS = {"Gif", "Jpeg", "Png"}  # Of draw_image.
 IMPOSITIONS = {"Booklet", "NUp", "Poster", "Tile"}
 MODES = {"InPlace", "Incremental", "Rewrite"}
 OPTIMIZATIONS = {
@@ -129,6 +125,7 @@ SAVE = {
     "owner_password",
     "recipients",
     "restrictions",
+    "saved_password",  # Opens what was saved, instead of `password=`.
     "standards",
     "user_password",
     "version",
@@ -147,25 +144,6 @@ IMPOSED = IMPOSE | {"imposed"}  # The keys reading an imposed result.
 # Page edits: `rotate_by=I@D`, `scale_by=I@S`, `set_boundary=I@Kind@x,y,w,h`,
 # `set_rotation=I@D`.
 EDITS = {"rotate_by", "scale_by", "set_boundary", "set_rotation"}
-DRAW = {
-    "decoded_limit",
-    "draws",
-    "format",
-    "frame",
-    "height",
-    "ignore_orientation",
-    "index",
-    "mask",
-    "on",
-    "opacity",
-    "page_height",
-    "page_width",
-    "read",
-    "strict",
-    "width",
-    "x",
-    "y",
-}
 WHITE = "\0\t\n\f\r "
 DELIMITERS = "()<>[]{}/%"
 
@@ -710,6 +688,12 @@ def real_number(text: str) -> float:
     return value
 
 
+def any_real(text: str) -> float:
+    """Read the case value `text`, as `real_number` or one that is not finite."""
+    named = text in {"-Infinity", "Infinity", "NaN"}
+    return float(text) if named else real_number(text)
+
+
 def extended(text: str) -> float:
     """Read the case value `text`: a `REAL`, `inf`, `-inf` or `nan`."""
     special = {"inf": math.inf, "-inf": -math.inf, "nan": math.nan}
@@ -847,9 +831,10 @@ VALUES: dict[str, Callable[[str], object]] = {
         functools.partial(integer, most=U32),
     ),
     **dict.fromkeys(
-        ("height", "opacity", "page_height", "page_width", "width", "x", "y"),
+        ("height", "page_height", "page_width", "width", "x", "y"),
         real_number,
     ),
+    "opacity": any_real,
     **dict.fromkeys(("margin", "sheet_height", "sheet_width"), extended),
 }
 
@@ -1092,7 +1077,12 @@ def open_document(
 
 
 def reopen(data: bytes, given: dict[str, str]) -> starlightpdf.Document:
-    """Open `data` with the open options `given`."""
+    """Open the saved `data` with the open options `given`.
+
+    `saved_password=` stands for `password=`; empty opens without a password.
+    """
+    if "saved_password" in given:
+        given = given | {"password": given["saved_password"]}
     return open_document(starlightpdf.Source.from_bytes(bytes=data), given)
 
 
@@ -1599,63 +1589,6 @@ IMAGE_READS = {
     "samples_sha256",
     "size",
 }
-
-
-class DrawOptions(TypedDict, total=False):
-    """The draw options a case gives; the others keep the binding's defaults."""
-
-    x: float
-    y: float
-    width: float
-    height: float
-    ignore_orientation: bool
-    format: ImageFormat
-    frame: int
-    opacity: float
-
-
-# Each draw option's value from its case value.
-DRAW_VALUES: dict[str, Callable[[str], object]] = {
-    "x": real_number,
-    "y": real_number,
-    "width": real_number,
-    "height": real_number,
-    "ignore_orientation": flag,
-    "format": str,
-    "frame": integer,
-    "opacity": real_number,
-}
-
-
-def drawn(args: list[str]) -> str:
-    """Draw the image first in `args` `draws=` times on a page; save, reopen, read."""
-    path, *options = args
-    values = {"format": one_of(FORMATS), "read": one_of(IMAGE_READS)}
-    given = parse(options, DRAW | EDITS, {"read"}, values)
-    index = integer(given.get("index", "0"))
-    if "on" in given:
-        document = open_document(source("bytes", given["on"]), given)
-        turned(document, options)
-        new = document.page(index=index)
-    else:
-        document = starlightpdf.Document.create(policy_of(given))
-        size = {"page_width": real_number, "page_height": real_number}
-        found = chosen(given, size)
-        new = document.insert_blank_page(
-            **cast(
-                "Sheet",
-                {key.removeprefix("page_"): value for key, value in found.items()},
-            )
-        )
-        turned(document, options)
-    image = source("bytes", path)
-    drawing = cast("DrawOptions", chosen(given, DRAW_VALUES))
-    for _ in range(max(integer(given.get("draws", "1")), 1)):
-        if "mask" in given:
-            new.draw_image(image, source("bytes", given["mask"]), **drawing)
-        else:
-            new.draw_image(image, **drawing)
-    return image_read(reopen(twice(document, {}), given), index, given["read"])
 
 
 PLACE = 4  # Numbers of x,y,w,h.

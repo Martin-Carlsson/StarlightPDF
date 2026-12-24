@@ -7,6 +7,7 @@ mod simple;
 pub(crate) use cache::Cache;
 pub(super) use cache::load;
 pub(super) use simple::Encoding;
+pub(crate) use simple::latin;
 
 use alloc::rc::Rc;
 use core::cell::{Cell, OnceCell};

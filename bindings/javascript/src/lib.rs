@@ -47,7 +47,7 @@ use starlightpdf::arrange::{
     ImposeOptions, InsertBlankPageOptions, InsertPagesOptions, SplitOptions,
 };
 use starlightpdf::document::{CloseOptions, CreateOptions, OpenOptions, PageOptions, SaveOptions};
-use starlightpdf::drawing::DrawImageOptions;
+use starlightpdf::drawing::{DrawImageOptions, DrawPathOptions, DrawTextOptions};
 use starlightpdf::edit::ApplyRedactionsOptions;
 use starlightpdf::extract::BlocksOptions;
 use starlightpdf::input::{ReadAt, ReadAtSourceOptions};
@@ -868,14 +868,7 @@ impl Page {
             color: text(options, key)?.unwrap_or_default(),
             height: real(options, key)?.unwrap_or_default(),
             kind: choice(options, key)?.unwrap_or_default(),
-            quads: list(options, key)?
-                .iter()
-                .map(|value| {
-                    value
-                        .as_f64()
-                        .ok_or_else(|| wrong(key, "an array of numbers"))
-                })
-                .collect::<Result<_, _>>()?,
+            quads: reals(options, key)?,
             width: real(options, key)?.unwrap_or_default(),
             x: real(options, key)?.unwrap_or_default(),
             y: real(options, key)?.unwrap_or_default(),
@@ -962,6 +955,53 @@ impl Page {
         self.0
             .draw_image(&image.0, core_mask.as_ref(), None, &made)
             .map_err(|error| to_js(&error))
+    }
+
+    /// Draws a path in no layer, with the `DrawPathOptions` fields of `options`.
+    ///
+    /// # Errors
+    ///
+    /// The core's, as details; a `TypeError` for a wrong option.
+    #[wasm_bindgen(js_name = drawPath)]
+    pub fn draw_path(&self, options: &JsValue) -> Result<(), JsValue> {
+        let made = options!(|key| DrawPathOptions {
+            blend_mode: choice(options, key)?.unwrap_or_default(),
+            clip: text(options, key)?.unwrap_or_default(),
+            dash: reals(options, key)?,
+            fill: text(options, key)?.unwrap_or_default(),
+            fill_rule: choice(options, key)?.unwrap_or_default(),
+            opacity: real(options, key)?,
+            path: text(options, key)?.unwrap_or_default(),
+            pattern: text(options, key)?.unwrap_or_default(),
+            pattern_size: real(options, key)?,
+            stroke: text(options, key)?.unwrap_or_default(),
+            stroke_width: real(options, key)?,
+        });
+        self.0.draw_path(None, &made).map_err(|error| to_js(&error))
+    }
+
+    /// Draws text in no layer, with the `DrawTextOptions` fields of `options`.
+    ///
+    /// # Errors
+    ///
+    /// The core's, as details; a `TypeError` for a wrong option.
+    #[wasm_bindgen(js_name = drawText)]
+    pub fn draw_text(&self, options: &JsValue) -> Result<(), JsValue> {
+        let made = options!(|key| DrawTextOptions {
+            align: choice(options, key)?.unwrap_or_default(),
+            color: text(options, key)?.unwrap_or_default(),
+            direction: choice(options, key)?.unwrap_or_default(),
+            fallback: strings(options, key)?,
+            font: text(options, key)?.unwrap_or_default(),
+            font_size: real(options, key)?,
+            line_height: real(options, key)?,
+            opacity: real(options, key)?,
+            text: text(options, key)?.unwrap_or_default(),
+            width: real(options, key)?,
+            x: real(options, key)?.unwrap_or_default(),
+            y: real(options, key)?.unwrap_or_default(),
+        });
+        self.0.draw_text(None, &made).map_err(|error| to_js(&error))
     }
 
     /// The page's object.
@@ -1530,6 +1570,21 @@ fn real(options: &JsValue, key: &str) -> Result<Option<f64>, JsValue> {
     field(options, key)?
         .map(|value| value.as_f64().ok_or_else(|| wrong(key, "a number")))
         .transpose()
+}
+
+/// The numbers of array `key` of `options`.
+///
+/// # Errors
+///
+/// As [`list`]; a `TypeError` for an item that is not a number.
+fn reals(options: &JsValue, key: &str) -> Result<Vec<f64>, JsValue> {
+    list(options, key)?
+        .iter()
+        .map(|item| {
+            item.as_f64()
+                .ok_or_else(|| wrong(key, "an array of numbers"))
+        })
+        .collect()
 }
 
 /// A plain object of `fields`.
