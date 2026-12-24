@@ -439,6 +439,16 @@ impl Overlay {
         Err(PdfError::unended(objects.operation()))
     }
 
+    /// The changed or added object of the least number from `from` on: its number, generation
+    /// and value.
+    pub(crate) fn edited_from(&self, from: u32) -> Option<(u32, u16, Object)> {
+        self.edits()
+            .objects
+            .range(from..)
+            .next()
+            .map(|(&number, &(generation, ref object))| (number, generation, object.clone()))
+    }
+
     /// The trailer's `Root` and `Info` when changed here.
     pub(crate) fn edited_trailer(&self) -> Option<Dictionary> {
         self.edits().trailer.as_deref().cloned()

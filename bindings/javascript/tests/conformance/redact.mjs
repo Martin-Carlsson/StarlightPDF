@@ -1,6 +1,7 @@
 // Runs `annotate_*` and `redact_*` cases and reads what a redaction left.
 import { decode, pixel } from "./decode.mjs";
 import { PIXELS, matched } from "./render.mjs";
+import { update } from "./optimize.mjs";
 import {
   EDITS,
   OPEN,
@@ -51,7 +52,21 @@ import {
  */
 
 /** The keys `annotate` takes besides those of open. */
-const ANNOTATE = ["closed", "color", "delete", "height", "index", "kind", "quads", "saved", "width", "x", "y"];
+const ANNOTATE = [
+  "closed",
+  "color",
+  "delete",
+  "height",
+  "index",
+  "kind",
+  "mode",
+  "quads",
+  "read",
+  "saved",
+  "width",
+  "x",
+  "y",
+];
 /** The keys `redact` takes besides those of open. */
 const REDACT = ["bytes", "cancel", "cipher", "closed", "do", "except", "index", "marks", "mode", "pages", "read"];
 /** Each `read=` of `redact`, and whether it takes `index=`. */
@@ -150,16 +165,19 @@ async function survey(document) {
   return [shown.join("|"), marks];
 }
 
-/** Adds and deletes as `args` say, saving if `saved`; page `index=`'s annotations; `closed` closes after getting the page. @type {(api: Api, environment: Environment, file: boolean, args: string[]) => Promise<string>} */
+/** Adds and deletes as `args` say; page `index=`'s annotations; with `saved` saves with its `mode=` first, and with `read=update` gives what the save appended to the source; `closed` closes after getting the page. @type {(api: Api, environment: Environment, file: boolean, args: string[]) => Promise<string>} */
 export async function annotate(api, environment, file, args) {
   const [path, ...options] = args;
   if (path === undefined) {
     throw new Error("takes a path");
   }
-  const given = parse(options, new Set([...OPEN, ...ANNOTATE, ...EDITS]), ["index"]);
+  const given = parse(options, new Set([...OPEN, ...ANNOTATE, ...EDITS]), ["index"], [["read", oneOf(["update"])]]);
   const adding = ["x", "y", "width", "height", "quads", "color"].some((key) => given.has(key));
   if ((adding && !given.has("kind")) || (given.get("kind") ?? "Redact") !== "Redact") {
     throw new Error("a mark needs kind=Redact");
+  }
+  if ((given.has("mode") || given.has("read")) && !given.has("saved")) {
+    throw new Error("mode= or read= without saved");
   }
   const made = await sourceOf(api, environment, file, path);
   if (typeof made === "string") {
@@ -200,7 +218,12 @@ export async function annotate(api, environment, file, args) {
     }
   }
   if (given.has("saved")) {
-    document = await reopen(api, await twice(api, document, new Map()), given);
+    const saving = new Map([...given].filter(([key]) => key === "mode"));
+    const bytes = await twice(api, document, saving, given);
+    if (given.has("read")) {
+      return update(await environment.bytes(path), bytes);
+    }
+    document = await reopen(api, bytes, given);
   }
   return (await listing(document, index))[0];
 }

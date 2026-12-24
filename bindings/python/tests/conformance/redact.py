@@ -12,6 +12,7 @@ from conformance import (
     EDITS,
     OPEN,
     PLACE,
+    ROOT,
     Name,
     Obj,
     Ref,
@@ -50,6 +51,7 @@ from conformance import (
     twice,
     unfiltered,
 )
+from conformance.optimize import update
 from conformance.render import PIXELS, matched
 
 if TYPE_CHECKING:
@@ -59,7 +61,7 @@ if TYPE_CHECKING:
 
 
 ANNOTATE = {"closed", "color", "delete", "height", "index", "kind", "quads", "saved"}
-ANNOTATE |= {"width", "x", "y"}
+ANNOTATE |= {"mode", "read", "width", "x", "y"}
 REDACT = {"bytes", "cancel", "cipher", "closed", "do", "except", "index", "marks"}
 REDACT |= {"mode", "pages", "read"}
 # Each read= of redact, and whether it takes index=.
@@ -205,15 +207,22 @@ MARK_VALUES: dict[str, Callable[[str], object]] = {
 
 
 def annotate(kind: str, args: list[str]) -> str:
-    """Add and delete as `args` say, saving if `saved`; page `index=`'s annotations.
+    """Add and delete as `args` say; page `index=`'s annotations.
 
-    With `closed`, the document closes after getting the page.
+    With `saved`, it saves with its `mode=` first, and with `read=update` gives what
+    the save appended to the source. With `closed`, the document closes after getting
+    the page.
     """
     path, *options = args
-    given = parse(options, OPEN | ANNOTATE | EDITS, {"index"})
+    given = parse(
+        options, OPEN | ANNOTATE | EDITS, {"index"}, {"read": one_of({"update"})}
+    )
     adding = {"x", "y", "width", "height", "quads", "color"} & given.keys()
     if (adding and "kind" not in given) or given.get("kind", "Redact") != "Redact":
         msg = "a mark needs kind=Redact"
+        raise ValueError(msg)
+    if {"mode", "read"} & given.keys() and "saved" not in given:
+        msg = "mode= or read= without saved"
         raise ValueError(msg)
     document = open_document(source(kind, path), given)
     turned(document, options)
@@ -232,7 +241,11 @@ def annotate(kind: str, args: list[str]) -> str:
                 raise ValueError(msg)
             present[nth].delete()
     if "saved" in given:
-        document = reopen(twice(document, {}), given)
+        saving = {key: value for key, value in given.items() if key == "mode"}
+        data = twice(document, saving, given)
+        if "read" in given:
+            return update((ROOT / path).read_bytes(), data)
+        document = reopen(data, given)
     return listing(document, index)[0]
 
 

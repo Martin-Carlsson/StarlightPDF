@@ -1,5 +1,5 @@
 //! The cases of a save that shrinks the file: its size, the layout of its objects, and what a build without
-//! rendering gives.
+//! rendering gives; and what an incremental save appends.
 
 use starlightpdf::ErrorCode;
 use starlightpdf::document::{Document, Optimization, SaveOptions};
@@ -33,19 +33,7 @@ struct Top {
 /// A case failure if `startxref` names no cross-reference section the runner can read.
 fn cross_reference(saved: &[u8]) -> Result<&'static str, Failure> {
     let bad = || Failure::Case(String::from("no cross-reference section at startxref"));
-    let at = saved
-        .windows(9)
-        .rposition(|window| window == b"startxref")
-        .ok_or_else(bad)?;
-    let digits: String = saved
-        .get(at.saturating_add(9)..)
-        .unwrap_or_default()
-        .iter()
-        .skip_while(|byte| WHITE.contains(byte))
-        .take_while(|byte| byte.is_ascii_digit())
-        .map(|&byte| char::from(byte))
-        .collect();
-    let offset: usize = digits.parse().map_err(|_err| bad())?;
+    let offset = startxref(saved).ok_or_else(bad)?;
     let section = saved.get(offset..).ok_or_else(bad)?;
     if section.starts_with(b"xref") {
         return Ok("table");
@@ -292,6 +280,184 @@ pub(crate) fn size(
         Some(more) if more > 0 => format!("larger by {more}"),
         Some(_) | None => String::from("no-larger"),
     })
+}
+
+/// The offset the last `startxref` of `bytes` gives (ISO 32000-2:2020, 7.5.5).
+fn startxref(bytes: &[u8]) -> Option<usize> {
+    let at = bytes
+        .windows(9)
+        .rposition(|window| window == b"startxref")?;
+    let digits: String = bytes
+        .get(at.saturating_add(9)..)?
+        .iter()
+        .skip_while(|byte| WHITE.contains(byte))
+        .take_while(|byte| byte.is_ascii_digit())
+        .map(|&byte| char::from(byte))
+        .collect();
+    digits.parse().ok()
+}
+
+/// The numbers of the free entries of the cross-reference stream `top`: its rows of type 0, by `W` and `Index`, its
+/// data inflated by the runner (ISO 32000-2:2020, 7.5.8.2, 7.5.8.3).
+///
+/// # Errors
+///
+/// A case failure if `top` is not a cross-reference stream the runner can read.
+fn stream_free(top: &Top) -> Result<Vec<u64>, Failure> {
+    let bad = |why: &str| Failure::Case(format!("a cross-reference stream {why}"));
+    let whole = |value: &Object| match *value {
+        Object::Other(ref text) => text.parse::<u64>().ok(),
+        Object::Array(_) | Object::Dictionary(_) | Object::Name(_) | Object::Reference(_) => None,
+    };
+    let list = |key: &str| match entry(top.value.clone(), key) {
+        Some(Object::Array(items)) => items.iter().map(whole).collect::<Option<Vec<u64>>>(),
+        Some(Object::Dictionary(_) | Object::Name(_) | Object::Other(_) | Object::Reference(_))
+        | None => None,
+    };
+    if !matches!(entry(top.value.clone(), "Type"), Some(Object::Name(name)) if name == "XRef") {
+        return Err(bad("not of Type XRef"));
+    }
+    let widths: Vec<usize> = list("W")
+        .filter(|found| found.len() == 3)
+        .and_then(|found| {
+            found
+                .into_iter()
+                .map(|width| usize::try_from(width).ok())
+                .collect()
+        })
+        .ok_or_else(|| bad("without a direct W of three integers"))?;
+    let index = if entry(top.value.clone(), "Index").is_some() {
+        list("Index").filter(|found| found.len().is_multiple_of(2))
+    } else {
+        entry(top.value.clone(), "Size")
+            .as_ref()
+            .and_then(whole)
+            .map(|size| vec![0, size])
+    }
+    .ok_or_else(|| bad("without a direct Index or Size"))?;
+    if entry(top.value.clone(), "DecodeParms").is_some() {
+        return Err(bad("with DecodeParms"));
+    }
+    let stored = top.data.clone().unwrap_or_default();
+    let data = match filter(entry(top.value.clone(), "Filter"))?.as_str() {
+        "none" => stored,
+        "FlateDecode" => inflate(&stored).map_err(bad)?,
+        other => return Err(bad(&format!("filtered by {other}"))),
+    };
+    let stride = widths
+        .iter()
+        .try_fold(0_usize, |sum, &each| sum.checked_add(each))
+        .filter(|&sum| sum > 0)
+        .ok_or_else(|| bad("with a bad W"))?;
+    let kind = widths.first().copied().unwrap_or_default();
+    let mut rows = data.chunks_exact(stride);
+    let mut free = Vec::new();
+    for &[first, count] in index.as_chunks::<2>().0 {
+        let end = first
+            .checked_add(count)
+            .ok_or_else(|| bad("with a bad Index"))?;
+        for number in first..end {
+            let row = rows.next().ok_or_else(|| bad("shorter than its Index"))?;
+            // Type 1 when W gives the type no bytes.
+            if kind > 0
+                && row
+                    .get(..kind)
+                    .is_some_and(|field| field.iter().all(|&byte| byte == 0))
+            {
+                free.push(number);
+            }
+        }
+    }
+    Ok(free)
+}
+
+/// The trailer of the cross-reference table at `offset` of `saved` and the numbers of its `f` entries
+/// (ISO 32000-2:2020, 7.5.4, 7.5.5); `None` if the runner cannot read it.
+fn table_free(saved: &[u8], offset: usize) -> Option<(Object, Vec<u64>)> {
+    let start = offset.checked_add(4)?;
+    let at = find(saved, b"trailer", start)?;
+    let rows = tokens(&String::from_utf8_lossy(saved.get(start..at)?));
+    let mut rest = rows.as_slice();
+    let mut free = Vec::new();
+    while let [ref head, ref size, ref tail @ ..] = *rest {
+        let first: u64 = head.parse().ok()?;
+        let count: usize = size.parse().ok()?;
+        let entries = tail.get(..count.checked_mul(3)?)?;
+        for (number, row) in (first..).zip(entries.as_chunks::<3>().0) {
+            let [_, _, ref kind] = *row;
+            match kind.as_str() {
+                "f" => free.push(number),
+                "n" => {}
+                _ => return None,
+            }
+        }
+        rest = tail.get(entries.len()..)?;
+    }
+    if !rest.is_empty() {
+        return None;
+    }
+    let words = tokens(&String::from_utf8_lossy(saved.get(at.checked_add(7)?..)?));
+    let refs: Vec<&str> = words.iter().map(String::as_str).collect();
+    Some((parse_object(&refs)?.0, free))
+}
+
+/// `same` when `saved` is `source`; `rewritten` when it does not start with `source`; else
+/// `appended xref=table|stream prev=ok|wrong free=N+...|none`.
+///
+/// The kind of the section the last `startxref` of `saved` names, whether its trailer's `Prev` is the last `startxref`
+/// of `source`, and the numbers but 0 of its free entries, ascending (ISO 32000-2:2020, 7.5.4, 7.5.6, 7.5.8).
+///
+/// # Errors
+///
+/// A case failure if the runner cannot read the section.
+pub(crate) fn update(source: &[u8], saved: &[u8]) -> Result<String, Failure> {
+    if saved == source {
+        return Ok(String::from("same"));
+    }
+    if !saved.starts_with(source) {
+        return Ok(String::from("rewritten"));
+    }
+    let bad = |why: &str| Failure::Case(format!("the update's cross-reference section: {why}"));
+    let before = startxref(source).ok_or_else(|| bad("the source has no startxref"))?;
+    let offset = startxref(saved).ok_or_else(|| bad("no startxref"))?;
+    let (kind, trailer, mut free) = if saved
+        .get(offset..)
+        .is_some_and(|section| section.starts_with(b"xref"))
+    {
+        let (trailer, free) =
+            table_free(saved, offset).ok_or_else(|| bad("a table the runner cannot read"))?;
+        ("table", trailer, free)
+    } else {
+        let (_, body) = header(saved, offset)
+            .filter(|found| found.0 == offset)
+            .ok_or_else(|| bad("no object at startxref"))?;
+        let found = object(saved, body)?.1;
+        let free = stream_free(&found)?;
+        ("stream", found.value, free)
+    };
+    let prev = match entry(trailer, "Prev") {
+        Some(Object::Other(text)) if text.parse::<usize>().ok() == Some(before) => "ok",
+        Some(
+            Object::Array(_)
+            | Object::Dictionary(_)
+            | Object::Name(_)
+            | Object::Other(_)
+            | Object::Reference(_),
+        )
+        | None => "wrong",
+    };
+    free.retain(|&number| number != 0);
+    free.sort_unstable();
+    free.dedup();
+    let listed = if free.is_empty() {
+        String::from("none")
+    } else {
+        free.iter()
+            .map(u64::to_string)
+            .collect::<Vec<_>>()
+            .join("+")
+    };
+    Ok(format!("appended xref={kind} prev={prev} free={listed}"))
 }
 
 /// A save with `options`, which need rendering, in a build without it: `expected` when it fails `CapabilityMissing` and

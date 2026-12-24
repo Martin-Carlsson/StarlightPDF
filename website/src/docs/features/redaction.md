@@ -187,7 +187,7 @@ All or nothing: a failure, a cancel included, leaves the document and its marks 
 Applying needs the rendering capability, as [`Page.render`](/docs/features/render) does: without it, a page with a
 mark fails with `CapabilityMissing`.
 
-> Save the result with a rewrite, the default. Any other save mode would keep the removed content in the file's old
+> Save the result with a rewrite, the default. An incremental save would keep the removed content in the source's
 > bytes, so it fails with `IncrementalRefused`.
 
 Fails with:
