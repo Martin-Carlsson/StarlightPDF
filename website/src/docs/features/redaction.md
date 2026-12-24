@@ -150,51 +150,9 @@ What stays: bookmarks, the document's info dictionary and metadata, embedded fil
 
 ### `Page.add_annotation`
 
-Adds an annotation. Only redaction marks are implemented.
-
-```rust
-pub fn add_annotation(
-    &self,
-    data: Option<&Source>,
-    options: &AddAnnotationOptions,
-) -> Result<Annotation, PdfError>
-```
-```ts
-addAnnotation(data: Source | null, options: AddAnnotationOptions): Promise<Annotation>
-```
-```python
-def add_annotation(
-    self,
-    data: Source | None,
-    *,
-    kind: AnnotationKind = "Note",
-    x: float = 0.0,
-    y: float = 0.0,
-    width: float = 0.0,
-    height: float = 0.0,
-    quads: list[float] = [],
-    color: str = "",
-) -> Annotation
-```
-
-| Option   | Type                                                     | Default  | Description                                                                                             |
-| -------- | -------------------------------------------------------- | -------- | ------------------------------------------------------------------------------------------------------- |
-| `data`   | source                                                   | required | Must be none for `Redact`.                                                                              |
-| `kind`   | [`AnnotationKind`](/docs/reference/types#annotationkind) | `Note`   | Must be `Redact`.                                                                                       |
-| `x`      | number                                                   | 0        | Left edge.                                                                                              |
-| `y`      | number                                                   | 0        | Top edge.                                                                                               |
-| `width`  | number                                                   | 0        | Greater than 0 unless `quads` is given.                                                                 |
-| `height` | number                                                   | 0        | Greater than 0 unless `quads` is given.                                                                 |
-| `quads`  | number list                                              | empty    | Eight numbers per quadrilateral; each must enclose an area. Replaces the rectangle.                     |
-| `color`  | string                                                   | empty    | The fill applying leaves: `#rgb`, `#rrggbb` or `device-cmyk(c m y k)`. Empty leaves the area unpainted. |
-
-Positions are points from the top-left of the page as displayed; see [Coordinates and units](/docs/concepts/coordinates).
-They hold for the page's current rotation and crop box. Rust's `AddAnnotationOptions` has more fields (`author`,
-`contents`, `icon`, `line_ending`, `name`, `opacity`, `path`, `popup`, `target`) for other kinds; a mark ignores them.
-
-Returns the new [`Annotation`](/docs/features/annotations). Fails with `NotImplemented` for a kind other than
-`Redact`, and with `InvalidArgument` for a size that is not positive, quadrilaterals that are not eight numbers each
-or enclose no area, an invalid colour, or `data` given.
+Adds a redaction mark with `kind` `Redact`, over `quads` or the rectangle. `color` is the fill applying leaves; empty
+leaves the area unpainted. A mark also takes `author`, `contents` and `opacity`. The signature and every option are
+under [Annotations](/docs/features/annotations).
 
 ### `Document.apply_redactions`
 
@@ -244,6 +202,7 @@ Fails with:
 ## Limits
 
 - A mark's outline colour (`C`) is not exposed; `color` is its interior colour (`IC`).
+- An added mark has no appearance.
 - Document-level data stays. Clear the info dictionary with
   [`Document.set_info_dictionary`](/docs/features/metadata); `Document.sanitize` exists in Rust only and fails
   `NotImplemented`, as does `Document.replace_text`.

@@ -117,15 +117,15 @@ Design decisions are recorded in [`.architecture-decisions/`](.architecture-deci
 ### Navigation and interactivity
 
 - 👨‍💻 **Bookmarks:** create, edit, delete, nest
-- 💤 **Links:** internal links, web links, named destinations
+- 👨‍💻 **Links:** internal links, web links, named destinations
 - 💤 **Viewer settings:** page labels, opening page, layout and zoom, viewer preferences
 - 💤 **Actions:** JavaScript, page transitions, article threads
 - 💤 **Rich content:** layers (optional content), embedded multimedia, 3D
 
 ### Annotations
 
-- 💤 **Markup:** highlight, underline, strikeout, squiggly
-- 💤 **Notes and shapes:** sticky notes, free text, lines, arrows, rectangles, ink
+- ✅ **Markup:** highlight, underline, strikeout, squiggly
+- 👨‍💻 **Notes and shapes:** sticky notes, free text, lines, arrows, rectangles, ink
 - 👨‍💻 **Other types:** stamps, file attachments, redaction marks, popups
 - 👨‍💻 **Management:** read, add, edit, delete, flatten, import and export (FDF, XFDF), appearance generation
 

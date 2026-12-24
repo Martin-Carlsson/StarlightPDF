@@ -66,23 +66,31 @@ How [`Page.draw_text`](/docs/features/drawing) aligns lines: `Center`, `End`, `J
 
 An annotation's properties, from [`Annotation.info`](/docs/features/annotations). Places are points on the [displayed page](/docs/concepts/coordinates), origin top-left.
 
-| Field    | Type                                | Description                                                          |
-| -------- | ----------------------------------- | -------------------------------------------------------------------- |
-| `kind`   | [`AnnotationKind`](#annotationkind) | The kind.                                                            |
-| `x`      | float                               | Left edge.                                                           |
-| `y`      | float                               | Top edge.                                                            |
-| `width`  | float                               | Width.                                                               |
-| `height` | float                               | Height.                                                              |
-| `color`  | string                              | A redaction mark's interior colour, else its colour; empty for none. |
-| `quads`  | list of float                       | Eight numbers per quadrilateral, for markup.                         |
-
-The Rust struct also has `author`, `contents`, `icon`, `line_ending`, `modified`, `name`, `opacity`, `path`, `popup` and `target`. Of those only `opacity` is filled today; the rest are empty. The bindings omit them.
+| Field         | Type                                | Description                                                          |
+| ------------- | ----------------------------------- | -------------------------------------------------------------------- |
+| `kind`        | [`AnnotationKind`](#annotationkind) | The kind.                                                            |
+| `x`           | float                               | Left edge.                                                           |
+| `y`           | float                               | Top edge.                                                            |
+| `width`       | float                               | Width.                                                               |
+| `height`      | float                               | Height.                                                              |
+| `quads`       | list of float                       | Eight numbers per quadrilateral, for markup.                         |
+| `path`        | string                              | SVG path data of a line, polyline, polygon or ink.                   |
+| `line_ending` | [`LineEnding`](#lineending)         | At a line's or polyline's end.                                       |
+| `icon`        | string                              | A note's icon.                                                       |
+| `popup`       | bool                                | Has a popup.                                                         |
+| `target`      | string                              | Where a link goes.                                                   |
+| `name`        | string                              | Empty.                                                               |
+| `color`       | string                              | A redaction mark's interior colour, else its colour; empty for none. |
+| `opacity`     | float                               | 0 to 1.                                                              |
+| `author`      | string                              | The author.                                                          |
+| `contents`    | string                              | The text.                                                            |
+| `modified`    | string                              | When it last changed, ISO 8601; empty for unknown.                   |
 
 ## AnnotationKind
 
 An annotation's kind (ISO 32000-2:2020, 12.5.6.1): `Ellipse`, `FileAttachment`, `FreeText`, `Highlight`, `Ink`, `Line`, `Link`, `Media`, `Model3d`, `Note` (default), `Other`, `Polygon`, `Polyline`, `Popup`, `Rectangle`, `Redact`, `RubberStamp`, `Squiggly`, `Strikeout`, `Underline`, `Widget`.
 
-Every kind is read. Only `Redact` can be added by [`Page.add_annotation`](/docs/features/annotations); the others fail `NotImplemented`, and `Other`, `Popup` and `Widget` are read only.
+Every kind is read. [`Page.add_annotation`](/docs/features/annotations) adds all but `FileAttachment`, `FreeText`, `Media`, `Model3d` and `RubberStamp`, which fail `NotImplemented`, and `Other`, `Popup` and `Widget`, which are read only.
 
 ## BlendMode
 
@@ -199,6 +207,10 @@ The document information dictionary, from [`Document.info_dictionary`](/docs/fea
 | `producer` | The application that wrote the PDF.        |
 | `created`  | Creation date.                             |
 | `modified` | Last modification date.                    |
+
+## LineEnding
+
+How a line or polyline [annotation](/docs/features/annotations) ends at its last point (ISO 32000-2:2020, 12.5.6.7): `ClosedArrow`, `OpenArrow`, `Plain` (default). All work.
 
 ## Matrix
 
