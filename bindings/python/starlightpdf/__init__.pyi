@@ -154,6 +154,7 @@ _ImageFormat: TypeAlias = Literal[
     "Xpm",
 ]
 _Imposition: TypeAlias = Literal["Booklet", "NUp", "Poster", "Tile"]
+_LineEnding: TypeAlias = Literal["ClosedArrow", "OpenArrow", "Plain"]
 _Optimization: TypeAlias = Literal[
     "CompressStreams", "Deduplicate", "Linearize", "ObjectStreams", "SubsetFonts"
 ]
@@ -283,13 +284,33 @@ class AnnotationInfo:
     @override
     def __eq__(self, other: object, /) -> bool: ...
     @property
+    def author(self) -> str: ...
+    @property
     def color(self) -> str: ...
+    @property
+    def contents(self) -> str: ...
     @property
     def height(self) -> float: ...
     @property
+    def icon(self) -> str: ...
+    @property
     def kind(self) -> _AnnotationKind: ...
     @property
+    def line_ending(self) -> _LineEnding: ...
+    @property
+    def modified(self) -> str: ...
+    @property
+    def name(self) -> str: ...
+    @property
+    def opacity(self) -> float: ...
+    @property
+    def path(self) -> str: ...
+    @property
+    def popup(self) -> bool: ...
+    @property
     def quads(self) -> list[float]: ...
+    @property
+    def target(self) -> str: ...
     @property
     def width(self) -> float: ...
     @property
@@ -302,6 +323,19 @@ class Annotation:
     def delete(self) -> None: ...
     @property
     def info(self) -> AnnotationInfo: ...
+    def set_info(
+        self,
+        *,
+        x: float | None = None,
+        y: float | None = None,
+        width: float | None = None,
+        height: float | None = None,
+        target: str | None = None,
+        color: str | None = None,
+        opacity: float | None = None,
+        author: str | None = None,
+        contents: str | None = None,
+    ) -> None: ...
 
 @final
 class Annotations:
@@ -373,7 +407,16 @@ class Page:
         width: float = 0.0,
         height: float = 0.0,
         quads: list[float] = ...,
+        path: str = "",
+        line_ending: _LineEnding = "Plain",
+        icon: str = "",
+        popup: bool = False,
+        target: str = "",
+        name: str = "",
         color: str = "",
+        opacity: float | None = None,
+        author: str = "",
+        contents: str = "",
     ) -> Annotation: ...
     @property
     def annotations(self) -> Annotations: ...

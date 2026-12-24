@@ -47,7 +47,9 @@ use pyo3::prelude::{
 use pyo3::pybacked::PyBackedBytes;
 use pyo3::pyclass::{PyTraverseError, PyVisit};
 use pyo3::types::{PyBool, PyBytes, PyDict, PyList, PyNone, PyTuple};
-use starlightpdf::annotations::{AddAnnotationOptions, DeleteAnnotationOptions};
+use starlightpdf::annotations::{
+    AddAnnotationOptions, DeleteAnnotationOptions, SetAnnotationInfoOptions,
+};
 use starlightpdf::arrange::{
     ImposeOptions, InsertBlankPageOptions, InsertPagesOptions, SplitOptions,
 };
@@ -121,7 +123,7 @@ impl Annotation {
             .into_py_result()
     }
 
-    /// Its kind, place, colour and quadrilaterals.
+    /// Its properties.
     ///
     /// # Errors
     ///
@@ -130,33 +132,95 @@ impl Annotation {
     fn info(&self, py: Python<'_>) -> PyResult<AnnotationInfo> {
         let found = py.detach(|| self.annotation.info()).into_py_result()?;
         Ok(AnnotationInfo {
+            author: found.author,
             color: found.color,
+            contents: found.contents,
             height: found.height,
+            icon: found.icon,
             kind: found.kind.name(),
+            line_ending: found.line_ending.name(),
+            modified: found.modified,
+            name: found.name,
+            opacity: found.opacity,
+            path: found.path,
+            popup: found.popup,
             quads: found.quads,
+            target: found.target,
             width: found.width,
             x: found.x,
             y: found.y,
         })
     }
+
+    /// Sets the properties given; `None` keeps one.
+    ///
+    /// # Errors
+    ///
+    /// A `TypeError` for an unknown keyword or a value of the wrong type; else a `PdfError` from [`annotations::Annotation::set_info`]: [`ErrorCode::NotImplemented`] for a `javascript:` target, [`ErrorCode::InvalidArgument`] for a property the kind does not take or one not valid, [`ErrorCode::Unsupported`] for `color`, `opacity`, `width` or `height` of a kind it cannot add that has an appearance, [`ErrorCode::BudgetExceeded`], [`ErrorCode::Busy`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
+    #[pyo3(signature = (**keywords))]
+    fn set_info(&self, py: Python<'_>, keywords: Option<Bound<'_, PyDict>>) -> PyResult<()> {
+        let options = keywords!(keywords, |given, key| SetAnnotationInfoOptions {
+            author: given.get(key, None)?,
+            color: given.get(key, None)?,
+            contents: given.get(key, None)?,
+            height: given.get(key, None)?,
+            opacity: given.get(key, None)?,
+            target: given.get(key, None)?,
+            width: given.get(key, None)?,
+            x: given.get(key, None)?,
+            y: given.get(key, None)?,
+        });
+        py.detach(|| self.annotation.set_info(&options))
+            .into_py_result()
+    }
 }
 
-/// An annotation's kind, place in points from the top-left, colour and quadrilaterals.
+/// An annotation's properties, its place in points from the top-left.
 #[pyclass(eq, frozen, module = "starlightpdf")]
 #[derive(PartialEq)]
 struct AnnotationInfo {
+    /// The author.
+    #[pyo3(get)]
+    author: String,
     /// A redaction mark's interior colour, else the colour; empty for none.
     #[pyo3(get)]
     color: String,
+    /// The note or text.
+    #[pyo3(get)]
+    contents: String,
     /// The height.
     #[pyo3(get)]
     height: f64,
+    /// A note's icon.
+    #[pyo3(get)]
+    icon: String,
     /// The kind, such as `"Redact"`.
     #[pyo3(get)]
     kind: &'static str,
+    /// At a line's end point.
+    #[pyo3(get)]
+    line_ending: &'static str,
+    /// When it last changed, a date; empty for unknown.
+    #[pyo3(get)]
+    modified: String,
+    /// File name of attached data.
+    #[pyo3(get)]
+    name: String,
+    /// The opacity.
+    #[pyo3(get)]
+    opacity: f64,
+    /// SVG path data of a line, polygon, polyline or ink.
+    #[pyo3(get)]
+    path: String,
+    /// Has a popup.
+    #[pyo3(get)]
+    popup: bool,
     /// Eight numbers per quadrilateral.
     #[pyo3(get)]
     quads: Vec<f64>,
+    /// A link's target.
+    #[pyo3(get)]
+    target: String,
     /// The width.
     #[pyo3(get)]
     width: f64,
@@ -179,7 +243,25 @@ impl AnnotationInfo {
         shown(
             slf,
             "AnnotationInfo",
-            &["kind", "x", "y", "width", "height", "quads", "color"],
+            &[
+                "kind",
+                "x",
+                "y",
+                "width",
+                "height",
+                "quads",
+                "path",
+                "line_ending",
+                "icon",
+                "popup",
+                "target",
+                "name",
+                "color",
+                "opacity",
+                "author",
+                "contents",
+                "modified",
+            ],
         )
     }
 }
@@ -1415,11 +1497,11 @@ struct Page(page::Page, Py<Document>);
 
 #[pymethods]
 impl Page {
-    /// Adds an annotation; only `kind="Redact"` is implemented.
+    /// Adds an annotation.
     ///
     /// # Errors
     ///
-    /// A `TypeError` for an unknown keyword or a value of the wrong type; a `ValueError` for an unknown name; else a `PdfError` from [`page::Page::add_annotation`]: [`ErrorCode::NotImplemented`] for a kind other than `Redact`, [`ErrorCode::InvalidArgument`] for `data` or a colour, quadrilaterals or rectangle not valid, [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
+    /// A `TypeError` for an unknown keyword or a value of the wrong type; a `ValueError` for an unknown name; else a `PdfError` from [`page::Page::add_annotation`]: [`ErrorCode::NotImplemented`] for `FreeText`, `RubberStamp`, `FileAttachment`, `Media`, `Model3d` or a `javascript:` target, [`ErrorCode::InvalidArgument`] for `data`, a property the kind does not take or one not valid, [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     #[pyo3(signature = (data, **keywords))]
     fn add_annotation(
         &self,
@@ -1428,10 +1510,19 @@ impl Page {
         keywords: Option<Bound<'_, PyDict>>,
     ) -> PyResult<Annotation> {
         let options = keywords!(keywords, |given, key| AddAnnotationOptions {
+            author: given.get(key, String::new())?,
             color: given.get(key, String::new())?,
+            contents: given.get(key, String::new())?,
             height: given.get(key, 0.0_f64)?,
+            icon: given.get(key, String::new())?,
             kind: value(&given.get(key, String::from("Note"))?)?,
+            line_ending: value(&given.get(key, String::from("Plain"))?)?,
+            name: given.get(key, String::new())?,
+            opacity: given.get(key, None)?,
+            path: given.get(key, String::new())?,
+            popup: given.get(key, false)?,
             quads: given.get(key, Vec::new())?,
+            target: given.get(key, String::new())?,
             width: given.get(key, 0.0_f64)?,
             x: given.get(key, 0.0_f64)?,
             y: given.get(key, 0.0_f64)?,

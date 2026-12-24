@@ -74,6 +74,7 @@ FLAGS = {
     "ignore_orientation",
     "imposed",
     "inflate",
+    "popup",
     "saved",
     "sfnt_checksums",
     "sha256",

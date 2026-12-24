@@ -28,6 +28,7 @@ TYPED = {
     "FillRule",
     "ImageFormat",
     "Imposition",
+    "LineEnding",
     "Optimization",
     "Permission",
     "RasterFormat",

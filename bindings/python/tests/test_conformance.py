@@ -42,6 +42,7 @@ from conformance import (
     turned,
     twice,
 )
+from conformance.annotation import annotation
 from conformance.bookmarks import bookmarks
 from conformance.draw import draw, drawn
 from conformance.insert import insert_pages
@@ -170,6 +171,8 @@ RENDERS = {"render_bytes": "bytes", "render_file": "file"}
 SAVES = {"save_bytes": "bytes", "save_file": "file"}
 # So does a redaction, whose read=render looks at pixels too.
 REDACTIONS = {"redact_bytes": "bytes", "redact_file": "file"}
+# So does an annotation case, whose read=render looks at pixels too.
+ANNOTATIONS = {"annotation_bytes": "bytes", "annotation_file": "file"}
 # So does a draw: its read=render, and an error leaving the document unchanged.
 DRAWS: dict[str, Callable[[list[str], str], str]] = {
     "draw_image": drawn,
@@ -195,6 +198,7 @@ def failed(error: starlightpdf.PdfError, expected: str) -> str:
 def check(operation: str, args: list[str], expected: str) -> str | None:
     """Return why `operation` on `args` does not give `expected`, or None."""
     known = OPERATIONS.keys() | RENDERS.keys() | REDACTIONS.keys() | DRAWS.keys()
+    known |= ANNOTATIONS.keys()
     if operation not in known:
         return f"unknown operation {operation!r}"
     try:
@@ -202,6 +206,8 @@ def check(operation: str, args: list[str], expected: str) -> str | None:
             actual = render(RENDERS[operation], args, expected)
         elif operation in REDACTIONS:
             actual = redact(REDACTIONS[operation], args, expected)
+        elif operation in ANNOTATIONS:
+            actual = annotation(ANNOTATIONS[operation], args, expected)
         elif operation in DRAWS:
             actual = DRAWS[operation](args, expected)
         elif operation in SAVES:
