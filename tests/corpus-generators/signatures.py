@@ -979,23 +979,26 @@ def signed(signing: Signing, subfilter: str = "adbe.pkcs7.detached") -> bytes:
     return seal(single(signature(SIGNED_AT, subfilter=subfilter)), signing.cms)[0]
 
 
-def timestamp(pki: Pki) -> bytes:
-    """Return a page whose field Timestamp is a document time-stamp (12.8.5).
-
-    Its token is an RFC 3161 TimeStampToken by the TSA (RFC 3161, 2.4.2).
-    """
+def token(pki: Pki, content: bytes) -> bytes:
+    """Return an RFC 3161 TimeStampToken by the TSA over `content` (RFC 3161, 2.4.2)."""
     signing = Signing(
         pkcs1(pki.key, SHA256), pki.tsa, SHA256, [pki.tsa, pki.ca], ess=True
     )
+    imprint = seq(SHA256.identifier(), octets(SHA256.digest(content)))
+    when = tlv(GENERALIZED_TIME, b"20250301120000Z")
+    info = seq(integer(1), oid(POLICY), imprint, integer(1), when)
+    return signing.cms(info, kind=TST_INFO, attached=True)
 
-    def token(content: bytes) -> bytes:
-        imprint = seq(SHA256.identifier(), octets(SHA256.digest(content)))
-        when = tlv(GENERALIZED_TIME, b"20250301120000Z")
-        info = seq(integer(1), oid(POLICY), imprint, integer(1), when)
-        return signing.cms(info, kind=TST_INFO, attached=True)
 
+def timestamp(pki: Pki) -> bytes:
+    """Return a page whose field Timestamp is a document time-stamp (12.8.5)."""
     dictionary = signature(kind="DocTimeStamp", subfilter="ETSI.RFC3161")
-    return seal(single(dictionary, "Timestamp"), token)[0]
+    return seal(single(dictionary, "Timestamp"), lambda data: token(pki, data))[0]
+
+
+def key_file(key: Rsa) -> bytes:
+    """Return `key` as signatures/signer-key.bin holds it: n, then d, 256 bytes each."""
+    return key.n.to_bytes(256) + key.d.to_bytes(256)
 
 
 def x509(pki: Pki) -> bytes:
@@ -1100,6 +1103,9 @@ def files() -> dict[str, bytes]:
         "signatures/root.der": pki.root.der,
         "signatures/other-root.der": pki.other.der,
         "signatures/approval.p7s": cms,
+        "signatures/signer-chain.der": pki.signer.der + pki.ca.der,
+        "signatures/signer-key.bin": key_file(pki.key),
+        "signatures/token.tst": token(pki, b"signature"),
         "signatures/approval.pdf": approval,
         "signatures/byte-changed.pdf": approval.replace(b"180 180 l", b"180 181 l"),
         "signatures/wide-gap.pdf": seal(wide, rsa.cms, b"signed bytes)")[0],
@@ -1127,6 +1133,7 @@ def files() -> dict[str, bytes]:
         )
     )
     ed, ed_cert = pki.ed
+    out["signatures/ed25519-chain.der"] = ed_cert.der + pki.ca.der
     out["signatures/key-ed25519.pdf"] = signed(
         Signing(eddsa(ed), ed_cert, SHA512, [ed_cert, pki.ca])
     )

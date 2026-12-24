@@ -64,7 +64,7 @@ use starlightpdf::page::{
 };
 use starlightpdf::progress::Progress;
 use starlightpdf::rendering::RenderOptions;
-use starlightpdf::signatures::VerifyOptions;
+use starlightpdf::signatures::{FinalizeSignatureOptions, PrepareSignatureOptions, VerifyOptions};
 use starlightpdf::{
     ErrorCode, Version, annotations, compliance, document, extract, forms, input, limits,
     navigation, output, page, signatures,
@@ -687,6 +687,40 @@ impl Document {
         self.0.page_count().map_err(|error| to_js(&error))
     }
 
+    /// Prepares a signature in `sink`, reporting to callback `progress` of the JavaScript table, with the
+    /// `PrepareSignatureOptions` fields of `options`.
+    ///
+    /// # Errors
+    ///
+    /// The core's, as details; a `TypeError` for a wrong option.
+    #[wasm_bindgen(js_name = prepareSignature)]
+    pub fn prepare_signature(
+        &self,
+        sink: &Sink,
+        progress: Option<u32>,
+        options: &JsValue,
+    ) -> Result<PendingSignature, JsValue> {
+        // First, so the table forgets the callback whatever fails.
+        let callback = progress.map(|id| Callback { id });
+        let made = options!(|key| PrepareSignatureOptions {
+            certificates: bytes(options, key)?,
+            contact: text(options, key)?.unwrap_or_default(),
+            digest: choice(options, key)?.unwrap_or_default(),
+            field: text(options, key)?.unwrap_or_default(),
+            kind: choice(options, key)?.unwrap_or_default(),
+            location: text(options, key)?.unwrap_or_default(),
+            reason: text(options, key)?.unwrap_or_default(),
+        });
+        self.0
+            .prepare_signature(
+                &sink.0,
+                callback.as_ref().map::<&dyn Progress, _>(|held| held),
+                &made,
+            )
+            .map(PendingSignature)
+            .map_err(|error| to_js(&error))
+    }
+
     /// Saves to `sink`, reporting to callback `progress` of the JavaScript table, with the `SaveOptions` fields of
     /// `options`; `length` a `BigInt`.
     ///
@@ -1278,6 +1312,38 @@ impl Page {
             ("m21", matrix.m21.into()),
             ("m22", matrix.m22.into()),
         ])
+    }
+}
+
+/// A prepared signature waiting for the signer.
+#[wasm_bindgen]
+#[derive(Debug)]
+pub struct PendingSignature(signatures::PendingSignature);
+
+#[wasm_bindgen]
+impl PendingSignature {
+    /// Writes the signature with `privateKey`, `signature` and `timestamp`; names as in the core.
+    ///
+    /// # Errors
+    ///
+    /// The core's, as details; a `TypeError` for a wrong option.
+    pub fn finalize(&self, options: &JsValue) -> Result<(), JsValue> {
+        let made = options!(|key| FinalizeSignatureOptions {
+            private_key: bytes(options, key)?,
+            signature: bytes(options, key)?,
+            timestamp: bytes(options, key)?,
+        });
+        self.0.finalize(&made).map_err(|error| to_js(&error))
+    }
+
+    /// The bytes the signer signs.
+    ///
+    /// # Errors
+    ///
+    /// The core's, as details.
+    #[wasm_bindgen(js_name = toSign)]
+    pub fn to_sign(&self) -> Result<Vec<u8>, JsValue> {
+        self.0.to_sign().map_err(|error| to_js(&error))
     }
 }
 

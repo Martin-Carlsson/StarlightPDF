@@ -1,0 +1,31 @@
+# Grammar: sign.tsv. Clauses are ISO 32000-2:2020.
+# 12.8.2.2: Certification writes a DocMDP of P 1 in Perms and the signature's Reference
+sign_bytes	tests/corpus/page-count/one-page.pdf	kind=Certification	finalize	object=Perms/DocMDP/Reference/0/TransformParams/P	1
+sign_file	tests/corpus/page-count/one-page.pdf	kind=Certification	finalize	object=Perms/DocMDP/Reference/0/TransformParams/P	1
+sign_bytes	tests/corpus/page-count/one-page.pdf	kind=Certification	finalize	object=Perms/DocMDP/Reference/0/TransformMethod	/DocMDP
+sign_file	tests/corpus/page-count/one-page.pdf	kind=Certification	finalize	object=Perms/DocMDP/Reference/0/TransformMethod	/DocMDP
+sign_bytes	tests/corpus/page-count/one-page.pdf	kind=Certification	finalize	index=0	read=kind	Certification
+sign_file	tests/corpus/page-count/one-page.pdf	kind=Certification	finalize	index=0	read=kind	Certification
+# 12.8.2.2: CertificationForms writes a DocMDP of P 2 in Perms and the signature's Reference
+sign_bytes	tests/corpus/page-count/one-page.pdf	kind=CertificationForms	finalize	object=Perms/DocMDP/Reference/0/TransformParams/P	2
+sign_file	tests/corpus/page-count/one-page.pdf	kind=CertificationForms	finalize	object=Perms/DocMDP/Reference/0/TransformParams/P	2
+sign_bytes	tests/corpus/page-count/one-page.pdf	kind=CertificationForms	finalize	object=Perms/DocMDP/Reference/0/TransformMethod	/DocMDP
+sign_file	tests/corpus/page-count/one-page.pdf	kind=CertificationForms	finalize	object=Perms/DocMDP/Reference/0/TransformMethod	/DocMDP
+sign_bytes	tests/corpus/page-count/one-page.pdf	kind=CertificationForms	finalize	index=0	read=kind	CertificationForms
+sign_file	tests/corpus/page-count/one-page.pdf	kind=CertificationForms	finalize	index=0	read=kind	CertificationForms
+# 12.8.2.2: CertificationAnnotations writes a DocMDP of P 3 in Perms and the signature's Reference
+sign_bytes	tests/corpus/page-count/one-page.pdf	kind=CertificationAnnotations	finalize	object=Perms/DocMDP/Reference/0/TransformParams/P	3
+sign_file	tests/corpus/page-count/one-page.pdf	kind=CertificationAnnotations	finalize	object=Perms/DocMDP/Reference/0/TransformParams/P	3
+sign_bytes	tests/corpus/page-count/one-page.pdf	kind=CertificationAnnotations	finalize	object=Perms/DocMDP/Reference/0/TransformMethod	/DocMDP
+sign_file	tests/corpus/page-count/one-page.pdf	kind=CertificationAnnotations	finalize	object=Perms/DocMDP/Reference/0/TransformMethod	/DocMDP
+sign_bytes	tests/corpus/page-count/one-page.pdf	kind=CertificationAnnotations	finalize	index=0	read=kind	CertificationAnnotations
+sign_file	tests/corpus/page-count/one-page.pdf	kind=CertificationAnnotations	finalize	index=0	read=kind	CertificationAnnotations
+sign_bytes	tests/corpus/page-count/one-page.pdf	kind=Certification	finalize	index=0	read=intact	time=2026-06-01T00:00:00Z	true
+sign_file	tests/corpus/page-count/one-page.pdf	kind=Certification	finalize	index=0	read=intact	time=2026-06-01T00:00:00Z	true
+# 12.8.2.2: only the first signature certifies; a document with a signature fails, the file as it was
+sign_bytes	tests/corpus/signatures/approval.pdf	kind=Certification	finalize	InvalidArgument
+sign_file	tests/corpus/signatures/approval.pdf	kind=Certification	finalize	InvalidArgument
+sign_bytes	tests/corpus/save/signed.pdf	kind=CertificationForms	field=Witness	finalize	InvalidArgument
+sign_file	tests/corpus/save/signed.pdf	kind=CertificationForms	field=Witness	finalize	InvalidArgument
+sign_bytes	tests/corpus/save/signed.pdf	kind=CertificationAnnotations	finalize	InvalidArgument
+sign_file	tests/corpus/save/signed.pdf	kind=CertificationAnnotations	finalize	InvalidArgument

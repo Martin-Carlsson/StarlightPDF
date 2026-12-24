@@ -169,7 +169,7 @@ A place where input breaks a standard, from [`Document.warnings`](/docs/concepts
 
 ## Digest
 
-A digest algorithm, from [`Signature.info`](/docs/features/signatures): `Sha1`, `Sha256`, `Sha384`, `Sha512`.
+A digest algorithm, from [`Signature.info`](/docs/features/signatures): `Sha1`, `Sha256`, `Sha384`, `Sha512`. Signing fails `InvalidArgument` for `Sha1`.
 
 ## Encryption
 

@@ -1479,6 +1479,43 @@ fn toggled(
     Ok(())
 }
 
+/// The unsigned signature field `name`: its object and dictionary (ISO 32000-2:2020, 12.7.5.5).
+///
+/// The terminal field of that fully qualified name in the document of `store` and `overlay`, as
+/// [`list`] lists it, for `operation`; `None` unless a signature field without a value
+/// (12.7.4.1, 12.7.4.2).
+///
+/// # Errors
+///
+/// As [`read`].
+#[cfg(feature = "signing")]
+pub(crate) fn unsigned(
+    (store, overlay): (&Arc<Store>, &Overlay),
+    name: &str,
+    operation: &'static str,
+) -> Result<Option<(ObjectId, Object)>, PdfError> {
+    bounded(store, operation, |objects| {
+        let form = read(objects, overlay, store)?;
+        for &place in &form.terminals {
+            let mut chain = (Vec::new(), objects.memory());
+            let mut at = Some(place);
+            while let Some(found) = at {
+                let &(id, parent) = form.nodes.0.get(found).ok_or_else(|| objects.malformed())?;
+                chain.1.reserve(&mut chain.0, 1, operation)?;
+                chain.0.push((id, overlay.resolve(objects, id)?));
+                at = parent;
+            }
+            let field = Resolved { chain };
+            if field.name(objects, overlay)? == name {
+                let open = field.kind(objects, overlay)? == FieldKind::Signature
+                    && matches!(field.inherited(objects, overlay, b"V")?, Object::Null);
+                return Ok(open.then(|| (field.id(), field.dictionary().clone())));
+            }
+        }
+        Ok(None)
+    })
+}
+
 /// `given`, a field's value, as text (ISO 32000-2:2020, 7.9.2.2, 7.9.3, 12.7.4.1, 12.7.5).
 ///
 /// A text string's or text stream's, a name's, the text strings of an array joined by line
