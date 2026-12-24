@@ -10,7 +10,10 @@ sampling without restarts, by its DC terms alone, which are each block's mean
 from __future__ import annotations
 
 import zlib
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple, cast
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 PNG = b"\x89PNG\r\n\x1a\n"
 SOI = b"\xff\xd8"
@@ -49,6 +52,23 @@ class Image(NamedTuple):
         start = (row * self.width + column) * self.channels
         require(start + self.channels <= len(self.samples), "a row not decoded")
         return self.samples[start : start + self.channels]
+
+    def pixels(self) -> Iterator[tuple[int, ...]]:
+        """Return each pixel's samples, a row after another."""
+        planes = [self.samples[at :: self.channels] for at in range(self.channels)]
+        return cast("Iterator[tuple[int, ...]]", zip(*planes, strict=True))
+
+    def differing(self, other: Image) -> Iterator[tuple[int, int]]:
+        """Yield the column and row of each pixel unlike `other`'s, of its size."""
+        step = self.channels
+        stride = self.width * step
+        for row in range(self.height):
+            mine = self.samples[row * stride : (row + 1) * stride]
+            theirs = other.samples[row * stride : (row + 1) * stride]
+            if mine != theirs:
+                for at in range(0, stride, step):
+                    if mine[at : at + step] != theirs[at : at + step]:
+                        yield at // step, row
 
 
 def require(condition: object, what: str) -> None:
@@ -127,7 +147,9 @@ def unfilter(raw: bytes, stride: int, step: int, rows: int) -> bytes:
     require(all(raw[start] <= FILTER_PAETH for start in starts), "an unknown filter")
     for start in starts[:rows]:
         kind, row = raw[start], bytearray(raw[start + 1 : start + 1 + stride])
-        for at in range(stride) if kind else ():
+        if kind == FILTER_UP:
+            row = added(row, above)
+        for at in range(stride) if kind not in {0, FILTER_UP} else ():
             left = row[at - step] if at >= step else 0
             corner = above[at - step] if at >= step else 0
             row[at] = (row[at] + predicted(kind, left, above[at], corner)) & 0xFF
@@ -136,12 +158,19 @@ def unfilter(raw: bytes, stride: int, step: int, rows: int) -> bytes:
     return bytes(samples)
 
 
+def added(row: bytearray, above: bytes) -> bytearray:
+    """Return each byte of `row` plus the one of `above`, modulo 256, all at once."""
+    low = int.from_bytes(b"\x7f" * len(row), "big")
+    ours, theirs = int.from_bytes(row, "big"), int.from_bytes(above, "big")
+    # The low 7 bits carry into the 8th, never past it.
+    total = ((ours & low) + (theirs & low)) ^ ((ours ^ theirs) & ~low)
+    return bytearray(total.to_bytes(len(row), "big"))
+
+
 def predicted(kind: int, left: int, over: int, corner: int) -> int:
-    """Return what filter `kind` predicts (PNG, 9.2, 9.4)."""
+    """Return what filter `kind`, but Up, predicts (PNG, 9.2, 9.4)."""
     if kind == FILTER_LEFT:
         return left
-    if kind == FILTER_UP:
-        return over
     if kind == FILTER_AVERAGE:
         return (left + over) // 2
     near = left + over - corner

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import contextlib
 import functools
 import io
@@ -247,14 +248,24 @@ def check(operation: str, args: list[str], expected: str) -> str | None:
     return None
 
 
+def tried(case: tuple[str, str, list[str], str]) -> str | None:
+    """Write the case's position, then return why it fails, or None."""
+    position, operation, args, expected = case
+    sys.stderr.write(f"{position}\n")
+    sys.stderr.flush()
+    error = check(operation, args, expected)
+    return f"{position}: {error}" if error else None
+
+
 def run(suites: list[tuple[str, str]], only: str | None = None) -> None:
     """Run every case, or only those `only` names by `file:line` or path.
 
-    Write each position first.
+    Write each position first. Run cases on every core, or in order given `only`.
 
     Fail naming each bad case and disagreeing pair by `file:line`.
     """
     errors = []
+    cases = []
     first: dict[tuple[str, ...], tuple[str, str]] = {}
     found = False
     for name, suite in suites:
@@ -269,8 +280,6 @@ def run(suites: list[tuple[str, str]], only: str | None = None) -> None:
             ):
                 continue
             found = True
-            sys.stderr.write(f"{position}\n")
-            sys.stderr.flush()
             *head, expected = line.split("\t")
             if not head:
                 errors.append(f"{position}: malformed line {line!r}")
@@ -282,9 +291,11 @@ def run(suites: list[tuple[str, str]], only: str | None = None) -> None:
                 errors.append(
                     f"{position}: expects {expected!r}, {earlier} expects {wanted!r}"
                 )
-            error = check(operation, args, expected)
-            if error:
-                errors.append(f"{position}: {error}")
+            cases.append((position, operation, args, expected))
+    # Threads, as the library releases the GIL.
+    workers = (os.cpu_count() or 1) if only is None else 1
+    with concurrent.futures.ThreadPoolExecutor(workers) as pool:
+        errors += [error for error in pool.map(tried, cases) if error]
     if not found:
         errors.append("no cases" if only is None else f"no case matches {only}")
     if errors:
