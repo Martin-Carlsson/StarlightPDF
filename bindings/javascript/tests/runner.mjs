@@ -10,6 +10,7 @@ import { blocks } from "./conformance/blocks.mjs";
 import { bookmarks } from "./conformance/bookmarks.mjs";
 import { fields } from "./conformance/forms.mjs";
 import { attempt, draw, number, read as readDrawn } from "./conformance/draw.mjs";
+import { search } from "./conformance/search.mjs";
 import { signatures } from "./conformance/signatures.mjs";
 
 /**
@@ -42,6 +43,7 @@ const FLAGS = new Set([
   "allow_loss",
   "break_signatures",
   "cancel",
+  "case_sensitive",
   "closed",
   "counted",
   "decode",
@@ -50,11 +52,13 @@ const FLAGS = new Set([
   "ignore_orientation",
   "imposed",
   "inflate",
+  "regex",
   "saved",
   "sfnt_checksums",
   "sha256",
   "strict",
   "unlzw",
+  "whole_words",
 ]);
 /** Each `box=` value. */
 const BOXES = ["Art", "Bleed", "Crop", "Media", "Trim"];
@@ -1792,7 +1796,7 @@ export async function snapshot(api, document, given = new Map()) {
 }
 
 /** `error`'s code, then its known object number and offset if `expected` gives either. @type {(error: PdfError, expected: string) => string} */
-function failed(error, expected) {
+export function failed(error, expected) {
   if (!/^\S+ (?:object|offset)=/u.test(expected)) {
     return error.code;
   }
@@ -1827,6 +1831,7 @@ async function check(api, environment, operation, args, expected) {
         "redact",
         "render",
         "save",
+        "search",
         "signatures",
         "split",
       ].includes(name));
@@ -1848,6 +1853,8 @@ async function check(api, environment, operation, args, expected) {
       actual = await bookmarks(api, environment, kind === "file", args);
     } else if (known && name === "fields") {
       actual = await fields(api, environment, kind === "file", args, expected);
+    } else if (known && name === "search") {
+      actual = await search(api, environment, kind === "file", args, expected);
     } else if (known && name === "signatures") {
       actual = await signatures(api, environment, kind === "file", args, expected);
     } else if (known && name === "insert_pages") {

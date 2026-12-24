@@ -6,7 +6,7 @@ The Rust crate declares the whole planned API so its shape is settled early. The
 
 ## Methods
 
-Each table lists methods that always fail. A cursor or item type you can only get from one of them (such as `Hits` or `Image`) fails too.
+Each table lists methods that always fail. A cursor or item type you can only get from one of them (such as `Image`) fails too.
 
 ### Text and conversion
 
@@ -14,7 +14,6 @@ Each table lists methods that always fail. A cursor or item type you can only ge
 | ----------------------- | ------------------------------------------------------------------ |
 | `Page.text`             | Text spans in reading order                                        |
 | `Page.tables`           | Tables                                                             |
-| `Document.search`       | Text search                                                        |
 | `Document.recognize`    | OCR                                                                |
 | `Document.replace_text` | Replacing text                                                     |
 | `Document.convert_to`   | Export to text, Markdown, HTML, JSON, XML, DOCX, XLSX              |

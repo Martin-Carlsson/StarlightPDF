@@ -15,6 +15,7 @@ import type {
   DrawTextOptions,
   Encryption,
   FieldInfo,
+  Hit,
   ImposeOptions,
   InfoDictionary,
   InsertBlankPageOptions,
@@ -44,6 +45,7 @@ import init, {
   Documents,
   Field,
   Fields,
+  Hits,
   Page,
   ResourcePolicy,
   Signature,
@@ -98,6 +100,7 @@ export interface Signatures {
   nextBlock: [number, Block | null];
   nextBookmark: [number, number | null];
   nextField: [number, number | null];
+  nextHit: [number, Hit | null];
   nextPart: [number, number | null];
   nextSignature: [number, number | null];
   nextWarning: [number, Deviation | null];
@@ -116,6 +119,19 @@ export interface Signatures {
   save: [
     { document: number; options: SaveOptions; progress: Callback<[number, number]> | null; sink: number },
     SaveReport,
+  ];
+  search: [
+    {
+      document: number;
+      options: {
+        readonly caseSensitive?: boolean;
+        readonly pages?: readonly number[];
+        readonly query: string;
+        readonly regex?: boolean;
+        readonly wholeWords?: boolean;
+      };
+    },
+    number,
   ];
   scaleBy: [{ options: { readonly scale: number }; page: number }, undefined];
   setBoundary: [{ options: SetBoundaryOptions; page: number }, undefined];
@@ -159,6 +175,7 @@ const levels = new Map<number, Bookmarks>();
 const blocks = new Map<number, Blocks>();
 const fields = new Map<number, Field>();
 const forms = new Map<number, Fields>();
+const hits = new Map<number, Hits>();
 const signatures = new Map<number, Signature>();
 const signatureLists = new Map<number, SignatureList>();
 const held: Map<number, { free(): void }>[] = [
@@ -176,6 +193,7 @@ const held: Map<number, { free(): void }>[] = [
   blocks,
   fields,
   forms,
+  hits,
   signatures,
   signatureLists,
 ];
@@ -322,6 +340,9 @@ const operations: { [K in Name]: (arg: Signatures[K][0]) => Signatures[K][1] } =
     const field = get(forms, cursor).next();
     return field === undefined ? null : hold(fields, field);
   },
+  nextHit(cursor) {
+    return get(hits, cursor).next() ?? null;
+  },
   nextPart(cursor) {
     const part = get(parts, cursor).next();
     return part === undefined ? null : hold(documents, part);
@@ -382,6 +403,9 @@ const operations: { [K in Name]: (arg: Signatures[K][0]) => Signatures[K][1] } =
     // Added last, as the core forgets it whatever then fails.
     const report = saved.save(into, progress === null ? undefined : add(updates, progress), options);
     return { brokenSignatures: report.brokenSignatures, length: Number(report.length) };
+  },
+  search({ document, options }) {
+    return hold(hits, get(documents, document).search(options));
   },
   scaleBy({ options, page }) {
     get(pages, page).scaleBy(options);

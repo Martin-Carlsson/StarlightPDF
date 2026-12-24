@@ -54,7 +54,7 @@ use starlightpdf::arrange::{
 use starlightpdf::document::{CreateOptions, OpenOptions, PageOptions, SaveOptions};
 use starlightpdf::drawing::{DrawImageOptions, DrawPathOptions, DrawTextOptions};
 use starlightpdf::edit::ApplyRedactionsOptions;
-use starlightpdf::extract::BlocksOptions;
+use starlightpdf::extract::{BlocksOptions, SearchOptions};
 use starlightpdf::forms::{DeleteFieldOptions, SetValueOptions};
 use starlightpdf::input::{FileSourceOptions, ReadAt, ReadAtSourceOptions};
 use starlightpdf::limits::ResourcePolicyOptions;
@@ -1046,6 +1046,35 @@ impl Document {
         })
     }
 
+    /// The hits of `query` on `pages`, ascending, each once; `None` all, empty none.
+    ///
+    /// # Errors
+    ///
+    /// A `TypeError` unless `pages` is a sequence of integers; else a `PdfError` from [`document::Document::search`]: [`ErrorCode::InvalidArgument`] for an empty `query`, a page past the last or a regular expression that does not parse or is too large, [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`].
+    #[pyo3(signature = (*, query, case_sensitive = false, pages = None, regex = false, whole_words = false))]
+    fn search(
+        &self,
+        py: Python<'_>,
+        query: String,
+        case_sensitive: bool,
+        pages: Option<&Bound<'_, PyAny>>,
+        regex: bool,
+        whole_words: bool,
+    ) -> PyResult<Hits> {
+        let options = record!(SearchOptions {
+            case_sensitive: case_sensitive,
+            pages: pages
+                .map(|given| wholes(given, "Document.search", "pages"))
+                .transpose()?,
+            query: query,
+            regex: regex,
+            whole_words: whole_words,
+        });
+        py.detach(|| self.inner.search(&options))
+            .map(Hits)
+            .into_py_result()
+    }
+
     /// Sets the entries given; `None` keeps an entry, empty removes it.
     ///
     /// # Errors
@@ -1409,6 +1438,74 @@ impl Fields {
                 found.map(|each| Field {
                     _document: self.1.clone_ref(py),
                     field: each,
+                })
+            })
+            .into_py_result()
+    }
+}
+
+/// A search hit on one line: its page, text and place in points from the top-left.
+#[pyclass(eq, frozen, module = "starlightpdf")]
+#[derive(PartialEq)]
+struct Hit {
+    /// The height.
+    #[pyo3(get)]
+    height: f64,
+    /// The page index.
+    #[pyo3(get)]
+    page: u32,
+    /// The text.
+    #[pyo3(get)]
+    text: String,
+    /// The width.
+    #[pyo3(get)]
+    width: f64,
+    /// The left edge.
+    #[pyo3(get)]
+    x: f64,
+    /// The top edge.
+    #[pyo3(get)]
+    y: f64,
+}
+
+#[pymethods]
+impl Hit {
+    /// `Hit(page=..., ...)`.
+    ///
+    /// # Errors
+    ///
+    /// When getting or showing a field raises.
+    fn __repr__(slf: &Bound<'_, Self>) -> PyResult<String> {
+        shown(slf, "Hit", &["page", "text", "x", "y", "width", "height"])
+    }
+}
+
+/// A search's hits, iterated.
+#[pyclass(frozen, module = "starlightpdf")]
+struct Hits(extract::Hits);
+
+#[pymethods]
+impl Hits {
+    /// Itself.
+    const fn __iter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
+        slf
+    }
+
+    /// The next hit.
+    ///
+    /// # Errors
+    ///
+    /// A `PdfError` from [`extract::Hits::next`]: [`ErrorCode::CapabilityMissing`] without rendering built in, [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
+    fn __next__(&self, py: Python<'_>) -> PyResult<Option<Hit>> {
+        py.detach(|| self.0.next())
+            .map(|found| {
+                found.map(|hit| Hit {
+                    height: hit.height,
+                    page: hit.page,
+                    text: hit.text,
+                    width: hit.width,
+                    x: hit.x,
+                    y: hit.y,
                 })
             })
             .into_py_result()
@@ -2625,6 +2722,8 @@ fn init(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<Field>()?;
     module.add_class::<FieldInfo>()?;
     module.add_class::<Fields>()?;
+    module.add_class::<Hit>()?;
+    module.add_class::<Hits>()?;
     module.add_class::<InfoDictionary>()?;
     module.add_class::<Matrix>()?;
     module.add_class::<ObjectId>()?;

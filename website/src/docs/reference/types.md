@@ -207,6 +207,20 @@ A form field's kind (ISO 32000-2:2020, 12.7.4.1): `Button`, `Checkbox`, `Dropdow
 
 Which areas a fill of [`Page.draw_path`](/docs/features/drawing) paints (ISO 32000-2:2020, 8.5.3.3): `EvenOdd`, `NonZero` (default). Both work.
 
+## Hit
+
+A match on one line, from [`Document.search`](/docs/features/text). Places are points on the
+[displayed page](/docs/concepts/coordinates), origin top-left.
+
+| Field    | Type    | Description             |
+| -------- | ------- | ----------------------- |
+| `page`   | integer | The page index.         |
+| `text`   | string  | The matched characters. |
+| `x`      | float   | Left edge.              |
+| `y`      | float   | Top edge.               |
+| `width`  | float   | Width.                  |
+| `height` | float   | Height.                 |
+
 ## ImageFormat
 
 An image file format for [`Page.draw_image`](/docs/features/images)'s `format` option; unset detects it: `Arw`, `Avif`, `Bmp`, `Ccitt`, `Cr2`, `Cr3`, `Dds`, `Dicom`, `Dng`, `Dpx`, `Emf`, `Eps`, `Gif`, `Hdr`, `Heif`, `Ico`, `Jbig2`, `Jpeg`, `Jpeg2000`, `JpegXl`, `Nef`, `OpenExr`, `Orf`, `Pcx`, `Png`, `Pnm`, `Psd`, `Qoi`, `Raf`, `Rw2`, `Svg`, `Tga`, `Tiff`, `WebP`, `Wmf`, `Xbm`, `Xpm`.

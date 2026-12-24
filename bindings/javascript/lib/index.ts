@@ -112,6 +112,7 @@ function unloaded<K extends Name>(name: K, arg: Signatures[K][0], why: string): 
     nextBlock: "Blocks.next",
     nextBookmark: "Bookmarks.next",
     nextField: "Fields.next",
+    nextHit: "Hits.next",
     nextPart: "Documents.next",
     nextSignature: "Signatures.next",
     nextWarning: "Deviations.next",
@@ -125,6 +126,7 @@ function unloaded<K extends Name>(name: K, arg: Signatures[K][0], why: string): 
     rotateBy: "Page.rotateBy",
     rotation: "Page.rotation",
     save: "Document.save",
+    search: "Document.search",
     scaleBy: "Page.scaleBy",
     setBoundary: "Page.setBoundary",
     setInfoDictionary: "Document.setInfoDictionary",
@@ -897,6 +899,16 @@ export interface Block {
   readonly y: number;
 }
 
+/** A search hit's page, text and place in points from the top-left of the displayed page; one per line a match spans. */
+export interface Hit {
+  readonly height: number;
+  readonly page: number;
+  readonly text: string;
+  readonly width: number;
+  readonly x: number;
+  readonly y: number;
+}
+
 /** Options for `Page.addAnnotation`; points from the top-left of the displayed page. */
 export interface AddAnnotationOptions {
   /** For `Redact`, its interior colour: `#rgb`, `#rrggbb` or `device-cmyk()`; unset or empty none. */
@@ -1389,6 +1401,25 @@ export class Document {
     return rethrown(
       thrown,
       writing(sink, thrown, async (into) => call("save", { document, options, progress: made, sink: into }, transfer)),
+    );
+  }
+
+  /**
+   * The hits of `query` on `pages`, unset all, empty none, by page, then in reading order; without rendering,
+   * searching a page fails `CapabilityMissing`.
+   */
+  search(options: {
+    readonly caseSensitive?: boolean;
+    readonly pages?: readonly number[];
+    readonly query: string;
+    readonly regex?: boolean;
+    readonly wholeWords?: boolean;
+  }): AsyncIterable<Hit> {
+    return cursor(
+      this,
+      async () => call("search", { document: handles.get(this) ?? 0, options }),
+      async (handle) => call("nextHit", handle),
+      (hit) => hit,
     );
   }
 

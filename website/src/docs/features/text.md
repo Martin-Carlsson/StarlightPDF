@@ -1,6 +1,7 @@
 # Text
 
-Read a page's text as characters, words, lines, paragraphs or columns, with their positions.
+Read a page's text as characters, words, lines, paragraphs or columns, with their positions, and find text in a
+document.
 
 ```rust
 use std::io::{self, Write as _};
@@ -141,6 +142,66 @@ Fails with:
 - `Unsupported` for a Type 3 font's character code without a width, and vertical writing; under `strict`, also for
   text that makes `Page.render` fail so.
 
+### `Document.search`
+
+The hits of `query` in the pages' text.
+
+```rust
+pub fn search(&self, options: &SearchOptions) -> Result<Hits, PdfError>
+```
+```ts
+search(options: {
+  readonly caseSensitive?: boolean;
+  readonly pages?: readonly number[];
+  readonly query: string;
+  readonly regex?: boolean;
+  readonly wholeWords?: boolean;
+}): AsyncIterable<Hit>
+```
+```python
+def search(
+    self,
+    *,
+    query: str,
+    case_sensitive: bool = False,
+    pages: list[int] | None = None,
+    regex: bool = False,
+    whole_words: bool = False,
+) -> Hits
+```
+
+| Option           | Type         | Default   | Description                                                                             |
+| ---------------- | ------------ | --------- | --------------------------------------------------------------------------------------- |
+| `query`          | string       | required  | What to find.                                                                           |
+| `case_sensitive` | boolean      | `false`   | Letters match only in the same case.                                                    |
+| `pages`          | integer list | all pages | Indexes of the pages to search, in ascending order, each once; empty searches none.     |
+| `regex`          | boolean      | `false`   | `query` is a regular expression ([syntax](https://docs.rs/regex/1.13.2/regex/#syntax)). |
+| `whole_words`    | boolean      | `false`   | A match counts only from a word's start to a word's end.                                |
+
+A page's text is its lines as `Page.blocks` gives them with unit `Line`, joined by one U+0020; words are cut as
+`Word` blocks are. The text, and a `query` that is no regular expression, are compared in Unicode Normalization Form
+KC: `fi` finds the ligature U+FB01.
+
+Returns a [cursor](/docs/concepts/api-model) of [`Hit`](/docs/reference/types#hit) records, by page, then in reading
+order: `Hits::next` in Rust, an async iterable in JavaScript, an iterator in Python. A match gives a hit per line it
+runs over, and none if it holds no characters. A hit's text is the page's own characters, U+FB01 for `fi`; its box is
+the smallest rectangle around them. The cursor reads no page after the one its hit is on; after a page fails, it goes
+on with the next.
+
+| Field             | Type    | Description                 |
+| ----------------- | ------- | --------------------------- |
+| `page`            | integer | The page index.             |
+| `text`            | string  | The matched characters.     |
+| `x`, `y`          | number  | Top-left corner, in points. |
+| `width`, `height` | number  | Size in points.             |
+
+Fails with:
+
+- `InvalidArgument` for an empty or too large `query`, a regular expression that does not parse, or a page past the
+  last.
+- From the cursor, what `Page.blocks` fails with for the page it reads; the
+  [work limit](/docs/concepts/resource-limits) counts matching too.
+
 ## Limits
 
 - Order comes from layout alone, not the structure tree or `ActualText`; right-to-left text stays in display order;
@@ -148,5 +209,6 @@ Fails with:
 - Vertical writing fails `Unsupported`.
 - Text in a predefined CMap other than Identity that you did not [supply](/docs/features/open), and what follows it on
   the line, is left out with a warning.
-- `Page.text`, `Page.tables`, `Document.search`, `Document.convert_to` and `Document.recognize` (OCR) exist in Rust
-  only and fail `NotImplemented`. See [Not yet implemented](/docs/reference/unimplemented).
+- A search match stays within a page, and accents count.
+- `Page.text`, `Page.tables`, `Document.convert_to` and `Document.recognize` (OCR) exist in Rust only and fail
+  `NotImplemented`. See [Not yet implemented](/docs/reference/unimplemented).
