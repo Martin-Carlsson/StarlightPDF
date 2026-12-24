@@ -1176,7 +1176,7 @@ def files() -> dict[str, bytes]:
     approval, cms = seal(single(signature(APPROVAL)), first.cms)
     wide = single(signature(" /Reason (Outside the signed bytes)" + SIGNED_AT))
     fonts = "/Resources << /Font << /Helv 8 0 R >> >>"
-    words = {
+    words: dict[int, str | bytes] = {
         3: PAGE.format("5 0 R 6 0 R 7 0 R").replace("/Resources << >>", fonts),
         4: stream("<< ", b"BT /Helv 12 Tf 20 100 Td (Two parties) Tj ET"),
     }

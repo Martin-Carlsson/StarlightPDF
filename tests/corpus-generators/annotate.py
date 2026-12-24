@@ -131,7 +131,7 @@ def foreign() -> bytes:
 
 
 NOTE = "<< /Type /Annot /Subtype /Text /Rect [20 160 40 180] /P 3 0 R"
-RICH = "/RC (<body xmlns=\"http://www.w3.org/1999/xhtml\"><p>Asked</p></body>)"
+RICH = '/RC (<body xmlns="http://www.w3.org/1999/xhtml"><p>Asked</p></body>)'
 
 
 def threads() -> dict[str, bytes]:
@@ -149,7 +149,7 @@ def threads() -> dict[str, bytes]:
     asked = f"{NOTE} /Contents (Asked)"
     reply = f"{NOTE} /Contents (Answered)"
     hide = "/A << /S /Hide /T 5 0 R >>"
-    bodies = {
+    bodies: dict[str, list[str | bytes]] = {
         "stream": [
             f"{asked} >>",
             stream(f"{reply} /IRT 5 0 R ", b""),
@@ -169,16 +169,18 @@ def threads() -> dict[str, bytes]:
         "string": [f"{asked} >>", f"{reply} /IRT (5) >>"],
         "repeated": [f"{asked} >>", f"{reply} /IRT 5 0 R /IRT null >>"],
     }
-    head = [CATALOG, TREE, page("5 0 R 6 0 R"), stream("<< ", b"")]
-    found = {
-        kind: write([*head, *its])
-        for kind, its in bodies.items()
-    }
+    head: list[str | bytes] = [
+        CATALOG,
+        TREE,
+        page("5 0 R 6 0 R"),
+        stream("<< ", b""),
+    ]
+    found = {kind: write([*head, *its]) for kind, its in bodies.items()}
     # Without a table: its trailer is the dictionary of a stream (7.5.8).
     out = bytearray(V20)
     # What the appearance shares with the page is no text.
     fonts = "/Resources << /Font << /F 9 0 R >> >> "
-    chain = [
+    chain: list[str | bytes] = [
         CATALOG,
         TREE,
         page("5 0 R 6 0 R").replace("/Resources << >> ", fonts),
