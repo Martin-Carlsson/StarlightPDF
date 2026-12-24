@@ -36,3 +36,6 @@ fields_file	tests/corpus/forms/on-states.pdf	strict	set=Plan=1	object=AcroForm/F
 # 12.7.9: none for a checkbox of a form with XFA, which takes no value
 fields_bytes	tests/corpus/forms/xfa-field.pdf	show=kind,choices	Name kind=Text choices= | Check kind=Checkbox choices=
 fields_file	tests/corpus/forms/xfa-field.pdf	show=kind,choices	Name kind=Text choices= | Check kind=Checkbox choices=
+# 12.5.5: Size's four widgets share an AP of S and an N of L and M, two each
+fields_bytes	tests/corpus/forms/shared-appearances.pdf	strict	show=choices	Size choices=S;L;M
+fields_file	tests/corpus/forms/shared-appearances.pdf	strict	show=choices	Size choices=S;L;M

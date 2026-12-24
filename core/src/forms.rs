@@ -2,6 +2,8 @@
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::sync::Arc;
+use core::mem;
+use core::str;
 use std::sync::{Mutex, PoisonError};
 
 use crate::annotations::{kept, page_dictionary, placed, real, tolerated};
@@ -16,7 +18,7 @@ use crate::part::Pages;
 use crate::pull::Pull as _;
 #[cfg(feature = "rendering")]
 use crate::render::fill::appearances;
-use crate::store::{Bounds, Held, Objects, Store, work_limit};
+use crate::store::{Bounds, Held, Meter, Objects, Store, work_limit};
 use crate::stream::{as_stored, filters, staged};
 use crate::used::spend;
 use crate::{ErrorCode, PdfError};
@@ -59,6 +61,9 @@ const RICH_TEXT: i64 = 0x200_0000;
 
 /// Bytes of a script stream read at a time.
 const SCRIPT_CHUNK: usize = 0x1000;
+
+/// Most bytes [`Shared`] keeps between fields.
+const SHARED: u64 = 0x200_0000;
 
 /// A terminal field without a known `FT`.
 const UNTYPED: &str = "terminal field without a known FT";
@@ -225,6 +230,17 @@ pub(crate) trait Edits {
     fn spend(&self, units: u64) -> Result<(), PdfError>;
 }
 
+/// Where a reference stands, which says how what it leads to reads.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum Entry {
+    /// A widget's `AP`, whose `N` it leads on to.
+    Appearances,
+    /// The `N` of an `AP`.
+    Normal,
+    /// A choice field's `Opt`.
+    Options,
+}
+
 /// A form data exchange format.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[non_exhaustive]
@@ -271,6 +287,65 @@ pub struct Field {
 }
 
 impl Field {
+    /// The choices of `field`, this one, of `kind`, read with what the listing's fields share.
+    ///
+    /// What is shared never makes it fail: where the memory budget runs out beside it, it is read
+    /// alone.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::BudgetExceeded`] when memory runs out; as [`Shared::on_states`], but none for an appearance that cannot be read unless strict, and [`Shared::options`].
+    fn choices(
+        &self,
+        objects: Objects<'_>,
+        field: &Resolved<'_>,
+        kind: FieldKind,
+    ) -> Result<Vec<String>, PdfError> {
+        let button = match kind {
+            FieldKind::Button | FieldKind::Signature | FieldKind::Text => return Ok(Vec::new()),
+            FieldKind::Checkbox | FieldKind::Radio => true,
+            FieldKind::Dropdown | FieldKind::List => false,
+        };
+        let (overlay, shared) = (&*self.overlay, &self.listing.0.shared);
+        let read = |from: &mut Shared| {
+            if button {
+                from.on_states(objects, overlay, field)
+            } else {
+                from.options(objects, overlay, field)
+            }
+        };
+        let now = (overlay.changes(), objects.rebuilt());
+        // Not locked while reading, as a source may read a field too.
+        let kept = shared
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+            .filter(|entry| entry.0 == now);
+        let reused = kept.is_some();
+        let mut from = match kept {
+            Some(entry) => entry.1,
+            None => Shared::new(&self.store, objects.operation())?,
+        };
+        let mut found = read(&mut from);
+        if reused
+            && found
+                .as_ref()
+                .is_err_and(|error| error.code() == ErrorCode::BudgetExceeded)
+        {
+            drop(from);
+            from = Shared::new(&self.store, objects.operation())?;
+            found = read(&mut from);
+        }
+        if from.bytes() <= SHARED {
+            *shared.lock().unwrap_or_else(PoisonError::into_inner) = Some((now, from));
+        }
+        if button {
+            tolerated(objects, found, Vec::new())
+        } else {
+            found
+        }
+    }
+
     /// Removes the field from its parent's `Kids` or the form's `Fields`, its widgets from their
     /// pages' `Annots` and it from the form's `CO`; parents it leaves without kids go too
     /// (ISO 32000-2:2020, 12.5.2, 12.7.3, 12.7.4.1).
@@ -353,16 +428,7 @@ impl Field {
             let own = |key: &[u8]| overlay.entry(objects, field.dictionary(), key);
             let kind = field.kind(objects, overlay)?;
             let flags = field.flags(objects, overlay)?;
-            let choices = match kind {
-                FieldKind::Checkbox | FieldKind::Radio => {
-                    tolerated(objects, self.on_states(objects, &field), Vec::new())?
-                }
-                FieldKind::Dropdown | FieldKind::List => options(objects, overlay, own(b"Opt")?)?
-                    .into_iter()
-                    .map(|option| option.0)
-                    .collect(),
-                FieldKind::Button | FieldKind::Signature | FieldKind::Text => Vec::new(),
-            };
+            let choices = self.choices(objects, &field, kind)?;
             let tooltip = if let Object::String(bytes) = own(b"TU")? {
                 text(&bytes)
             } else {
@@ -391,57 +457,6 @@ impl Field {
                 y: real(y0),
             })
         })
-    }
-
-    /// The states [`toggled`] sets the checkbox or radio group `field`, this one, to, but `Off`.
-    ///
-    /// The names of its widgets' normal appearances, in widget order, each once, without those not
-    /// in UTF-8, which text cannot give; none in a form with `XFA` (ISO 32000-2:2020, 7.3.5,
-    /// 12.7.5.2.3, 12.7.5.2.4, 12.7.9).
-    ///
-    /// # Errors
-    ///
-    /// [`ErrorCode::BudgetExceeded`] when memory runs out; as [`appearing`].
-    fn on_states(
-        &self,
-        objects: Objects<'_>,
-        field: &Resolved<'_>,
-    ) -> Result<Vec<String>, PdfError> {
-        let (operation, overlay, form) = (objects.operation(), &*self.overlay, &self.listing.0);
-        let xfa = if form.fresh(objects, overlay) {
-            form.xfa.clone()
-        } else {
-            acro_form(objects, overlay)?.get(b"XFA")
-        };
-        if !matches!(
-            overlay.direct(objects, xfa.unwrap_or(Object::Null))?,
-            Object::Null
-        ) {
-            return Ok(Vec::new());
-        }
-        let (mut found, mut seen, mut charge) = (Vec::new(), BTreeSet::new(), objects.memory());
-        let mut walked = objects.memory();
-        let _widgets: Vec<(ObjectId, ())> =
-            appearing(objects, overlay, (field, &mut walked), |states| {
-                for (name, _) in states {
-                    let Ok(state) = String::from_utf8(name) else {
-                        continue;
-                    };
-                    if state.as_bytes() == OFF || seen.contains(&state) {
-                        continue;
-                    }
-                    let size = u64::try_from(state.len()).unwrap_or(u64::MAX);
-                    charge.take(
-                        mapped::<String, ()>(1).saturating_add(size.saturating_mul(2)),
-                        operation,
-                    )?;
-                    charge.reserve(&mut found, 1, operation)?;
-                    let _new: bool = seen.insert(state.clone());
-                    found.push(state);
-                }
-                Ok(())
-            })?;
-        Ok(found)
     }
 
     /// The field as it is now; where the document changed since listed, each of it and its
@@ -548,7 +563,7 @@ impl Field {
                     return Err(PdfError::new(ErrorCode::InvalidArgument, SET));
                 }
                 FieldKind::Checkbox | FieldKind::Radio => {
-                    toggled(&mut changes, &field, value)?;
+                    toggled(&mut changes, &field, value, &self.store)?;
                     Vec::new()
                 }
                 FieldKind::Dropdown | FieldKind::List | FieldKind::Text => filled(
@@ -713,10 +728,11 @@ struct Form {
     nodes: (Vec<(ObjectId, Option<usize>)>, Held),
     /// The page index last read, and what [`kept`] gave then.
     pages: Mutex<Option<(Kept, Arc<Pages>)>>,
+    /// What reading its fields keeps for the others, and the document's changes and whether its
+    /// store was rebuilt then.
+    shared: Mutex<Option<((u64, bool), Shared)>>,
     /// The places of the terminal fields, in tree order.
     terminals: Vec<usize>,
-    /// The form's `XFA`, as given.
-    xfa: Option<Object>,
 }
 
 impl Form {
@@ -763,9 +779,103 @@ pub struct ImportDataOptions {
 /// What [`kept`] gives: the document's changes and whether its store was rebuilt.
 type Kept = Option<(u64, bool)>;
 
+/// What was read through each reference, by where it stands and its object's number and generation:
+/// how many references from it to the end of its chain and the result.
+type Known<T> = BTreeMap<(Entry, u32, u16), (u32, Result<T, PdfError>)>;
+
 /// What a list shows: its choices, export value and text, the sorted places of those selected and
 /// the place of the first line, `TI` (ISO 32000-2:2020, 12.7.5.4).
 pub(crate) type Listed<'value> = (&'value [(String, String)], &'value [usize], usize);
+
+/// Lists of names, each name kept once.
+#[derive(Debug)]
+struct Names {
+    /// What they hold of the memory budget.
+    held: Held,
+    /// Each name's place in [`Self::texts`].
+    index: BTreeMap<Arc<str>, u32>,
+    /// Each list, as places in [`Self::texts`].
+    lists: Vec<Vec<u32>>,
+    /// The names.
+    texts: Vec<Arc<str>>,
+}
+
+impl Names {
+    /// Adds the list `names`; returns its place.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::BudgetExceeded`] where it does not fit, [`ErrorCode::LimitExceeded`] past 2³² names.
+    fn add<'name>(
+        &mut self,
+        names: impl Iterator<Item = &'name str>,
+        operation: &'static str,
+    ) -> Result<usize, PdfError> {
+        let mut list = Vec::new();
+        for name in names {
+            let place = if let Some(&found) = self.index.get(name) {
+                found
+            } else {
+                let next = u32::try_from(self.texts.len())
+                    .map_err(|_error| PdfError::new(ErrorCode::LimitExceeded, operation))?;
+                let size = size_of::<[usize; 2]>().saturating_add(name.len());
+                self.held.take(
+                    mapped::<Arc<str>, u32>(1)
+                        .saturating_add(u64::try_from(size).unwrap_or(u64::MAX)),
+                    operation,
+                )?;
+                self.held.reserve(&mut self.texts, 1, operation)?;
+                let shared = Arc::<str>::from(name);
+                self.texts.push(Arc::clone(&shared));
+                let _none: Option<u32> = self.index.insert(shared, next);
+                next
+            };
+            self.held.reserve(&mut list, 1, operation)?;
+            list.push(place);
+        }
+        self.held.reserve(&mut self.lists, 1, operation)?;
+        self.lists.push(list);
+        Ok(self.lists.len().saturating_sub(1))
+    }
+
+    /// The names of `lists`, in order; with `once`, each once.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::BudgetExceeded`] where they do not fit.
+    fn given(
+        &self,
+        objects: Objects<'_>,
+        lists: &[usize],
+        once: bool,
+    ) -> Result<Vec<String>, PdfError> {
+        let operation = objects.operation();
+        let (mut found, mut seen, mut charge) = (Vec::new(), Vec::new(), objects.memory());
+        if once {
+            charge.reserve(&mut seen, self.texts.len(), operation)?;
+            seen.resize(self.texts.len(), false);
+        }
+        for &place in lists
+            .iter()
+            .filter_map(|&list| self.lists.get(list))
+            .flatten()
+        {
+            let at = usize::try_from(place).unwrap_or(usize::MAX);
+            if seen
+                .get_mut(at)
+                .is_some_and(|flag| mem::replace(flag, true))
+            {
+                continue;
+            }
+            if let Some(name) = self.texts.get(at) {
+                charge.take(u64::try_from(name.len()).unwrap_or(u64::MAX), operation)?;
+                charge.reserve(&mut found, 1, operation)?;
+                found.push(String::from(&**name));
+            }
+        }
+        Ok(found)
+    }
+}
 
 /// A choice field's value as `V`, its choices, export value and text, and the sorted places of
 /// those the value selects.
@@ -920,6 +1030,130 @@ pub struct SetValueOptions {
 #[non_exhaustive]
 pub struct SetXfaOptions;
 
+/// What reading a form's fields keeps for the others: objects many of them refer to, each read once.
+#[derive(Debug)]
+struct Shared {
+    /// What [`Self::known`] holds of the memory budget.
+    held: Held,
+    /// The lists read, by reference, as places in [`Self::names`].
+    known: Known<usize>,
+    /// The choices.
+    names: Names,
+    /// Whether the form has `XFA`, once read.
+    xfa: Option<Result<bool, PdfError>>,
+}
+
+impl Shared {
+    /// The bytes it holds of the memory budget.
+    const fn bytes(&self) -> u64 {
+        self.held.bytes().saturating_add(self.names.held.bytes())
+    }
+
+    /// Nothing yet, for the document of `store`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::BudgetExceeded`] when memory runs out.
+    fn new(store: &Arc<Store>, operation: &'static str) -> Result<Self, PdfError> {
+        Ok(Self {
+            held: store.hold(0, operation)?,
+            known: BTreeMap::new(),
+            names: Names {
+                held: store.hold(0, operation)?,
+                index: BTreeMap::new(),
+                lists: Vec::new(),
+                texts: Vec::new(),
+            },
+            xfa: None,
+        })
+    }
+
+    /// The states [`toggled`] sets the checkbox or radio group `field` to, but `Off`.
+    ///
+    /// The names of its widgets' normal appearances, in widget order, each once, without those not
+    /// in UTF-8, which text cannot give; none in a form with `XFA` (ISO 32000-2:2020, 7.3.5,
+    /// 12.7.5.2.3, 12.7.5.2.4, 12.7.9).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::BudgetExceeded`] when memory runs out; as [`appearing`].
+    fn on_states(
+        &mut self,
+        objects: Objects<'_>,
+        overlay: &Overlay,
+        field: &Resolved<'_>,
+    ) -> Result<Vec<String>, PdfError> {
+        let operation = objects.operation();
+        let xfa = if let Some(ref known) = self.xfa {
+            again(known)
+        } else {
+            let read = acro_form(objects, overlay)
+                .and_then(|form| overlay.entry(objects, &form, b"XFA"))
+                .map(|found| !matches!(found, Object::Null));
+            if lasts(objects, &read) {
+                self.xfa = Some(again(&read));
+            }
+            read
+        };
+        if xfa? {
+            return Ok(Vec::new());
+        }
+        let names = &mut self.names;
+        let widgets = appearing(
+            objects,
+            overlay,
+            field,
+            (&mut self.known, &mut self.held),
+            |states| {
+                let on = states
+                    .iter()
+                    .filter(|entry| entry.0 != OFF)
+                    .filter_map(|entry| str::from_utf8(&entry.0).ok());
+                names.add(on, operation)
+            },
+        )?;
+        let (mut lists, mut seen, mut charge) = (Vec::new(), BTreeSet::new(), objects.memory());
+        for (_, list) in widgets {
+            if seen.contains(&list) {
+                continue;
+            }
+            charge.take(mapped::<usize, ()>(1), operation)?;
+            let _new: bool = seen.insert(list);
+            charge.reserve(&mut lists, 1, operation)?;
+            lists.push(list);
+        }
+        self.names.given(objects, &lists, true)
+    }
+
+    /// The export values of the choice field `field`'s `Opt`, as [`options`] reads them.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::BudgetExceeded`] when memory runs out; as [`options`].
+    fn options(
+        &mut self,
+        objects: Objects<'_>,
+        overlay: &Overlay,
+        field: &Resolved<'_>,
+    ) -> Result<Vec<String>, PdfError> {
+        let names = &mut self.names;
+        let list = led(
+            objects,
+            overlay,
+            (Entry::Options, field.dictionary().get(b"Opt")),
+            (&mut self.known, &mut self.held),
+            |listed| {
+                let found = options(objects, overlay, listed)?;
+                names.add(
+                    found.iter().map(|option| option.0.as_str()),
+                    objects.operation(),
+                )
+            },
+        )?;
+        self.names.given(objects, &[list], false)
+    }
+}
+
 /// Options for [`Document::xfa`](crate::document::Document::xfa).
 #[derive(Clone, Copy, Debug, Default)]
 #[non_exhaustive]
@@ -934,6 +1168,21 @@ pub struct XfaOptions;
 pub(crate) fn acro_form(objects: Objects<'_>, overlay: &Overlay) -> Result<Object, PdfError> {
     let catalog = overlay.catalog(objects)?.1;
     overlay.entry(objects, &catalog, b"AcroForm")
+}
+
+/// `read` once more.
+///
+/// # Errors
+///
+/// As `read`.
+fn again<T>(read: &Result<T, PdfError>) -> Result<T, PdfError>
+where
+    T: Copy,
+{
+    match *read {
+        Ok(found) => Ok(found),
+        Err(ref error) => Err(error.again()),
+    }
 }
 
 /// Without rendering, no appearances: [`ErrorCode::CapabilityMissing`].
@@ -957,8 +1206,8 @@ fn appearances(
 /// What `read` makes of each widget of `field`, in order, from its normal appearances by state,
 /// none without a dictionary of them (ISO 32000-2:2020, 12.5.5).
 ///
-/// Each widget comes once however often listed, and each `AP` or `N` that widgets share is read
-/// once, so the work grows with the file. `charge` pays for what is kept of them.
+/// Each widget comes once however often listed, and what `known` has, or widgets share, is not read
+/// again, so the work grows with the file; `held` pays for what `known` gains.
 ///
 /// # Errors
 ///
@@ -966,57 +1215,37 @@ fn appearances(
 fn appearing<T>(
     objects: Objects<'_>,
     overlay: &Overlay,
-    (field, charge): (&Resolved<'_>, &mut Charge<'_>),
+    field: &Resolved<'_>,
+    (known, held): (&mut Known<T>, &mut Held),
     mut read: impl FnMut(Dictionary) -> Result<T, PdfError>,
 ) -> Result<Vec<(ObjectId, T)>, PdfError>
 where
     T: Copy,
 {
     let operation = objects.operation();
-    let (mut found, mut listed, mut known) = (Vec::new(), BTreeSet::new(), BTreeMap::new());
+    let (mut found, mut listed, mut charge) = (Vec::new(), BTreeSet::new(), objects.memory());
     for widget in field.widgets(objects, overlay)? {
         if listed.contains(&(widget.number, widget.generation)) {
             continue;
         }
         charge.take(mapped::<(u32, u16), ()>(1), operation)?;
         let _new: bool = listed.insert((widget.number, widget.generation));
-        let mut value = overlay.resolve(objects, widget)?.get(b"AP");
-        // Whether at `N` rather than `AP`, the references followed there and all of them.
-        let (mut normal, mut hops, mut path) = (false, 0_u32, Vec::new());
-        let made = loop {
-            match value.unwrap_or(Object::Null) {
-                Object::Reference(id) => {
-                    let place = (normal, id.number, id.generation);
-                    if let Some(&made) = known.get(&place) {
-                        break made;
-                    }
-                    if hops >= objects.depth_limit() {
-                        return Err(PdfError::unended(operation));
-                    }
-                    hops = hops.saturating_add(1);
-                    charge.take(mapped::<(bool, u32, u16), T>(1), operation)?;
-                    charge.reserve(&mut path, 1, operation)?;
-                    path.push(place);
-                    value = Some(overlay.resolve(objects, id)?);
-                }
-                appearances if !normal => {
-                    (value, normal, hops) = (appearances.get(b"N"), true, 0);
-                }
-                Object::Dictionary(states) => {
-                    spend(objects, u64::try_from(states.len()).unwrap_or(u64::MAX))?;
-                    break read(states)?;
-                }
-                Object::Array(_)
-                | Object::Boolean(_)
-                | Object::Integer(_)
-                | Object::Name(_)
-                | Object::Null
-                | Object::Real(_)
-                | Object::Stream(..)
-                | Object::String(_) => break read(Dictionary::new())?,
-            }
-        };
-        known.extend(path.into_iter().map(|place| (place, made)));
+        let given = overlay.resolve(objects, widget)?.get(b"AP");
+        let made = led(
+            objects,
+            overlay,
+            (Entry::Appearances, given),
+            (&mut *known, &mut *held),
+            |normal| {
+                let states = if let Object::Dictionary(states) = normal {
+                    states
+                } else {
+                    Dictionary::new()
+                };
+                spend(objects, u64::try_from(states.len()).unwrap_or(u64::MAX))?;
+                read(states)
+            },
+        )?;
         charge.reserve(&mut found, 1, operation)?;
         found.push((widget, made));
     }
@@ -1272,6 +1501,91 @@ const fn kind(named: &Object, flags: i64) -> Option<FieldKind> {
     })
 }
 
+/// Whether reading once more would give `read` again: not where work, memory or the source failed.
+fn lasts<T>(objects: Objects<'_>, read: &Result<T, PdfError>) -> bool {
+    read.as_ref().err().is_none_or(|error| {
+        matches!(
+            error.code(),
+            ErrorCode::LimitExceeded | ErrorCode::Malformed
+        ) && !objects.work().is_some_and(Meter::exhausted)
+    })
+}
+
+/// What `read` makes of what `value`, standing at `entry`, leads to: through references, and from an
+/// `AP` on to its `N` (ISO 32000-2:2020, 7.3.10, 12.5.5).
+///
+/// What `known` has of a reference on the way is taken from there, and what comes of each is added
+/// to it, paid for by `held`.
+///
+/// # Errors
+///
+/// [`ErrorCode::BudgetExceeded`] when memory runs out; as [`Overlay::direct`] and `read`.
+fn led<T>(
+    objects: Objects<'_>,
+    overlay: &Overlay,
+    (mut entry, mut value): (Entry, Option<Object>),
+    (known, held): (&mut Known<T>, &mut Held),
+    read: impl FnOnce(Object) -> Result<T, PdfError>,
+) -> Result<T, PdfError>
+where
+    T: Copy,
+{
+    let (operation, limit) = (objects.operation(), objects.depth_limit());
+    // The references followed, each after how many of its chain, that chain's so far and those of
+    // the `AP` before it.
+    let (mut path, mut hops, mut before) = (Vec::new(), 0_u32, 0_u32);
+    let mut charge = objects.memory();
+    // How many more references end the chain, none past the limit, and the result.
+    let (rest, made) = loop {
+        let given = value.unwrap_or(Object::Null);
+        let Object::Reference(id) = given else {
+            if entry != Entry::Appearances {
+                break (Some(0), read(given));
+            }
+            value = given.get(b"N");
+            (entry, before, hops) = (Entry::Normal, hops, 0);
+            continue;
+        };
+        let place = (entry, id.number, id.generation);
+        let (more, kept) = known
+            .get(&place)
+            .map_or((1, None), |found| (found.0, Some(again(&found.1))));
+        if hops.saturating_add(more) > limit {
+            break (None, Err(PdfError::unended(operation)));
+        }
+        if let Some(found) = kept {
+            break (Some(more), found);
+        }
+        charge.reserve(&mut path, 1, operation)?;
+        path.push((place, hops));
+        hops = hops.saturating_add(1);
+        match overlay.resolve(objects, id) {
+            Ok(found) => value = Some(found),
+            Err(error) => break (Some(0), Err(error)),
+        }
+    };
+    if lasts(objects, &made) {
+        for (place, at) in path {
+            let end = if place.0 == entry {
+                match rest {
+                    Some(more) => hops.saturating_add(more),
+                    // Past the limit from the chain's start only.
+                    None if at == 0 => 1,
+                    None => continue,
+                }
+            } else {
+                before
+            };
+            held.take(
+                mapped::<(Entry, u32, u16), (u32, Result<T, PdfError>)>(1),
+                operation,
+            )?;
+            let _none = known.insert(place, (end.saturating_sub(at), again(&made)));
+        }
+    }
+    made
+}
+
 /// The terminal fields of the document of `store` and `overlay`, as [`read`] lists them, [`bounded`].
 ///
 /// # Errors
@@ -1419,8 +1733,9 @@ fn picked(
 fn read(objects: Objects<'_>, overlay: &Overlay, store: &Arc<Store>) -> Result<Form, PdfError> {
     let operation = objects.operation();
     let listed = kept(objects, overlay);
-    let form = acro_form(objects, overlay)?;
-    let top = if let Object::Array(items) = overlay.entry(objects, &form, b"Fields")? {
+    let top = if let Object::Array(items) =
+        overlay.entry(objects, &acro_form(objects, overlay)?, b"Fields")?
+    {
         items
     } else {
         Vec::new()
@@ -1491,8 +1806,8 @@ fn read(objects: Objects<'_>, overlay: &Overlay, store: &Arc<Store>) -> Result<F
         kept: listed,
         nodes: (nodes, held),
         pages: Mutex::new(None),
+        shared: Mutex::new(None),
         terminals,
-        xfa: form.get(b"XFA"),
     })
 }
 
@@ -1565,17 +1880,20 @@ fn toggled(
     changes: &mut Changes<'_, '_>,
     field: &Resolved<'_>,
     value: &str,
+    store: &Arc<Store>,
 ) -> Result<(), PdfError> {
     let (objects, overlay) = (changes.objects, changes.overlay);
     let operation = objects.operation();
     let state = value.as_bytes();
-    let mut known = state == OFF;
-    let widgets = appearing(objects, overlay, (field, &mut changes.charge), |states| {
-        let holds = states.iter().any(|entry| entry.0 == state);
-        known |= holds;
-        Ok(holds)
-    })?;
-    if !known {
+    let mut held = store.hold(0, operation)?;
+    let widgets = appearing(
+        objects,
+        overlay,
+        field,
+        (&mut BTreeMap::new(), &mut held),
+        |states| Ok(states.iter().any(|entry| entry.0 == state)),
+    )?;
+    if state != OFF && !widgets.iter().any(|widget| widget.1) {
         return Err(PdfError::new(ErrorCode::InvalidArgument, operation));
     }
     let written = u64::try_from(widgets.len())

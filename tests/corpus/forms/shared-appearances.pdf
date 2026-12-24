@@ -1,0 +1,72 @@
+%PDF-2.0
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [11 0 R 12 0 R 13 0 R 14 0 R] >>
+endobj
+4 0 obj
+<< /Fields [10 0 R] >>
+endobj
+5 0 obj
+<< /Type /XObject /Subtype /Form /BBox [0 0 40 40] /Resources << >> /Length 23 >>
+stream
+0 1 0 rg 0 0 40 40 re f
+endstream
+endobj
+6 0 obj
+<< /Type /XObject /Subtype /Form /BBox [0 0 40 40] /Resources << >> /Length 23 >>
+stream
+1 0 0 rg 0 0 40 40 re f
+endstream
+endobj
+7 0 obj
+<< /Off 6 0 R /S 5 0 R >>
+endobj
+8 0 obj
+<< /L 5 0 R /Off 6 0 R /M 5 0 R >>
+endobj
+9 0 obj
+<< /N 7 0 R >>
+endobj
+10 0 obj
+<< /FT /Btn /Ff 32768 /T (Size) /V /Off /Kids [11 0 R 12 0 R 13 0 R 14 0 R] >>
+endobj
+11 0 obj
+<< /Type /Annot /Subtype /Widget /Rect [20 150 60 190] /F 4 /Parent 10 0 R /AS /Off /AP 9 0 R >>
+endobj
+12 0 obj
+<< /Type /Annot /Subtype /Widget /Rect [20 100 60 140] /F 4 /Parent 10 0 R /AS /Off /AP 9 0 R >>
+endobj
+13 0 obj
+<< /Type /Annot /Subtype /Widget /Rect [20 50 60 90] /F 4 /Parent 10 0 R /AS /Off /AP << /N 8 0 R >> >>
+endobj
+14 0 obj
+<< /Type /Annot /Subtype /Widget /Rect [20 0 60 40] /F 4 /Parent 10 0 R /AS /Off /AP << /N 8 0 R >> >>
+endobj
+xref
+0 15
+0000000000 65535 f 
+0000000015 00000 n 
+0000000080 00000 n 
+0000000137 00000 n 
+0000000246 00000 n 
+0000000284 00000 n 
+0000000422 00000 n 
+0000000560 00000 n 
+0000000601 00000 n 
+0000000651 00000 n 
+0000000681 00000 n 
+0000000776 00000 n 
+0000000889 00000 n 
+0000001002 00000 n 
+0000001122 00000 n 
+trailer
+<< /Size 15 /Root 1 0 R >>
+startxref
+1241
+%%EOF

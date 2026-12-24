@@ -467,6 +467,11 @@ pub(crate) struct Held {
 }
 
 impl Held {
+    /// The bytes held.
+    pub(crate) const fn bytes(&self) -> u64 {
+        self.bytes
+    }
+
     /// `bytes` held of the same document while the result lives.
     ///
     /// # Errors

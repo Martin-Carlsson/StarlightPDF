@@ -381,6 +381,73 @@ def many_states() -> bytes:
     return doc.finish(f"/Fields [{size} 0 R]", [box(200, 200)])
 
 
+def shared_appearances() -> bytes:
+    """Return Size, a radio group, off, whose widgets share appearances (12.5.5).
+
+    Buttons 40 square at x 20: at y 150 and 100 by one AP, whose N of S is an object;
+    at y 50 and 0 by an AP of their own, whose N, of L and M, is one object.
+    """
+    objects = Objects()
+    doc = Form(objects, 1)
+    (page,) = doc.pages
+    green = painted(objects, "0 1 0 rg 0 0 40 40 re f", 40, 40)
+    red = painted(objects, "1 0 0 rg 0 0 40 40 re f", 40, 40)
+    small = objects.add(f"<< /Off {red} 0 R /S {green} 0 R >>")
+    large = objects.add(f"<< /L {green} 0 R /Off {red} 0 R /M {green} 0 R >>")
+    both = objects.add(f"<< /N {small} 0 R >>")
+    size = objects.new()
+    kids = [
+        doc.on(
+            page,
+            widget(f"20 {y} 60 {y + 40}", f"/Parent {size} 0 R /AS /Off {shown}"),
+        )
+        for y, shown in (
+            (150, f"/AP {both} 0 R"),
+            (100, f"/AP {both} 0 R"),
+            (50, shows(large)),
+            (0, shows(large)),
+        )
+    ]
+    objects.put(size, f"<< {BTN} /Ff {RADIO} /T (Size) /V /Off /Kids [{refs(kids)}] >>")
+    return doc.finish(f"/Fields [{size} 0 R]", [box(200, 200)])
+
+
+def shared_lists() -> bytes:
+    """Return 1,000 checkboxes and 1,000 dropdowns, each on no page.
+
+    The checkboxes share one N of the on states 0 to 4999, the dropdowns one Opt of
+    the texts 0 to 4999; read once per field, they are 10 million (12.5.5, 12.7.5.4).
+    """
+    objects = Objects()
+    doc = Form(objects, 1)
+    red = painted(objects, "1 0 0 rg 0 0 40 40 re f", 40, 40)
+    names = "".join(f"/{state} {red} 0 R" for state in range(5000))
+    normal = objects.add(f"<< {names} >>")
+    listed = objects.add(f"[{''.join(f'({text})' for text in range(5000))}]")
+    fields = [
+        objects.add(f"<< {BTN} /T (c{at}) {shows(normal)} >>") for at in range(1000)
+    ]
+    fields += [
+        objects.add(f"<< {CH} /Ff {COMBO} /T (d{at}) /Opt {listed} 0 R >>")
+        for at in range(1000)
+    ]
+    return doc.finish(f"/Fields [{refs(fields)}]", [box(200, 200)])
+
+
+def shared_xfa() -> bytes:
+    """Return 2,000 checkboxes, each on no page, under an XFA of 40,000 items (12.7.9).
+
+    XFA is an object, read once per field 80 million items.
+    """
+    objects = Objects()
+    doc = Form(objects, 1)
+    red = painted(objects, "1 0 0 rg 0 0 40 40 re f", 40, 40)
+    xfa = objects.add(f"[{'0 ' * 40_000}]")
+    yes = f"/AP << /N << /Yes {red} 0 R >> >>"
+    fields = [objects.add(f"<< {BTN} /T (c{at}) {yes} >>") for at in range(2000)]
+    return doc.finish(f"/Fields [{refs(fields)}] /XFA {xfa} 0 R", [box(200, 200)])
+
+
 def choices() -> bytes:
     """Return choice fields over old green appearances, 200 by 300, DA red at 20.
 
@@ -766,6 +833,9 @@ def files() -> dict[str, bytes]:
         "forms/loop.pdf": loop(),
         "forms/many-states.pdf": many_states(),
         "forms/on-states.pdf": on_states(),
+        "forms/shared-appearances.pdf": shared_appearances(),
+        "forms/shared-lists.pdf": shared_lists(),
+        "forms/shared-xfa.pdf": shared_xfa(),
         "forms/stream-value.pdf": streamed(),
         "forms/text.pdf": text(),
         "forms/tree.pdf": tree(),
