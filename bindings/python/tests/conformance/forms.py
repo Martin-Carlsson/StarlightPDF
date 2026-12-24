@@ -112,8 +112,8 @@ def step_of(arg: str) -> Step | None:
 def read_of(arg: str) -> tuple[str, str] | None:
     """Return the read `arg` gives, if it is one."""
     key, equals, value = arg.partition("=")
-    if arg == "count":
-        return ("count", "")
+    if arg in {"count", "warnings"}:
+        return (arg, "")
     if key == "show" and set(value.split(",")) <= PROPERTIES:
         return ("show", value)
     if key == "object" and value:
@@ -212,7 +212,7 @@ def find(document: starlightpdf.Document, name: str) -> starlightpdf.Field:
 
 
 def listed(document: starlightpdf.Document, read: str, shows: str) -> str:
-    """Each field's name, with `read` show its properties `shows`, or the count."""
+    """Each field's name, with `read` show its properties `shows`; count or warnings."""
     found = []
     count = 0
     for field in document.fields:
@@ -224,8 +224,12 @@ def listed(document: starlightpdf.Document, read: str, shows: str) -> str:
             found.append(field.info.name)
         elif read == "show":
             found.append(properties(field.info, shows.split(",")))
+        elif read == "warnings":
+            _ = field.info
     if read == "count":
         return str(count)
+    if read == "warnings":
+        return ";".join(warning.clause for warning in document.warnings) or "none"
     return " | ".join(found) or "-"
 
 

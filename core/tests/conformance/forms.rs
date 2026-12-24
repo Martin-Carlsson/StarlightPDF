@@ -51,6 +51,8 @@ enum Read {
     Render(u32),
     /// `show=<property>,…`: each field's name and those properties.
     Show(Vec<&'static str>),
+    /// `warnings`: the clauses of the document's warnings after reading each field's info.
+    Warnings,
 }
 
 /// What a fields case asks.
@@ -196,7 +198,7 @@ fn find(document: &Document, name: &str) -> Result<Field, Failure> {
     Err(Failure::Case(format!("no field {name}")))
 }
 
-/// Each field of `document` as `name`, or its count; [`MOST`] at most.
+/// Each field of `document` as `name`, its count or its warnings; [`MOST`] fields at most.
 ///
 /// # Errors
 ///
@@ -213,11 +215,23 @@ fn listed(document: &Document, read: &Read) -> Result<String, Failure> {
         match *read {
             Read::Names => found.push(field.info()?.name),
             Read::Show(ref shown) => found.push(properties(&field.info()?, shown)),
+            Read::Warnings => drop(field.info()?),
             Read::Annotations(_) | Read::Count | Read::Object(_) | Read::Render(_) => {}
         }
     }
     if matches!(*read, Read::Count) {
         return Ok(count.to_string());
+    }
+    if matches!(*read, Read::Warnings) {
+        let warnings = document.warnings()?;
+        while let Some(warning) = warnings.next()? {
+            found.push(warning.clause);
+        }
+        return Ok(if found.is_empty() {
+            String::from("none")
+        } else {
+            found.join(";")
+        });
     }
     Ok(if found.is_empty() {
         String::from("-")
@@ -268,6 +282,10 @@ fn parsed(args: &[&str]) -> Option<Request> {
             ("saved", None) => request.steps.push(Step::Saved),
             ("count", None) => {
                 request.read = Read::Count;
+                read = true;
+            }
+            ("warnings", None) => {
+                request.read = Read::Warnings;
                 read = true;
             }
             ("show", Some(list)) => {
@@ -366,7 +384,9 @@ fn performed(
         Read::Annotations(index) => annotations(&document, index),
         Read::Object(ref path) => object(&document, path),
         Read::Render(index) => rendered(&document, index, expected),
-        Read::Count | Read::Names | Read::Show(_) => listed(&document, &request.read),
+        Read::Count | Read::Names | Read::Show(_) | Read::Warnings => {
+            listed(&document, &request.read)
+        }
     }
 }
 

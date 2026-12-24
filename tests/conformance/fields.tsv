@@ -13,6 +13,7 @@
 #     choices (;-joined), read_only and required (true or false), tooltip, calculation_script, format_script,
 #     validation_script, page (an index from 0, - for none), rect (x,y,width,height in page coordinates, each rounded
 #     to 4 fraction digits, trailing zeros and point dropped); text with each backslash as \\ and line feed as \n;
+#   warnings: the clauses of the document's warnings after reading each field's info, ;-joined, or none;
 #   count: how many fields Document::fields lists;
 #   object=<path>: what the path, '/'-separated keys and array indices, reaches from the catalog: null, also past a
 #     missing last key; true or false; a number's shortest decimal; /Name; a string as (text), decoded as a text
