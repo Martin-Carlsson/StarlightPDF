@@ -5,6 +5,7 @@ import { sfntChecksums } from "./conformance/sfnt.mjs";
 import { layout, needsRendering, size, withoutRendering } from "./conformance/optimize.mjs";
 import { rendered, withinRender } from "./conformance/render.mjs";
 import { annotate, redact } from "./conformance/redact.mjs";
+import { annotation } from "./conformance/annotation.mjs";
 import { insertPages } from "./conformance/insert.mjs";
 import { blocks } from "./conformance/blocks.mjs";
 import { bookmarks } from "./conformance/bookmarks.mjs";
@@ -48,6 +49,7 @@ const FLAGS = new Set([
   "ignore_orientation",
   "imposed",
   "inflate",
+  "popup",
   "saved",
   "sfnt_checksums",
   "sha256",
@@ -1807,9 +1809,18 @@ async function check(api, environment, operation, args, expected) {
   const known =
     name !== undefined &&
     (FAMILIES.has(name) ||
-      ["annotate", "blocks", "bookmarks", "impose", "insert_pages", "redact", "render", "save", "split"].includes(
-        name,
-      ));
+      [
+        "annotate",
+        "annotation",
+        "blocks",
+        "bookmarks",
+        "impose",
+        "insert_pages",
+        "redact",
+        "render",
+        "save",
+        "split",
+      ].includes(name));
   if (
     !known &&
     !["create", "draw_image", "draw_path", "draw_text", "header_version", "insert_blank_page"].includes(operation)
@@ -1828,6 +1839,8 @@ async function check(api, environment, operation, args, expected) {
       actual = await bookmarks(api, environment, kind === "file", args);
     } else if (known && name === "insert_pages") {
       actual = await insertPages(api, environment, kind === "file", args);
+    } else if (known && name === "annotation") {
+      actual = await annotation(api, environment, kind === "file", args, expected);
     } else if (known && name === "annotate") {
       actual = await annotate(api, environment, kind === "file", args);
     } else if (known) {

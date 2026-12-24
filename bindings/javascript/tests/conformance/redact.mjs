@@ -96,17 +96,17 @@ function holds(area, x, y) {
 }
 
 /** Whether the unit square from `column`, `row` overlaps `area`. @type {(area: Area, column: number, row: number) => boolean} */
-function overlaps(area, column, row) {
+export function overlaps(area, column, row) {
   return column + 1 > area.left && column < area.right && row + 1 > area.low && row < area.high;
 }
 
 /** `values` rounded and comma-separated. @type {(values: readonly number[]) => string} */
-function joined(values) {
+export function joined(values) {
   return values.map(rounded).join(",");
 }
 
 /** Page `index`'s annotations as a case gives them, and its marks' areas (ISO 32000-2:2020, 12.5.6.23). @type {(document: Document, index: number) => Promise<[string, Area[]]>} */
-async function listing(document, index) {
+export async function listing(document, index) {
   const items = [];
   /** @type {Area[]} */
   const marks = [];
@@ -510,14 +510,14 @@ async function imageAfter(api, document, given) {
 }
 
 /** Page `index` rendered at the defaults and read back. @type {(api: Api, document: Document, index: number) => Promise<import("./decode.mjs").Image>} */
-async function renderedImage(api, document, index) {
+export async function renderedImage(api, document, index) {
   const sink = await api.Sink.inMemory();
   await (await document.page({ index })).render(sink);
   return decode(await sink.takeBytes());
 }
 
 /** Page `index` rendered at the defaults and read back; undefined without rendering, where the render fails `CapabilityMissing`. @type {(api: Api, document: Document, index: number) => Promise<import("./decode.mjs").Image | undefined>} */
-async function shownImage(api, document, index) {
+export async function shownImage(api, document, index) {
   try {
     return await renderedImage(api, document, index);
   } catch (error) {
