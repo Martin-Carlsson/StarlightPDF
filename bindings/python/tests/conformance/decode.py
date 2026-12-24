@@ -53,13 +53,21 @@ class Image(NamedTuple):
         require(start + self.channels <= len(self.samples), "a row not decoded")
         return self.samples[start : start + self.channels]
 
+    def whole(self) -> None:
+        """Fail unless the image holds every row."""
+        size = self.width * self.height * self.channels
+        require(len(self.samples) == size, "a row not decoded")
+
     def pixels(self) -> Iterator[tuple[int, ...]]:
         """Return each pixel's samples, a row after another."""
+        self.whole()
         planes = [self.samples[at :: self.channels] for at in range(self.channels)]
         return cast("Iterator[tuple[int, ...]]", zip(*planes, strict=True))
 
     def differing(self, other: Image) -> Iterator[tuple[int, int]]:
         """Yield the column and row of each pixel unlike `other`'s, of its size."""
+        self.whole()
+        other.whole()
         step = self.channels
         stride = self.width * step
         for row in range(self.height):

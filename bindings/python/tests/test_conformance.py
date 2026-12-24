@@ -30,6 +30,7 @@ from conformance import (
     boxes,
     combine,
     created,
+    decode,
     header_version,
     imposed,
     inserted,
@@ -53,7 +54,7 @@ from conformance.forms import fields
 from conformance.insert import insert_pages
 from conformance.optimize import layout, size, update
 from conformance.redact import annotate, redact
-from conformance.render import render, within_render
+from conformance.render import page_faults, render, within_render
 from conformance.sign import sign
 from conformance.signatures import signatures
 
@@ -253,7 +254,11 @@ def tried(case: tuple[str, str, list[str], str]) -> str | None:
     position, operation, args, expected = case
     sys.stderr.write(f"{position}\n")
     sys.stderr.flush()
-    error = check(operation, args, expected)
+    try:
+        error = check(operation, args, expected)
+    except BaseException as unexpected:
+        unexpected.add_note(position)
+        raise
     return f"{position}: {error}" if error else None
 
 
@@ -394,6 +399,32 @@ class Conformance(unittest.TestCase):
         self.assertSetEqual(
             failures([("a.tsv", a), ("b.tsv", b)]), {"a.tsv:3", "b.tsv:1"}
         )
+
+    def test_unexpected_error_names_its_case(self) -> None:
+        """An error no case expects names its case by file and line."""
+
+        def broken(_: list[str]) -> str:
+            raise KeyError
+
+        text = (
+            "open_bytes\ttests/corpus/header/version-1.7.pdf\tok\n"
+            "header_version\ttests/corpus/header/version-1.7.pdf\t1.7\n"
+        )
+        name = "header_version"
+        self.addCleanup(OPERATIONS.__setitem__, name, OPERATIONS[name])
+        OPERATIONS[name] = broken
+        with self.assertRaises(KeyError) as caught:
+            run([("s.tsv", text)])
+        self.assertEqual(" ".join(caught.exception.__notes__), "s.tsv:2")
+
+    def test_comparing_images_that_miss_pixels_fails(self) -> None:
+        """Comparing images whose samples end early fails, though they are equal."""
+        short = decode.Image(2, 2, 3, jpeg=False, samples=bytes(9))
+        with self.assertRaises(ValueError):
+            list(short.differing(short))
+        for grey in (False, True):
+            with self.subTest(grey=grey), self.assertRaises(ValueError):
+                page_faults("page 0", short, short, 0, grey=grey)
 
     def test_rejects_expectations_that_differ_by_source(self) -> None:
         """Bytes and file expectations for one corpus file must agree."""
