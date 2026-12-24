@@ -1,0 +1,45 @@
+# Grammar: sign.tsv. Clauses are ISO 32000-2:2020. Each failure leaves the file as it was.
+# RFC 5652, 5.1: no certificates, or bytes that are no DER certificates (RFC 5280, 4.1)
+sign_bytes	tests/corpus/page-count/one-page.pdf	certificates=	finalize	InvalidArgument
+sign_file	tests/corpus/page-count/one-page.pdf	certificates=	finalize	InvalidArgument
+sign_bytes	tests/corpus/page-count/one-page.pdf	certificates=tests/corpus/save/signed.pdf	finalize	InvalidArgument
+sign_file	tests/corpus/page-count/one-page.pdf	certificates=tests/corpus/save/signed.pdf	finalize	InvalidArgument
+# 12.7.5.5: a field that is signed, not terminal, missing or no signature field
+sign_bytes	tests/corpus/save/signed.pdf	field=Author	finalize	InvalidArgument
+sign_file	tests/corpus/save/signed.pdf	field=Author	finalize	InvalidArgument
+sign_bytes	tests/corpus/save/signed.pdf	field=Approvals.Manager	finalize	InvalidArgument
+sign_file	tests/corpus/save/signed.pdf	field=Approvals.Manager	finalize	InvalidArgument
+sign_bytes	tests/corpus/save/signed.pdf	field=Approvals	finalize	InvalidArgument
+sign_file	tests/corpus/save/signed.pdf	field=Approvals	finalize	InvalidArgument
+sign_bytes	tests/corpus/save/signed.pdf	field=Nobody	finalize	InvalidArgument
+sign_file	tests/corpus/save/signed.pdf	field=Nobody	finalize	InvalidArgument
+sign_bytes	tests/corpus/split/form-fields.pdf	field=Name	finalize	InvalidArgument
+sign_file	tests/corpus/split/form-fields.pdf	field=Name	finalize	InvalidArgument
+# A second finalize, one of neither signature nor private key, one larger than the room in Contents
+sign_bytes	tests/corpus/page-count/one-page.pdf	finalize	finalize	InvalidArgument
+sign_file	tests/corpus/page-count/one-page.pdf	finalize	finalize	InvalidArgument
+sign_bytes	tests/corpus/page-count/one-page.pdf	finalize=bare	InvalidArgument
+sign_file	tests/corpus/page-count/one-page.pdf	finalize=bare	InvalidArgument
+sign_bytes	tests/corpus/page-count/one-page.pdf	finalize=oversized	InvalidArgument
+sign_file	tests/corpus/page-count/one-page.pdf	finalize=oversized	InvalidArgument
+# Not implemented: a private key without a signature, a document timestamp (12.8.5)
+sign_bytes	tests/corpus/page-count/one-page.pdf	finalize=key	NotImplemented
+sign_file	tests/corpus/page-count/one-page.pdf	finalize=key	NotImplemented
+sign_bytes	tests/corpus/page-count/one-page.pdf	kind=DocumentTimestamp	finalize	NotImplemented
+sign_file	tests/corpus/page-count/one-page.pdf	kind=DocumentTimestamp	finalize	NotImplemented
+# A sink that is no file, checked before any option
+sign_bytes	tests/corpus/page-count/one-page.pdf	memory	finalize	NotSeekable
+sign_file	tests/corpus/page-count/one-page.pdf	memory	finalize	NotSeekable
+sign_bytes	tests/corpus/page-count/one-page.pdf	memory	certificates=	finalize	NotSeekable
+sign_file	tests/corpus/page-count/one-page.pdf	memory	certificates=	finalize	NotSeekable
+sign_bytes	tests/corpus/page-count/one-page.pdf	memory	kind=DocumentTimestamp	finalize	NotSeekable
+sign_file	tests/corpus/page-count/one-page.pdf	memory	kind=DocumentTimestamp	finalize	NotSeekable
+# 7.5.6: a file an incremental save refuses, its cross-reference table missing
+sign_bytes	tests/corpus/repair/xref-missing.pdf	finalize	IncrementalRefused
+sign_file	tests/corpus/repair/xref-missing.pdf	finalize	IncrementalRefused
+# RFC 8410: a signer whose key is Ed25519, neither RSA nor ECDSA on P-256 or P-384
+sign_bytes	tests/corpus/page-count/one-page.pdf	certificates=tests/corpus/signatures/ed25519-chain.der	finalize	Unsupported
+sign_file	tests/corpus/page-count/one-page.pdf	certificates=tests/corpus/signatures/ed25519-chain.der	finalize	Unsupported
+# SHA-1 is read, never written
+sign_bytes	tests/corpus/page-count/one-page.pdf	digest=Sha1	finalize	InvalidArgument
+sign_file	tests/corpus/page-count/one-page.pdf	digest=Sha1	finalize	InvalidArgument

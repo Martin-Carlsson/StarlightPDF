@@ -128,7 +128,8 @@ impl Numbering for Own<'_> {
 }
 
 /// Writes the document of `objects` and `overlay` to `sink` as its source's bytes and an update
-/// of its changes; the bytes written (ISO 32000-2:2020, 7.5.6).
+/// of its changes; the bytes written and the offset of object `marked` where written
+/// (ISO 32000-2:2020, 7.5.6).
 ///
 /// The update, where changed, holds the changed and new objects and the imported objects they
 /// reach, under their own numbers and generations, encrypted where `encrypt`; `progress` is told
@@ -141,8 +142,8 @@ pub(crate) fn append(
     objects: Objects<'_>,
     overlay: &Overlay,
     (encrypt, progress): (bool, Option<&dyn Progress>),
-    sink: &Sink,
-) -> Result<u64, PdfError> {
+    (sink, marked): (&Sink, Option<u32>),
+) -> Result<(u64, Option<u64>), PdfError> {
     let bounds = bounds(objects);
     let run = &Rewrite {
         bounds: &bounds,
@@ -196,14 +197,16 @@ pub(crate) fn append(
         written: 0,
     };
     copy(&mut out, run, update.is_some())?;
-    if let Some((own, table, entries)) = update {
-        updated(&mut out, run, own, (table, entries))?;
-    }
+    let offset = if let Some((own, table, entries)) = update {
+        updated(&mut out, run, own, (table, entries, marked))?
+    } else {
+        None
+    };
     out.flush()?;
     if objects.rebuilt() {
         return Err(refused());
     }
-    Ok(out.written)
+    Ok((out.written, offset))
 }
 
 /// The source's objects `run` reaches from `candidates` and `reached` does not, none through one
@@ -596,7 +599,7 @@ fn unparsed(error: &PdfError, number: u32) -> bool {
 ///
 /// The objects `own` numbers, the overlay's, then the imported objects they reach; then a
 /// cross-reference table, or a stream unless `table`, and the trailer of `entries`, with `Prev`
-/// the source's last section.
+/// the source's last section; the offset of object `marked` where written.
 ///
 /// # Errors
 ///
@@ -605,8 +608,8 @@ fn updated(
     out: &mut Out<'_>,
     run: &Rewrite<'_>,
     mut own: Own<'_>,
-    (table, entries): (bool, Vec<u8>),
-) -> Result<(), PdfError> {
+    (table, entries, marked): (bool, Vec<u8>, Option<u32>),
+) -> Result<Option<u64>, PdfError> {
     let (objects, overlay) = (run.objects, run.overlay);
     let mut from = Some(0);
     while let Some(start) = from
@@ -629,6 +632,10 @@ fn updated(
             own.put(out, run, ObjectId { generation, number }, object)?;
         }
     }
+    let found = marked
+        .and_then(|number| own.offsets.get(&number))
+        .filter(|entry| entry.2)
+        .map(|entry| entry.0);
     let at = out.at()?;
     let mut text = entries;
     text.extend_from_slice(format!(" /Prev {}", objects.newest()).as_bytes());
@@ -647,7 +654,7 @@ fn updated(
         trailer.extend_from_slice(&text);
         identify(out, run, &mut trailer)?;
         trailer.extend_from_slice(format!(" >>\nstartxref\n{at}\n%%EOF\n").as_bytes());
-        return out.put(&trailer);
+        return out.put(&trailer).map(|()| found);
     }
     // The stream itself, past the others (7.5.8.2).
     let number = own.next;
@@ -671,4 +678,5 @@ fn updated(
     };
     let most = u64::from(number).saturating_add(1);
     xref_stream::section(out, (&rows, own.offsets.len()), (number, most), &index, at)
+        .map(|()| found)
 }
