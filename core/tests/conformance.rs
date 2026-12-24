@@ -321,8 +321,8 @@ const ROUNDS: [u32; 64] = [
 /// The positions of the cases running across the suite files' tests.
 static RUNNING: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-/// The save options' keys.
-const SAVE: [&str; 15] = [
+/// The save options' keys, and `saved_password=`.
+const SAVE: [&str; 16] = [
     "allow_loss",
     "break_signatures",
     "cancel",
@@ -335,6 +335,7 @@ const SAVE: [&str; 15] = [
     "owner_password",
     "recipients",
     "restrictions",
+    "saved_password",
     "standards",
     "user_password",
     "version",
@@ -473,6 +474,8 @@ struct Case {
     read: String,
     /// The save options.
     save: SaveOptions,
+    /// `saved_password=`: opens what was saved, instead of `password=`; empty: without a password.
+    saved_password: Option<String>,
     /// The keys given.
     seen: Vec<String>,
     /// The split options.
@@ -852,7 +855,7 @@ fn decrypted(bytes: &[u8], case: &Case) -> Result<Option<Vec<u8>>, PdfError> {
 /// Appends a line of the SHA-256 of `bytes` to the file `STARLIGHTPDF_DIGESTS` names.
 ///
 /// Only for the `save.tsv` case this thread runs, as `position[#N]\targuments\tdigest` with N counting its saves from
-/// the second, and unless `document` saved `bytes` encrypted with `options`.
+/// the second, and unless `document` saved `bytes` with `options` encrypted by AES or as its source was.
 ///
 /// # Errors
 ///
@@ -865,10 +868,14 @@ pub(crate) fn digest(
     let Some(path) = env::var_os("STARLIGHTPDF_DIGESTS") else {
         return Ok(());
     };
-    if SAVING.with_borrow(Option::is_none)
-        || (options.cipher != Some(Cipher::Unencrypted)
-            && document.encryption()?.cipher != Cipher::Unencrypted)
-    {
+    if SAVING.with_borrow(Option::is_none) {
+        return Ok(());
+    }
+    let repeats = match options.cipher {
+        Some(cipher) => matches!(cipher, Cipher::Rc4 | Cipher::Unencrypted),
+        None => document.encryption()?.cipher == Cipher::Unencrypted,
+    };
+    if !repeats {
         return Ok(());
     }
     let line = SAVING.with_borrow_mut(|saving| {
@@ -1751,6 +1758,15 @@ fn object_at(document: &Document, id: ObjectId) -> Result<Object, Failure> {
 ///
 /// [`ErrorCode::InvalidArgument`] for a limit of 0 or a `depth_limit` over 1,024; else as [`Document::open`]: [`ErrorCode::InvalidHeader`], [`ErrorCode::InvalidPassword`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::Unsupported`].
 fn open(source: &Source, case: &Case) -> Result<Document, PdfError> {
+    open_with(source, case, &case.password)
+}
+
+/// Opens `source` with `case`'s options but `password`.
+///
+/// # Errors
+///
+/// As [`open`].
+fn open_with(source: &Source, case: &Case, password: &str) -> Result<Document, PdfError> {
     let policy = case.policy.as_ref().map(ResourcePolicy::new).transpose()?;
     let mut options = OpenOptions::default();
     for pair in &case.cmaps {
@@ -1759,7 +1775,7 @@ fn open(source: &Source, case: &Case) -> Result<Document, PdfError> {
         options.cmap_names.push(pair.0.clone());
         options.cmaps.push(Source::from_file(&file)?);
     }
-    options.password.clone_from(&case.password);
+    options.password = String::from(password);
     options.strict = case.strict;
     Document::open(source, policy.as_ref(), &options)
 }
@@ -2178,7 +2194,7 @@ fn rejects_expectations_that_differ_by_source() -> Result<(), String> {
     )
 }
 
-/// Opens `bytes` with `case`'s options.
+/// Opens the saved `bytes` with `case`'s options and `saved_password=`, else `password=`.
 ///
 /// # Errors
 ///
@@ -2186,7 +2202,11 @@ fn rejects_expectations_that_differ_by_source() -> Result<(), String> {
 fn reopen(bytes: Vec<u8>, case: &Case) -> Result<Document, PdfError> {
     let mut options = BytesSourceOptions::default();
     options.bytes = Arc::new(bytes);
-    open(&Source::from_bytes(&options)?, case)
+    open_with(
+        &Source::from_bytes(&options)?,
+        case,
+        case.saved_password.as_ref().unwrap_or(&case.password),
+    )
 }
 
 /// The object `value` is, read when it is a reference.
@@ -2332,6 +2352,7 @@ fn set(case: &mut Case, key: &str, value: &str) -> Option<()> {
         "strict" => case.strict = true,
         "decode" => case.decode = true,
         "password" => case.password = String::from(value),
+        "saved_password" => case.saved_password = text(),
         "cmaps" => case.cmaps = cmaps(value)?,
         "decoded_limit" | "depth_limit" | "memory_budget" | "object_limit" | "warning_limit" => {
             set_limit(case.policy.get_or_insert_default(), key, value)?;

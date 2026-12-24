@@ -1,6 +1,7 @@
 #!/bin/sh
 # Runs the save.tsv cases, natively or in WebAssembly as $1 says, in two processes, each listing the SHA-256 of every
-# unencrypted save; fails unless both give the same lines, sorted. Leaves them at target/digests/$1.txt and prints them.
+# save unencrypted or by cipher=Rc4; fails unless both give the same lines, sorted. Leaves them at target/digests/$1.txt
+# and prints them.
 # With $2, the list a run with STARLIGHTPDF_DIGESTS made already stands for the first process.
 set -eu -o pipefail
 cd "$(dirname "$0")/.."

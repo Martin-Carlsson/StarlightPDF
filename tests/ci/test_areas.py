@@ -242,6 +242,12 @@ class AreasTest(unittest.TestCase):
                 "shell",
             },
             "tests/corpus-generators/generate.py": {"corpus", "licenses", "ruff"},
+            "tests/corpus-generators/security.py": {
+                "corpus",
+                "licenses",
+                "python",
+                "ruff",
+            },
             "bindings/python/requirements-dev.txt": {
                 "corpus",
                 "dependencies",

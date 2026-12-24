@@ -6,7 +6,7 @@ import { node, suites } from "./conformance.mts";
 import { installed, withoutRendering } from "./harness.mts";
 import { run } from "./runner.mjs";
 
-// With STARLIGHTPDF_DIGESTS, the SHA-256 of each unencrypted save.tsv save is appended to the file it names.
+// With STARLIGHTPDF_DIGESTS, the SHA-256 of each save.tsv save unencrypted or by cipher=Rc4 is appended to the file it names.
 test("conformance passes in Node.js", async () => {
   const { api } = await installed();
   const digests = process.env["STARLIGHTPDF_DIGESTS"];

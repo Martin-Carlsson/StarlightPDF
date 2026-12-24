@@ -1059,21 +1059,29 @@ impl Overlay {
         self.walking.store(true, Ordering::Release);
     }
 
+    /// The bytes a page tree walk of the document of `objects` may read: [`WALK_PER_BYTE`] per byte
+    /// of its file and of those imported, and [`WALK_BEYOND`]. One eighth of what an operation may
+    /// read, as one walks the tree several times.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Io`] if a source fails.
+    pub(crate) fn walk_bytes(&self, objects: Objects<'_>) -> Result<u64, PdfError> {
+        Ok(objects
+            .file_length()?
+            .saturating_add(self.imported())
+            .saturating_mul(WALK_PER_BYTE)
+            .saturating_add(WALK_BEYOND))
+    }
+
     /// The bytes served this thread past which a page tree walk of the document of `objects`,
-    /// begun now, fails, as [`Objects::within_walk`] checks: [`WALK_PER_BYTE`] per byte of its
-    /// file and of those imported, and [`WALK_BEYOND`]. One eighth of what an operation may read,
-    /// as one walks the tree several times.
+    /// begun now, fails, as [`Objects::within_walk`] checks: [`Self::walk_bytes`] more.
     ///
     /// # Errors
     ///
     /// [`ErrorCode::Io`] if a source fails.
     pub(crate) fn walk_limit(&self, objects: Objects<'_>) -> Result<u64, PdfError> {
-        Ok(objects
-            .file_length()?
-            .saturating_add(self.imported())
-            .saturating_mul(WALK_PER_BYTE)
-            .saturating_add(WALK_BEYOND)
-            .saturating_add(input::served()))
+        Ok(self.walk_bytes(objects)?.saturating_add(input::served()))
     }
 
     /// An empty overlay seen through `view`, whose first added object gets `next`, its entries
