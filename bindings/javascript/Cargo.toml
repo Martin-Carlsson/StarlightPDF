@@ -16,9 +16,10 @@ publish = false
 crate-type = ["cdylib"]
 
 [features]
-default = ["conversion", "rendering"]
+default = ["conversion", "rendering", "signing"]
 conversion = ["starlightpdf/conversion"]
 rendering = ["starlightpdf/rendering"]
+signing = ["starlightpdf/signing"]
 
 [dependencies]
 starlightpdf = { path = "../../core", default-features = false }

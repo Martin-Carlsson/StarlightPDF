@@ -62,13 +62,13 @@ The result is one `abi3` wheel for every CPython from 3.11, typed (`py.typed`).
 
 ## Rendering
 
-Rendering and conversion are the optional capabilities. Conversion needs rendering. Rendering holds the rasterizer, the JPEG, CCITT, JBIG2 and JPEG 2000 decoders, font programs and the bundled fallback fonts.
+Rendering, conversion and signing are the optional capabilities. Rendering holds the rasterizer, the JPEG, CCITT, JBIG2 and JPEG 2000 decoders, font programs and the bundled fallback fonts; conversion needs rendering; signing holds signature verification. Builds without rendering below have neither conversion nor signing.
 
-| Language   | With rendering                                | Without rendering                                |
-| ---------- | --------------------------------------------- | ------------------------------------------------ |
-| Rust       | Default features `rendering` and `conversion` | `default-features = false`                       |
-| JavaScript | `import … from "starlightpdf"`                | `import … from "starlightpdf/without-rendering"` |
-| Python     | Always                                        | Not available                                    |
+| Language   | With rendering                                           | Without rendering                                |
+| ---------- | -------------------------------------------------------- | ------------------------------------------------ |
+| Rust       | Default features `conversion`, `rendering` and `signing` | `default-features = false`                       |
+| JavaScript | `import … from "starlightpdf"`                           | `import … from "starlightpdf/without-rendering"` |
+| Python     | Always                                                   | Not available                                    |
 
 ```toml
 [dependencies]
@@ -83,6 +83,7 @@ The two JavaScript entry points have the same API; the one without rendering dow
 - `Page.draw_text`
 - `Document.apply_redactions` when a page in scope has a redaction mark
 - `Document.save` with `color_space`, `image_quality`, `image_resolution` or the `SubsetFonts` optimization
+- `Signature.verify`, without signing
 
 Check at run time with [`capabilities`](/docs/features/library#capabilities).
 

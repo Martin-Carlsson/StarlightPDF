@@ -10,9 +10,10 @@ keywords.workspace = true
 categories.workspace = true
 
 [features]
-default = ["conversion", "rendering"]
+default = ["conversion", "rendering", "signing"]
 conversion = ["rendering"]
 rendering = ["dep:hayro-ccitt", "dep:hayro-jbig2", "dep:hayro-jpeg2000"]
+signing = []
 # Test only, outside semver: adds `work_spent`, `compress_steps` and `ResourcePolicyOptions::work_limit`.
 work-count = []
 

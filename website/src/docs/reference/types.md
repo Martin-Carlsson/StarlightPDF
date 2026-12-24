@@ -126,7 +126,11 @@ A page boundary for [`Page.boundary`](/docs/features/pages) and [`Page.set_bound
 
 A part a build can include, from [`capabilities`](/docs/features/library): `Conversion`, `Ocr`, `Printing`, `Rendering`, `Signing`.
 
-Only `Conversion` and `Rendering` exist today: default builds report `[Conversion, Rendering]`, builds without conversion `[Rendering]`, builds without rendering none.
+Only `Conversion`, `Rendering` and `Signing` exist today; a build reports those it includes, and `Conversion` needs `Rendering`.
+
+## ChangeStatus
+
+What changed after signing, from [`Signature.verify`](/docs/features/signatures): `Allowed`, `Disallowed`, `Unchanged`.
 
 ## Cipher
 
@@ -154,6 +158,10 @@ A place where input breaks a standard, from [`Document.warnings`](/docs/concepts
 | `object_number` | optional integer | The object, when known.                                 |
 | `offset`        | optional integer | Byte offset in the source, when known.                  |
 | `page`          | optional integer | The page index, when known.                             |
+
+## Digest
+
+A digest algorithm, from [`Signature.info`](/docs/features/signatures): `Sha1`, `Sha256`, `Sha384`, `Sha512`.
 
 ## Encryption
 
@@ -287,6 +295,10 @@ A rectangle in default user space, y up, from [`Page.boundary`](/docs/features/p
 
 What a [render](/docs/features/render) is for: `Display` (default, on screen) or `Print` (annotations and optional content as printed). Both work.
 
+## Revocation
+
+A certificate's revocation status, from [`Signature.verify`](/docs/features/signatures): `Good`, `Revoked`, `Unknown`. Always `Unknown` today.
+
 ## SaveMode
 
 How [`Document.save`](/docs/features/save) writes: `Rewrite` (default), `Incremental`, `InPlace`. Only `Rewrite` works; the others fail `NotImplemented`, or `IncrementalRefused` after redactions.
@@ -299,6 +311,29 @@ What [`Document.save`](/docs/features/save) did.
 | ------------------- | -------------- | ------------------------------------------------------------------------------------------- |
 | `length`            | integer        | Bytes written.                                                                              |
 | `broken_signatures` | list of string | Names of the signature fields the save invalidated; non-empty only with `break_signatures`. |
+
+## SignatureInfo
+
+A signature's properties, from [`Signature.info`](/docs/features/signatures) (ISO 32000-2:2020, 12.8.1). Absent entries are empty; dates are ISO 8601.
+
+| Field            | Type                              | Description                                                         |
+| ---------------- | --------------------------------- | ------------------------------------------------------------------- |
+| `field`          | string                            | The signature field's full name.                                    |
+| `kind`           | [`SignatureKind`](#signaturekind) | The kind.                                                           |
+| `signer`         | string                            | The signer certificate's subject (RFC 4514).                        |
+| `certificates`   | bytes                             | The certificates in the signature, DER, concatenated, signer first. |
+| `digest`         | [`Digest`](#digest)               | The digest algorithm.                                               |
+| `reason`         | string                            | Why it was signed.                                                  |
+| `location`       | string                            | Where it was signed.                                                |
+| `contact`        | string                            | The signer's contact information.                                   |
+| `signing_time`   | string                            | When it was signed, by the signature dictionary.                    |
+| `timestamp_time` | string                            | The timestamp token's date; always empty today.                     |
+
+`Contents` that holds no CMS gives an empty `signer`, no certificates and `Sha256`.
+
+## SignatureKind
+
+A signature's kind (ISO 32000-2:2020, 12.8.2.2, 12.8.5): `Approval`, `Certification` (no changes allowed), `CertificationForms` (form filling allowed), `CertificationAnnotations` (form filling and annotations allowed), `DocumentTimestamp`.
 
 ## SplitBy
 
@@ -315,6 +350,17 @@ None works yet: any non-empty `standards` fails `NotImplemented`.
 The writing direction of [`Page.draw_text`](/docs/features/drawing): `Auto` (default), `LeftToRight`, `RightToLeft`, `Vertical`.
 
 `Auto` and `LeftToRight` work; `RightToLeft`, `Vertical` and a right-to-left character under `Auto` fail `NotImplemented`.
+
+## Verification
+
+What [`Signature.verify`](/docs/features/signatures) found.
+
+| Field        | Type                            | Description                                   |
+| ------------ | ------------------------------- | --------------------------------------------- |
+| `intact`     | bool                            | The signed bytes are unchanged.               |
+| `trusted`    | bool                            | The certificate chain reaches one of `roots`. |
+| `changes`    | [`ChangeStatus`](#changestatus) | What changed after signing.                   |
+| `revocation` | [`Revocation`](#revocation)     | The signer certificate's revocation status.   |
 
 ## Version
 

@@ -69,7 +69,7 @@ Never fails.
 
 ### `capabilities`
 
-The capabilities this build includes. Today the list is `Conversion` and `Rendering`, `Rendering` alone, or empty.
+The capabilities this build includes. Today the list holds `Conversion`, `Rendering` and `Signing`, any of them or none; `Conversion` comes only with `Rendering`.
 
 ```rust
 // starlightpdf
@@ -111,7 +111,7 @@ A part of the library a build can leave out.
 | `Ocr`        | Text recognition                  | Never reported yet                |
 | `Printing`   | Sending to a printer              | Never reported yet                |
 | `Rendering`  | Rasterizing and vector export     | Reported with rendering built in  |
-| `Signing`    | Creating and verifying signatures | Never reported yet                |
+| `Signing`    | Creating and verifying signatures | Reported with signing built in    |
 
 Rust: `starlightpdf::Capability`, with `name()` and `FromStr`. JavaScript and Python: the variant's name as a string.
 
@@ -128,4 +128,4 @@ Rust: `starlightpdf::Version { major, minor }`. JavaScript: `[major, minor]`. Py
 
 ## Limits
 
-- `capabilities` reports only `Conversion` and `Rendering`; the other capabilities do not exist in any build yet.
+- `capabilities` reports only `Conversion`, `Rendering` and `Signing`; the other capabilities do not exist in any build yet. `Signing` covers verifying only.

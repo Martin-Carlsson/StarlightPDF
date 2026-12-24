@@ -71,6 +71,7 @@ suites!(
     set_value_saved_tsv,
     set_value_text_tsv,
     set_value_unsupported_tsv,
+    signatures_tsv,
     split_tsv,
     stream_data_tsv,
     user_space_matrix_tsv,

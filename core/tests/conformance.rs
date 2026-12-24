@@ -26,6 +26,8 @@ mod redact;
 mod render;
 #[path = "conformance/sfnt.rs"]
 mod sfnt;
+#[path = "conformance/signatures.rs"]
+mod signatures;
 #[path = "conformance/suite.rs"]
 mod suite;
 
@@ -228,13 +230,14 @@ const OPTIMIZATIONS: [(Optimization, &str); 5] = [
 
 /// The families whose module's `call` takes the operation, `_file` or not, the path, the arguments after it and the
 /// expected value.
-const PATHED: [(&str, Pathed); 6] = [
+const PATHED: [(&str, Pathed); 7] = [
     ("blocks", blocks::call),
     ("bookmarks", bookmarks::call),
     ("convert_to", convert::call),
     ("fields", forms::call),
     ("insert_pages", insert::call),
     ("render", render::call),
+    ("signatures", signatures::call),
 ];
 
 /// Each permission's name.

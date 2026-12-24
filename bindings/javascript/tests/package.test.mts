@@ -134,6 +134,8 @@ test("the package holds a module with rendering and one without", async () => {
   deepEqual(Object.keys(without.api).sort(), Object.keys(full).sort(), "the same API");
   ok((await full.capabilities()).includes("Rendering"), "Rendering is built in");
   ok(!(await without.api.capabilities()).includes("Rendering"), "Rendering is left out");
+  ok((await full.capabilities()).includes("Signing"), "Signing is built in");
+  ok(!(await without.api.capabilities()).includes("Signing"), "Signing is left out");
 
   const bytes = await corpus("tests/corpus/render/output-colours.pdf");
   const shown = await (await without.api.Document.open(await without.api.Source.fromBytes(bytes))).page({ index: 0 });

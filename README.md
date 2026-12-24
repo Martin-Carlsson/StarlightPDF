@@ -150,7 +150,7 @@ Design decisions are recorded in [`.architecture-decisions/`](.architecture-deci
 - 💤 **Sign:** certificate signatures, visible or invisible, multiple signatures, incremental saves
 - 💤 **Advanced:** timestamps, long-term validation, PAdES levels, certification signatures
 - 💤 **Hardware:** smart cards, HSMs, remote signing services
-- 💤 **Verify:** validate signatures, certificate chains, revocation, detect changes after signing
+- 👨‍💻 **Verify:** validate signatures, certificate chains, revocation, detect changes after signing
 
 ### Standards and compliance
 
