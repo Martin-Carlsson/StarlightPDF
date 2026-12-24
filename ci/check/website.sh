@@ -1,12 +1,12 @@
 #!/bin/sh
 # os: linux
-# Usage: website.sh [1/2|2/2|deploy]: all, a CI part, or the site to deploy with its own tests.
+# Usage: website.sh [1/3|2/3|3/3|deploy]: all, a CI part, or the site to deploy with its own tests.
 set -eu -o pipefail
 part=${1-}
 case ${part} in
-  '' | 1/2 | 2/2 | deploy) ;;
+  '' | 1/3 | 2/3 | 3/3 | deploy) ;;
   *)
-    echo 'usage: sh ci/check.sh website [1/2|2/2|deploy]' >&2
+    echo 'usage: sh ci/check.sh website [1/3|2/3|3/3|deploy]' >&2
     exit 2
     ;;
 esac
@@ -21,7 +21,7 @@ cd website
 npx --offline -y pnpm@12.30.1 install --frozen-lockfile --offline
 failed=
 node_modules/.bin/svelte-kit sync
-if [ "${part:-1/2}" = 1/2 ]; then
+if [ "${part:-1/3}" = 1/3 ]; then
   node_modules/.bin/biome ci --error-on-warnings || failed=1
   node_modules/.bin/svelte-check --tsconfig ./tsconfig.json --fail-on-warnings || failed=1
   # The tests and the service worker, TypeScript projects of their own.
@@ -40,15 +40,17 @@ run() {
   node --test --test-reporter=./bindings/javascript/tests/reporter.mts --test-reporter-destination=stdout --test-reporter=spec --test-reporter-destination=stderr "$@" || failed=1
 }
 # By itself, as the browsers of the other tests starve the dev server.
-if [ "${part:-1/2}" = 1/2 ]; then run website/tests/dev.test.mts; fi
-# Split so that both parts take as long; a file not named here is in 2/2, and in deploy unless the tool's.
+if [ "${part:-1/3}" = 1/3 ]; then run website/tests/dev.test.mts; fi
+# Split so that the parts take as long; a file not named here is in 3/3, and in deploy unless the tool's.
 set --
 for file in website/tests/*.test.mts; do
   case ${file} in
     */dev.test.mts) continue ;;
-    */tool-console.test.mts | */tool-desk.test.mts | */tool-editor.test.mts | */tool-feel.test.mts) of=1/2 ;;
-    */tool-*.test.mts) of=2/2 ;;
-    *) of='2/2 deploy' ;;
+    */tool-crop.test.mts | */tool-details.test.mts | */tool-marks.test.mts | */tool-panels.test.mts) of=1/3 ;;
+    */tool-console.test.mts | */tool-desk.test.mts | */tool-files.test.mts | */tool-keep.test.mts | \
+      */tool-redact.test.mts | */tool-signed.test.mts) of=2/3 ;;
+    */tool-*.test.mts) of=3/3 ;;
+    *) of='3/3 deploy' ;;
   esac
   case " ${of}" in
     *" ${part}"*) set -- "$@" "${file}" ;;

@@ -69,7 +69,7 @@ jobs:
           # {"include":[{"area":AREA,"os":RUNNER},...]}, empty for no areas; runner images pinned, bumped deliberately.
           # An area of parts has a job of each, with "part":"K/N", to keep within the time.
           matrix=$(awk '
-            BEGIN { runner["linux"] = "ubuntu-26.04"; runner["macos"] = "macos-26"; runner["windows"] = "windows-2025-vs2026"; parts["website"] = 2 }
+            BEGIN { runner["linux"] = "ubuntu-26.04"; runner["macos"] = "macos-26"; runner["windows"] = "windows-2025-vs2026"; parts["website"] = 3 }
             FILENAME == ARGV[1] { systems[$1] = $0; next }
             !($1 in systems) { print "no area " $1 > "/dev/stderr"; bad = 1; exit }
             {
@@ -216,7 +216,7 @@ jobs:
   deploy:
     name: Deploy the website
     needs: [changes, check, tag]
-    # The nightly once tagged; a push that changes the website, once both its parts pass.
+    # The nightly once tagged; a push that changes the website, once all its parts pass.
     if: github.ref == 'refs/heads/main' && needs.check.result == 'success' && (needs.tag.outputs.tagged == 'true' || needs.changes.outputs.website == 'true') && !cancelled()
     # Holds the Cloudflare secrets; the owner restricts it to main.
     environment: website
