@@ -464,6 +464,8 @@ page.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, ${
   /** Makes the window `width` pixels wide. */
   async resize(width: number, height = WINDOW.height): Promise<void> {
     await this.#send("Emulation.setDeviceMetricsOverride", { ...WINDOW, height, width });
+    // The styles are for it already, but scripts hear of it only as the next frame is drawn (HTML, "update the rendering").
+    await this.run("await new Promise(requestAnimationFrame);");
   }
 
   /** Drags the mouse over what page expression `element` gives; `from` and `to` are fractions of its size. */

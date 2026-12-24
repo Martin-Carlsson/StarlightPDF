@@ -248,8 +248,22 @@ it("every control of a panel fits its width", { timeout: LIMIT }, async () => {
         }
         assert.deepEqual(await page.run(`return ${wide};`), [], `${tool} at ${width}`);
         await page.click("Close");
+        // While it goes, it would be taken for the next.
+        await page.run(`await until("${tool} to go", () => !${dialog});`);
       }
     }
+  });
+});
+
+it("a panel closes at once, not after what else the page does, which would close one opened since", {
+  timeout: LIMIT,
+}, async () => {
+  await onTool(async (page) => {
+    await page.choose(TARGET);
+    await page.click("Compress");
+    const open = `(document.querySelector('[role=dialog][data-tool="compress"][data-open]') !== null)`;
+    assert.equal(await page.settled(open, true), true);
+    assert.equal(await page.run(`(await named("button", "Close")).click();\nreturn ${open};`), false);
   });
 });
 
