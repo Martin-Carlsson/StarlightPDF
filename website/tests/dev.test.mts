@@ -4,7 +4,7 @@ import { spawn } from "node:child_process";
 import { join, resolve } from "node:path";
 import { it } from "node:test";
 import { SAVED, save } from "./library.mts";
-import { corpus, onToolAt, type ToolPage } from "./tool.mts";
+import { corpus, inTray, onToolAt, pageOf, type ToolPage } from "./tool.mts";
 
 const WEBSITE = resolve(import.meta.dirname, "..");
 const WASM = resolve(WEBSITE, "../target/website/package/wasm/starlightpdf_javascript_bg.wasm");
@@ -19,7 +19,6 @@ const OK = 200;
 const TOOLTIP = `await until("a tooltip", () =>
   [...document.querySelectorAll("[role=tooltip]")].some((tip) => tip.checkVisibility()));`;
 const MIDDLE = { x: 0.5, y: 0.5 };
-const BOARD = 'document.querySelector("svg[role=group]")';
 
 /** Runs `use` with the origin of a dev server, which must not exit meanwhile. */
 async function withDev(use: (origin: string) => Promise<void>): Promise<void> {
@@ -74,7 +73,7 @@ await until(${JSON.stringify(found)}, () => {
 
 /** Clicks the button `name` with the mouse, or what has `role`. */
 async function tap(page: ToolPage, name: string, role?: string): Promise<void> {
-  const selector = role === undefined ? "button:not([role]), a" : `[role=${role}]`;
+  const selector = role === undefined ? "button:not([role]), [role=button], a" : `[role=${role}]`;
   await tapOn(
     page,
     `[...document.querySelectorAll(${JSON.stringify(selector)})].find((found) =>
@@ -82,181 +81,303 @@ async function tap(page: ToolPage, name: string, role?: string): Promise<void> {
   );
 }
 
-/** Selects the option `name` by mouse, then selects and moves it on the keyboard. */
-async function reorder(page: ToolPage, name: string, forward: "down" | "right"): Promise<void> {
-  await tap(page, name, "option");
-  for (const key of ["space", "enter", forward, "enter"] as const) {
-    await page.press(key);
-  }
-  await page.pressShifted(forward);
+/** Waits until what the desk has is `pages` per file. */
+async function has(page: ToolPage, ...pages: readonly number[]): Promise<void> {
+  await page.run(`const expected = ${JSON.stringify(JSON.stringify(pages))};
+await until("the pages " + expected, () => JSON.stringify([...document.querySelectorAll(".tray")]
+  .map((tray) => tray.querySelectorAll("[role=option]").length)) === expected);`);
 }
 
-/** Opens the viewer with the button `name`, turns a page and closes it. */
-async function look(page: ToolPage, name: string): Promise<void> {
-  await tap(page, name);
-  await page.run('await until("a page", () => document.querySelector("[role=dialog] img"));');
+/** Opens, selects, drags, cuts, renames and removes files and pages, by pointer and keyboard. */
+async function arrange(page: ToolPage): Promise<void> {
+  await tap(page, "Try a sample");
+  await has(page, 6);
+  await page.choose(
+    corpus("bookmarks", "read.pdf"),
+    corpus("images", "baseline-rgb.jpg"),
+    corpus("images", "c2-b8.png"),
+  );
+  await has(page, 6, 4, 2);
+  await tapOn(page, pageOf("sample.pdf", 1));
   await page.press("right");
-  await tap(page, "Close");
+  await page.pressShifted("right");
+  await page.drag(pageOf("sample.pdf", 2), pageOf("read.pdf", 2));
+  await has(page, 3, 7, 2);
+  await page.drag(pageOf("sample.pdf", 1), 'document.querySelector(".new-file")');
+  await has(page, 2, 7, 2, 1);
+  await page.drag(inTray("sample (2).pdf", ".tray-grip"), inTray("images.pdf", ".strip"));
+  await has(page, 2, 7, 3);
+  await page.shortcut("x");
+  await page.shortcut("v");
+  await page.shortcut("a");
+  await page.press("escape");
+  await page.hover(pageOf("sample.pdf", 2), { x: 0.1, y: 0.5 });
+  await tap(page, "Cut sample.pdf before page 2");
+  await tap(page, "Rename sample.pdf");
+  await page.type("cut");
+  await page.press("enter");
+  await tap(page, "Add blank page to cut.pdf");
+  await tap(page, "Select images.pdf", "checkbox");
+  await tap(page, "Clear selection");
+  await tap(page, "More for images.pdf");
+  await tap(page, "Letter", "menuitemradio");
+  await page.press("escape");
+  await tap(page, "More for images.pdf");
+  await tap(page, "Append to…", "menuitem");
+  await tap(page, "read.pdf", "menuitem");
+  await tap(page, "Undo");
+  await tap(page, "Clear selection");
+  await tap(page, "Merge");
+  await tap(page, "Undo");
+  for (const item of ["Duplicate", "Move up", "Remove"]) {
+    await tap(page, "More for images.pdf");
+    await tap(page, item, "menuitem");
+  }
+  await page.drop([corpus("insert", "links.pdf"), corpus("images", "c2-b8.png")], pageOf("read.pdf", 1));
 }
 
-async function organize(page: ToolPage): Promise<void> {
-  await tap(page, "pages.pdf page 1", "option");
-  for (const key of ["Move later", "Move earlier", "Rotate left", "Rotate right", "Duplicate", "Add blank page"]) {
+/** Presses each key of the console for pages. */
+async function press(page: ToolPage): Promise<void> {
+  await tapOn(page, pageOf("read.pdf", 1));
+  const keys = ["Rotate left", "Rotate right", "Duplicate", "Extract to a new file", "Delete", "Undo", "Redo", "Undo"];
+  for (const key of keys) {
     await tap(page, key);
   }
-  await page.drag("pages.pdf page 1", 1.5);
-  await tap(page, "Blank page", "option");
-  await page.press("delete");
-  await reorder(page, "pages.pdf page 2", "right");
-  await tap(page, "Select all");
-  await look(page, "View");
-  await tap(page, "Extract");
-  await tap(page, "Continue anyway");
-  await tap(page, "Discard extracted.pdf");
-  await tap(page, "Merge");
-  await tap(page, "Continue anyway");
-  await tap(page, "Use merged.pdf as input");
+  await tapOn(page, pageOf("read.pdf", 1));
+  for (const item of ["One place later", "One place earlier", "End of cut.pdf", "New file"]) {
+    await tap(page, "Move to");
+    await tap(page, item, "menuitem");
+  }
 }
 
-async function split(page: ToolPage): Promise<void> {
-  await tap(page, "Split", "tab");
-  await look(page, "Page 1, File 1 starts");
-  await tap(page, "More pages");
-  await page.reach("Pages per file");
-  await page.press("down");
-  await page.fill("Pages per file", "0");
-  await tap(page, "Ranges", "radio");
-  await page.fill("Page ranges", "9");
-  await page.fill("Page ranges", "1");
-  await tap(page, "Split");
-  await tap(page, "Discard pages-1.pdf");
+/** Presses the key `name` of the page editor, which the console may have too. */
+async function inEditor(page: ToolPage, name: string): Promise<void> {
+  const found = `document.querySelector("[role=dialog] button[aria-label='${name}']:not([aria-disabled=true])")`;
+  await page.run(`await until(${JSON.stringify(name)}, () => ${found});`);
+  await tapOn(page, found);
 }
 
-async function compress(page: ToolPage): Promise<void> {
-  await tap(page, "Compress", "tab");
-  await tap(page, "Downsample images", "switch");
-  await page.reach("Image quality");
+/** Looks at pages in the editor, zooms, pans, and turns and deletes one. */
+async function look(page: ToolPage): Promise<void> {
+  const board = 'document.querySelector("svg[role=group]")';
+  await tapOn(page, pageOf("read.pdf", 1));
+  await tap(page, "View");
+  await page.shown();
+  for (const key of ["Zoom in", "Zoom out", "Fit width", "Next page", "Previous page", "Fit page"]) {
+    await inEditor(page, key);
+  }
+  await page.wheel(board, -40, undefined, "control");
+  await page.sweep(board, { x: 0.5, y: 0.5 }, { x: 0.4, y: 0.4 });
+  await page.press("right");
+  await tapOn(page, 'document.querySelector("[role=dialog] [role=option]:last-child")');
   await page.press("left");
-  await tap(page, "Increase");
-  await tap(page, "Subset fonts", "checkbox");
-  await tap(page, "Compress");
-  await look(page, "View pages-compressed.pdf");
-  await tap(page, "Discard pages-compressed.pdf");
+  await inEditor(page, "Rotate right");
+  await inEditor(page, "Delete page");
+  await inEditor(page, "Undo");
+  await inEditor(page, "Redo");
+  await page.fill("Zoom", "120");
+  await page.press("enter");
+  await page.hover("document.querySelector(\"[aria-label='Highlight and notes']\")");
+  await page.run(TOOLTIP);
+  await inEditor(page, "Close");
+  await tap(page, "Undo");
+  await tap(page, "Undo");
 }
 
-/** Waits for the redact tool's page `number`. */
-async function shown(page: ToolPage, number: number): Promise<void> {
-  await page.run(
-    `await until("page ${number}", () => document.querySelector("svg[aria-label='Page ${number}'] image"));`,
-  );
-}
-
-async function toImages(page: ToolPage): Promise<void> {
-  await tap(page, "PDF to images", "tab");
+/** Splits, compresses, checks and makes images of files, with each control of those panels. */
+async function workTools(page: ToolPage): Promise<void> {
+  await tap(page, "Repair");
+  await page.run('await until("a check", () => document.querySelector("[role=dialog] .panel-cancel") === null);');
+  await tap(page, "Images");
   await tap(page, "JPEG", "radio");
   await page.reach("Quality");
   await page.press("left");
-  await tap(page, "72", "radio");
-  await tap(page, "Lower resolution");
-  await page.fill("Pages", "9");
-  await page.fill("Pages", "1");
-  await tap(page, "Make images");
-  await tap(page, "Discard pages-1.jpg");
-}
-
-async function fromImages(page: ToolPage): Promise<void> {
-  await tap(page, "Images to PDF", "tab");
-  await reorder(page, "baseline-rgb.jpg", "down");
-  await page.drag("baseline-rgb.jpg", 0.1);
-  await look(page, "View");
-  await tap(page, "Move up");
-  await tap(page, "Move down");
-  await tap(page, "A4", "radio");
-  await tap(page, "Larger margin");
-  await tap(page, "Make PDF");
-  await tap(page, "Discard images.pdf");
-}
-
-/** Picks the file `name` in the tool shown. */
-async function pick(page: ToolPage, name: string): Promise<void> {
-  await tap(page, "File", "combobox");
-  await tap(page, name, "option");
-}
-
-async function metadata(page: ToolPage): Promise<void> {
-  await tap(page, "Metadata", "tab");
-  await page.fill("Title", "Title");
-  await tapOn(page, 'document.querySelector("[role=treeitem] .hint")');
-  for (const key of ["left", "right", "down"] as const) {
-    await page.press(key);
+  await page.download("Download images");
+  await tap(page, "Compress");
+  for (const preset of ["Smaller", "Keep images", "Custom"]) {
+    await tap(page, preset, "radio");
   }
-  await page.fill("New bookmark", "Chapter");
-  await page.press("enter");
+  for (const name of ["Recompress images", "Recompress images", "Reduce image resolution", "Grayscale"]) {
+    await tap(page, name, "switch");
+  }
+  await tapOn(page, '[...document.querySelectorAll("[role=dialog] span")].find((stop) => stop.textContent === "72")');
+  await page.fill("Resolution (DPI)", "601");
+  await page.fill("Resolution (DPI)", "144");
+  await tap(page, "Drop unused letters from fonts", "checkbox");
+  await tap(page, "Compress now");
+  await tap(page, "Split");
+  await tap(page, "More pages");
+  await tap(page, "Into N", "radio");
+  await tap(page, "More files");
+  await tap(page, "Ranges", "radio");
+  await page.fill("Page ranges", "1");
+  await tap(page, "Split now");
   await tap(page, "Undo");
-  await tap(page, "Save");
-  await tap(page, "Discard read-edited.pdf");
 }
 
-async function repair(page: ToolPage): Promise<void> {
-  await tap(page, "Repair", "tab");
-  await tap(page, "Save clean copy");
-  await tap(page, "Use read-repaired.pdf as input");
+/** Draws a box and puts an image on a page, and applies both after being asked about them. */
+async function redact(page: ToolPage): Promise<void> {
+  const board = 'document.querySelector("svg[role=group]")';
+  await tapOn(page, pageOf("read.pdf", 1));
+  await tap(page, "Redact");
+  await page.shown();
+  await tapOn(page, board);
+  await page.sweep(board, { x: 0.2, y: 0.2 }, { x: 0.6, y: 0.4 });
+  await page.run(`const canvas = new OffscreenCanvas(20, 20);
+canvas.getContext("2d").fillRect(0, 0, 20, 20);
+const files = new DataTransfer();
+files.items.add(new File([await canvas.convertToBlob()], "stamp.png", { type: "image/png" }));
+const input = document.querySelector("[role=dialog] input[type=file]");
+input.files = files.files;
+input.dispatchEvent(new Event("change", { bubbles: true }));`);
+  await page.run('await until("the image", () => document.querySelector("rect[aria-label=\'Image 1\']"));');
+  await page.pressShifted("right");
+  await inEditor(page, "Close");
+  await tap(page, "Keep editing");
+  await tap(page, "Add box");
+  await page.press("right");
+  await page.press("delete");
+  await tap(page, "Page 1, box 1");
+  await tap(page, "Repeat on pages…");
+  await tap(page, "Some pages", "radio");
+  await page.fill("Repeat on", "2");
+  await tap(page, "Repeat");
+  await tap(page, "Apply");
+  await page.run(
+    'await until("the end", () => document.querySelector(".editor-said").textContent.startsWith("Applied."));',
+  );
+  await inEditor(page, "Close");
 }
 
-/** Opens an encrypted file, whose password is refused, given up on and asked for again. */
+/** Edits the details of a file. */
+async function edit(page: ToolPage): Promise<void> {
+  await tap(page, "Clear selection");
+  await page.run('document.querySelector(".display-clear")?.click();');
+  await tap(page, "Details");
+  await page.fill("Title", "New");
+  await page.fill("New bookmark", "Start");
+  await tap(page, "Add bookmark");
+  await tapOn(
+    page,
+    '[...document.querySelectorAll("[role=treeitem] span")].find((label) => label.textContent === "Start")',
+  );
+  await page.fill("New bookmark", "Under");
+  await tap(page, "Add bookmark");
+  await tap(page, "Remove bookmark");
+  await tapOn(
+    page,
+    '[...document.querySelectorAll("[role=dialog] [role=radio]")].find((radio) => nameOf(radio).startsWith("All "))',
+  );
+  await page.fill("Author", "Ada");
+  await tap(page, "One file", "radio");
+  await tap(page, "Close");
+}
+
+/** Opens each panel, and the menu of tools to come. */
+async function openPanels(page: ToolPage): Promise<void> {
+  for (const name of ["Split", "Compress", "Details", "Images", "Repair"]) {
+    await tap(page, name);
+    await page.run(
+      `await until("${name}", () => document.querySelector("[role=dialog] h2")?.textContent.startsWith("${name}"));`,
+    );
+    await tap(page, "Close");
+  }
+  await workTools(page);
+  await tap(page, "Later");
+  await page.press("down");
+  await page.run(TOOLTIP);
+  // The first closes the tooltip.
+  await page.press("escape");
+  await page.press("escape");
+}
+
+/** Opens an encrypted file, whose password is refused and given up on, then given, and unlocks it. */
 async function unlock(page: ToolPage): Promise<void> {
-  await tap(page, "Unlock", "tab");
   await page.choose(corpus("encryption", "r4-aes-128.pdf"));
   await page.fill("Password", "wrong");
   await tap(page, "Show password");
   await tap(page, "Open");
   await page.run('await until("the error", () => document.body.textContent.includes("Wrong password"));');
   await tap(page, "Cancel");
-  await pick(page, "r4-aes-128.pdf");
-  await page.fill("Password", "wrong");
-  await page.press("enter");
-  await page.run('await until("the error", () => document.body.textContent.includes("Wrong password"));');
+  await page.choose(corpus("encryption", "r4-aes-128.pdf"));
   await page.fill("Password", "user");
   await page.press("enter");
-  await tap(page, "Use r4-aes-128-unlocked.pdf as input");
-}
-
-/** The trays, a planned tool's tooltip, a file that cannot be opened and the header. */
-async function shell(page: ToolPage): Promise<void> {
-  await page.hover('[...document.querySelectorAll("[role=tab]")].find((key) => nameOf(key) === "Convert")');
-  await page.run(TOOLTIP);
-  await page.reach("Unlock");
-  await page.reach("Add password", "right");
-  await page.run(TOOLTIP);
-  await page.press("enter");
+  await has(page, 1);
+  await tap(page, "Unlock");
   await page.choose(corpus("encryption", "unknown-handler.pdf"));
   await page.run('await until("a toast", () => document.querySelector("[data-slot=toast-title]"));');
-  await page.drop(corpus("insert", "links.pdf"));
-  await tap(page, "Remove links.pdf");
-  await page.download("Download all");
-  await tap(page, "Toggle theme");
+  await page.download("Download r4-aes-128.pdf");
+  await tap(page, "Theme");
 }
 
-/** Draws, selects, moves, adds and applies boxes, by pointer and keyboard. */
-async function redact(page: ToolPage): Promise<void> {
-  await tap(page, "Redact", "tab");
-  await shown(page, 1);
-  await page.sweep(BOARD, { x: 0.1, y: 0.1 }, { x: 0.4, y: 0.4 });
-  await page.sweep(BOARD, { x: 0.2, y: 0.2 }, { x: 0.3, y: 0.3 });
-  await page.reach("Add box");
+/** Comes back to a locked file, opens it, and has the files forgotten, remembered again and removed. */
+async function keep(page: ToolPage): Promise<void> {
+  await page.choose(corpus("encryption", "r4-aes-128.pdf"));
+  await page.fill("Password", "user");
   await page.press("enter");
-  await page.reach("Box 1");
+  await page.run('await until("a write", () => document.querySelector(".kept"));');
+  await page.reload();
+  await tap(page, "Enter password for r4-aes-128.pdf");
+  await page.fill("Password", "user");
   await page.press("enter");
-  await page.press("left");
-  await page.pressShifted("left");
-  await page.press("delete");
-  await tap(page, "Next page");
-  await shown(page, 2);
-  await tap(page, "Show mark 1 on page 1");
-  await shown(page, 1);
-  await tap(page, "Apply");
+  await tap(page, "Download r4-aes-128.pdf");
+  await tap(page, "Remember my files in this browser", "switch");
+  await tap(page, "Remember my files in this browser", "switch");
+  await tap(page, "Remove all files");
+  await tap(page, "Remove all");
+  await tap(page, "Try a sample");
+}
+
+/** Uses the menus of pages and files, a box that selects, and files held over the page. */
+async function menus(page: ToolPage): Promise<void> {
+  await page.choose(corpus("insert", "links.pdf"), corpus("insert", "target.pdf"));
+  await has(page, 3, 2);
+  await page.rightClick(pageOf("links.pdf", 1));
+  await tap(page, "Copy", "menuitem");
+  await page.rightClick(pageOf("target.pdf", 2));
+  await tap(page, "Paste", "menuitem");
+  await has(page, 3, 3);
+  await page.rightClick(pageOf("target.pdf", 1));
+  await tap(page, "Move to", "menuitem");
+  await tap(page, "New file", "menuitem");
+  await has(page, 3, 2, 1);
+  await page.rightClick(inTray("links.pdf", ".tray-readout"));
+  await tap(page, "Rename", "menuitem");
+  await page.type("renamed");
+  await page.press("enter");
+  await page.sweep(inTray("target.pdf", ".strip"), { x: 0.9, y: 0.9 }, { x: 0.1, y: 0.2 });
+  await tap(page, "Clear selection");
+  await page.dragOver([corpus("images", "c2-b8.png")], pageOf("target.pdf", 1));
+  await page.drop([corpus("images", "c2-b8.png")], pageOf("target.pdf", 1));
+  await has(page, 3, 3, 1);
+}
+
+/** Uses the console of a small screen. */
+async function shrink(page: ToolPage): Promise<void> {
+  await page.choose(corpus("insert", "links.pdf"));
+  await has(page, 1, 3);
+  await page.resize(390, 844);
+  await tap(page, "More for links.pdf");
+  await tap(page, "Show all pages", "menuitem");
+  const edge = inTray("links.pdf", "[role=separator]");
+  await page.drag(edge, edge, { x: 0.5, y: -20 });
+  await page.reach("Rows shown of links.pdf");
+  await page.press("end");
+  // Over the panel's header, and the editor's.
+  await tap(page, "Dismiss");
+  await tap(page, "More");
+  await tap(page, "Repair");
+  await tap(page, "Close");
+  await tap(page, "More");
   await tap(page, "Redact");
-  await tap(page, "Use pages-redacted.pdf as input");
+  await page.shown();
+  await inEditor(page, "Edits, 0");
+  await tap(page, "Add box");
+  await inEditor(page, "Edits, 1");
+  await tap(page, "Clear all");
+  await tap(page, "Close edits");
+  await inEditor(page, "Close");
+  await page.download("Download all");
 }
 
 it("the dev server serves the library's WebAssembly module", { timeout: LIMIT }, async () => {
@@ -272,29 +393,34 @@ it("vite dev saves with a progress callback on the main thread", { timeout: LIMI
   });
 });
 
-it("every tool works without a warning, which would end vite dev", { timeout: LIMIT }, async () => {
+it("the desk and its console work without a warning, which would end vite dev", { timeout: LIMIT }, async () => {
   await withDev(async (origin) => {
     // Of two browsers, as one is given half a minute.
-    const problems = await onToolAt(`${origin}/`, async (page) => {
-      await page.choose(corpus("redact", "pages.pdf"), corpus("bookmarks", "read.pdf"));
-      await organize(page);
-      await split(page);
-      await compress(page);
-      await redact(page);
-      await toImages(page);
-    });
+    const problems = await onToolAt(`${origin}/`, arrange);
     const more = await onToolAt(`${origin}/`, async (page) => {
-      await page.choose(
-        corpus("bookmarks", "read.pdf"),
-        corpus("images", "baseline-rgb.jpg"),
-        corpus("images", "orientation-6.jpg"),
-      );
-      await fromImages(page);
-      await metadata(page);
-      await repair(page);
-      await unlock(page);
-      await shell(page);
+      await page.choose(corpus("bookmarks", "read.pdf"), corpus("insert", "links.pdf"));
+      await has(page, 4, 3);
+      await tap(page, "Rename links.pdf");
+      await page.type("cut");
+      await page.press("enter");
+      await press(page);
+      await look(page);
+      await openPanels(page);
+      await redact(page);
+      await edit(page);
     });
     assert.deepEqual([...problems, ...more], []);
+  });
+});
+
+it("a password and a small screen give no warning in vite dev either", { timeout: LIMIT }, async () => {
+  await withDev(async (origin) => {
+    const problems = await onToolAt(`${origin}/`, async (page) => {
+      await unlock(page);
+      await shrink(page);
+    });
+    const more = await onToolAt(`${origin}/`, keep);
+    const most = await onToolAt(`${origin}/`, menus);
+    assert.deepEqual([...problems, ...more, ...most], []);
   });
 });

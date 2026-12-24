@@ -1,7 +1,8 @@
-// The root page's tool in headless Chrome, driven through DevTools, for each tool's tests.
+// The root page's tool in headless Chrome, driven through DevTools, for its tests.
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { extname, join, resolve } from "node:path";
+import { crc32 } from "node:zlib";
 import { serve, UNTIL } from "./browser.mts";
 import { type Event, evaluate, type Send, withPage } from "./library.mts";
 
@@ -17,28 +18,56 @@ const KEYS = {
   down: { code: "ArrowDown", key: "ArrowDown", windowsVirtualKeyCode: 40 },
   enter: { code: "Enter", key: "Enter", text: "\r", windowsVirtualKeyCode: 13 },
   escape: { code: "Escape", key: "Escape", windowsVirtualKeyCode: 27 },
+  home: { code: "Home", key: "Home", windowsVirtualKeyCode: 36 },
   left: { code: "ArrowLeft", key: "ArrowLeft", windowsVirtualKeyCode: 37 },
+  pageDown: { code: "PageDown", key: "PageDown", windowsVirtualKeyCode: 34 },
+  pageUp: { code: "PageUp", key: "PageUp", windowsVirtualKeyCode: 33 },
+  question: { code: "Slash", key: "?", text: "?", windowsVirtualKeyCode: 191 },
+  r: { code: "KeyR", key: "r", windowsVirtualKeyCode: 82 },
   right: { code: "ArrowRight", key: "ArrowRight", windowsVirtualKeyCode: 39 },
   space: { code: "Space", key: " ", text: " ", windowsVirtualKeyCode: 32 },
   tab: { code: "Tab", key: "Tab", windowsVirtualKeyCode: 9 },
+  up: { code: "ArrowUp", key: "ArrowUp", windowsVirtualKeyCode: 38 },
 };
 type Key = keyof typeof KEYS;
+const TYPES: Readonly<Record<string, string>> = {
+  ".jpg": "image/jpeg",
+  ".pdf": "application/pdf",
+  ".png": "image/png",
+};
+/** Keys held, as DevTools counts them. */
+const [CONTROL, COMMAND, SHIFT] = [2, 4, 8];
 
-/** Page script: `named`, which waits for a visible, enabled element of `role` by its accessible name. */
-const NAMED = `const nameOf = (element) =>
-  (element.getAttribute("aria-label") ?? element.labels?.[0]?.textContent ?? element.textContent).trim();
+/** Page script: `named`, which waits for an element of `role` that a user can press, by its accessible name. */
+const NAMED = `// Only a text for touch, or for a mouse, shows.
+const textOf = (element) => (element.querySelector(".by-touch") ? element.innerText : element.textContent);
+const nameOf = (element) =>
+  (element.getAttribute("aria-label") ?? element.labels?.[0]?.textContent ?? textOf(element)).trim();
 const SELECTORS = {
   button: "button:not([role]), [role=button]",
+  checkbox: "[role=checkbox]",
+  menuitem: "[role^=menuitem]",
   option: "[role=option]",
-  tab: "[role=tab]",
+  switch: "[role=switch]",
 };
 const named = (role, name) =>
   until("the " + role + " " + name, () =>
     [...document.querySelectorAll(SELECTORS[role])].find(
       (found) =>
-        nameOf(found) === name && !found.matches(":disabled, [aria-disabled=true]") && found.checkVisibility(),
+        nameOf(found) === name &&
+        // A sheet that is closing still shows, but takes nothing.
+        !found.matches(":disabled, [aria-disabled=true], [data-closed][inert] *") &&
+        found.checkVisibility(),
     ),
   );`;
+
+/** The files on the desk: the name of each and what screen readers hear of its pages. */
+const DESK = `[...document.querySelectorAll(".tray")].map((tray) => [
+  nameOf(tray),
+  ...[...tray.querySelectorAll("[role=option]")].map(nameOf),
+])`;
+
+type Role = "button" | "checkbox" | "menuitem" | "option" | "switch";
 
 interface Point {
   readonly x: number;
@@ -54,9 +83,49 @@ interface PdfPage {
   readonly size: readonly number[];
 }
 
+/** Page expression for a page, by the name of its file and its number. */
+function pageOf(file: string, number: number): string {
+  return `document.querySelector(${JSON.stringify(`.tray[aria-label="${file}"] [role=option]:nth-child(${number})`)})`;
+}
+
+/** Page expression for what the tray of `file` has at `selector`. */
+function inTray(file: string, selector: string): string {
+  return `document.querySelector(${JSON.stringify(`.tray[aria-label="${file}"] ${selector}`)})`;
+}
+
+const SWIPE_STEPS = 10;
+const MIDDLE: Point = { x: 0.5, y: 0.5 };
+
 /** The path of a file of tests/corpus. */
 function corpus(...path: string[]): string {
   return join(CORPUS, ...path);
+}
+
+function expectAt(view: DataView, at: number, value: number): void {
+  if (view.getUint32(at, true) !== value) {
+    throw new Error(`The ZIP does not have ${value} at ${at}`);
+  }
+}
+
+/** The names and contents of a ZIP's stored files, as its central directory has them (APPNOTE 6.3.10, 4.3). */
+function unzip(bytes: Uint8Array): Map<string, Uint8Array> {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const end = bytes.length - 22;
+  expectAt(view, end, 0x06_05_4b_50);
+  const files = new Map<string, Uint8Array>();
+  let at = view.getUint32(end + 16, true);
+  for (let left = view.getUint16(end + 10, true); left > 0; left -= 1) {
+    const local = view.getUint32(at + 42, true);
+    const nameEnd = at + 46 + view.getUint16(at + 28, true);
+    const from = local + 30 + view.getUint16(local + 26, true) + view.getUint16(local + 28, true);
+    const file = bytes.slice(from, from + view.getUint32(at + 20, true));
+    expectAt(view, at, 0x02_01_4b_50);
+    expectAt(view, at + 16, crc32(file));
+    expectAt(view, local, 0x04_03_4b_50);
+    files.set(new TextDecoder().decode(bytes.subarray(at + 46, nameEnd)), file);
+    at = nameEnd;
+  }
+  return files;
 }
 
 class ToolPage {
@@ -68,6 +137,39 @@ class ToolPage {
     this.#send = send;
     this.#directory = directory;
     this.#downloads = downloads;
+  }
+
+  /** Loads the page again, after `first`, page script that runs before its own; its library too if that `works`. */
+  async reload(first = "", works = true): Promise<void> {
+    await this.#send("Page.enable", {});
+    const { identifier } = (await this.#send("Page.addScriptToEvaluateOnNewDocument", { source: first })) as {
+      identifier?: string;
+    };
+    await this.run("globalThis.old = true;");
+    await this.#send("Page.reload", {});
+    await this.run(`await until("another page", () => !globalThis.old);
+await started({ contentWindow: window });
+${works ? 'await until("globalThis.starlightpdf", () => globalThis.starlightpdf);' : ""}`);
+    await this.#send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+  }
+
+  /** Goes to `path` of the site as by its address, with `first` run before the page's own script. */
+  async visit(path: string, first = ""): Promise<void> {
+    await this.#send("Page.enable", {});
+    const { identifier } = (await this.#send("Page.addScriptToEvaluateOnNewDocument", { source: first })) as {
+      identifier?: string;
+    };
+    const origin = await this.run("globalThis.old = true;\nreturn location.origin;");
+    await this.#send("Page.navigate", { url: `${origin}${path}` });
+    await this.run(`await until("another page", () => !globalThis.old);
+await started({ contentWindow: window });`);
+    await this.#send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+  }
+
+  /** Gives the page's site room for `bytes` on the device. */
+  async limit(bytes: number): Promise<void> {
+    const origin = await this.run("return location.origin;");
+    await this.#send("Storage.overrideQuotaForOrigin", { origin, quotaSize: bytes });
   }
 
   /** Runs page script, which may use `until` and `named`. */
@@ -94,52 +196,128 @@ return found;`);
     await this.#send("DOM.setFileInputFiles", { files: paths, objectId: input?.objectId });
   }
 
-  /** Drops the file at `path` on the middle of `main`, as a user does: only where a dragover accepts it. */
-  async drop(path: string): Promise<void> {
+  /** Drops the files at `files` on what page expression `target` gives, as a user does: only where a dragover accepts them. */
+  async drop(files: readonly string[], target = 'document.querySelector("main")'): Promise<void> {
     await this.run('await until("a file input", () => document.querySelector("input[type=file]"));');
-    const at = await this.#middle('document.querySelector("main")');
-    const data = { dragOperationsMask: 1, files: [path], items: [] };
-    await this.#send("Input.dispatchDragEvent", { ...at, data, type: "dragEnter" });
-    await this.#send("Input.dispatchDragEvent", { ...at, data, type: "dragOver" });
-    await this.#send("Input.dispatchDragEvent", { ...at, data, type: "drop" });
+    await this.dragOver(files, target);
+    const data = { dragOperationsMask: 1, files, items: [] };
+    await this.#send("Input.dispatchDragEvent", { ...(await this.#point(target)), data, type: "drop" });
   }
 
-  async #middle(element: string): Promise<Point> {
+  /** Where a fraction `at` of the size of what page expression `element` gives is in the window. */
+  async #point(element: string, at: Point = MIDDLE): Promise<Point> {
     return (await this.run(`const box = (${element}).getBoundingClientRect();
-return { x: box.x + box.width / 2, y: box.y + box.height / 2 };`)) as Point;
+return { x: box.x + ${at.x} * box.width, y: box.y + ${at.y} * box.height };`)) as Point;
   }
 
   async #mouse(type: string, at: Point, clickCount = 1): Promise<void> {
     await this.#send("Input.dispatchMouseEvent", { ...at, button: "left", clickCount, type });
   }
 
-  /** Moves the mouse to the middle of what page expression `element` gives. */
-  async hover(element: string): Promise<void> {
-    await this.#send("Input.dispatchMouseEvent", { ...(await this.#middle(element)), type: "mouseMoved" });
+  /** Moves the mouse to a fraction `at` of the size of what page expression `element` gives. */
+  async hover(element: string, at?: Point): Promise<void> {
+    await this.#send("Input.dispatchMouseEvent", { ...(await this.#point(element, at)), type: "mouseMoved" });
   }
 
-  /** Drags the option `name` to `by` of its widths right of its middle. */
-  async drag(name: string, by: number): Promise<void> {
-    const option = `await named("option", ${JSON.stringify(name)})`;
-    const from = await this.#middle(option);
-    const width = (await this.run(`return (${option}).offsetWidth;`)) as number;
-    const to = { x: from.x + by * width, y: from.y };
-    await this.#mouse("mousePressed", from);
-    await this.#mouse("mouseMoved", { x: (from.x + to.x) / 2, y: from.y });
-    await this.#mouse("mouseMoved", to);
-    await this.#mouse("mouseReleased", to);
+  /**
+   * Drags the files at `files` over a fraction `at` of the size of what page expression `target` gives, without dropping
+   * them; `types` are the events sent.
+   */
+  async dragOver(
+    files: readonly string[],
+    target: string,
+    at?: Point,
+    types: readonly ("dragEnter" | "dragOver")[] = ["dragEnter", "dragOver"],
+  ): Promise<void> {
+    const place = await this.#point(target, at);
+    const items = files.map((file) => ({ data: "", mimeType: TYPES[extname(file)] ?? "text/plain" }));
+    const data = { dragOperationsMask: 1, files, items };
+    for (const type of types) {
+      await this.#send("Input.dispatchDragEvent", { ...place, data, type });
+    }
+  }
+
+  /** Drags what page expression `from` gives to a fraction `at` of the size of what `to` gives. */
+  async drag(from: string, to: string, at: Point = MIDDLE): Promise<void> {
+    const end = await this.carry(from, to, at);
+    await this.#mouse("mouseReleased", end);
     // Until a task after the drop, UI SDK swallows a click that no press precedes, as `click` makes.
     await this.run("await new Promise((done) => setTimeout(done));");
   }
 
-  /** Clicks the button, option or tab `name`, once enabled. */
-  async click(name: string, role: "button" | "option" | "tab" = "button"): Promise<void> {
+  /** Lets go of what `carry` holds. */
+  async release(at: Point): Promise<void> {
+    await this.#mouse("mouseReleased", at);
+    await this.run("await new Promise((done) => setTimeout(done));");
+  }
+
+  /** As `drag`, without letting go; gives where the mouse is. */
+  async carry(from: string, to: string, at: Point): Promise<Point> {
+    const start = await this.#point(from);
+    const end = await this.#point(to, at);
+    await this.#mouse("mousePressed", start);
+    await this.#mouse("mouseMoved", { x: (start.x + end.x) / 2, y: (start.y + end.y) / 2 });
+    await this.#mouse("mouseMoved", end);
+    return end;
+  }
+
+  /** Waits until the dialog around what page expression `element` gives rests and the mouse reaches that element. */
+  async rested(element: string): Promise<void> {
+    // A drawer whose code still loads does not move either; one opened by touch keeps animations tied to its scrolling.
+    await this.run(`await until("the dialog to rest", () => {
+  const found = ${element};
+  const { height, width, x, y } = found?.getBoundingClientRect() ?? {};
+  return found?.closest("[role=dialog]").getAnimations().every(({ timeline }) => timeline !== document.timeline) &&
+    found.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+});`);
+  }
+
+  /** Draws a finger from the middle of what page expression `element` gives, by `by` pixels. */
+  async swipe(element: string, by: Point): Promise<void> {
+    // First, as what a touch screen gets may be elsewhere.
+    await this.#send("Emulation.setTouchEmulationEnabled", { enabled: true });
+    const start = await this.#point(element);
+    await this.#send("Input.dispatchTouchEvent", { touchPoints: [start], type: "touchStart" });
+    for (let step = 1; step <= SWIPE_STEPS; step += 1) {
+      const [x, y] = [start.x + (by.x * step) / SWIPE_STEPS, start.y + (by.y * step) / SWIPE_STEPS];
+      await this.#send("Input.dispatchTouchEvent", { touchPoints: [{ x, y }], type: "touchMove" });
+      await this.run("await new Promise(requestAnimationFrame);");
+    }
+    await this.#send("Input.dispatchTouchEvent", { touchPoints: [], type: "touchEnd" });
+    await this.#send("Emulation.setTouchEmulationEnabled", { enabled: false });
+  }
+
+  /** Clicks what has `role` and `name`, once enabled. */
+  async click(name: string, role: Role = "button"): Promise<void> {
     await this.run(`(await named(${JSON.stringify(role)}, ${JSON.stringify(name)})).click();`);
   }
 
-  /** Double-clicks the option `name` with the mouse. */
-  async doubleClick(name: string): Promise<void> {
-    const at = await this.#middle(`await named("option", ${JSON.stringify(name)})`);
+  /** Clicks a page, by the name of its file and its number, holding the keys of `held`. */
+  async pick(file: string, number: number, held: "ctrlKey" | "none" | "shiftKey" = "none"): Promise<void> {
+    await this.run(`const page = await until("page ${number}", () => ${pageOf(file, number)});
+page.focus();
+page.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, ${held}: true }));`);
+  }
+
+  /** The files on the desk once they are `expected` or time runs out, the name of each then its pages; and `expected`. */
+  async desk(...expected: readonly (readonly string[])[]): Promise<[found: unknown, expected: unknown]> {
+    return [await this.settled(DESK, expected), expected];
+  }
+
+  /** The two lines of the display once they are `expected` or time runs out, and `expected`. */
+  async display(...expected: readonly [target: string, status: string]): Promise<[found: unknown, expected: unknown]> {
+    return [
+      await this.settled(
+        '[...document.querySelectorAll(".display-text > span")].map((line) => line.textContent.trim())',
+        expected,
+      ),
+      expected,
+    ];
+  }
+
+  /** Double-clicks what page expression `element` gives with the mouse. */
+  async doubleClick(element: string): Promise<void> {
+    const at = await this.#point(element);
     for (const count of [1, 2]) {
       await this.#mouse("mousePressed", at, count);
       await this.#mouse("mouseReleased", at, count);
@@ -147,8 +325,8 @@ return { x: box.x + box.width / 2, y: box.y + box.height / 2 };`)) as Point;
   }
 
   /** Makes the window `width` pixels wide. */
-  async resize(width: number): Promise<void> {
-    await this.#send("Emulation.setDeviceMetricsOverride", { ...WINDOW, width });
+  async resize(width: number, height = WINDOW.height): Promise<void> {
+    await this.#send("Emulation.setDeviceMetricsOverride", { ...WINDOW, height, width });
   }
 
   /** Drags the mouse over what page expression `element` gives; `from` and `to` are fractions of its size. */
@@ -166,20 +344,83 @@ return ${JSON.stringify([from, to])}.map(({ x, y }) => ({ x: box.x + x * box.wid
     await this.run("await new Promise((done) => setTimeout(done));");
   }
 
-  /** As `sweep`, but the page scrolls down by `by` pixels halfway and the mouse then goes to where `to` has moved. */
+  /** As `sweep`, but halfway the wheel turns by `by` pixels, and the mouse then goes to where `to` has moved. */
   async sweepScrolled(element: string, from: Point, to: Point, by: number): Promise<void> {
-    const places = `const box = (${element}).getBoundingClientRect();
-return ${JSON.stringify([from, to])}.map(({ x, y }) => ({ x: box.x + x * box.width, y: box.y + y * box.height }));`;
-    const [start, end] = (await this.run(places)) as [Point, Point];
+    const [start, end] = [await this.#point(element, from), await this.#point(element, to)];
+    const halfway = { x: (start.x + end.x) / 2, y: (start.y + end.y) / 2 };
     await this.#mouse("mousePressed", start);
-    await this.#mouse("mouseMoved", { x: (start.x + end.x) / 2, y: (start.y + end.y) / 2 });
-    await this.run(`document.body.style.paddingBottom = "100vh";
-const before = scrollY;
-scrollBy({ behavior: "instant", top: ${by} });
-await until("a scroll", () => scrollY === before + ${by});`);
-    const [, moved] = (await this.run(places)) as [Point, Point];
+    await this.#mouse("mouseMoved", halfway);
+    await this.wheel(element, by, halfway);
+    const moved = await this.#point(element, to);
+    if (Math.round(end.y - moved.y) !== by) {
+      throw new Error(`${element} moved by ${end.y - moved.y}, not ${by}`);
+    }
     await this.#mouse("mouseMoved", moved);
     await this.#mouse("mouseReleased", moved);
+    await this.run("await new Promise((done) => setTimeout(done));");
+  }
+
+  /** Turns the wheel by `by` pixels at `at` in the window, or over the middle of what `element` gives; `held` keys as DevTools has them. */
+  async wheel(element: string, by: number, at?: Point, held: "control" | "none" = "none"): Promise<void> {
+    const place = at ?? (await this.#point(element));
+    const modifiers = held === "control" ? CONTROL : 0;
+    await this.#send("Input.dispatchMouseEvent", { ...place, deltaX: 0, deltaY: by, modifiers, type: "mouseWheel" });
+    await this.run("await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));");
+  }
+
+  /** Moves fingers over what page expression `element` gives, each along a path of fractions of its size as it was. */
+  async touch(element: string, ...paths: readonly (readonly [from: Point, to: Point])[]): Promise<void> {
+    const box = (await this.run(`const { height, width, x, y } = (${element}).getBoundingClientRect();
+return { height, width, x, y };`)) as Point & { height: number; width: number };
+    function at(step: number): (Point & { readonly id: number })[] {
+      return paths.map(([from, to], id) => ({
+        id,
+        x: box.x + box.width * (from.x + ((to.x - from.x) * step) / SWIPE_STEPS),
+        y: box.y + box.height * (from.y + ((to.y - from.y) * step) / SWIPE_STEPS),
+      }));
+    }
+    await this.#send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 2 });
+    for (let count = 1; count <= paths.length; count += 1) {
+      await this.#send("Input.dispatchTouchEvent", { touchPoints: at(0).slice(0, count), type: "touchStart" });
+    }
+    for (let step = 1; step <= SWIPE_STEPS; step += 1) {
+      await this.#send("Input.dispatchTouchEvent", { touchPoints: at(step), type: "touchMove" });
+      await this.run("await new Promise(requestAnimationFrame);");
+    }
+    await this.#send("Input.dispatchTouchEvent", { touchPoints: [], type: "touchEnd" });
+    await this.#send("Emulation.setTouchEmulationEnabled", { enabled: false });
+    // As in `drag`.
+    await this.run("await new Promise((done) => setTimeout(done));");
+  }
+
+  /** The colours of page 1 of the file `name` as it downloads, at places in points, sampled at 10 pixels per point. */
+  async colours(name: string, places: readonly (readonly [x: number, y: number])[]): Promise<unknown> {
+    return await this.read(
+      name,
+      `const sink = await Sink.inMemory();
+await (await pdf.page({ index: 0 })).render(sink, null, { resolution: 720 });
+const image = await createImageBitmap(new Blob([await sink.takeBytes()], { type: "image/png" }));
+const canvas = new OffscreenCanvas(image.width, image.height).getContext("2d");
+canvas.drawImage(image, 0, 0);
+return ${JSON.stringify(places)}.map(([x, y]) => [...canvas.getImageData(10 * x, 10 * y, 1, 1).data.subarray(0, 3)]);`,
+    );
+  }
+
+  /** Waits for the image of page `number` in the page editor, sharp and at rest. */
+  async shown(number = 1): Promise<void> {
+    await this.run(`const image = await until("page ${number}", () =>
+  document.querySelector("svg[aria-label='Page ${number}'] image[data-sharp]"));
+const copy = new Image();
+copy.src = image.getAttribute("href");
+await copy.decode();
+let before;
+await until("the page to rest", () => {
+  const { height, left, top, width } = image.getBoundingClientRect();
+  const place = [height, left, top, width].join();
+  const rests = place === before;
+  before = place;
+  return rests;
+});`);
   }
 
   /** Fails the page's requests for `urls`, patterns where `*` is anything, until called again. */
@@ -191,6 +432,12 @@ await until("a scroll", () => scrollY === before + ${by});`);
   /** Has the browser report `value` for the media feature `name`. */
   async emulate(name: string, value: string): Promise<void> {
     await this.#send("Emulation.setEmulatedMedia", { features: [{ name, value }] });
+  }
+
+  /** Makes the window that of a device with a touch screen and no mouse. */
+  async touchOnly(): Promise<void> {
+    await this.#send("Emulation.setDeviceMetricsOverride", { ...WINDOW, height: 844, mobile: true, width: 390 });
+    await this.#send("Emulation.setTouchEmulationEnabled", { enabled: true });
   }
 
   async type(text: string): Promise<void> {
@@ -213,14 +460,35 @@ await until("a scroll", () => scrollY === before + ${by});`);
   }
 
   async press(key: Key): Promise<void> {
-    await this.#send("Input.dispatchKeyEvent", { ...KEYS[key], type: "keyDown" });
-    await this.#send("Input.dispatchKeyEvent", { ...KEYS[key], type: "keyUp" });
+    await this.#hit(KEYS[key], 0);
   }
 
   /** Presses `key` with Shift. */
   async pressShifted(key: Key): Promise<void> {
-    await this.#send("Input.dispatchKeyEvent", { ...KEYS[key], modifiers: 8, type: "keyDown" });
-    await this.#send("Input.dispatchKeyEvent", { ...KEYS[key], modifiers: 8, type: "keyUp" });
+    await this.#hit(KEYS[key], SHIFT);
+  }
+
+  /** Presses the shortcut of `letter` with Command or Control, and with Shift if it is a capital. */
+  async shortcut(letter: string): Promise<void> {
+    const upper = letter.toUpperCase();
+    const mod = (await this.run('return navigator.platform.startsWith("Mac");')) ? COMMAND : CONTROL;
+    const key = { code: `Key${upper}`, key: letter, windowsVirtualKeyCode: upper.charCodeAt(0) };
+    // What the browser does on it, which DevTools leaves out.
+    const commands = letter === "v" ? ["paste"] : [];
+    await this.#hit({ ...key, commands }, letter === upper ? mod + SHIFT : mod);
+  }
+
+  /** Right-clicks the middle of what page expression `element` gives. */
+  async rightClick(element: string): Promise<void> {
+    const at = await this.#point(element);
+    for (const type of ["mousePressed", "mouseReleased"]) {
+      await this.#send("Input.dispatchMouseEvent", { ...at, button: "right", clickCount: 1, type });
+    }
+  }
+
+  async #hit(key: object, modifiers: number): Promise<void> {
+    await this.#send("Input.dispatchKeyEvent", { ...key, modifiers, type: "keyDown" });
+    await this.#send("Input.dispatchKeyEvent", { ...key, modifiers, type: "keyUp" });
   }
 
   /** Presses `key` until the focus is on the element `name`. */
@@ -235,14 +503,6 @@ await until("a scroll", () => scrollY === before + ${by});`);
     await this.reach(name, key, left - 1);
   }
 
-  /** The names in the tray, once they are `expected` or time runs out. */
-  async tray(tray: "input" | "output", expected: readonly string[]): Promise<unknown> {
-    return await this.settled(
-      `[...document.querySelectorAll("[aria-labelledby=${tray}-tray] li .entry-name")].map((name) => name.textContent)`,
-      expected,
-    );
-  }
-
   /** The bytes that clicking the button `name` downloads. */
   async download(name: string): Promise<Uint8Array> {
     await this.click(name);
@@ -250,11 +510,15 @@ await until("a scroll", () => scrollY === before + ${by});`);
     return await readFile(join(this.#directory, String(value)));
   }
 
-  /** The pages of the result `name`, read by the library. */
+  /** The pages of the file `name` on the desk as it downloads. */
   async pages(name: string): Promise<PdfPage[]> {
-    const bytes = (await this.download(`Download ${name}`)).join(",");
+    return await this.pagesIn(await this.download(`Download ${name}`));
+  }
+
+  /** The pages of the PDF in `bytes`, read by the library. */
+  async pagesIn(bytes: Uint8Array): Promise<PdfPage[]> {
     return (await this.run(`const { Document, Sink, Source } = globalThis.starlightpdf;
-const pdf = await Document.open(await Source.fromBytes(new Uint8Array([${bytes}])));
+const pdf = await Document.open(await Source.fromBytes(new Uint8Array([${bytes.join(",")}])));
 const count = await pdf.pageCount();
 const pages = [];
 for (let index = 0; index < count; index += 1) {
@@ -275,15 +539,18 @@ for (let index = 0; index < count; index += 1) {
 return pages;`)) as PdfPage[];
   }
 
-  /** What page script gives, with `pdf` the result `name`, opened strictly. */
-  async read(name: string, script: string): Promise<unknown> {
+  /** What page script gives, with `pdf` the file `name` on the desk as it downloads, opened strictly with `password`. */
+  async read(name: string, script: string, password: string | null = null): Promise<unknown> {
     const bytes = (await this.download(`Download ${name}`)).join(",");
     return await this.run(`const { Document, Sink, Source } = globalThis.starlightpdf;
-const pdf = await Document.open(await Source.fromBytes(new Uint8Array([${bytes}])), null, { strict: true });
+const pdf = await Document.open(await Source.fromBytes(new Uint8Array([${bytes}])), null, {
+  password: ${JSON.stringify(password)} ?? undefined,
+  strict: true,
+});
 ${script}`);
   }
 
-  /** Opens the document that page script makes as `pdf`, as the input `name`; gives its size in bytes. */
+  /** Opens the document that page script makes as `pdf`, as the file `name`; gives its size in bytes. */
   async give(name: string, script: string): Promise<number> {
     return (await this.run(`const { Document, Sink, Source } = globalThis.starlightpdf;
 ${script}
@@ -323,6 +590,7 @@ async function onToolAt(url: string, use: (page: ToolPage) => Promise<void>): Pr
   const { readable, writable } = new TransformStream<string, string>(undefined, undefined, { highWaterMark: 9 });
   const writer = writable.getWriter();
   const problems: string[] = [];
+  let agree: (() => Promise<unknown>) | undefined;
   try {
     await withPage(
       url,
@@ -334,13 +602,20 @@ async function onToolAt(url: string, use: (page: ToolPage) => Promise<void>): Pr
           eventsEnabled: true,
         });
         await send("Runtime.enable", {});
+        await send("Page.enable", {});
+        agree = async () => send("Page.handleJavaScriptDialog", { accept: true });
         await send("Emulation.setDeviceMetricsOverride", WINDOW);
         const page = new ToolPage(send, directory, readable.values());
         await page.run(`await started({ contentWindow: window });
-await until("globalThis.starlightpdf", () => globalThis.starlightpdf);`);
+await until("globalThis.starlightpdf", () => globalThis.starlightpdf);
+await until("it is ready", () => !document.querySelector(".display")?.textContent.includes("Loading"));`);
         await use(page);
       },
       (event) => {
+        // The browser asks before it leaves a page whose files would be lost.
+        if (event.method === "Page.javascriptDialogOpening") {
+          agree?.().catch(() => undefined);
+        }
         const { guid, state } = event.params ?? {};
         if (event.method === "Browser.downloadProgress" && state === "completed") {
           writer.write(String(guid)).catch(() => undefined);
@@ -357,14 +632,14 @@ await until("globalThis.starlightpdf", () => globalThis.starlightpdf);`);
   return problems;
 }
 
-/** Runs `use` on the built root page at `hash`. */
-async function onTool(hash: string, use: (page: ToolPage) => Promise<void>): Promise<void> {
+/** Runs `use` on the built root page. */
+async function onTool(use: (page: ToolPage) => Promise<void>): Promise<void> {
   const site = await serve("");
   try {
-    await onToolAt(`${site.origin}/${hash}`, use);
+    await onToolAt(`${site.origin}/`, use);
   } finally {
     await site.close();
   }
 }
 
-export { corpus, LIMIT, onTool, onToolAt, type PdfPage, type Point, type ToolPage };
+export { corpus, inTray, LIMIT, onTool, onToolAt, type PdfPage, type Point, pageOf, ToolPage, unzip };

@@ -1,54 +1,76 @@
-import type { PdfInput } from "../../inputs.svelte.ts";
+import { assemble } from "../../desk/build.ts";
+import type { DeskFile, PageRef } from "../../desk/file.ts";
 import type { Job } from "../../job.svelte.ts";
-import { baseName, openInput, renderPage } from "../../library.ts";
-import { parseRanges } from "../../ranges.ts";
+import { baseName, renderPage } from "../../library.ts";
+import { eachFile, type Failure } from "../in-file.ts";
+import { ownSide, type Scale } from "./size.ts";
 
 const EXTENSIONS = { Jpeg: "jpg", Png: "png" };
 
-export interface Settings {
+export interface Settings extends Scale {
   readonly format: keyof typeof EXTENSIONS;
   /** 1 to 100, for JPEG. */
   readonly quality: number;
-  /** Every page if empty. */
-  readonly ranges: string;
-  /** Pixels per inch. */
-  readonly resolution: number;
 }
 
-export type Chosen =
-  | { readonly error: string; readonly pages: null }
-  /** Page indexes, from 0, each once. */
-  | { readonly error: null; readonly pages: readonly number[] };
-
-/** The pages that `ranges` picks of a file of `count`. */
-export function choose(ranges: string, count: number): Chosen {
-  if (ranges.trim() === "") {
-    return { error: null, pages: Array.from({ length: count }, (_, index) => index) };
-  }
-  const { error, parts } = parseRanges(ranges, count);
-  return parts === null ? { error, pages: null } : { error: null, pages: [...new Set(parts.flat())] };
+/** The name that the images of each of `files` start with: no two the same, not even but for case, as on some disks. */
+function startsOf(files: readonly DeskFile[]): Map<DeskFile, string> {
+  const taken = new Set<string>();
+  return new Map(
+    files.map((file) => {
+      const base = baseName(file.name);
+      let start = base;
+      for (let number = 2; taken.has(start.toLowerCase()); number += 1) {
+        start = `${base} (${number})`;
+      }
+      taken.add(start.toLowerCase());
+      return [file, start];
+    }),
+  );
 }
 
-/** An image of each page chosen of `input`, with a name that ends in its page number. */
+interface Images {
+  readonly failed: readonly Failure[];
+  readonly made: readonly { readonly blob: Blob; readonly name: string }[];
+}
+
+/** An image of each of `pages` that `files` have, with a name that ends in its page number; none of a file that fails. */
 export async function toImages(
   job: Job,
-  input: PdfInput,
-  { format, quality, ranges, resolution }: Settings,
-): Promise<{ blob: Blob; name: string }[]> {
-  const pdf = await openInput(input);
-  try {
-    const { error, pages } = choose(ranges, await pdf.pageCount());
-    if (pages === null) {
-      throw new Error(error);
-    }
-    const made: { blob: Blob; name: string }[] = [];
-    for (const [done, index] of pages.entries()) {
-      job.step(done, pages.length);
-      const blob = await renderPage(await pdf.page({ index }), { format, quality, resolution }, job);
-      made.push({ blob, name: `${baseName(input.name)}-${index + 1}.${EXTENSIONS[format]}` });
-    }
-    return made;
-  } finally {
-    await pdf.close();
-  }
+  files: readonly DeskFile[],
+  pages: ReadonlySet<PageRef>,
+  { format, original, quality, resolution }: Settings,
+): Promise<Images> {
+  const images: { blob: Blob; name: string }[] = [];
+  const starts = startsOf(files);
+  let done = 0;
+  const failed = await eachFile(
+    files,
+    async (file) => {
+      const made: { blob: Blob; name: string }[] = [];
+      const digits = String(file.pages.length).length;
+      job.step(done, pages.size);
+      const pdf = await assemble(file);
+      try {
+        for (const [index, page] of file.pages.entries()) {
+          if (pages.has(page)) {
+            job.step(done, pages.size);
+            const fit = original ? ownSide(page) : null;
+            const size = fit === null ? { resolution } : { fit };
+            const blob = await renderPage(await pdf.page({ index }), { format, quality, ...size }, job);
+            made.push({
+              blob,
+              name: `${starts.get(file)}-${String(index + 1).padStart(digits, "0")}.${EXTENSIONS[format]}`,
+            });
+            done += 1;
+          }
+        }
+      } finally {
+        await pdf.close();
+      }
+      images.push(...made);
+    },
+    "Try a lower resolution.",
+  );
+  return { failed, made: images };
 }

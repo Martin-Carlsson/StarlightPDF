@@ -1,6 +1,15 @@
 #!/bin/sh
 # os: linux
+# Usage: website.sh [1/2|2/2|deploy]: all, a CI part, or the site to deploy with its own tests.
 set -eu -o pipefail
+part=${1-}
+case ${part} in
+  '' | 1/2 | 2/2 | deploy) ;;
+  *)
+    echo 'usage: sh ci/check.sh website [1/2|2/2|deploy]' >&2
+    exit 2
+    ;;
+esac
 cd "$(dirname "$0")/../.."
 # shellcheck source=ci/lib.sh
 . ci/lib.sh
@@ -11,11 +20,13 @@ cd website
 # pnpm (MIT): installs the website's packages; blocks install scripts.
 npx --offline -y pnpm@12.30.1 install --frozen-lockfile --offline
 failed=
-node_modules/.bin/biome ci --error-on-warnings || failed=1
 node_modules/.bin/svelte-kit sync
-node_modules/.bin/svelte-check --tsconfig ./tsconfig.json --fail-on-warnings || failed=1
-# The tests, a TypeScript project of their own.
-node_modules/.bin/tsc -p tests/tsconfig.json || failed=1
+if [ "${part:-1/2}" = 1/2 ]; then
+  node_modules/.bin/biome ci --error-on-warnings || failed=1
+  node_modules/.bin/svelte-check --tsconfig ./tsconfig.json --fail-on-warnings || failed=1
+  # The tests, a TypeScript project of their own.
+  node_modules/.bin/tsc -p tests/tsconfig.json || failed=1
+fi
 [ -z "${failed}" ] || exit 1
 node_modules/.bin/vite build
 cd ..
@@ -24,12 +35,24 @@ cp target/website/package/LICENSE website/build
 "$(python_311)" ci/notices.py --manifest-path Cargo.toml --package starlightpdf-javascript \
   --target wasm32-unknown-unknown --npm target/website/npm-packages.txt \
   --output website/build/THIRD-PARTY-NOTICES.txt
-# Runs the test files.
 run() {
   node --test --test-reporter=./bindings/javascript/tests/reporter.mts --test-reporter-destination=stdout --test-reporter=spec --test-reporter-destination=stderr "$@" || failed=1
 }
 # By itself, as the browsers of the other tests starve the dev server.
-run website/tests/dev.test.mts
-run website/tests/site.test.mts website/tests/docs.test.mts website/tests/npm-packages.test.mts \
-  website/tests/stars.test.mts website/tests/tool-*.test.mts
+if [ "${part:-1/2}" = 1/2 ]; then run website/tests/dev.test.mts; fi
+# Split so that both parts take as long; a file not named here is in 2/2, and in deploy unless the tool's.
+set --
+for file in website/tests/*.test.mts; do
+  case ${file} in
+    */dev.test.mts) continue ;;
+    */tool-console.test.mts | */tool-desk.test.mts | */tool-editor.test.mts | */tool-feel.test.mts) of=1/2 ;;
+    */tool-*.test.mts) of=2/2 ;;
+    *) of='2/2 deploy' ;;
+  esac
+  case " ${of}" in
+    *" ${part}"*) set -- "$@" "${file}" ;;
+    *) ;;
+  esac
+done
+run "$@"
 [ -z "${failed}" ]

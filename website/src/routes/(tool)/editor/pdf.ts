@@ -1,0 +1,209 @@
+// What the editor reads from PDFs, and how it applies what was put on their pages.
+import type { Annotation, AnnotationInfo, Document, Page } from "starlightpdf";
+import { build, optimizationsOf, remade, saveKept } from "../desk/build.ts";
+import { type DeskFile, pristine, QUARTER, sizeOf, untouched } from "../desk/file.ts";
+import { type ImageSource, openSource, type PdfSource, readImage } from "../desk/source.ts";
+import type { Job } from "../job.svelte.ts";
+import { loadLibrary } from "../library.ts";
+import { inFile } from "../tools/in-file.ts";
+import { hull, type Point, turnedBox } from "./geometry.ts";
+import type { Listed } from "./session.svelte.ts";
+
+/** How a JPEG (ISO/IEC 10918-1, B.1.1.3) and a PNG (ISO/IEC 15948:2004, 5.2) start. */
+const STARTS: readonly (readonly number[])[] = [
+  [0xff, 0xd8, 0xff],
+  [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a],
+];
+const LONGEST_START = 8;
+/** How many numbers a quadrilateral is. */
+const QUAD = 8;
+
+/** The quadrilaterals of a mark that cover something, as eight numbers each. */
+function quadsOf({ quads }: AnnotationInfo): number[][] {
+  const all = Array.from({ length: Math.floor(quads.length / QUAD) }, (_, index) =>
+    quads.slice(QUAD * index, QUAD * (index + 1)),
+  );
+  return all.filter((quad) => outlineOf(quad).length > 2);
+}
+
+function outlineOf(quad: readonly number[]): readonly Point[] {
+  return hull(
+    Array.from({ length: quad.length / 2 }, (_, index) => ({ x: quad[2 * index] ?? 0, y: quad[2 * index + 1] ?? 0 })),
+  );
+}
+
+/** What the mark covers: its quadrilaterals, else its rectangle (ISO 32000-2:2020, 12.5.6.23). */
+function areasOf(mark: AnnotationInfo): readonly (readonly Point[])[] {
+  const { height, width, x, y } = mark;
+  const areas = quadsOf(mark).map(outlineOf);
+  if (areas.length > 0) {
+    return areas;
+  }
+  return [
+    [
+      { x, y },
+      { x: x + width, y },
+      { x: x + width, y: y + height },
+      { x, y: y + height },
+    ],
+  ];
+}
+
+/** A redaction mark a PDF has, on its page as displayed. */
+interface SourceMark {
+  readonly areas: readonly (readonly Point[])[];
+  /** The page's index. */
+  readonly index: number;
+  /** Its number on its page, from 1. */
+  readonly number: number;
+}
+
+export interface SourceMarks {
+  readonly marks: readonly SourceMark[];
+  /** False if an annotation cannot be read, so that `marks` may lack some. */
+  readonly whole: boolean;
+}
+
+async function markOf(annotation: Annotation): Promise<AnnotationInfo | "other" | "unreadable"> {
+  const info = await annotation.info().catch(() => null);
+  if (info === null) {
+    return "unreadable";
+  }
+  return info.kind === "Redact" ? info : "other";
+}
+
+/** The redaction marks `source` has. */
+export async function readMarks(source: PdfSource): Promise<SourceMarks> {
+  const pdf = await openSource(source);
+  try {
+    const marks: SourceMark[] = [];
+    let whole = true;
+    const count = await pdf.pageCount();
+    for (let index = 0; index < count; index += 1) {
+      let number = 0;
+      for await (const annotation of (await pdf.page({ index })).annotations()) {
+        const found = await markOf(annotation);
+        whole &&= found !== "unreadable";
+        if (typeof found !== "string") {
+          number += 1;
+          marks.push({ areas: areasOf(found), index, number });
+        }
+      }
+    }
+    return { marks, whole };
+  } finally {
+    await pdf.close();
+  }
+}
+
+/** `file` as a PDF of its own, with all its changes. */
+async function sourceOf(file: DeskFile, job: Job): Promise<PdfSource> {
+  const source = untouched(file) ? pristine(file) : (await remade(file, await build(file, job))).origin;
+  if (!source) {
+    throw new Error("It has no pages");
+  }
+  return source;
+}
+
+/** The image in `file`, which is a JPEG or PNG. */
+export async function readStamp(file: File): Promise<ImageSource> {
+  const start = new Uint8Array(await file.slice(0, LONGEST_START).arrayBuffer());
+  if (!STARTS.some((bytes) => bytes.every((byte, at) => start[at] === byte))) {
+    throw new Error("It is not a JPEG or PNG");
+  }
+  return await readImage(file.name, file);
+}
+
+/** Takes the marks with these numbers off `page`; gives them, to put back. */
+async function setAside(page: Page, numbers: ReadonlySet<number>): Promise<AnnotationInfo[]> {
+  const found: { readonly annotation: Annotation; readonly info: AnnotationInfo }[] = [];
+  for await (const annotation of page.annotations()) {
+    const info = await markOf(annotation);
+    if (typeof info !== "string") {
+      found.push({ annotation, info });
+    }
+  }
+  const aside = found.filter((_, index) => numbers.has(index + 1));
+  for (const { annotation } of aside) {
+    await annotation.delete();
+  }
+  return aside.map(({ info }) => info);
+}
+
+/** What goes from a page. */
+export interface PageWork {
+  readonly boxes: readonly Listed[];
+  readonly index: number;
+  /** The numbers of the marks it has that stay. */
+  readonly left: ReadonlySet<number>;
+}
+
+/** Removes what is under the boxes of `work`, and under the marks its page has but for those left out. */
+async function redact(job: Job, pdf: Document, { boxes, index, left }: PageWork): Promise<void> {
+  const aside = left.size > 0 ? await setAside(await pdf.page({ index }), left) : [];
+  const page = await pdf.page({ index });
+  for (const { box } of boxes) {
+    await page.addAnnotation(null, { ...box, color: "#000", kind: "Redact" });
+  }
+  await pdf.applyRedactions(job.report, { pages: [index] });
+  for (const mark of aside) {
+    // One without an area is refused.
+    await (await pdf.page({ index })).addAnnotation(null, { ...mark, quads: quadsOf(mark).flat() });
+  }
+}
+
+interface ImageEdit extends Listed {
+  readonly image: ImageSource;
+}
+
+/** Draws the image of an edit on its page of `pdf`, which is displayed as when the image was upright meanwhile. */
+async function draw(pdf: Document, { box, image, index, ref, turns }: ImageEdit): Promise<void> {
+  const { Source } = await loadLibrary();
+  const page = await pdf.page({ index });
+  if (turns > 0) {
+    await page.rotateBy({ degrees: -turns * QUARTER });
+  }
+  const { height, width, x, y } = turnedBox(box, sizeOf(ref), -turns);
+  await page.drawImage(await Source.fromBlob(image.blob), null, null, { height, width, x, y });
+  if (turns > 0) {
+    await page.rotateBy({ degrees: turns * QUARTER });
+  }
+}
+
+interface Work {
+  readonly edits: readonly Listed[];
+  /** What goes, by page. */
+  readonly redactions: readonly PageWork[];
+}
+
+/** `file` with its images, then without what is redacted, theirs too; two steps of `job`, from step `done` of `total`. */
+export async function applied(
+  job: Job,
+  file: DeskFile,
+  { edits, redactions }: Work,
+  [done, total]: readonly [done: number, total: number],
+): Promise<DeskFile> {
+  const { name } = file;
+  job.step(done, total);
+  const source = await inFile(name, async () => sourceOf(file, job));
+  const images = edits.filter((edit): edit is ImageEdit => edit.image !== null);
+  const pdf = await openSource(source);
+  try {
+    // One at a time, so that an error can say which it is on.
+    for (const image of images) {
+      await inFile(`${name}, page ${image.index + 1}, ${image.image.name}`, async () => draw(pdf, image));
+    }
+    for (const work of redactions) {
+      await inFile(`${name}, page ${work.index + 1}`, async () => redact(job, pdf, work));
+    }
+    job.step(done + 1, total);
+    const kept = new Set([...(source.optimizations ?? []), ...optimizationsOf(file)]);
+    if (images.length > 0) {
+      // PNG pixels are embedded uncompressed, and an image as often as it is drawn.
+      kept.add("CompressStreams").add("Deduplicate");
+    }
+    return await inFile(name, async () => remade(file, await saveKept(pdf, job, { optimizations: [...kept] })));
+  } finally {
+    await pdf.close();
+  }
+}

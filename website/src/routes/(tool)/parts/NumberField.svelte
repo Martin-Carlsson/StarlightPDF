@@ -8,10 +8,10 @@ import {
   NumberInputIncrement,
 } from "@ui-sdk/svelte/number-input";
 import Icon from "./Icon.svelte";
+import { keepTyped, wholeProblem } from "./whole.ts";
 
+// A whole number. One that is not, or is out of bounds, stays as it was typed, and the field says what is wrong.
 interface Props {
-  /** Shown, and the field is invalid, if given. */
-  problem?: string | undefined;
   label: string;
   /** Names the key that lowers the value. */
   less?: string;
@@ -19,20 +19,26 @@ interface Props {
   min: number;
   /** Names the key that raises the value. */
   more?: string;
-  /** Null while empty. */
+  /** Null while empty; maybe one that `wholeProblem` refuses. */
   value: number | null;
 }
 
-let { problem, label, less = "Decrease", max, min, more = "Increase", value = $bindable() }: Props = $props();
+let { label, less = "Decrease", max, min, more = "Increase", value = $bindable() }: Props = $props();
+const problem = $derived(wholeProblem(value, min, max));
 </script>
 
 <Field invalid={problem !== undefined}>
   <FieldLabel>{label}</FieldLabel>
-  <NumberInput {min} {...max === undefined ? {} : { max }} bind:value>
+  <!-- Without bounds, which it would silently enforce. -->
+  <NumberInput bind:value onValueChange={keepTyped}>
     <NumberInputGroup>
-      <NumberInputDecrement aria-label={less}><Icon name="minus" /></NumberInputDecrement>
+      <NumberInputDecrement aria-label={less} disabled={value !== null && value <= min}>
+        <Icon name="minus" />
+      </NumberInputDecrement>
       <NumberInputControl />
-      <NumberInputIncrement aria-label={more}><Icon name="add" /></NumberInputIncrement>
+      <NumberInputIncrement aria-label={more} disabled={max !== undefined && value !== null && value >= max}>
+        <Icon name="add" />
+      </NumberInputIncrement>
     </NumberInputGroup>
   </NumberInput>
   <FieldError>{problem}</FieldError>

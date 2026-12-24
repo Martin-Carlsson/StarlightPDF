@@ -59,26 +59,30 @@ jobs:
             git -c core.quotePath=false ls-files >"${RUNNER_TEMP}/changed"
           fi
           sh ci/areas.sh <"${RUNNER_TEMP}/changed" >"${RUNNER_TEMP}/areas"
-          # A push to main checks nothing; it deploys the website if its area is selected.
+          # A push to main checks and deploys the website if its area is selected, and nothing else.
           if [[ "${GITHUB_EVENT_NAME}" == push ]]; then
-            if grep -qx website "${RUNNER_TEMP}/areas"; then echo website=true >>"${GITHUB_OUTPUT}"; fi
-            exit 0
+            grep -qx website "${RUNNER_TEMP}/areas" || exit 0
+            echo website >"${RUNNER_TEMP}/areas"
+            echo website=true >>"${GITHUB_OUTPUT}"
           fi
           sh ci/check.sh --list >"${RUNNER_TEMP}/systems"
           # {"include":[{"area":AREA,"os":RUNNER},...]}, empty for no areas; runner images pinned, bumped deliberately.
+          # An area of parts has a job of each, with "part":"K/N", to keep within the time.
           matrix=$(awk '
-            BEGIN { runner["linux"] = "ubuntu-26.04"; runner["macos"] = "macos-26"; runner["windows"] = "windows-2025-vs2026" }
+            BEGIN { runner["linux"] = "ubuntu-26.04"; runner["macos"] = "macos-26"; runner["windows"] = "windows-2025-vs2026"; parts["website"] = 2 }
             FILENAME == ARGV[1] { systems[$1] = $0; next }
             !($1 in systems) { print "no area " $1 > "/dev/stderr"; bad = 1; exit }
             {
               n = split(systems[$1], s, " ")
-              for (i = 2; i <= n; i++) jobs = jobs (jobs == "" ? "" : ",") "{\"area\":\"" $1 "\",\"os\":\"" runner[s[i]] "\"}"
+              p = parts[$1]
+              for (i = 2; i <= n; i++) for (k = 1; k == 1 || k <= p; k++)
+                jobs = jobs (jobs == "" ? "" : ",") "{\"area\":\"" $1 "\",\"os\":\"" runner[s[i]] "\"" (p ? ",\"part\":\"" k "/" p "\"" : "") "}"
             }
             END { if (bad) exit 1; if (jobs != "") print "{\"include\":[" jobs "]}" }
           ' "${RUNNER_TEMP}/systems" "${RUNNER_TEMP}/areas")
           echo "matrix=${matrix}" >>"${GITHUB_OUTPUT}"
   check:
-    name: Check ${{ matrix.area }} on ${{ matrix.os }}
+    name: Check ${{ matrix.area }}${{ matrix.part && format(' {0}', matrix.part) }} on ${{ matrix.os }}
     needs: changes
     if: needs.changes.outputs.matrix != ''
     strategy:
@@ -88,6 +92,7 @@ jobs:
     timeout-minutes: 10
     env:
       AREA: ${{ matrix.area }}
+      PART: ${{ matrix.part }}
       # The commit checked against: a pull request's base, else this one.
       BASE: ${{ github.event_name == 'pull_request' && 'HEAD^' || 'HEAD' }}
     steps:
@@ -110,20 +115,20 @@ jobs:
         env:
           OS: ${{ matrix.os }}
         run: |
-          trap 'echo "::notice::${AREA} on ${OS}: ${SECONDS} s"' EXIT
+          trap 'echo "::notice::${AREA}${PART:+ ${PART}} on ${OS}: ${SECONDS} s"' EXIT
           case ${RUNNER_OS} in
             Linux)
               # Ubuntu restricts user namespaces. Loopback up for local servers, then as this user again.
               sudo sysctl -qw kernel.apparmor_restrict_unprivileged_userns=0
               uid=$(id -u)
               gid=$(id -g)
-              unshare -rn sh -c "ip link set lo up && exec unshare --map-user=${uid} --map-group=${gid} sh ci/check.sh ${AREA}"
+              unshare -rn sh -c "ip link set lo up && exec unshare --map-user=${uid} --map-group=${gid} sh ci/check.sh ${AREA} ${PART}"
               ;;
             macOS)
               sandbox-exec -p '(version 1)(allow default)(deny network-outbound (remote ip "*:*"))(allow network-outbound (remote ip "localhost:*"))' \
-                sh ci/check.sh "${AREA}"
+                sh ci/check.sh "${AREA}" ${PART:+"${PART}"}
               ;;
-            *) sh ci/check.sh "${AREA}" ;;
+            *) sh ci/check.sh "${AREA}" ${PART:+"${PART}"} ;;
           esac
       # actions/upload-artifact (MIT): the standard way to hand files to a later job.
       - name: Keep the save digests for the comparison
@@ -137,7 +142,7 @@ jobs:
   ci:
     name: All checks pass
     needs: [changes, check]
-    # A push checks nothing to pass.
+    # A push has nothing to merge; its deploy waits for its checks.
     if: always() && github.event_name != 'push'
     runs-on: ubuntu-26.04
     timeout-minutes: 10
@@ -211,15 +216,10 @@ jobs:
   deploy:
     name: Deploy the website
     needs: [changes, check, tag]
-    # The nightly once tagged; a push that changes the website. The group repeats the condition.
-    if: github.ref == 'refs/heads/main' && (needs.tag.outputs.tagged == 'true' || needs.changes.outputs.website == 'true') && !cancelled()
+    # The nightly once tagged; a push that changes the website, once both its parts pass.
+    if: github.ref == 'refs/heads/main' && needs.check.result == 'success' && (needs.tag.outputs.tagged == 'true' || needs.changes.outputs.website == 'true') && !cancelled()
     # Holds the Cloudflare secrets; the owner restricts it to main.
     environment: website
-    # One at a time, each of main's newest commit, so the site never goes back; a newer waiting deploy replaces one.
-    # A skipped one takes its run's group.
-    concurrency:
-      group: ${{ github.ref == 'refs/heads/main' && (needs.tag.outputs.tagged == 'true' || needs.changes.outputs.website == 'true') && 'website' || github.run_id }}
-      cancel-in-progress: false
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     # Reads public data alone: the checkout and the star count.
@@ -231,7 +231,7 @@ jobs:
           git config core.autocrlf false
           for n in 1 2 3 4; do
             rm -f .git/*.lock
-            git fetch -q --depth=2 "${URL}" refs/heads/main &
+            git fetch -q --depth=2 "${URL}" "${GITHUB_SHA}" &
             for ((s = 0; s < FETCH_LIMIT; s++)); do kill -0 "$!" 2>/dev/null || break; sleep 1; done
             kill "$!" 2>/dev/null || true
             wait "$!" && break
@@ -263,8 +263,17 @@ jobs:
       - name: Build the website
         env:
           PUBLIC_STARS: ${{ steps.stars.outputs.stars }}
-        run: sh ci/check.sh website
+        run: sh ci/check.sh website deploy
+      # An older run may end last.
+      - name: Find whether main has a newer website
+        id: newest
+        run: |
+          newest=$(sh ci/newest.sh)
+          echo "newest=${newest}" >>"${GITHUB_OUTPUT}"
       - name: Deploy the website
+        if: steps.newest.outputs.newest == 'true'
+        # Less than a newer push's checks take, so that its deploy comes last.
+        timeout-minutes: 2
         working-directory: website
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -272,20 +281,29 @@ jobs:
         run: node_modules/.bin/wrangler deploy
   issue:
     name: Report a failed nightly or deploy
-    needs: [changes, check, deploy]
-    if: failure() && github.ref == 'refs/heads/main'
+    needs: [changes, check, tag, deploy]
+    # A job over its time is cancelled, not failed.
+    if: (failure() || contains(needs.*.result, 'cancelled')) && github.ref == 'refs/heads/main'
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
+      actions: read
+      checks: read
       issues: write
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       DATE: ${{ needs.changes.outputs.date }}
     steps:
-      - name: Open an issue unless one of its kind is open
+      - name: Open an issue unless one of its kind is open or someone cancelled the run
         run: |
-          # A push runs only the deploy.
+          repo=repos/${GITHUB_REPOSITORY}
+          jobs=$(gh api --paginate "${repo}/actions/runs/${GITHUB_RUN_ID}/jobs" --jq '.jobs[] | select(.conclusion == "cancelled") | .id') || jobs=
+          for job in ${jobs}; do
+            notes=$(gh api "${repo}/check-runs/${job}/annotations" --jq '.[].message') || notes=
+            if [[ "${notes}" == *'The run was cancel'* ]]; then exit 0; fi
+          done
+          # A push runs only the website's checks and deploy.
           if [[ "${GITHUB_EVENT_NAME}" == push ]]; then kind=Deploy what=${GITHUB_SHA::12}; else kind=Nightly what=${DATE}; fi
           open=$(gh issue list --label bug --limit 1000 --json title --jq ".[] | select(.title | startswith(\"${kind} \")) | .title")
           if [[ -z "${open}" ]]; then

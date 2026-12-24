@@ -1,57 +1,61 @@
-import type { Deviation, Document } from "starlightpdf";
-import type { PdfInput } from "../../inputs.svelte.ts";
+import type { Deviation } from "starlightpdf";
+import { openSource, type PdfSource } from "../../desk/source.ts";
 import type { Job } from "../../job.svelte.ts";
-import { openInput, saveDocument } from "../../library.ts";
+import { saveDocument } from "../../library.ts";
+import type { Report } from "./reports.svelte.ts";
 
-/** What is wrong with a file. */
-export interface Report {
-  /** Whether the whole file was read, as saving does. */
-  readonly complete: boolean;
-  /** How many more problems there are than `problems` holds. */
-  readonly dropped: number;
-  readonly problems: readonly Deviation[];
-}
+const CLAUSE = /, (?<clause>\d[\d.]*)/u;
+/** What is wrong, in plain words, by the start of the clause of ISO 32000-2:2020 that a problem breaks. */
+const PLAIN: readonly (readonly [clause: string, text: string])[] = [
+  ["7.3.8", "The length given for some content is wrong."],
+  ["7.4", "Some compressed content is damaged."],
+  ["7.5.2", "The start of the file is not as it should be."],
+  ["7.5", "The index of where things are in the file is damaged."],
+  ["7.6", "The protection of the file is not as it should be."],
+  ["7.7", "The list of pages, or a page, is damaged."],
+  ["7.8", "Some page content is damaged."],
+  ["8", "A drawing, an image or a color is damaged."],
+  ["9", "A font or some text is damaged."],
+  ["10", "A color or an image is damaged."],
+  ["11", "Something see-through is damaged."],
+  ["12", "A bookmark, a link, a note or a form is damaged."],
+  ["14", "The details of the file are damaged."],
+];
 
-async function report(pdf: Document, complete: boolean): Promise<Report> {
-  return { complete, dropped: await pdf.droppedWarnings(), problems: await Array.fromAsync(pdf.warnings()) };
-}
-
-/** The problems found on opening `input`. */
-export async function check(input: PdfInput): Promise<Report> {
-  const pdf = await openInput(input, { strict: false });
+/** The problems found in all of `source`: some show only when a save reads it. Throws once `job` is cancelled. */
+export async function checkAll(job: Job, source: PdfSource): Promise<Report> {
+  const pdf = await openSource(source);
   try {
-    return await report(pdf, false);
+    await saveDocument(pdf, job);
+    const problems = await Array.fromAsync(pdf.warnings());
+    const dropped = await pdf.droppedWarnings();
+    job.goOn();
+    return { complete: true, dropped, problems };
   } finally {
     await pdf.close();
   }
 }
 
-/** A clean copy of `input`, and the problems found in all of it. */
-export async function repair(job: Job, input: PdfInput): Promise<{ readonly blob: Blob; readonly found: Report }> {
-  const pdf = await openInput(input, { strict: false });
-  try {
-    const blob = await saveDocument(job, pdf);
-    return { blob, found: await report(pdf, true) };
-  } finally {
-    await pdf.close();
-  }
+export function countOf({ dropped, problems }: Report): number {
+  return problems.length + dropped;
 }
 
-/** How many problems `report` has. */
-export function summaryOf({ complete, dropped, problems }: Report): string {
-  const count = problems.length + dropped;
-  if (count > 0) {
-    return `${count} ${count === 1 ? "problem" : "problems"} found`;
-  }
-  return complete ? "No problems found" : "No problems found on opening; saving a clean copy checks the rest";
+/** What `problem` is, in plain words. */
+export function plainOf({ clause: found }: Deviation): string {
+  const { clause = "" } = CLAUSE.exec(found)?.groups ?? {};
+  return (
+    PLAIN.find(([start]) => clause === start || clause.startsWith(`${start}.`))?.[1] ??
+    "Something in the file is not as it should be."
+  );
 }
 
-/** Where `problem` is and the clause it breaks. */
-export function placeOf({ clause, objectNumber, offset, page }: Deviation): string {
+/** What `problem` is to someone who knows PDF: what the library says, where it is and the clause it breaks. */
+export function detailOf({ clause, message, objectNumber, offset, page }: Deviation): string {
   return [
-    page !== null && `Page ${page + 1}`,
-    objectNumber !== null && `Object ${objectNumber}`,
-    offset !== null && `Byte ${offset}`,
+    message,
+    page !== null && `page ${page + 1}`,
+    objectNumber !== null && `object ${objectNumber}`,
+    offset !== null && `byte ${offset}`,
     clause,
   ]
     .filter((part) => part !== false)

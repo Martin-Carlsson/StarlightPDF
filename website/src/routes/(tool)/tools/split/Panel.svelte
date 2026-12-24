@@ -1,54 +1,111 @@
 <script lang="ts">
 import { SegmentedControl, SegmentedControlIndicator, SegmentedControlItem } from "@ui-sdk/svelte/segmented-control";
-import type { Job } from "../../job.svelte.ts";
-import { baseName } from "../../library.ts";
-import ActionKey from "../../parts/ActionKey.svelte";
-import InputPages from "../../parts/InputPages.svelte";
+import { desk } from "../../desk/desk.svelte.ts";
+import { counted } from "../../desk/names.ts";
 import NumberField from "../../parts/NumberField.svelte";
 import RangeField from "../../parts/RangeField.svelte";
-import { workspace } from "../../workspace.svelte.ts";
-import { type Cut, partsOf, split, startsOf } from "./cut.ts";
+import { namesOf } from "../../parts/text.ts";
+import type { PanelProps } from "../../tools.ts";
+import PanelForm from "../PanelForm.svelte";
+import { type Cut, FEWEST, leftOutOf, marksOf, planOf, split } from "./cut.ts";
+import { settings } from "./settings.svelte.ts";
 
-let every: number | null = $state(1);
-let mode = $state<Cut["mode"]>("every");
-let ranges = $state("");
-const cut = $derived({ every, mode, ranges });
-const input = $derived(workspace.current);
-// Unknown while the file is locked; splitting asks for its password.
-const planned = $derived(typeof input?.pages === "number" ? partsOf(cut, input.pages) : null);
-const parts = $derived(planned?.parts ?? undefined);
-const problem = $derived(mode === "ranges" && ranges.trim() === "" ? undefined : (planned?.error ?? undefined));
+const MODES: readonly { readonly label: string; readonly value: Cut["mode"] }[] = [
+  { label: "Every N", value: "every" },
+  { label: "Into N", value: "into" },
+  { label: "Ranges", value: "ranges" },
+  { label: "Selected", value: "selected" },
+];
 
-async function run(job: Job): Promise<void> {
-  if (input) {
-    const { name } = input;
-    for (const [index, blob] of (await split(job, input, cut)).entries()) {
-      workspace.addResult(`${baseName(name)}-${index + 1}.pdf`, blob);
-    }
+const { close }: PanelProps = $props();
+
+const picked = $derived(desk.chosen.length > 0);
+const modes = $derived(MODES.filter(({ value }) => value !== "selected" || picked));
+/** Without a selection there is none to cut at. */
+const mode = $derived(settings.mode === "selected" && !picked ? "every" : settings.mode);
+const plan = $derived(planOf({ ...settings, before: desk.selection, mode }, desk.targets));
+const empty = $derived(mode === "ranges" && settings.ranges.trim() === "");
+const made = $derived([...plan.cuts.values()].reduce((sum, parts) => sum + parts.length, 0));
+const makes = $derived(`Makes ${counted(made, "file")}${desk.targets.length > 1 ? ` from ${plan.cuts.size}` : ""}.`);
+const leftOut = $derived(leftOutOf(plan));
+const blocked = $derived.by(() => {
+  if (desk.targets.length === 0) {
+    return "No files to split";
   }
+  if (empty) {
+    return "Enter the pages of each file";
+  }
+  if (plan.problem !== null) {
+    // The field says it, unless it is about the pages there are.
+    return mode === "into" ? plan.problem : `Correct the ${mode === "ranges" ? "ranges" : "number"} first`;
+  }
+  return made === 0 ? "Nothing to cut" : null;
+});
+
+$effect(() => {
+  desk.marks = marksOf(plan);
+  desk.leftOut = leftOut;
+  return () => {
+    desk.marks = new Map();
+    desk.leftOut = new Set();
+  };
+});
+
+function apply(): void {
+  desk.swap(split(plan), `Split into ${counted(made, "file")}`);
+  close();
 }
 </script>
 
-<InputPages picked={parts && new Set(parts.flat())} starts={startsOf(parts ?? [])} />
-<SegmentedControl
-  aria-label="Cut"
-  value={mode}
-  onValueChange={(chosen) => {
-    mode = chosen === "ranges" ? "ranges" : "every";
-  }}
->
-  <SegmentedControlIndicator />
-  <SegmentedControlItem value="every">Every N pages</SegmentedControlItem>
-  <SegmentedControlItem value="ranges">Ranges</SegmentedControlItem>
-</SegmentedControl>
-{#if mode === "every"}
-  <NumberField {problem} label="Pages per file" less="Fewer pages" min={1} more="More pages" bind:value={every} />
-{:else}
-  <RangeField description="One file per range, like 1-3, 7-9." {problem} label="Page ranges" bind:value={ranges} />
-{/if}
-<div class="actions">
-  <ActionKey icon="split" label="Split" primary disabled={planned !== null && !parts?.length} task={run} />
-  {#if parts}
-    <p class="hint">Makes {parts.length} {parts.length === 1 ? "file" : "files"}.</p>
+<PanelForm action="Split now" {blocked} changes={[...plan.cuts.keys()]} onApply={apply}>
+  <SegmentedControl
+    aria-label="How to split"
+    value={mode}
+    onValueChange={(chosen) => {
+      settings.mode = MODES.find(({ value }) => value === chosen)?.value ?? "every";
+    }}
+  >
+    <SegmentedControlIndicator />
+    {#each modes as { label, value } (value)}
+      <SegmentedControlItem {value}>{label}</SegmentedControlItem>
+    {/each}
+  </SegmentedControl>
+  {#if mode === "every"}
+    <NumberField label="Pages per file" less="Fewer pages" min={1} more="More pages" bind:value={settings.every} />
+  {:else if mode === "into"}
+    <NumberField label="Number of files" less="Fewer files" min={FEWEST} more="More files" bind:value={settings.into} />
+  {:else if mode === "ranges"}
+    <RangeField
+      description="One file per range, like 1-3, 7-9."
+      problem={empty ? undefined : (plan.problem ?? undefined)}
+      label="Page ranges"
+      bind:value={settings.ranges}
+    />
+  {:else}
+    <p>Cuts before each selected page.</p>
   {/if}
-</div>
+  {#if made + plan.misfits.length + plan.whole.length > 0}
+    <output class="makes">
+      {#if made > 0}
+        <p>{makes}</p>
+      {/if}
+      {#if leftOut.size > 0}
+        <p>Leaves out {counted(leftOut.size, "page")}.</p>
+      {/if}
+      {#if plan.misfits.length > 0}
+        <p>Too few pages, so left alone: {namesOf(plan.misfits)}.</p>
+      {/if}
+      {#if plan.whole.length > 0}
+        <p>Stays in one piece: {namesOf(plan.whole)}.</p>
+      {/if}
+    </output>
+  {/if}
+</PanelForm>
+
+<style>
+.makes {
+  display: grid;
+  gap: 0.25rem;
+  overflow-wrap: anywhere;
+}
+</style>

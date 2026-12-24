@@ -1,91 +1,92 @@
+import type { DeskFile } from "./desk/file.ts";
 import type { IconName } from "./parts/icons.ts";
+import { detailed } from "./tools/metadata/scope.svelte.ts";
 
-export interface Tool {
-  readonly hint: string;
-  readonly icon: IconName;
-  /** Its URL hash. */
-  readonly id: string;
-  readonly label: string;
-  /** Its panel, which takes no props. */
-  readonly load: () => Promise<{ readonly default: import("svelte").Component }>;
-  /** The panel shows only while there is an input of this kind. */
-  readonly needs: "image" | "pdf";
+/** What the console gives a panel; it reads its targets from the desk (desk/desk.svelte.ts). */
+export interface PanelProps {
+  readonly close: () => void;
 }
 
-export const ORGANIZE: Tool = {
-  hint: "Reorder, rotate, duplicate and delete pages, then merge or extract them.",
-  icon: "organize",
-  id: "organize",
-  label: "Organize",
-  load: async () => await import("./tools/organize/Panel.svelte"),
-  needs: "pdf",
-};
+interface ToolKey {
+  readonly icon: IconName;
+  readonly id: string;
+  readonly label: string;
+  /** Whether it acts on the selected pages, or on their files whole. */
+  readonly takes: "files" | "pages";
+  /** The files it acts on, if not all that the keys do. */
+  readonly targets?: () => readonly DeskFile[];
+  /** The start of its panel's heading, before what it acts on. */
+  readonly title: string;
+}
 
+/** A tool with a panel, in a popover beside its key. */
+export interface PanelTool extends ToolKey {
+  readonly load: () => Promise<{ readonly default: import("svelte").Component<PanelProps> }>;
+  readonly surface: "popover";
+}
+
+/** A tool of the page editor (editor/). */
+interface EditorTool extends ToolKey {
+  readonly surface: "editor";
+}
+
+export type Tool = EditorTool | PanelTool;
+
+/** The tools with a key of their own, in the order of their keys. */
 export const TOOLS: readonly Tool[] = [
-  ORGANIZE,
   {
-    hint: "Cut a PDF into several.",
     icon: "split",
     id: "split",
     label: "Split",
     load: async () => await import("./tools/split/Panel.svelte"),
-    needs: "pdf",
+    surface: "popover",
+    takes: "files",
+    title: "Split",
   },
   {
-    hint: "Make a PDF smaller.",
     icon: "compress",
     id: "compress",
     label: "Compress",
     load: async () => await import("./tools/compress/Panel.svelte"),
-    needs: "pdf",
+    surface: "popover",
+    takes: "files",
+    title: "Compress",
   },
   {
-    hint: "Remove a PDF's password.",
-    icon: "unlock",
-    id: "unlock",
-    label: "Unlock",
-    load: async () => await import("./tools/unlock/Panel.svelte"),
-    needs: "pdf",
-  },
-  {
-    hint: "Save pages as PNG or JPEG.",
-    icon: "to-images",
-    id: "to-images",
-    label: "PDF to images",
-    load: async () => await import("./tools/to-images/Panel.svelte"),
-    needs: "pdf",
-  },
-  {
-    hint: "Make a PDF of JPEGs and PNGs.",
-    icon: "from-images",
-    id: "from-images",
-    label: "Images to PDF",
-    load: async () => await import("./tools/from-images/Panel.svelte"),
-    needs: "image",
-  },
-  {
-    hint: "Remove what is under the boxes you draw.",
     icon: "redact",
     id: "redact",
     label: "Redact",
-    load: async () => await import("./tools/redact/Panel.svelte"),
-    needs: "pdf",
+    surface: "editor",
+    takes: "files",
+    title: "Redact",
   },
   {
-    hint: "Edit a PDF's title, author and bookmarks.",
     icon: "metadata",
     id: "metadata",
-    label: "Metadata",
+    label: "Details",
     load: async () => await import("./tools/metadata/Panel.svelte"),
-    needs: "pdf",
+    surface: "popover",
+    takes: "files",
+    targets: detailed,
+    title: "Details of",
   },
   {
-    hint: "Open a damaged PDF and save a clean copy.",
+    icon: "to-images",
+    id: "to-images",
+    label: "Images",
+    load: async () => await import("./tools/to-images/Panel.svelte"),
+    surface: "popover",
+    takes: "pages",
+    title: "Images of",
+  },
+  {
     icon: "repair",
     id: "repair",
     label: "Repair",
     load: async () => await import("./tools/repair/Panel.svelte"),
-    needs: "pdf",
+    surface: "popover",
+    takes: "files",
+    title: "Repair",
   },
 ];
 

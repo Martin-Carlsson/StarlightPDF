@@ -1,15 +1,14 @@
-// Images of the pages of the files in the trays, made only while something shows them.
+// Images of the pages of sources, made only while something shows them.
 import type { Document } from "starlightpdf";
-import type { Input, PdfInput } from "./inputs.svelte.ts";
-import { loadLibrary, openInput, outcomeOf, renderPage } from "./library.ts";
-import type { Result } from "./result.svelte.ts";
+import { type ImageSource, openSource, type PdfSource } from "./desk/source.ts";
+import { outcomeOf, renderPage } from "./library.ts";
 
 /** The longer side of a thumbnail in CSS pixels, as large as any is shown. */
 const THUMBNAIL = 128;
-/** How many pixels are kept: some 600 thumbnails or 10 pages in the viewer at 2 pixels to a CSS pixel. */
-const KEPT = 40_000_000;
+/** How many pixels are kept: a page of the editor at its largest, 6700 by 6700 if square, and hundreds of thumbnails. */
+const KEPT = 60_000_000;
 
-export type Viewable = Input | Result;
+export type Viewable = ImageSource | PdfSource;
 
 /** The blob URL of an image, or why there is none. */
 export type Outcome = { readonly url: string } | { readonly why: string };
@@ -21,31 +20,9 @@ interface Shot {
   /** Null until made. */
   outcome: Outcome | null;
   readonly page: number;
+  /** Whether its making was ended, as nothing showed it. */
+  stopped: boolean;
   readonly watchers: Set<(outcome: Outcome) => void>;
-}
-
-function contentOf(file: Viewable): { readonly image: Blob } | { readonly pdf: PdfInput | Result } {
-  if (file.kind === "image") {
-    return { image: file.file };
-  }
-  return file.kind === "pdf" || file.blob.type === "application/pdf" ? { pdf: file } : { image: file.blob };
-}
-
-/** How many pages `file` has; 1 while unknown. */
-export function pagesOf(file: Viewable): number {
-  return (file.kind === "image" ? null : file.pages) ?? 1;
-}
-
-async function openPdf(file: PdfInput | Result): Promise<Document> {
-  if (file.kind === "pdf") {
-    return await openInput(file);
-  }
-  const library = await loadLibrary();
-  const { blob, password } = file;
-  const source = await library.Source.fromBlob(blob);
-  const pdf = await library.Document.open(source, null, { strict: false, ...(password !== undefined && { password }) });
-  file.pages ??= await pdf.pageCount();
-  return pdf;
 }
 
 /** `image` with its longer side at most `fit` pixels, so that a large one is decoded once. */
@@ -65,6 +42,12 @@ async function shrink(image: Blob, fit: number): Promise<Blob> {
   }
 }
 
+/** The pixels of the image of `page` of `file` with a longer side of `fit`. */
+function pixelsOf({ file: { sizes }, fit, page }: Shot): number {
+  const { height, width } = sizes[page] ?? { height: 1, width: 1 };
+  return (fit * fit * Math.min(height, width)) / Math.max(height, width);
+}
+
 function keyOf(file: Viewable, page: number, fit: number): string {
   return `${file.id} ${page} ${fit}`;
 }
@@ -75,7 +58,8 @@ export function thumbnail(): number {
 }
 
 class Previews {
-  readonly #forgotten = new WeakSet<Viewable>();
+  /** Of the sources that `keep` let go of. */
+  readonly #forgotten = new Set<string>();
   /** By `keyOf`, the last watched last. */
   readonly #shots = new Map<string, Shot>();
   #making: Promise<void> | null = null;
@@ -83,7 +67,7 @@ class Previews {
   /** Tells `show` once there is an image of `page` of `file`, its longer side `fit` pixels, until the function given is called. */
   watch(file: Viewable, page: number, fit: number, show: (outcome: Outcome) => void): () => void {
     const key = keyOf(file, page, fit);
-    const shot = this.#shots.get(key) ?? { file, fit, outcome: null, page, watchers: new Set() };
+    const shot = this.#shots.get(key) ?? { file, fit, outcome: null, page, stopped: false, watchers: new Set() };
     this.#shots.delete(key);
     this.#shots.set(key, shot);
     shot.watchers.add(show);
@@ -103,11 +87,16 @@ class Previews {
     return outcome && "url" in outcome ? outcome.url : undefined;
   }
 
-  /** Lets go of the images of `file`, which left its tray. */
-  forget(file: Viewable): void {
-    this.#forgotten.add(file);
+  /** Resolves once no source is being read. */
+  async idle(): Promise<void> {
+    await this.#making;
+  }
+
+  /** Lets go of the images of all sources but those with these `ids`. */
+  keep(ids: ReadonlySet<string>): void {
     for (const [key, shot] of this.#shots) {
-      if (shot.file === file) {
+      if (!ids.has(shot.file.id)) {
+        this.#forgotten.add(shot.file.id);
         this.#drop(key, shot);
       }
     }
@@ -120,7 +109,7 @@ class Previews {
     }
   }
 
-  /** What to make next: the largest, as the viewer waits for it, then more of the file that is `open`. */
+  /** What to make next: the largest, as the editor waits for it, then more of the file that is `open`. */
   #next(open: Viewable | null): Shot | undefined {
     const wanted = [...this.#shots.values()].filter(({ outcome, watchers }) => outcome === null && watchers.size > 0);
     const largest = Math.max(...wanted.map(({ fit }) => fit));
@@ -137,15 +126,22 @@ class Previews {
 
   /** Makes the images wanted of `file`, opened once, until another file's come first. */
   async #makeOf(file: Viewable): Promise<void> {
-    const content = contentOf(file);
     const opened: Document[] = [];
-    async function make({ fit, page }: Shot): Promise<Blob> {
-      if ("image" in content) {
-        return await shrink(content.image, fit);
+    async function make(shot: Shot): Promise<Blob> {
+      const { fit, page, watchers } = shot;
+      shot.stopped = false;
+      if (file.kind === "image") {
+        return await shrink(file.blob, fit);
       }
-      const pdf = opened[0] ?? (await openPdf(content.pdf));
+      const pdf = opened[0] ?? (await openSource(file));
       opened[0] = pdf;
-      return await renderPage(await pdf.page({ index: page }), { fit });
+      // A large one ends once nothing shows it, as the next waits for it.
+      function report(): boolean {
+        shot.stopped ||= watchers.size === 0;
+        return !shot.stopped;
+      }
+      const job = fit > thumbnail() ? { report } : null;
+      return await renderPage(await pdf.page({ index: page }), { fit }, job);
     }
     try {
       for (let shot = this.#next(file); shot?.file === file; shot = this.#next(file)) {
@@ -157,7 +153,12 @@ class Previews {
   }
 
   #settle(shot: Shot, made: { readonly value: Blob } | { readonly why: string }): void {
-    if (this.#forgotten.has(shot.file)) {
+    if ("why" in made && shot.stopped) {
+      // It is made once wanted again.
+      this.#trim();
+      return;
+    }
+    if (this.#forgotten.has(shot.file.id)) {
       shot.outcome = { why: "The file was removed" };
     } else {
       shot.outcome = "why" in made ? made : { url: URL.createObjectURL(made.value) };
@@ -168,20 +169,20 @@ class Previews {
     this.#trim();
   }
 
-  /** Drops what is not shown, the longest unseen first, down to what is `KEPT`. */
+  /** Drops what is not shown: what failed, to try it again, and the longest unseen first, down to what is `KEPT`. */
   #trim(): void {
     let pixels = 0;
-    for (const { fit, outcome } of this.#shots.values()) {
-      pixels += outcome ? fit * fit : 0;
+    for (const shot of this.#shots.values()) {
+      pixels += shot.outcome ? pixelsOf(shot) : 0;
     }
     for (const [key, shot] of this.#shots) {
-      if (shot.watchers.size === 0 && (shot.outcome === null || pixels > KEPT)) {
-        pixels -= shot.outcome ? shot.fit * shot.fit : 0;
+      if (shot.watchers.size === 0 && (!(shot.outcome && "url" in shot.outcome) || pixels > KEPT)) {
+        pixels -= shot.outcome ? pixelsOf(shot) : 0;
         this.#drop(key, shot);
       }
     }
   }
 }
 
-// One for the page, as the workspace.
+// One for the page, as the desk.
 export const previews = new Previews();

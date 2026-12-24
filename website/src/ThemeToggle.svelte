@@ -9,28 +9,42 @@ const scheme = createColorScheme({ global: true, storage: createLocalStorage("st
 <script lang="ts">
 import moon from "@phosphor-icons/core/regular/moon.svg?raw";
 import sun from "@phosphor-icons/core/regular/sun.svg?raw";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@ui-sdk/svelte/tooltip";
 import { onMount } from "svelte";
 import { icon } from "./icon.ts";
 
+let dark = $state(false);
+
 function show(): void {
-  document.documentElement.setAttribute(scheme.attribute, scheme.get().value);
+  const { resolved, value } = scheme.get();
+  document.documentElement.setAttribute(scheme.attribute, value);
+  dark = resolved === "dark";
 }
 
-// Follows a choice made in another tab.
-onMount(() => scheme.subscribe(show));
+// Follows the system, and a choice made in another tab.
+onMount(() => {
+  show();
+  return scheme.subscribe(show);
+});
 
 function toggle(): void {
-  if (scheme.get().resolved === "dark") {
-    scheme.set("light");
-  } else {
-    scheme.set("dark");
-  }
+  const { resolved, system } = scheme.get();
+  const next = resolved === "dark" ? "light" : "dark";
+  // What the system has is no choice to keep.
+  scheme.set(next === system ? "system" : next);
   show();
 }
 </script>
 
-<!-- Both icons render; CSS shows the scheme a click switches to. -->
-<button type="button" class="theme-toggle" aria-label="Toggle theme" onclick={toggle}>
-  {@html icon(moon, "moon")}
-  {@html icon(sun, "sun")}
-</button>
+<!-- Both icons render; CSS shows the scheme there is, also before this runs. -->
+<Tooltip type="description">
+  <TooltipTrigger aria-label="Theme">
+    {#snippet render({ props })}
+      <button {...props} type="button" class="theme-toggle" data-slot="theme-toggle" onclick={toggle}>
+        {@html icon(moon, "moon")}
+        {@html icon(sun, "sun")}
+      </button>
+    {/snippet}
+  </TooltipTrigger>
+  <TooltipContent>{dark ? "Dark theme. Press for light." : "Light theme. Press for dark."}</TooltipContent>
+</Tooltip>

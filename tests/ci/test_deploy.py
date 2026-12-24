@@ -1,5 +1,7 @@
 """Runs ci.yml's area step with a `git` stub, then its job conditions, per trigger.
 
+Also the scripts its deploy runs: ci/check/website.sh with stubs, ci/newest.sh.
+
 No network: the conditions are evaluated here, in the expression forms ci.yml uses.
 """
 
@@ -7,6 +9,7 @@ import itertools
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import tempfile
 import textwrap
@@ -16,7 +19,6 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 CI = ROOT / ".github" / "workflows" / "ci.yml"
 MAIN = "refs/heads/main"
 PARENT = "1" * 40
-RUN_ID = "7"
 STEP = 6  # Indent of a step.
 WEBSITE = "website/src/app.html"
 OTHER = "fuzz/fuzz_targets/x.rs"
@@ -28,6 +30,34 @@ case $1 in
   diff) printf '%s\\n' ${CHANGED} ;;
   ls-files) printf '%s\\n' ${FILES} ;;
   *) exit 1 ;;
+esac
+"""
+PARTS = (
+    '{"include":[{"area":"website","os":"ubuntu-26.04","part":"1/2"},'
+    '{"area":"website","os":"ubuntu-26.04","part":"2/2"}]}'
+)
+TESTS = ("dev", "new", "site", "stars", "tool-console", "tool-new")
+# Logs a test run's files.
+NODE = """#!/bin/sh
+[ "$1" = --test ] || exit 0
+for a; do case ${a} in *.test.mts) echo "${a}" >>"${RAN}" ;; esac; done
+"""
+ENDS = ("failure", "cancelled")  # How a job fails; past its time, cancelled.
+# Run the command after their options, as the real ones do.
+UNSHARE = """#!/bin/sh
+while :; do case $1 in -*) shift ;; *) exec "$@" ;; esac; done
+"""
+SANDBOX = """#!/bin/sh
+shift 2
+exec "$@"
+"""
+# Its cancelled jobs are ${CANCELLED}, each noted ${NOTES}, a failed call if empty.
+# Logs a created issue.
+REPORT = """#!/bin/sh
+case "$1 $*" in
+  *annotations*) [ -n "${NOTES}" ] && echo "${NOTES}" ;;
+  api*) printf '%s\\n' ${CANCELLED} ;;
+  *" issue create"*) echo created >>"${RAN}" ;;
 esac
 """
 STARS = "Read the repository's star count"
@@ -46,7 +76,10 @@ case $1 in
   *) echo "$1" >>"${PAUSES}" ;;
 esac
 """
-WORD = re.compile(r"\s*(\|\||&&|==|!=|!|\(|\)|'[^']*'|[\w.-]+\(\)|[\w.-]+)")
+WORD = re.compile(
+    r"\s*(contains\(needs\.\*\.result, '\w+'\)"
+    r"|\|\||&&|==|!=|!|\(|\)|'[^']*'|[\w.-]+\(\)|[\w.-]+)"
+)
 STATUS = re.compile(r"\b(?:always|cancelled|success|failure)\(\)")
 
 
@@ -133,6 +166,177 @@ def areas(event: str, changed: str, before: str = PARENT) -> dict[str, str]:
             raise AssertionError(done.stderr)
         pairs = (line.split("=", 1) for line in output.read_text().splitlines())
         return {key: value for key, value in pairs if value}
+
+
+def tested(*part: str) -> list[str]:
+    """Return the test files ci/check/website.sh runs for `part`, its tools stubs."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        tools = root / "website/node_modules/.bin"
+        for path in (
+            "ci/check",
+            "target/website/package",
+            "website/build",
+            "website/tests",
+        ):
+            (root / path).mkdir(parents=True)
+        tools.mkdir(parents=True)
+        shutil.copy(ROOT / "ci/lib.sh", root / "ci")
+        shutil.copy(ROOT / "ci/check/website.sh", root / "ci/check")
+        for path in ("ci/wasm-package.sh", "ci/notices.py"):
+            (root / path).touch()
+        (root / "target/website/package/LICENSE").touch()
+        for name in TESTS:
+            (root / f"website/tests/{name}.test.mts").touch()
+        for name in ("biome", "npx", "svelte-check", "svelte-kit", "tsc", "vite"):
+            (tools / name).write_text("#!/bin/sh\n")
+        (tools / "wasm-bindgen").write_text("#!/bin/sh\n")
+        (tools / "node").write_text(NODE)
+        for tool in tools.iterdir():
+            tool.chmod(0o755)
+        log = root / "ran"
+        log.touch()
+        subprocess.run(  # noqa: S603 arguments are this test's
+            ["sh", "ci/check/website.sh", *part],
+            cwd=root,
+            env={"PATH": f"{tools}{os.pathsep}{os.environ['PATH']}", "RAN": str(log)},
+            check=True,
+        )
+        return log.read_text().split()
+
+
+def git(root: pathlib.Path, *args: str) -> None:
+    """Run git in `root` as a user of its own."""
+    user = ("-c", "user.name=a", "-c", "user.email=a@example.invalid")
+    subprocess.run(  # noqa: S603 arguments are this test's
+        ["git", *user, "-c", "commit.gpgsign=false", *args], cwd=root, check=True
+    )
+
+
+def is_newest(root: pathlib.Path) -> str:
+    """Return what ci/newest.sh prints in `root`, whose main is the one fetched."""
+    return subprocess.run(
+        ["sh", "ci/newest.sh"],
+        cwd=root,
+        env={**os.environ, "URL": root.as_uri(), "FETCH_LIMIT": "30"},
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+
+
+def bash(text: str, root: pathlib.Path, **env: str) -> int:
+    """Run step script `text` in `root`, its stubs first on PATH; return its status."""
+    (root / "step.sh").write_text(text)
+    return subprocess.run(  # noqa: S603 arguments are this test's
+        [
+            "bash",
+            "--noprofile",
+            "--norc",
+            "-e",
+            "-o",
+            "pipefail",
+            str(root / "step.sh"),
+        ],
+        cwd=root,
+        env={"PATH": f"{root}{os.pathsep}{os.environ['PATH']}", **env},
+        capture_output=True,
+        check=False,
+    ).returncode
+
+
+def stub(path: pathlib.Path, text: str) -> None:
+    """Write executable `path`."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    path.chmod(0o755)
+
+
+def checked(system: str, area: str, part: str) -> str:
+    """Return what the check job on `system` gives ci/check.sh for `area` and `part`."""
+    context = {
+        "github.event_name": "push",
+        "matrix.area": area,
+        "matrix.os": system,
+        "matrix.part": part,
+    }
+    env = {
+        key: str(Expression(unwrap(value), context, {}).value())
+        for key, value in keys("check", 6, "env").items()
+    }
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        stub(root / "ci/check.sh", 'printf "%s\\n" "$@" >ran\n')
+        for name in ("ip", "sudo"):
+            stub(root / name, "#!/bin/sh\n")
+        stub(root / "unshare", UNSHARE)
+        stub(root / "sandbox-exec", SANDBOX)
+        name = "Run the checks without network, on Linux and macOS"
+        bash(script("check", name), root, RUNNER_OS=system, OS=system, **env)
+        return " ".join((root / "ran").read_text().split())
+
+
+def deployed(answer: str) -> bool:
+    """Return whether the deploy's steps after its build run wrangler.
+
+    ci/newest.sh prints `answer`, or fails without one.
+    """
+    names = [
+        line.removeprefix("      - name: ")
+        for job, line in lines()
+        if job == "deploy" and line.startswith("      - name: ")
+    ]
+    context: dict[str, str] = {}
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        stub(root / "ci/newest.sh", f"echo {answer}\n" if answer else "exit 1\n")
+        wrangler = root / "website/node_modules/.bin/wrangler"
+        stub(wrangler, '#!/bin/sh\necho "$1" >>"${RAN}"\n')
+        ran, output = root / "ran", root / "output"
+        for name in names[names.index("Build the website") + 1 :]:
+            own = dict(
+                line.strip().split(": ", 1)
+                for line in step("deploy", name)
+                if re.match(r" {8}[\w-]+: ", line)
+            )
+            if not Expression(own.get("if", "'true'"), context, {}).value():
+                continue
+            text = script("deploy", name) if own["run"] == "|" else own["run"]
+            output.write_text("")
+            text = f"cd {own.get('working-directory', '.')}\n{text}"
+            if bash(text, root, RAN=str(ran), GITHUB_OUTPUT=str(output)):
+                break
+            for line in output.read_text().splitlines():
+                key, value = line.split("=", 1)
+                context[f"steps.{own['id']}.outputs.{key}"] = value
+        return ran.exists()
+
+
+def reported(cancelled: str, notes: str) -> bool:
+    """Return whether the issue job opens an issue; see REPORT."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        stub(root / "gh", REPORT)
+        name = (
+            "Open an issue unless one of its kind is open or someone cancelled the run"
+        )
+        status = bash(
+            script("issue", name),
+            root,
+            CANCELLED=cancelled,
+            NOTES=notes,
+            RAN=str(root / "ran"),
+            DATE="2026-01-01",
+            URL="https://example.invalid/o/r",
+            GITHUB_EVENT_NAME="push",
+            GITHUB_REPOSITORY="o/r",
+            GITHUB_RUN_ID="7",
+            GITHUB_SHA=PARENT,
+        )
+        if status:
+            msg = f"the step exits {status}"
+            raise AssertionError(msg)
+        return (root / "ran").exists()
 
 
 def star_step(reply: str, fails: int = 0) -> tuple[int, str, int, str]:
@@ -251,8 +455,10 @@ class Expression:
             return word[1:-1]
         if word.endswith("()"):
             return self.status[word[:-2]]
-        if re.fullmatch(r"needs\.[\w-]+\.outputs\.[\w-]+", word):
-            return self.context.get(word, "")
+        if word.startswith("contains("):
+            return word.split("'")[1] in self.context["needs.*.result"].split()
+        if re.fullmatch(r"(?:needs|steps)\.[\w-]+\.outputs\.[\w-]+", word):
+            self.context.setdefault(word, "")
         return self.context[word]
 
 
@@ -275,13 +481,10 @@ def simulate(
     ref: str,
     outputs: dict[str, dict[str, str]],
     failing: str = "",
-    groups: dict[str, str] | None = None,
+    how: str = "failure",
 ) -> dict[str, str]:
-    """Return each job's result: skipped, failure for job `failing`, else success.
-
-    Fills `groups` with each concurrency group; one is shared only by a job that runs.
-    """
-    context = {"github.event_name": event, "github.ref": ref, "github.run_id": RUN_ID}
+    """Return each job's result: skipped, `how` for job `failing`, else success."""
+    context = {"github.event_name": event, "github.ref": ref}
     ancestors: dict[str, set[str]] = {}
     results: dict[str, str] = {}
     for job in jobs():
@@ -297,20 +500,12 @@ def simulate(
             "success": all(r == "success" for r in above),
             "failure": "failure" in above,
         }
+        context["needs.*.result"] = " ".join(results[n] for n in needs)
         text = unwrap(own.get("if", "success()"))
         if not STATUS.search(text):
             text = f"success() && ({text})"
         ran = bool(Expression(text, context, status).value())
-        results[job] = (
-            ("failure" if job == failing else "success") if ran else "skipped"
-        )
-        if group := keys(job, 6, "concurrency").get("group"):
-            name = str(Expression(unwrap(group), context, status).value())
-            if (name == RUN_ID) == ran:
-                msg = f"job {job}, run {ran}, takes concurrency group {name}"
-                raise AssertionError(msg)
-            if groups is not None:
-                groups[job] = name
+        results[job] = (how if job == failing else "success") if ran else "skipped"
         context[f"needs.{job}.result"] = results[job]
         for key, value in outputs.get(job, {}).items() if ran else ():
             context[f"needs.{job}.outputs.{key}"] = value
@@ -328,7 +523,7 @@ class Deploy(unittest.TestCase):
     """A push to main deploys the website it changes; the nightly tags and deploys."""
 
     def test_push_deploys_without_tagging(self) -> None:
-        """A push of website changes, or of commits, deploys; no check or tag."""
+        """A push of website changes, or of commits, checks both parts, then deploys."""
         cases = {
             "website": (WEBSITE, PARENT, True),
             "other": (OTHER, PARENT, False),
@@ -338,28 +533,36 @@ class Deploy(unittest.TestCase):
             with self.subTest(case):
                 out = areas("push", changed, before)
                 self.assertEqual(out.get("website", ""), "true" if deploys else "")
-                self.assertEqual(out.get("matrix", ""), "")
+                self.assertEqual(out.get("matrix", ""), PARTS if deploys else "")
                 results = simulate("push", MAIN, {"changes": out})
-                want = "changes deploy" if deploys else "changes"
+                want = "changes check deploy" if deploys else "changes"
                 self.assertEqual(ran(results), want)
         out = areas("push", WEBSITE)
-        for failing in ("changes", "deploy"):
-            with self.subTest(failing=failing):
-                results = simulate("push", MAIN, {"changes": out}, failing)
+        for failing, how in itertools.product(("changes", "check", "deploy"), ENDS):
+            with self.subTest(failing=failing, how=how):
+                results = simulate("push", MAIN, {"changes": out}, failing, how)
                 self.assertEqual(results["tag"], "skipped")
                 self.assertEqual(results["issue"], "success")
+                if failing != "deploy":
+                    self.assertEqual(results["deploy"], "skipped")
 
-    def test_deploys_one_at_a_time(self) -> None:
-        """Workflow syntax, `jobs.<job_id>.concurrency`: one group, no run cancelled."""
-        self.assertEqual(
-            keys("deploy", 6, "concurrency")["cancel-in-progress"], "false"
-        )
-        push: dict[str, str] = {}
-        nightly: dict[str, str] = {}
-        simulate("push", MAIN, {"changes": areas("push", WEBSITE)}, groups=push)
-        tagged = {"changes": areas("schedule", ""), "tag": {"tagged": "true"}}
-        simulate("schedule", MAIN, tagged, groups=nightly)
-        self.assertEqual(push["deploy"], nightly["deploy"])
+    def test_no_deploy_without_the_parts(self) -> None:
+        """Skipped, failed or timed out parts stop the deploy, whatever else ran."""
+        tagged = {"tagged": "true"}
+        for event, changes in (
+            ("push", areas("push", WEBSITE)),
+            ("schedule", areas("schedule", "")),
+        ):
+            cases = {
+                "failed": (changes, "check", "failure"),
+                "timed out": (changes, "check", "cancelled"),
+                "skipped": ({**changes, "matrix": ""}, "", ""),
+            }
+            for case, (out, failing, how) in cases.items():
+                with self.subTest(event=event, case=case):
+                    outputs = {"changes": out, "tag": tagged}
+                    results = simulate(event, MAIN, outputs, failing, how)
+                    self.assertEqual(results["deploy"], "skipped")
 
     def test_pull_request_never_deploys(self) -> None:
         """Whatever the jobs output or fail, a pull request neither tags nor deploys."""
@@ -382,6 +585,12 @@ class Deploy(unittest.TestCase):
                 for job in ("tag", "deploy", "issue"):
                     self.assertEqual(results[job], "skipped")
 
+    def test_website_checked_in_both_parts(self) -> None:
+        """The matrix holds both parts of the website's check, each once."""
+        matrix = areas("pull_request", WEBSITE)["matrix"]
+        self.assertIn(PARTS[len('{"include":[') : -len("]}")], matrix)
+        self.assertEqual(matrix.count('"part"'), 2)
+
     def test_nightly(self) -> None:
         """Nightly: checks every area, tags, then deploys; a failure opens an issue."""
         out = areas("schedule", "")
@@ -392,8 +601,84 @@ class Deploy(unittest.TestCase):
         self.assertEqual(ran(results), "changes check ci deploy tag")
         results = simulate("schedule", MAIN, {"changes": out})
         self.assertEqual(ran(results), "changes check ci tag")
-        results = simulate("schedule", MAIN, tagged, "check")
-        self.assertEqual(ran(results), "changes check ci issue")
+        after = {
+            "check": "changes check ci issue",
+            "tag": "changes check ci issue tag",
+            "deploy": "changes check ci deploy issue tag",
+        }
+        for (failing, want), how in itertools.product(after.items(), ENDS):
+            with self.subTest(failing=failing, how=how):
+                # A tag job that fails has not said it tagged.
+                outputs = {"changes": out} if failing == "tag" else tagged
+                results = simulate("schedule", MAIN, outputs, failing, how)
+                self.assertEqual(ran(results), want)
+
+
+class Scripts(unittest.TestCase):
+    """What ci.yml's steps and the scripts they run do."""
+
+    def test_part_reaches_the_check(self) -> None:
+        """Each system's check gets the job's area and, if it has one, its part."""
+        for system in ("Linux", "macOS", "Windows"):
+            for area, part in (("website", "1/2"), ("core", "")):
+                with self.subTest(system=system, area=area):
+                    self.assertEqual(
+                        checked(system, area, part), f"{area} {part}".strip()
+                    )
+
+    def test_only_the_newest_website_is_deployed(self) -> None:
+        """A newer website on main, or no answer, keeps wrangler from running."""
+        for answer, deploys in (("true", True), ("false", False), ("", False)):
+            with self.subTest(answer=answer):
+                self.assertIs(deployed(answer), deploys)
+
+    def test_issue_unless_someone_cancelled(self) -> None:
+        """A failure, a timeout or an unread reason opens an issue; a person, none.
+
+        The messages are GitHub's, of a job past its time and of one cancelled.
+        """
+        timeout = "The job has exceeded the maximum execution time of 10m0s"
+        cases = {
+            "failure": ("", "", True),
+            "timeout": ("5", f"{timeout}\nThe operation was canceled.", True),
+            "unread": ("5", "", True),
+            "person": ("4 5", "The run was canceled by @o.", False),
+        }
+        for case, (cancelled, notes, opens) in cases.items():
+            with self.subTest(case):
+                self.assertIs(reported(cancelled, notes), opens)
+
+    def test_every_file_runs_in_one_part(self) -> None:
+        """Both parts together run each test file once, as no argument does."""
+        every = sorted(f"website/tests/{name}.test.mts" for name in TESTS)
+        for ran_files in (tested(), tested("1/2") + tested("2/2")):
+            self.assertEqual(" ".join(sorted(ran_files)), " ".join(every))
+
+    def test_deployed_build_is_tested(self) -> None:
+        """The build to deploy runs every test file but the tool's and the server's."""
+        every = [f"website/tests/{name}.test.mts" for name in ("new", "site", "stars")]
+        self.assertEqual(" ".join(sorted(tested("deploy"))), " ".join(every))
+
+    def test_newest(self) -> None:
+        """A commit is the newest until main's website differs from its own."""
+        for changed, newest in ((OTHER, "true"), (WEBSITE, "false")):
+            with self.subTest(changed), tempfile.TemporaryDirectory() as tmp:
+                root = pathlib.Path(tmp)
+                shutil.copytree(ROOT / "ci", root / "ci")
+                (root / "website/tests").mkdir(parents=True)
+                (root / "website/tests/a.mts").touch()
+                git(root, "init", "-q", "-b", "main")
+                git(root, "add", ".")
+                git(root, "commit", "-q", "-m", "a")
+                git(root, "checkout", "-q", "--detach")
+                self.assertEqual(is_newest(root), "true")
+                git(root, "checkout", "-q", "main")
+                (root / changed).parent.mkdir(parents=True, exist_ok=True)
+                (root / changed).touch()
+                git(root, "add", ".")
+                git(root, "commit", "-q", "-m", "b")
+                git(root, "checkout", "-q", "--detach", "HEAD^")
+                self.assertEqual(is_newest(root), newest)
 
 
 class Stars(unittest.TestCase):
@@ -405,6 +690,10 @@ class Stars(unittest.TestCase):
         self.assertIn("        id: stars", step("deploy", STARS))
         self.assertIn(
             "          PUBLIC_STARS: ${{ steps.stars.outputs.stars }}",
+            step("deploy", "Build the website"),
+        )
+        self.assertIn(
+            "        run: sh ci/check.sh website deploy",
             step("deploy", "Build the website"),
         )
 

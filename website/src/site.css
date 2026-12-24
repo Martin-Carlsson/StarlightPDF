@@ -73,22 +73,22 @@ a {
   }
 }
 
-/* The icon of the scheme a click switches to. */
-.theme-toggle .sun,
-:root[data-color-scheme="dark"] .theme-toggle .moon {
+/* The icon of the scheme there is. */
+.theme-toggle .moon,
+:root[data-color-scheme="dark"] .theme-toggle .sun {
   display: none;
 }
 
-:root[data-color-scheme="dark"] .theme-toggle .sun {
+:root[data-color-scheme="dark"] .theme-toggle .moon {
   display: block;
 }
 
 @media (prefers-color-scheme: dark) {
-  :root:not([data-color-scheme="light"]) .theme-toggle .moon {
+  :root:not([data-color-scheme="light"]) .theme-toggle .sun {
     display: none;
   }
 
-  :root:not([data-color-scheme="light"]) .theme-toggle .sun {
+  :root:not([data-color-scheme="light"]) .theme-toggle .moon {
     display: block;
   }
 }

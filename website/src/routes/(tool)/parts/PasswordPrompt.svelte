@@ -11,6 +11,7 @@ import {
 } from "@ui-sdk/svelte/dialog";
 import { Field, FieldError, FieldLabel } from "@ui-sdk/svelte/field";
 import { PasswordInput, PasswordInputControl, PasswordInputToggle } from "@ui-sdk/svelte/password-input";
+import { desk } from "../desk/desk.svelte.ts";
 import { type PasswordAnswer, type PasswordRequest, passwordDialog } from "../password.ts";
 import Icon from "./Icon.svelte";
 
@@ -39,6 +40,7 @@ async function submit(event: SubmitEvent): Promise<void> {
   }
   if (answer === null) {
     wrong = true;
+    desk.happened = { kind: "error" };
   } else {
     passwordDialog.close({ returnValue: answer });
   }
@@ -47,7 +49,12 @@ async function submit(event: SubmitEvent): Promise<void> {
 
 <Dialog
   controller={passwordDialog}
-  onOpenChange={() => {
+  onOpenChange={(opened) => {
+    desk.asking = opened;
+    // UI SDK's password input warns if it is removed while it has the focus.
+    if (document.activeElement instanceof HTMLInputElement) {
+      document.activeElement.blur();
+    }
     password = "";
     wrong = false;
   }}

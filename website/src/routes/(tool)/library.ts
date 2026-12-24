@@ -1,39 +1,73 @@
-// What the tools share over the library. Each call that may ask or take long is given the tool's job.
-import type { Document, ErrorCode, InsertPagesOptions, Page, RenderOptions, SaveOptions, Sink } from "starlightpdf";
-import type { PdfInput } from "./inputs.svelte.ts";
-import { Cancelled, type Job, type Question } from "./job.svelte.ts";
-import { askPassword } from "./password.ts";
+// What the desk and the tools share over the library.
+import type { Document, ErrorCode, Page, RenderOptions, SaveOptions, Sink } from "starlightpdf";
+import type { Job } from "./job.svelte.ts";
 
 const QUARTER = 90;
 const HALF = 180;
 const UNIT = /\/UserUnit (?<value>[+\d.]+)(?: (?<generation>\d+) R)?/u;
+const UNSUPPORTED = "It uses something that is not supported yet.";
+export const NOT_LOADED = "The PDF tools could not be loaded. Check your connection.";
+const PERIOD = /\.$/u;
 const EXTENSION = /\.[^.]*$/u;
 
-const LOSS = {
-  confirmLabel: "Continue anyway",
-  description: "Bookmarks, form fields, attachments, encryption and the like may not survive.",
-  title: "Some content will be left out",
-} satisfies Question;
-const SIGNATURES = {
-  confirmLabel: "Save anyway",
-  description: "The file is signed. Saving the change makes its signatures invalid.",
-  title: "Signatures will break",
-} satisfies Question;
+/** Whether the library has answered: importing it does not tell, as it runs in a worker. */
+let answers = false;
 
 /** The library, loaded on first use, as it runs only in a browser. */
 export async function loadLibrary(): Promise<typeof import("starlightpdf")> {
-  return await import("starlightpdf");
+  try {
+    const library = await import("starlightpdf");
+    if (!answers) {
+      await library.libraryVersion();
+      answers = true;
+    }
+    return library;
+  } catch (error) {
+    throw new Error(NOT_LOADED, { cause: error });
+  }
 }
 
 /** Whether `error` is the library's, with `code`. */
 export async function failedWith(error: unknown, code: ErrorCode): Promise<boolean> {
-  const { PdfError } = await loadLibrary();
-  return error instanceof PdfError && error.code === code;
+  const library = await loadLibrary().catch(() => null);
+  return library !== null && error instanceof library.PdfError && error.code === code;
 }
 
-/** What `error` says. */
+const DAMAGED = "This is not a PDF, or it is damaged.";
+const GONE = "It cannot be read any more: add it again.";
+const TOO_LARGE = "It is too large or too complex.";
+/** What the library's codes mean to someone who does not know PDF. */
+const CODES: Readonly<Record<string, string>> = {
+  BudgetExceeded: TOO_LARGE,
+  CapabilityMissing: UNSUPPORTED,
+  InvalidHeader: DAMAGED,
+  Io: GONE,
+  LimitExceeded: TOO_LARGE,
+  Malformed: DAMAGED,
+  NotImplemented: UNSUPPORTED,
+  Unsupported: UNSUPPORTED,
+};
+/** The browser's errors, by name, once a file is gone from the device. */
+const GONE_ERRORS = new Set(["NotFoundError", "NotReadableError"]);
+
+/** What `error` says itself; for the user, `plainly`. */
 export function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/** Why `error` happened, for the user: in plain words, then what the library says. */
+export function plainly(error: unknown): string {
+  // Errors that name a file have the library's as their cause.
+  let cause = error;
+  while (cause instanceof Error && cause.cause instanceof Error) {
+    ({ cause } = cause);
+  }
+  const said = messageOf(error);
+  if (cause instanceof Error && "code" in cause && typeof cause.code === "string") {
+    const plain = CODES[cause.code];
+    return plain === undefined ? said : `${plain} (${said})`;
+  }
+  return cause instanceof Error && GONE_ERRORS.has(cause.name) ? GONE : `${said.replace(PERIOD, "")}.`;
 }
 
 /** What `promise` gives, or why it fails, which a boundary's `failed` is not told. */
@@ -41,71 +75,8 @@ export async function outcomeOf<T>(promise: Promise<T>): Promise<{ value: T } | 
   try {
     return { value: await promise };
   } catch (error) {
-    return { why: messageOf(error) };
+    return { why: plainly(error) };
   }
-}
-
-async function attempt(input: PdfInput, password: string | undefined, strict: boolean): Promise<Document | null> {
-  const library = await loadLibrary();
-  try {
-    return await library.Document.open(input.source, null, password === undefined ? { strict } : { password, strict });
-  } catch (error) {
-    if (await failedWith(error, "InvalidPassword")) {
-      return null;
-    }
-    throw error;
-  }
-}
-
-/** Opens `input`, asking for its password if it is locked; throws `Cancelled` if none is given. Close the document. */
-export async function openInput(input: PdfInput, { strict = false } = {}): Promise<Document> {
-  let pdf = await attempt(input, input.password, strict);
-  if (pdf === null) {
-    const password = await askPassword({
-      check: async (candidate) => {
-        pdf = await attempt(input, candidate, strict);
-        return pdf !== null;
-      },
-      name: input.name,
-    });
-    if (password === undefined || pdf === null) {
-      throw new Cancelled();
-    }
-    input.password = password;
-  }
-  if (input.locked) {
-    input.encrypted = (await pdf.encryption()).cipher !== "Unencrypted";
-    input.pages = await pdf.pageCount();
-  }
-  return pdf;
-}
-
-/** Runs `change`, and if it fails with `code`, again with `allowed` once the user agrees to `question`. */
-async function asking<T>(
-  job: Job,
-  code: ErrorCode,
-  question: Question,
-  change: (allowed: boolean) => Promise<T>,
-): Promise<T> {
-  try {
-    return await change(job.agreed(question));
-  } catch (error) {
-    if (job.agreed(question) || !(await failedWith(error, code))) {
-      throw error;
-    }
-  }
-  await job.agree(question);
-  return change(true);
-}
-
-/** Inserts pages of `from` into `into`, asking before it drops what `into` cannot keep. */
-export async function insertPages(
-  job: Job,
-  into: Document,
-  from: Document,
-  options: InsertPagesOptions = {},
-): Promise<void> {
-  await asking(job, "LossRefused", LOSS, async (allowLoss) => into.insertPages(from, { ...options, allowLoss }));
 }
 
 async function toBlob(sink: Sink, type: string): Promise<Blob> {
@@ -114,18 +85,20 @@ async function toBlob(sink: Sink, type: string): Promise<Blob> {
   return new Blob([bytes.slice()], { type });
 }
 
-/** Saves `pdf`, reporting to `job` and asking before it breaks signatures. */
-export async function saveDocument(job: Job, pdf: Document, options: SaveOptions = {}): Promise<Blob> {
+/** Saves `pdf`, whose signatures, if it has any, break; reports to `job` if given. */
+export async function saveDocument(pdf: Document, job: Job | null = null, options: SaveOptions = {}): Promise<Blob> {
   const library = await loadLibrary();
-  return await asking(job, "SignaturesWouldBreak", SIGNATURES, async (breakSignatures) => {
-    const sink = await library.Sink.inMemory();
-    await pdf.save(sink, job.report, { ...options, breakSignatures });
-    return toBlob(sink, "application/pdf");
-  });
+  const sink = await library.Sink.inMemory();
+  await pdf.save(sink, job?.report ?? null, { ...options, breakSignatures: true });
+  return toBlob(sink, "application/pdf");
 }
 
 /** `page` as an image, PNG unless `options` says otherwise; reports to `job` if given. */
-export async function renderPage(page: Page, options: RenderOptions = {}, job: Job | null = null): Promise<Blob> {
+export async function renderPage(
+  page: Page,
+  options: RenderOptions = {},
+  job: Pick<Job, "report"> | null = null,
+): Promise<Blob> {
   const library = await loadLibrary();
   const sink = await library.Sink.inMemory();
   await page.render(sink, job?.report ?? null, options);

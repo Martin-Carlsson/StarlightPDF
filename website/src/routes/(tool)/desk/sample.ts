@@ -1,0 +1,62 @@
+// A small PDF to try the tool with.
+import type { Job } from "../job.svelte.ts";
+import { loadLibrary, saveDocument } from "../library.ts";
+
+/** Of a page in points: ISO 216 A5. */
+const PAGE = { height: 595, width: 420 };
+/** Pixels per point. */
+const SCALE = 2;
+const SHAPES = 14;
+const TURN = 2 * Math.PI;
+/** The angle between leaves of a plant, which never lines up. */
+const GOLDEN = 2.4;
+const COLOURS = [
+  ["#f6c445", "#d9480f"],
+  ["#8ecae6", "#1d4e89"],
+  ["#b7e4c7", "#2d6a4f"],
+  ["#f4acb7", "#9d4edd"],
+  ["#ffd6a5", "#bc4749"],
+  ["#cdb4db", "#3a0ca3"],
+] as const;
+
+/** A page of dots in a spiral with its number, as a PNG. */
+async function draw(number: number, [ground, ink]: readonly [string, string]): Promise<Blob> {
+  const canvas = new OffscreenCanvas(PAGE.width * SCALE, PAGE.height * SCALE);
+  const context = canvas.getContext("2d");
+  if (context) {
+    const { height, width } = canvas;
+    context.fillStyle = ground;
+    context.fillRect(0, 0, width, height);
+    context.fillStyle = ink;
+    for (let shape = 1; shape <= SHAPES * number; shape += 1) {
+      const reach = (Math.sqrt(shape / (SHAPES * number)) * width) / 2.4;
+      const angle = shape * GOLDEN;
+      const [x, y] = [width / 2 + reach * Math.cos(angle), height * 0.42 + reach * Math.sin(angle)];
+      context.beginPath();
+      context.arc(x, y, width / (18 + 4 * number), 0, TURN);
+      context.fill();
+    }
+    context.font = `700 ${width / 6}px sans-serif`;
+    context.textAlign = "center";
+    context.fillText(String(number), width / 2, height * 0.93);
+  }
+  return await canvas.convertToBlob();
+}
+
+export async function makeSample(job: Job): Promise<File> {
+  const { Document, Source } = await loadLibrary();
+  const pdf = await Document.create();
+  try {
+    for (const [index, colours] of COLOURS.entries()) {
+      job.step(index, COLOURS.length);
+      const page = await pdf.insertBlankPage(PAGE);
+      await page.drawImage(await Source.fromBlob(await draw(index + 1, colours)), null, null, { ...PAGE, x: 0, y: 0 });
+    }
+    await pdf.setInfoDictionary({ title: "Sample" });
+    return new File([await saveDocument(pdf, null, { optimizations: ["CompressStreams"] })], "sample.pdf", {
+      type: "application/pdf",
+    });
+  } finally {
+    await pdf.close();
+  }
+}
