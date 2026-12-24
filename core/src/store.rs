@@ -5152,7 +5152,7 @@ fn window_start(
 
 /// A stream's `entries` without a leading `Crypt` filter and its parameters (ISO 32000-2:2020,
 /// 7.4.10).
-fn without_crypt(entries: Vec<(Vec<u8>, Object)>) -> Vec<(Vec<u8>, Object)> {
+pub(crate) fn without_crypt(entries: Vec<(Vec<u8>, Object)>) -> Vec<(Vec<u8>, Object)> {
     let crypt =
         |object: Option<&Object>| matches!(object, Some(Object::Name(name)) if name == b"Crypt");
     let Some(filter) = entries

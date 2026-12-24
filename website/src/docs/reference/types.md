@@ -130,7 +130,7 @@ What changed after signing, from [`Signature.verify`](/docs/features/signatures)
 
 An encryption algorithm: `Aes128`, `Aes256`, `Rc4`, `Unencrypted`.
 
-[`Document.encryption`](/docs/features/encryption) reports every value. In `save`'s `cipher` option, only `Unencrypted` (remove encryption) works; unset keeps the source's encryption; the others fail `NotImplemented`.
+[`Document.encryption`](/docs/features/encryption) reports every value. In `save`'s `cipher` option, unset keeps the source's encryption, `Unencrypted` removes it and the others [protect with passwords](/docs/features/encryption#protect-with-passwords).
 
 ## ColorSpace
 
@@ -234,7 +234,7 @@ A whole-file optimization in [`Document.save`](/docs/features/save)'s `optimizat
 
 ## Permission
 
-A user permission (ISO 32000-2:2020, 7.6.4.2): `Annotate`, `Assemble`, `Copy`, `Edit`, `FillForms`, `Print`, `PrintHighQuality`. Reported in [`Encryption`](#encryption)'s `restrictions`. Setting restrictions in `save` fails `NotImplemented`.
+A user permission (ISO 32000-2:2020, 7.6.4.2): `Annotate`, `Assemble`, `Copy`, `Edit`, `FillForms`, `Print`, `PrintHighQuality`. Reported in [`Encryption`](#encryption)'s `restrictions`, denied by `save`'s `restrictions`.
 
 ## RasterFormat
 

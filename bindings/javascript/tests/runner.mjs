@@ -76,7 +76,7 @@ const PERMISSIONS = ["Annotate", "Assemble", "Copy", "Edit", "FillForms", "Print
 const STANDARDS = ["PdfA2B"];
 /** Each `usage=` value. */
 const USAGES = ["Display", "Print"];
-/** The save options' keys. */
+/** The save options' keys, and `saved_password=`, which opens what was saved instead of `password=`. */
 export const SAVE = [
   "allow_loss",
   "break_signatures",
@@ -90,6 +90,7 @@ export const SAVE = [
   "owner_password",
   "recipients",
   "restrictions",
+  "saved_password",
   "standards",
   "user_password",
   "version",
@@ -935,11 +936,16 @@ export async function save(document, sink, given) {
 /** The `save.tsv` case running while its digests are wanted: its position, arguments, saves and where they go. @type {{ position: string, args: string, count: number, digest: (line: string) => Promise<void> } | undefined} */
 let digesting;
 
-/** Gives a line of the SHA-256 of `bytes`, `position[#N]\targuments\tdigest` with N counting the saves from the second, for the `save.tsv` case running, unless `document` saved `bytes` encrypted with `given` options. @type {(document: Document, given: Map<string, string>, bytes: Uint8Array) => Promise<void>} */
+/** Gives a line of the SHA-256 of `bytes`, `position[#N]\targuments\tdigest` with N counting the saves from the second, for the `save.tsv` case running, unless `document` saved `bytes` with `given` options encrypted by AES or as its source was. @type {(document: Document, given: Map<string, string>, bytes: Uint8Array) => Promise<void>} */
 export async function digest(document, given, bytes) {
+  if (digesting === undefined) {
+    return;
+  }
+  const cipher = given.get("cipher");
   if (
-    digesting === undefined ||
-    (given.get("cipher") !== "Unencrypted" && (await document.encryption()).cipher !== "Unencrypted")
+    cipher === undefined
+      ? (await document.encryption()).cipher !== "Unencrypted"
+      : !["Rc4", "Unencrypted"].includes(cipher)
   ) {
     return;
   }
@@ -1015,9 +1021,11 @@ export async function open(api, made, given) {
   return policy === null ? api.Document.open(made) : api.Document.open(made, policy);
 }
 
-/** Opens `bytes` with the open options `given`. @type {(api: Api, bytes: Uint8Array, given: Map<string, string>) => Promise<Document>} */
+/** Opens the saved `bytes` with the open options `given`, `saved_password=` for `password=`; empty: without a password. @type {(api: Api, bytes: Uint8Array, given: Map<string, string>) => Promise<Document>} */
 export async function reopen(api, bytes, given) {
-  return open(api, await api.Source.fromBytes(bytes), given);
+  const password = given.get("saved_password");
+  const opening = password === undefined ? given : new Map([...given, ["password", password]]);
+  return open(api, await api.Source.fromBytes(bytes), opening);
 }
 
 /** The parts of `document` split by the split options `given`. @type {(document: Document, given: Map<string, string>) => Promise<Document[]>} */
