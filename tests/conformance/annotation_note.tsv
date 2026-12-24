@@ -1,0 +1,15 @@
+# Grammar: annotation_info.tsv. Clauses are ISO 32000-2:2020; positions are points on the page as displayed.
+# 12.5.6.4: a note is 20 by 20 from the position given, yellow; without icon, Note
+annotation_bytes	tests/corpus/annotate/blocks.pdf	add=Note	x=50	y=60	read=info	Note 50,60,20,20|author=|color=#ffff00|contents=|icon=Note|line_ending=Plain|modified=|name=|opacity=1|path=|popup=false|quads=|target=
+# Table 175: each icon name, written as Name and read back from the save
+annotation_bytes	tests/corpus/annotate/blocks.pdf	add=Note	x=50	y=60	icon=Comment	saved	read=info	Note 50,60,20,20|author=|color=#ffff00|contents=|icon=Comment|line_ending=Plain|modified=|name=|opacity=1|path=|popup=false|quads=|target=
+annotation_bytes	tests/corpus/annotate/blocks.pdf	add=Note	x=50	y=60	icon=Help	saved	read=info	Note 50,60,20,20|author=|color=#ffff00|contents=|icon=Help|line_ending=Plain|modified=|name=|opacity=1|path=|popup=false|quads=|target=
+annotation_bytes	tests/corpus/annotate/blocks.pdf	add=Note	x=50	y=60	icon=Insert	saved	read=info	Note 50,60,20,20|author=|color=#ffff00|contents=|icon=Insert|line_ending=Plain|modified=|name=|opacity=1|path=|popup=false|quads=|target=
+annotation_bytes	tests/corpus/annotate/blocks.pdf	add=Note	x=50	y=60	icon=Key	saved	read=info	Note 50,60,20,20|author=|color=#ffff00|contents=|icon=Key|line_ending=Plain|modified=|name=|opacity=1|path=|popup=false|quads=|target=
+annotation_bytes	tests/corpus/annotate/blocks.pdf	add=Note	x=50	y=60	icon=NewParagraph	saved	read=info	Note 50,60,20,20|author=|color=#ffff00|contents=|icon=NewParagraph|line_ending=Plain|modified=|name=|opacity=1|path=|popup=false|quads=|target=
+annotation_bytes	tests/corpus/annotate/blocks.pdf	add=Note	x=50	y=60	icon=Note	saved	read=info	Note 50,60,20,20|author=|color=#ffff00|contents=|icon=Note|line_ending=Plain|modified=|name=|opacity=1|path=|popup=false|quads=|target=
+annotation_bytes	tests/corpus/annotate/blocks.pdf	add=Note	x=50	y=60	icon=Paragraph	saved	read=info	Note 50,60,20,20|author=|color=#ffff00|contents=|icon=Paragraph|line_ending=Plain|modified=|name=|opacity=1|path=|popup=false|quads=|target=
+# 12.5.6.14: popup adds after the note a Popup 200 by 120, its top left at the note's top right, and the note's Popup names it
+annotation_bytes	tests/corpus/annotate/blocks.pdf	add=Note	x=50	y=60	popup	read=list	Note 50,60,20,20 c=ffff00;Popup 70,60,200,120
+annotation_bytes	tests/corpus/annotate/blocks.pdf	add=Note	x=50	y=60	popup	saved	read=list	Note 50,60,20,20 c=ffff00;Popup 70,60,200,120
+annotation_bytes	tests/corpus/annotate/blocks.pdf	add=Note	x=50	y=60	popup	saved	read=info	Note 50,60,20,20|author=|color=#ffff00|contents=|icon=Note|line_ending=Plain|modified=|name=|opacity=1|path=|popup=true|quads=|target=

@@ -1,0 +1,53 @@
+%PDF-2.0
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> /Contents 4 0 R /Annots [5 0 R 6 0 R 7 0 R 8 0 R 9 0 R 10 0 R] >>
+endobj
+4 0 obj
+<< /Length 0 >>
+stream
+
+endstream
+endobj
+5 0 obj
+<< /Type /Annot /Subtype /Text /Rect [20 160 40 180] /T <FEFF005A006F00EB> /M (D:20261224120000+01'00') /Name /Key /P 3 0 R >>
+endobj
+6 0 obj
+<< /Type /Annot /Subtype /Line /Rect [15 125 125 185] /L [20 180 120 130] /LE [/OpenArrow /ClosedArrow] /T (Ada) /M (D:20260102030405Z) /P 3 0 R >>
+endobj
+7 0 obj
+<< /Type /Annot /Subtype /PolyLine /Rect [15 55 105 105] /Vertices [20 100 60 60 100 100] /LE [/None /OpenArrow] /P 3 0 R >>
+endobj
+8 0 obj
+<< /Type /Annot /Subtype /Polygon /Rect [115 55 185 105] /Vertices [120 100 180 100 150 60] /P 3 0 R >>
+endobj
+9 0 obj
+<< /Type /Annot /Subtype /Ink /Rect [15 15 85 45] /InkList [[20 40 40 20] [60 40 80 40 80 20]] /P 3 0 R >>
+endobj
+10 0 obj
+<< /Type /Annot /Subtype /Line /Rect [115 15 185 45] /L [120 40 180 20] /LE [/Square /Square] /M (yesterday) /P 3 0 R >>
+endobj
+xref
+0 11
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000121 00000 n 
+0000000272 00000 n 
+0000000321 00000 n 
+0000000463 00000 n 
+0000000626 00000 n 
+0000000766 00000 n 
+0000000885 00000 n 
+0000001007 00000 n 
+trailer
+<< /Size 11 /Root 1 0 R >>
+startxref
+1144
+%%EOF

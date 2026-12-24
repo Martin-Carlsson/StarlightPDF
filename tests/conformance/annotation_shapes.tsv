@@ -1,0 +1,15 @@
+# Grammar: annotation_info.tsv. Clauses are ISO 32000-2:2020; positions are points on the page as displayed.
+# 12.5.6.8: a square or circle annotation in the rectangle given, red
+annotation_bytes	tests/corpus/annotate/blocks.pdf	add=Rectangle	x=20	y=30	width=60	height=40	read=info	Rectangle 20,30,60,40|author=|color=#ff0000|contents=|icon=|line_ending=Plain|modified=|name=|opacity=1|path=|popup=false|quads=|target=
+annotation_bytes	tests/corpus/annotate/blocks.pdf	add=Ellipse	x=20	y=30	width=60	height=40	saved	read=info	Ellipse 20,30,60,40|author=|color=#ff0000|contents=|icon=|line_ending=Plain|modified=|name=|opacity=1|path=|popup=false|quads=|target=
+# 12.5.6.7: a line of one segment; Rect bounds its points padded by 0.5, half its stroke, or by 5 with an arrowhead at its end
+annotation_bytes	tests/corpus/annotate/blocks.pdf	add=Line	path=M 20 30 L 120 80	read=info	Line 19.5,29.5,101,51|author=|color=#ff0000|contents=|icon=|line_ending=Plain|modified=|name=|opacity=1|path=M 20 30 L 120 80|popup=false|quads=|target=
+annotation_bytes	tests/corpus/annotate/blocks.pdf	add=Line	path=M 20 30 L 120 80	line_ending=OpenArrow	saved	read=info	Line 15,25,110,60|author=|color=#ff0000|contents=|icon=|line_ending=OpenArrow|modified=|name=|opacity=1|path=M 20 30 L 120 80|popup=false|quads=|target=
+# 12.5.6.9: a polyline; relative, H and V commands give absolute points, Z the run's first point again
+annotation_bytes	tests/corpus/annotate/blocks.pdf	add=Polyline	path=m 20 30 h 40 v 50 l -40 0 z	read=info	Polyline 19.5,29.5,41,51|author=|color=#ff0000|contents=|icon=|line_ending=Plain|modified=|name=|opacity=1|path=M 20 30 L 60 30 L 60 80 L 20 80 L 20 30|popup=false|quads=|target=
+annotation_bytes	tests/corpus/annotate/blocks.pdf	add=Polyline	path=M 20 30 L 60 90 L 100 30	line_ending=ClosedArrow	saved	read=info	Polyline 15,25,90,70|author=|color=#ff0000|contents=|icon=|line_ending=ClosedArrow|modified=|name=|opacity=1|path=M 20 30 L 60 90 L 100 30|popup=false|quads=|target=
+# 12.5.6.9: a polygon is closed, with or without Z
+annotation_bytes	tests/corpus/annotate/blocks.pdf	add=Polygon	path=M 20 30 L 100 30 L 60 90	read=info	Polygon 19.5,29.5,81,61|author=|color=#ff0000|contents=|icon=|line_ending=Plain|modified=|name=|opacity=1|path=M 20 30 L 100 30 L 60 90 Z|popup=false|quads=|target=
+annotation_bytes	tests/corpus/annotate/blocks.pdf	add=Polygon	path=M 20 30 L 100 30 L 60 90 Z	saved	read=info	Polygon 19.5,29.5,81,61|author=|color=#ff0000|contents=|icon=|line_ending=Plain|modified=|name=|opacity=1|path=M 20 30 L 100 30 L 60 90 Z|popup=false|quads=|target=
+# 12.5.6.13: ink of two runs
+annotation_bytes	tests/corpus/annotate/blocks.pdf	add=Ink	path=M 20 30 L 40 50 M 60 30 L 80 30 L 80 50	saved	read=info	Ink 19.5,29.5,61,21|author=|color=#ff0000|contents=|icon=|line_ending=Plain|modified=|name=|opacity=1|path=M 20 30 L 40 50 M 60 30 L 80 30 L 80 50|popup=false|quads=|target=

@@ -1,0 +1,11 @@
+# Grammar: annotation_info.tsv. Clauses are ISO 32000-2:2020; positions are points on the page as displayed.
+# Free text, stamps, attachments, media and 3D models are not added, whatever their properties
+annotation_bytes	tests/corpus/annotate/blocks.pdf	add=FreeText	read=info	NotImplemented
+annotation_bytes	tests/corpus/annotate/blocks.pdf	add=RubberStamp	read=info	NotImplemented
+annotation_bytes	tests/corpus/annotate/blocks.pdf	add=FileAttachment	read=info	NotImplemented
+annotation_bytes	tests/corpus/annotate/blocks.pdf	add=Media	read=info	NotImplemented
+annotation_bytes	tests/corpus/annotate/blocks.pdf	add=Model3d	read=info	NotImplemented
+# Nor a link running a script, added or set; a URI only containing javascript: is added
+annotation_bytes	tests/corpus/annotate/blocks.pdf	add=Link	x=20	y=30	width=60	height=20	target=javascript:app.alert(1)	read=info	NotImplemented
+annotation_bytes	tests/corpus/redact/annotations.pdf	at=0	set_target=javascript:app.alert(1)	read=info	NotImplemented
+annotation_bytes	tests/corpus/annotate/blocks.pdf	add=Link	x=20	y=30	width=60	height=20	target=https://example.invalid/?javascript:app.alert(1)	read=info	Link 20,30,60,20|author=|color=|contents=|icon=|line_ending=Plain|modified=|name=|opacity=1|path=|popup=false|quads=|target=https://example.invalid/?javascript:app.alert(1)
