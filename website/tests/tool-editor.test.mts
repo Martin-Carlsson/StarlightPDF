@@ -52,7 +52,7 @@ async function open(page: ToolPage, file: string, number = 1): Promise<void> {
 }
 
 /** Presses a key of the editor whose name one of the console has too. */
-async function use(page: ToolPage, name: "Hand" | "Redact" | "Redo" | "Rotate right" | "Undo"): Promise<void> {
+async function use(page: ToolPage, name: "Hand" | "Redact" | "Redo" | "Rotate right" | "Text" | "Undo"): Promise<void> {
   const key = `document.querySelector("[role=dialog] [aria-label='${name}']:not([aria-disabled=true])")`;
   await page.run(`(await until("${name}", () => ${key})).click();`);
 }
@@ -577,13 +577,11 @@ it("tools to come can be reached and say so", { timeout: LIMIT }, async () => {
     await page.choose(corpus("blocks", "order.pdf"));
     await open(page, "order.pdf");
     await page.reach("Hand");
-    for (const name of ["Text", "Draw", "Highlight and notes", "Sign and fill forms"]) {
-      await page.reach(name, "down");
-      const told = `[document.activeElement.getAttribute("aria-disabled"),
+    await page.reach("Sign digitally", "down");
+    const told = `[document.activeElement.getAttribute("aria-disabled"),
   [...document.querySelectorAll("[role=tooltip]")].filter((tip) => tip.checkVisibility()).map((tip) => tip.textContent.trim())]`;
-      const expected = ["true", ["Not implemented yet"]];
-      assert.deepEqual(await page.settled(told, expected), expected, name);
-    }
+    const expected = ["true", ["Not implemented yet"]];
+    assert.deepEqual(await page.settled(told, expected), expected);
   });
 });
 
@@ -914,5 +912,50 @@ it("closing asks before it loses an image", { timeout: LIMIT }, async () => {
     await page.press("escape");
     await page.click("Discard edit");
     assert.equal(await page.settled(OPEN, false), false);
+  });
+});
+
+/** Page script: a newer version of the site waits, as its service worker tells. */
+const NEWER = `const waiting = new EventTarget();
+waiting.postMessage = (_, ports) => {
+  if (ports) {
+    ports[0].postMessage({ kept: true, version: "newer" });
+  } else {
+    waiting.dispatchEvent(new Event("statechange"));
+  }
+};
+const registration = Object.assign(new EventTarget(), { active: null, installing: null, waiting });
+Object.defineProperty(navigator.serviceWorker, "ready", { value: Promise.resolve(registration) });`;
+
+it("Reload for a new version asks before it loses an edit, which stays if the user does", {
+  timeout: LIMIT,
+}, async () => {
+  await onTool(async (page) => {
+    await page.visit("/", NEWER);
+    await page.choose(corpus("blocks", "order.pdf"));
+    await page.run(
+      'await until("the files to be remembered", () => dispatchEvent(new Event("beforeunload", { cancelable: true })));',
+    );
+    await page.run('await until("the key", () => document.querySelector(".display-reload"));');
+    await page.click("Redact");
+    await page.shown(1);
+    await use(page, "Text");
+    await page.click("Add text");
+    await page.fill("Text", "Not lost");
+    const reload = `globalThis.asked = [];
+document.querySelector(".display-reload").click();`;
+    // After the page's own.
+    await page.run('addEventListener("beforeunload", (event) => globalThis.asked.push(event.defaultPrevented));');
+    page.leaves = false;
+    await page.run(reload);
+    assert.deepEqual(await page.settled("globalThis.asked", [true]), [true]);
+    const rows =
+      '[...document.querySelectorAll("[role=dialog] .edit-row")].map((row) => row.textContent.includes("Not lost"))';
+    assert.deepEqual(await page.settled(rows, [true]), [true]);
+    await page.click("Remove text 1 on page 1");
+    assert.deepEqual(await page.settled(rows, []), []);
+    await page.run(`globalThis.old = true;\n${reload}`);
+    await page.run('await until("the new version", () => !globalThis.old);');
+    assert.deepEqual(...(await page.desk(["order.pdf", "Page 1"])));
   });
 });

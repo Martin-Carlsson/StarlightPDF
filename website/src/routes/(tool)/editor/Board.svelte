@@ -1,7 +1,7 @@
 <script lang="ts">
 import type { ChangeDetails, ResizeBox, ResizeHandle } from "@ui-sdk/core";
 import { MediaQuery } from "svelte/reactivity";
-import { type PageRef, QUARTER, sizeOf } from "../desk/file.ts";
+import { type PageRef, sizeOf } from "../desk/file.ts";
 import type { Size } from "../library.ts";
 import {
   BoardBox,
@@ -13,9 +13,11 @@ import {
   type createBoardController,
   type Zoom,
 } from "./board.ts";
+import { boxed, type Content } from "./edits.ts";
+import Face from "./Face.svelte";
 import { LEAST_CROP, millimetres, type Point, type Side, sameSize, shared, sideOf } from "./geometry.ts";
 import PageFace from "./PageFace.svelte";
-import { fateOf, type Listed, type Session } from "./session.svelte.ts";
+import { fateOf, type Session } from "./session.svelte.ts";
 
 interface Props {
   controller: ReturnType<typeof createBoardController>;
@@ -23,6 +25,8 @@ interface Props {
   describedby: string | undefined;
   /** Is told whether the page shows larger than it is ever drawn. */
   onBlurred: (is: boolean) => void;
+  /** Is told what to have typed or shown of what is on the page. */
+  onOpen: (id: string) => void;
   onRemove: (id: string) => void;
   onZoom: (zoom: Zoom) => void;
   page: PageRef;
@@ -42,7 +46,7 @@ const SIDES: readonly (readonly [side: Side, name: string])[] = [
 ];
 const CORNERS: readonly ResizeHandle[] = ["nw", "ne", "sw", "se"];
 
-const { controller, describedby, onBlurred, onRemove, onZoom, page, session }: Props = $props();
+const { controller, describedby, onBlurred, onOpen, onRemove, onZoom, page, session }: Props = $props();
 
 const coarse = new MediaQuery("pointer: coarse", false);
 const { sheet } = $derived(session);
@@ -57,8 +61,10 @@ const whole = $derived.by(() => {
   const { height, width } = sheet;
   return page.turns % 2 === 0 ? { height, width } : { height: width, width: height };
 });
-const images = $derived(new Map(session.shown.map(({ id, image }) => [id, image])));
-const turns = $derived(new Map(session.shown.map((edit) => [edit.id, edit.turns])));
+const edits = $derived(new Map(session.shown.map((edit) => [edit.id, edit])));
+const held = $derived(new Map(session.held.map((one) => [one.id, one])));
+/** What cannot be told from what it lies on, or is thinner than a pointer is exact, in points. */
+const THIN = 6;
 let failed = $state.raw<{ readonly page: PageRef; readonly why: string } | null>(null);
 /** Why the page cannot be shown. */
 const failure = $derived(failed?.page === page ? failed.why : null);
@@ -112,22 +118,56 @@ function outline(area: readonly Point[]): string {
   return `M${area.map(({ x, y }) => `${x} ${y}`).join("L")}Z`;
 }
 
+/** The outline of `box` and its diagonals. */
+function struck({ height, width, x, y }: ResizeBox): string {
+  return `M${x} ${y}h${width}v${height}h${-width}ZL${x + width} ${y + height}M${x + width} ${y}L${x} ${y + height}`;
+}
+
 function nameOf(id: string): string {
-  return session.mode === "crop" ? "Crop" : (session.shown.find((edit) => edit.id === id)?.name ?? "New box");
+  return session.mode === "crop" ? "Crop" : (edits.get(id)?.name ?? held.get(id)?.name ?? "New box");
+}
+
+/** Whether `id` stays where it is: it is on words of the page, or in the file already. */
+function isFixed(id: string): boolean {
+  return held.has(id) || edits.get(id)?.kind === "marking";
+}
+
+/** What tells the look of `id`; `draft` is the key of what is being drawn. */
+function kindOf(id: string, draft: string | null): string {
+  if (session.mode === "crop") {
+    return "crop";
+  }
+  if (id === draft) {
+    return session.mode === "redact" ? "box" : "draft";
+  }
+  return held.has(id) ? "held" : (edits.get(id)?.kind ?? "box");
+}
+
+/** What is being drawn along `trace`, or in `box`. */
+function drafted(
+  trace: readonly Point[],
+  box: ResizeBox,
+): { readonly box: ResizeBox; readonly content: Content } | null {
+  const [from, to] = [trace[0], trace.at(-1)];
+  if (!(from && to)) {
+    return null;
+  }
+  if (session.mode === "highlight") {
+    const found = session.marking(from, to);
+    return found && { box: found.box, content: { ...session.looks.marking, ...found, kind: "marking", text: "" } };
+  }
+  if (session.mode !== "draw") {
+    return null;
+  }
+  const { shape } = session.looks.shape;
+  const way = shape === "pen" ? trace : [from, to];
+  const drawn = shape === "line" || shape === "pen" ? boxed(way, size) : { box, fractions: [] };
+  return { box: drawn.box, content: { ...session.looks.shape, kind: "shape", points: drawn.fractions } };
 }
 
 function focus(element: SVGElement): void {
   element.focus();
   session.wanted = null;
-}
-
-/** Shows `blob` in the image. */
-function pictured(blob: Blob): (element: SVGElement) => () => void {
-  return (element) => {
-    const url = URL.createObjectURL(blob);
-    element.setAttribute("href", url);
-    return () => URL.revokeObjectURL(url);
-  };
 }
 
 /** Starts at the top of `_page`, or fits it again once it is turned or shows without its crop. */
@@ -136,21 +176,6 @@ function restarted(_page: PageRef, _whole: Size | null): () => void {
 }
 </script>
 
-{#snippet picture(image: NonNullable<Listed["image"]>, quarters: number, box: Listed["box"])}
-  <!-- Turned about its middle: then its sides are swapped if they are across. -->
-  {const upright = $derived(quarters % 2 === 0 ? box : { height: box.width, width: box.height })}
-  <image
-    x={box.x + (box.width - upright.width) / 2}
-    y={box.y + (box.height - upright.height) / 2}
-    width={upright.width}
-    height={upright.height}
-    transform={`rotate(${quarters * QUARTER} ${box.x + box.width / 2} ${box.y + box.height / 2})`}
-    class="picture"
-    preserveAspectRatio="none"
-    {@attach pictured(image.blob)}
-  />
-{/snippet}
-
 {#if failure !== null}
   <p class="empty">Cannot show the page: {failure}</p>
 {/if}
@@ -158,21 +183,33 @@ function restarted(_page: PageRef, _whole: Size | null): () => void {
   class="board select-none"
   hidden={failure !== null}
   {controller}
-  drawing={session.mode === "redact" || sheet !== null}
+  drawing={!(session.mode === "hand" || session.mode === "forms" || (session.mode === "crop" && sheet === null))}
   draws={session.mode === "crop" ? (Object.keys(session.boxes)[0] ?? null) : null}
   {size}
   label={nameOf}
   least={session.mode === "crop" ? LEAST_CROP : undefined}
-  keeps={(id: string) => Boolean(images.get(id))}
+  fixed={isFixed}
+  keeps={(id: string) => edits.get(id)?.kind === "image"}
   boxes={session.boxes}
-  onBoxesChange={(boxes: Boxes, { reason }: ChangeDetails) => session.update(boxes, reason === "resize-key")}
-  onDrawn={(id: string) => {
-    session.wanted = id;
+  onBoxesChange={(boxes: Boxes, details: ChangeDetails) => {
+    if (!session.update(boxes, details.reason === "resize-key", controller.trace())) {
+      details.cancel();
+    }
   }}
+  onDrawn={(id: string) => {
+    // What was drawn may be typed in first.
+    session.wanted = session.asked === null ? id : null;
+  }}
+  onNudge={(id: string, by: Point, shift: boolean) => session.nudge(id, by.x + by.y, shift)}
+  {onOpen}
+  onTap={(at: Point) => session.tap(at)}
   selected={session.selected}
-  onSelectedChange={(selected: string | null) => {
+  onSelectedChange={(selected: string | null, { reason }: ChangeDetails) => {
     session.selected = selected;
     session.marked = null;
+    if (selected !== null && reason === "item-press" && session.mode === "forms") {
+      onOpen(selected);
+    }
   }}
   {onRemove}
   {onZoom}
@@ -185,7 +222,17 @@ function restarted(_page: PageRef, _whole: Size | null): () => void {
     viewBox={`0 0 ${size.width} ${size.height}`}
     {@attach restarted(page, whole)}
   >
-    {#snippet children({ boxes, scale }: { boxes: Boxes; scale: number })}
+    {#snippet children({
+      boxes,
+      draft,
+      scale,
+      trace,
+    }: {
+      boxes: Boxes;
+      draft: string | null;
+      scale: number;
+      trace: readonly Point[];
+    })}
       {#key `${page.id} ${page.source.id} ${whole !== null}`}
         <PageFace
           {page}
@@ -210,24 +257,26 @@ function restarted(_page: PageRef, _whole: Size | null): () => void {
         {/each}
         {#if session.mode === "crop"}
           {#each session.shown as edit (edit.id)}
-            {#if edit.image}
-              {@render picture(edit.image, edit.turns, edit.box)}
-            {:else}
-              <rect class="still" x={edit.box.x} y={edit.box.y} width={edit.box.width} height={edit.box.height} />
-            {/if}
+            <Face box={edit.box} content={edit} layout={session.layoutOf(edit)} turns={edit.turns} />
           {/each}
         {/if}
       </g>
       {#each Object.entries(boxes) as [id, box] (id)}
-        {const image = $derived(images.get(id))}
-        {#if image}
-          {@render picture(image, turns.get(id) ?? 0, box)}
+        {const edit = $derived(edits.get(id))}
+        {const drawn = $derived(id === draft ? drafted(trace, box) : null)}
+        {const kind = $derived(drawn ? "trace" : kindOf(id, draft))}
+        {#if drawn}
+          <Face box={drawn.box} content={drawn.content} turns={0} />
+        {:else if edit && edit.kind !== "box" && session.mode !== "crop"}
+          <Face {box} content={edit} layout={session.layoutOf(edit)} turns={edit.turns} />
         {/if}
         <BoardBox
           value={id}
           aria-label={nameOf(id)}
           data-all={session.mode === "crop" && sameSize(box, size) ? "" : undefined}
-          data-kind={session.mode === "crop" ? "crop" : image ? "image" : "box"}
+          data-kind={kind}
+          data-problem={edit && session.problemOf(edit) !== null ? "" : undefined}
+          data-thin={Math.min(box.width, box.height) < THIN ? "" : undefined}
           x={box.x}
           y={box.y}
           width={box.width}
@@ -238,6 +287,14 @@ function restarted(_page: PageRef, _whole: Size | null): () => void {
           {/snippet}
         </BoardBox>
       {/each}
+      <g transform={`translate(${origin.x} ${origin.y})`}>
+        {#each session.going as { box, id, name } (id)}
+          <path class="going" d={struck(box)}><title>{name}, to be deleted</title></path>
+        {/each}
+      </g>
+      {#each session.pointed as place, index (index)}
+        <rect class="pointed" x={place.x} y={place.y} width={place.width} height={place.height} />
+      {/each}
       {const kept = $derived(session.mode === "crop" ? Object.values(boxes)[0] : session.crop?.box)}
       {const seen = $derived(kept && shared(kept, { ...size, x: 0, y: 0 }))}
       {#if seen}
@@ -247,9 +304,9 @@ function restarted(_page: PageRef, _whole: Size | null): () => void {
         />
       {/if}
       <!-- A crop is there to be changed at once. -->
-      {const held = $derived(session.mode === "crop" ? (Object.keys(boxes)[0] ?? null) : session.selected)}
-      {const chosen = $derived(held === null ? undefined : boxes[held])}
-      {#if held !== null && chosen}
+      {const pulled = $derived(session.mode === "crop" ? (Object.keys(boxes)[0] ?? null) : session.selected)}
+      {const chosen = $derived(pulled === null ? undefined : boxes[pulled])}
+      {#if pulled !== null && chosen && !isFixed(pulled) && edits.get(pulled)?.kind !== "note"}
         {const sizes = $derived<[number, number]>(coarse.current ? [FINGER_HANDLE, FINGER_REACH] : [HANDLE, REACH])}
         {const [wide, high] = $derived([chosen.width / scale, chosen.height / scale])}
         {const [inX, outX] = $derived(span(wide, high, sizes).map((part) => part * scale) as [number, number])}
@@ -260,7 +317,7 @@ function restarted(_page: PageRef, _whole: Size | null): () => void {
             {const line = $derived(sideOf(chosen, side))}
             {const knob = $derived(sizes[0] * scale)}
             <BoardSide
-              box={held}
+              box={pulled}
               id={side}
               {side}
               aria-label={`${name} side of crop`}
@@ -286,13 +343,14 @@ function restarted(_page: PageRef, _whole: Size | null): () => void {
           ])}
           <rect
             class="knob"
+            data-over={session.chosen?.kind === "text" ? "" : undefined}
             x={east ? chosen.x + chosen.width + outX - width : chosen.x - outX}
             y={south ? chosen.y + chosen.height + outY - height : chosen.y - outY}
             {width}
             {height}
           />
           <BoardHandle
-            box={held}
+            box={pulled}
             {corner}
             id={corner}
             x={east ? chosen.x + chosen.width - inX : chosen.x - outX}

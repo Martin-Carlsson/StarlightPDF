@@ -506,7 +506,7 @@ it("the focus goes on to the console once the first file is added", { timeout: L
   await onTool(async (page) => {
     await page.reach("Try a sample");
     await page.press("enter");
-    assert.equal(await page.settled('document.querySelectorAll("[role=option]").length', 6), 6);
+    assert.equal(await page.settled('document.querySelectorAll("[role=option]").length', 7), 7);
     assert.equal(await page.settled(FOCUSED, "Add files"), "Add files");
   });
 });
@@ -723,7 +723,7 @@ it("the display does not go on about opening the sample once it is there", { tim
   await onTool(async (page) => {
     // Within the moment for which the display holds what came of a job, as drawing the sample is one.
     const status = await page.run(`(await named("button", "Try a sample")).click();
-await until("the sample", () => document.querySelectorAll("[role=option]").length === 6);
+await until("the sample", () => document.querySelectorAll("[role=option]").length === 7);
 await new Promise((done) => setTimeout(done, 200));
 return document.querySelector(".display-status").textContent;`);
     assert.equal(status, "sample.pdf added");

@@ -1,12 +1,16 @@
 // What the editor reads from PDFs, and how it applies what was put on their pages.
 import type { Annotation, AnnotationInfo, Document, Matrix, Page, Rect } from "starlightpdf";
-import { build, optimizationsOf, remade, saveKept } from "../desk/build.ts";
+import { build, optimizationsOf, remade, saveAdded, saveKept } from "../desk/build.ts";
 import { type DeskFile, pristine, QUARTER, sizeOf, untouched } from "../desk/file.ts";
 import { type ImageSource, openSource, type PdfSource, readImage } from "../desk/source.ts";
 import type { Job } from "../job.svelte.ts";
 import { loadLibrary } from "../library.ts";
 import { inFile } from "../tools/in-file.ts";
+import { type EditOf, isDrawn, pathOf, textOptions, unboxed } from "./edits.ts";
+import { fill } from "./fields.ts";
 import { boundsOf, hull, near, type Point, turnedBox } from "./geometry.ts";
+import { addressOf } from "./links.ts";
+import { amend, type NoteChange } from "./notes.ts";
 import type { Listed } from "./session.svelte.ts";
 
 /** How a JPEG (ISO/IEC 10918-1, B.1.1.3) and a PNG (ISO/IEC 15948:2004, 5.2) start. */
@@ -169,7 +173,7 @@ async function setAside(page: Page, numbers: ReadonlySet<number>): Promise<Annot
 
 /** What goes from a page. */
 export interface PageWork {
-  readonly boxes: readonly Listed[];
+  readonly boxes: readonly Pick<Listed, "box">[];
   readonly index: number;
   /** The numbers of the marks it has that stay. */
   readonly left: ReadonlySet<number>;
@@ -202,21 +206,60 @@ async function redact(job: Job, pdf: Document, { boxes, index, left }: PageWork)
   }
 }
 
-interface ImageEdit extends Listed {
-  readonly image: ImageSource;
-}
+type ListedOf<K extends Listed["kind"]> = EditOf<K> & Listed;
 
-/** Draws the image of an edit on its page of `pdf`, which is displayed as when the image was upright meanwhile. */
-async function draw(pdf: Document, { box, image, index, ref, turns }: ImageEdit): Promise<void> {
+/** Draws an image or a text on its page of `pdf`, which is displayed as when that was upright meanwhile. */
+async function drawUpright(pdf: Document, edit: ListedOf<"image"> | ListedOf<"text">): Promise<void> {
+  const { box, index, ref, turns } = edit;
   const { Source } = await loadLibrary();
   const page = await pdf.page({ index });
   if (turns > 0) {
     await page.rotateBy({ degrees: -turns * QUARTER });
   }
   const { height, width, x, y } = turnedBox(box, sizeOf(ref), -turns);
-  await page.drawImage(await Source.fromBlob(image.blob), null, null, { height, width, x, y });
+  if (edit.kind === "image") {
+    await page.drawImage(await Source.fromBlob(edit.image.blob), null, null, { height, width, x, y });
+  } else {
+    await page.drawText(null, textOptions(edit, { width, x, y }));
+  }
   if (turns > 0) {
     await page.rotateBy({ degrees: turns * QUARTER });
+  }
+}
+
+/** Draws what an edit makes part of its page. */
+async function draw(pdf: Document, edit: Listed): Promise<void> {
+  if (edit.kind === "image" || edit.kind === "text") {
+    await drawUpright(pdf, edit);
+  } else if (edit.kind === "shape") {
+    const { box, color, fill: inside, index, shape, turns, width } = edit;
+    await (await pdf.page({ index })).drawPath(null, {
+      path: pathOf(edit, box, turns),
+      stroke: color,
+      strokeWidth: width,
+      ...(inside !== null && shape !== "line" && shape !== "pen" && { fill: inside }),
+    });
+  }
+}
+
+/** Puts the annotation that an edit is on its page. */
+async function annotate(pdf: Document, edit: Listed): Promise<void> {
+  const page = await pdf.page({ index: edit.index });
+  const { height, width, x, y } = edit.box;
+  if (edit.kind === "note") {
+    await page.addAnnotation(null, { color: edit.color, contents: edit.text, kind: "Note", popup: true, x, y });
+  } else if (edit.kind === "marking") {
+    const { box, color, markup, quads, text, turns } = edit;
+    const corners = quads.flatMap((quad) => unboxed(quad, box, turns)).flatMap((corner) => [corner.x, corner.y]);
+    await page.addAnnotation(null, { color, contents: text, kind: markup, quads: corners });
+  } else if (edit.kind === "link") {
+    const { address, file, leads } = edit;
+    const found =
+      leads === null ? addressOf(address) : { target: `#page=${file.pages.findIndex(({ id }) => id === leads) + 1}` };
+    if ("why" in found) {
+      throw new Error(found.why);
+    }
+    await page.addAnnotation(null, { height, kind: "Link", target: found.target, width, x, y });
   }
 }
 
@@ -235,43 +278,68 @@ async function crop(pdf: Document, { box, index }: Listed): Promise<void> {
   }
 }
 
+/** What to do to a file. */
 interface Work {
+  /** Whether it only adds, after what was signed (adds.ts). */
+  readonly adds?: boolean;
   readonly edits: readonly Listed[];
+  /** What becomes of fields it has, by their numbers: their value, or null to delete them. */
+  readonly fields?: ReadonlyMap<number, string | null>;
+  readonly notes?: readonly NoteChange[];
+  /** Told if something in the file may still keep the text of annotations that go. */
+  readonly onTraced?: () => void;
   /** What goes, by page. */
   readonly redactions: readonly PageWork[];
 }
 
-/** `file` with its images, then without what is redacted, theirs too, then cropped; two steps of `job`, from step `done` of `total`. */
+/**
+ * `file` with its annotations changed, its form filled and what is drawn, then without what is redacted, that too, then
+ * with what is marked, then cropped; two steps of `job`, from step `done` of `total`.
+ */
 export async function applied(
   job: Job,
   file: DeskFile,
-  { edits, redactions }: Work,
+  { adds = false, edits, fields = new Map(), notes = [], onTraced, redactions }: Work,
   [done, total]: readonly [done: number, total: number],
 ): Promise<DeskFile> {
   const { name } = file;
   job.step(done, total);
   const source = await inFile(name, async () => sourceOf(file, job));
-  const images = edits.filter((edit): edit is ImageEdit => edit.image !== null);
   const pdf = await openSource(source);
-  try {
-    // One at a time, so that an error can say which it is on.
-    for (const image of images) {
-      await inFile(`${name}, page ${image.index + 1}, ${image.image.name}`, async () => draw(pdf, image));
+  /** One at a time, so that an error can say which it is on. */
+  async function each(found: readonly Listed[], put: (to: Document, edit: Listed) => Promise<void>): Promise<void> {
+    for (const edit of found) {
+      const what = edit.kind === "image" ? edit.image.name : edit.name.toLowerCase();
+      await inFile(`${name}, page ${edit.index + 1}, ${what}`, async () => put(pdf, edit));
     }
+  }
+  try {
+    // First, as a field that is deleted takes its annotations along, by whose numbers these go.
+    if (notes.length > 0 && (await inFile(name, async () => amend(pdf, notes, job)))) {
+      onTraced?.();
+    }
+    if (fields.size > 0) {
+      await inFile(name, async () => fill(pdf, fields));
+    }
+    await each(edits.filter(isDrawn), draw);
     for (const work of redactions) {
       await inFile(`${name}, page ${work.index + 1}`, async () => redact(job, pdf, work));
     }
+    // After what is redacted, as that takes the annotations it meets along.
+    await each(edits, annotate);
     // Last, as all others are placed on the page as it showed.
     for (const edit of edits.filter(({ kind }) => kind === "crop")) {
       await inFile(`${name}, page ${edit.index + 1}`, async () => crop(pdf, edit));
     }
     job.step(done + 1, total);
     const kept = new Set([...(source.optimizations ?? []), ...optimizationsOf(file)]);
-    if (images.length > 0) {
+    if (edits.some(({ kind }) => kind === "image")) {
       // PNG pixels are embedded uncompressed, and an image as often as it is drawn.
       kept.add("CompressStreams").add("Deduplicate");
     }
-    return await inFile(name, async () => remade(file, await saveKept(pdf, job, { optimizations: [...kept] })));
+    return await inFile(name, async () =>
+      remade(file, await (adds ? saveAdded(pdf, job) : saveKept(pdf, job, { optimizations: [...kept] }))),
+    );
   } finally {
     await pdf.close();
   }

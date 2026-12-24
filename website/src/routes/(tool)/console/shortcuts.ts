@@ -1,7 +1,8 @@
 import { registerShortcut } from "@ui-sdk/core/shortcuts";
 import { desk } from "../desk/desk.svelte.ts";
-import { type Action, PAGE_ACTIONS, REDO, UNDO } from "./actions.ts";
+import { type Action, PAGE_ACTIONS, REDO, UNDO, withoutFiles } from "./actions.ts";
 import { paste } from "./clipboard.ts";
+import { canFind, openFind } from "./panels.ts";
 
 // Every shortcut of the page, as data, for the keyboard and for the list of them (Shortcuts.svelte).
 
@@ -88,6 +89,12 @@ export function shortcutsOf(list: () => void): { readonly shortcuts: readonly Sh
       shortcuts: [
         ofHistory(UNDO),
         ofHistory(REDO),
+        {
+          keys: "mod+f",
+          label: "Find text; again for the browser's own",
+          run: openFind,
+          when: () => withoutFiles() === null && canFind(),
+        },
         { keys: "?", label: "Keyboard shortcuts", run: list, when: () => onDesk() && amongPages() },
       ],
       title: "Anywhere",
@@ -107,9 +114,7 @@ export function listen(list: () => void): () => void {
   const releases = shortcutsOf(list)
     .flatMap(({ shortcuts }) => shortcuts)
     .flatMap(({ keys, label, repeat = false, run, when }) =>
-      run && when
-        ? [registerShortcut(keys, () => run(), { allowInInput: false, description: label, repeat, when })]
-        : [],
+      run && when ? [registerShortcut(keys, () => run(), { description: label, repeat, when })] : [],
     );
   addEventListener("paste", whenPasted);
   return () => {

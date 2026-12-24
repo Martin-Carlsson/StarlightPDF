@@ -3,9 +3,11 @@ import { announce } from "@ui-sdk/core";
 import { Button } from "@ui-sdk/svelte/button";
 import { Progress, ProgressIndicator, ProgressTrack } from "@ui-sdk/svelte/progress";
 import { tick, untrack } from "svelte";
+import { version } from "../app/version.svelte.ts";
 import { desk } from "../desk/desk.svelte.ts";
 import { focusPage } from "../desk/focus.ts";
 import type { Job } from "../job.svelte.ts";
+import Tip from "../parts/Tip.svelte";
 import { partsOf } from "./parts-of.ts";
 import { ready } from "./ready.svelte.ts";
 import { targetText } from "./target.ts";
@@ -55,6 +57,9 @@ const text = $derived.by(() => {
   }
   if (note === "" && ready.state === "loading") {
     return "Getting the PDF tools and your files";
+  }
+  if (note === "" && version.waits) {
+    return "New version ready";
   }
   if (note === "" && files.length > 0 && chosen.length === 0) {
     return "Nothing selected: acting on all";
@@ -185,5 +190,7 @@ $effect(() => {
     >
       Clear
     </Button>
+  {:else if version.waits}
+    <Tip class="display-reload" label="Reload for the new version" onclick={async () => version.reload()}>Reload</Tip>
   {/if}
 </div>

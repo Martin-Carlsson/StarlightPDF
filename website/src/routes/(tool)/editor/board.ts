@@ -39,6 +39,8 @@ const PAN = 60;
 const PIXELS = 96 / 72;
 /** CSS pixels that a slip of the pointer goes at most. */
 const SLIP = 8;
+/** The same of a tap; further, UI SDK takes it for a drag. */
+const TAP = 3;
 const ZOOM_STEP = 1.25;
 /** The least and most zoom, unless the whole page needs less, or more than a quarter of it. */
 const [LEAST_ZOOM, MOST_ZOOM] = [0.1, 8];
@@ -70,6 +72,8 @@ interface BoardOptions {
   drawing?: boolean;
   /** The key of what a drag draws, if it is always the same one. */
   draws?: string | null;
+  /** Whether a box stays where it is: a drag on it is one on the page, and arrow keys go to `onNudge`. */
+  fixed?: (key: string) => boolean;
   /** Whether a box keeps its proportions. */
   keeps?: (key: string) => boolean;
   /** What screen readers hear for a box's key. */
@@ -79,9 +83,15 @@ interface BoardOptions {
   onBoxesChange?: (boxes: Boxes, details: ChangeDetails) => void;
   /** A box was drawn, also one with the key of one before. */
   onDrawn?: (key: string) => void;
+  /** An arrow key was pressed on a box that is `fixed`: which way, and whether with Shift. */
+  onNudge?: (key: string, by: Point, shift: boolean) => void;
+  /** Enter was pressed on a box, or it was pressed twice. */
+  onOpen?: (key: string) => void;
   /** Delete or Backspace was pressed on a box. */
   onRemove?: (key: string) => void;
   onSelectedChange?: (selected: string | null, details: ChangeDetails) => void;
+  /** The page was pressed at a point, without a drag, while a drag draws. */
+  onTap?: (at: Point) => void;
   onZoom?: (zoom: Zoom) => void;
   selected?: string | null;
   /** The page's, in points. */
@@ -95,6 +105,8 @@ interface BoardState {
   fit: Fit;
   selected: string | null;
   size: Size;
+  /** The way of what is being drawn. */
+  trace: readonly Point[];
   /** In CSS pixels, once the frame is measured. */
   view: Viewport | null;
 }
@@ -122,6 +134,11 @@ interface SideProps {
 const WHOLE: Viewport = { x: 0, y: 0, zoom: 1 };
 const NOWHERE: Size = { height: 1, width: 1 };
 
+/** Whether a pointer is where it was, but for a slip. */
+function stayed(from: PointerEvent, to: PointerEvent): boolean {
+  return Math.hypot(to.clientX - from.clientX, to.clientY - from.clientY) < TAP;
+}
+
 /** The board, for what is beside it. */
 export function createBoardController() {
   return createController<{
@@ -141,6 +158,8 @@ export function createBoardController() {
     restart: () => void;
     /** Brings a part of the page into view. */
     show: (part: ResizeBox) => void;
+    /** The way of what was drawn last. */
+    trace: () => readonly Point[];
     zoomBy: (factor: number) => void;
     zoomTo: (zoom: number) => void;
   }>();
@@ -158,6 +177,10 @@ const board = definePrimitive({
     let fresh: string | null = null;
     /** The fingers on the frame, as last seen. */
     const fingers = new Map<number, PointerEvent>();
+    /** Where the page is pressed, or on it the box `key` that is fixed, while that may be a tap. */
+    let tapping: { readonly from: PointerEvent; readonly key: string | null } | null = null;
+    /** The way of what was drawn last. */
+    let traced: readonly Point[] = [];
     /** Whether a drag that is under way pans. */
     let panning = false;
 
@@ -272,6 +295,7 @@ const board = definePrimitive({
         const by = { x: x - grip.from.x, y: y - grip.from.y };
         const limits = { least: context.options().least, size: size() };
         if (grip.box === null) {
+          follow(event);
           return drawn(grip.from, by, limits);
         }
         return grip.keeps && grip.handle !== "move"
@@ -280,6 +304,17 @@ const board = definePrimitive({
       },
       step: () => FINE_STEP,
     });
+    /** Adds where the pointer has been to the way of what is drawn, all of it on the page. */
+    function follow(event: PointerEvent): void {
+      const { height, width } = size();
+      const passed = event.getCoalescedEvents?.() ?? [];
+      const points = [...passed.slice(0, -1), event].map(pointAt).map(({ x, y }) => ({
+        x: Math.max(0, Math.min(x, width)),
+        y: Math.max(0, Math.min(y, height)),
+      }));
+      traced = [...traced, ...points];
+      store.set({ trace: traced });
+    }
     /** Takes hold for a press that may start a drag; one more finger does not. */
     function hold(event: PointerEvent, handle: ResizeHandle, key?: string): Point {
       const from = pointAt(event);
@@ -311,6 +346,7 @@ const board = definePrimitive({
       const [first] = fingers.values();
       fingers.set(event.pointerId, event);
       if (first) {
+        tapping = null;
         event.stopImmediatePropagation();
         if (!panning) {
           const { pointerId, pointerType } = first;
@@ -347,8 +383,24 @@ const board = definePrimitive({
           },
           early,
         );
-        function lift({ isTrusted, pointerId }: PointerEvent): void {
+        /** Presses what was tapped, which the browser does not where a drag took hold. */
+        function tap({ from, key }: NonNullable<typeof tapping>): void {
+          if (key === null) {
+            context.options().onTap?.(pointAt(from));
+          } else {
+            context.element("box", key)?.focus({ preventScroll: true });
+            change("selected", key, { event: from, reason: "item-press" });
+          }
+        }
+        function lift(event: PointerEvent): void {
+          const { isTrusted, pointerId } = event;
           if (isTrusted) {
+            const tapped = tapping;
+            tapping = null;
+            if (tapped?.from.pointerId === pointerId && event.type === "pointerup" && stayed(tapped.from, event)) {
+              // Once the press has done all else it does.
+              setTimeout(() => tap(tapped));
+            }
             fingers.delete(pointerId);
             held = false;
           }
@@ -368,7 +420,13 @@ const board = definePrimitive({
       draw(event: PointerEvent, el: HTMLElement): void {
         const key = context.options().draws ?? crypto.randomUUID();
         fresh = key;
-        resize.surfacePointerdown(event, key, hold(event, "se"), el);
+        const from = hold(event, "se");
+        if (event.isPrimary) {
+          tapping = { from: event, key: null };
+          traced = [from];
+          store.set({ trace: traced });
+        }
+        resize.surfacePointerdown(event, key, from, el);
       },
       find(at: Point): Point | null {
         const page = context.element("page")?.getBoundingClientRect();
@@ -384,6 +442,16 @@ const board = definePrimitive({
         el?.focus({ preventScroll: true });
       },
       grab(event: PointerEvent, key: string, handle: ResizeHandle, el: HTMLElement): void {
+        if (context.options().fixed?.(key)) {
+          const page = context.element("page");
+          if (page && store.get().drawing) {
+            this.draw(event, page);
+          } else {
+            pan(event);
+          }
+          tapping = event.isPrimary ? { from: event, key } : null;
+          return;
+        }
         fresh = null;
         hold(event, handle, key);
         resize.pointerdown(event, key, handle, el);
@@ -395,10 +463,17 @@ const board = definePrimitive({
         if (event.key === "Delete" || event.key === "Backspace") {
           event.preventDefault();
           context.options().onRemove?.(key);
+        } else if (event.key === "Enter") {
+          event.preventDefault();
+          context.options().onOpen?.(key);
         } else if (arrow && !(event.altKey || event.ctrlKey || event.metaKey)) {
           event.preventDefault();
           const by = event.repeat ? HELD_STEP : STEP;
           const [x, y] = arrow;
+          if (context.options().fixed?.(key)) {
+            context.options().onNudge?.(key, { x, y }, event.shiftKey);
+            return;
+          }
           resize.resizeBy(key, event.shiftKey ? "se" : "move", x * by, y * by, { event, reason: "resize-key" });
         }
       },
@@ -437,6 +512,9 @@ const board = definePrimitive({
           y: (Math.max(0, top / PIXELS) + Math.min(height, bottom / PIXELS)) / 2,
         };
       },
+      open(key: string): void {
+        context.options().onOpen?.(key);
+      },
       pan,
       /** A key on a side of a box. */
       pull(event: KeyboardEvent, key: string, side: Side): void {
@@ -473,6 +551,7 @@ const board = definePrimitive({
         change("selected", selected, { event, reason });
       },
       show: bring,
+      trace: () => traced,
       wheel: viewport.wheel,
       zoomBy(factor: number): void {
         viewport.zoomBy(factor);
@@ -489,13 +568,17 @@ const board = definePrimitive({
     controller: "value",
     drawing: "boolean",
     draws: "string",
+    fixed: "action",
     keeps: "action",
     label: "action",
     least: "number",
     onBoxesChange: "callback",
     onDrawn: "callback",
+    onNudge: "callback",
+    onOpen: "callback",
     onRemove: "callback",
     onSelectedChange: "callback",
+    onTap: "callback",
     onZoom: "callback",
     selected: "string",
     size: "value",
@@ -509,6 +592,9 @@ const board = definePrimitive({
       }),
       focus: "tab-stop",
       on: {
+        dblclick: (_event, { api, key }) => {
+          api.open(key);
+        },
         focus: (event, { api, key }) => {
           api.select(key, event, "focus-in");
           // A press is on what shows of it already.
@@ -547,7 +633,7 @@ const board = definePrimitive({
       },
       props: { box: "string", corner: "string", id: "string" },
     }),
-    page: slot<object, { boxes: Boxes; scale: number }>({
+    page: slot<object, { boxes: Boxes; draft: string | null; scale: number; trace: readonly Point[] }>({
       attrs: ({ size, view }) => {
         const { x, y, zoom } = view ?? WHOLE;
         return {
@@ -561,9 +647,11 @@ const board = definePrimitive({
         };
       },
       role: "group",
-      state: ({ boxes, draft, view }) => ({
+      state: ({ boxes, draft, trace, view }) => ({
         boxes: draft ? { ...boxes, [draft.key]: draft.box } : boxes,
+        draft: draft && !(draft.key in boxes) ? draft.key : null,
         scale: view ? 1 / (PIXELS * view.zoom) : 0,
+        trace,
       }),
     }),
     /** A side of a box, to pull it by; its name and value are for who shows it. */
@@ -626,6 +714,7 @@ const board = definePrimitive({
     fit: "page",
     selected: options.selected ?? null,
     size: options.size ?? NOWHERE,
+    trace: [],
     view: null,
   }),
   sync: ({ boxes, drawing, selected, size }) => ({
@@ -638,7 +727,10 @@ const board = definePrimitive({
 
 export { ZOOM_STEP };
 
-/** Its page's content is given `boxes`, those to render, a box being drawn included, and `scale`, points per CSS pixel. */
+/**
+ * Its page's content is given `boxes`, those to render, a box being drawn included, `draft`, the key of a new one, `trace`,
+ * the way that is drawn along, and `scale`, points per CSS pixel.
+ */
 export const {
   Root: BoardFrame,
   Side: BoardSide,

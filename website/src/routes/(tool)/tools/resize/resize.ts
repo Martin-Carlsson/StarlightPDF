@@ -1,8 +1,8 @@
-import { assemble, optimizationsOf, remade, saveKept } from "../../desk/build.ts";
 import { type DeskFile, type PageRef, sizeOf } from "../../desk/file.ts";
 import type { Job } from "../../job.svelte.ts";
 import type { Size } from "../../library.ts";
 import { type PaperName, paperSize } from "../../parts/papers.ts";
+import { edited } from "../edited.ts";
 import { eachFile, type Failure } from "../in-file.ts";
 
 /** Less than this is no change that shows: a tenth of a percent. */
@@ -24,27 +24,6 @@ export function scaled({ height, width }: Size, scale: number): Size {
   return { height: height * scale, width: width * scale };
 }
 
-async function resized(job: Job, file: DeskFile, scales: ReadonlyMap<PageRef, number>): Promise<DeskFile> {
-  const pdf = await assemble(file);
-  try {
-    for (const [index, page] of file.pages.entries()) {
-      const scale = scales.get(page);
-      if (scale !== undefined) {
-        job.goOn();
-        await (await pdf.page({ index })).scaleBy({ scale });
-      }
-    }
-    const blob = await saveKept(pdf, job, {
-      ...(file.unlocked && { cipher: "Unencrypted" as const }),
-      optimizations: optimizationsOf(file),
-    });
-    // Its size in bytes is not what this is about.
-    return await remade(file, blob, null);
-  } finally {
-    await pdf.close();
-  }
-}
-
 /** What takes the place of each of `files`, with their pages scaled by `scales`. */
 export async function resize(
   job: Job,
@@ -54,7 +33,16 @@ export async function resize(
   const made = new Map<DeskFile, DeskFile>();
   const failed = await eachFile(files, async (file, index) => {
     job.step(index, files.length);
-    made.set(file, await resized(job, file, scales));
+    const one = await edited(job, file, async (pdf) => {
+      for (const [at, page] of file.pages.entries()) {
+        const scale = scales.get(page);
+        if (scale !== undefined) {
+          job.goOn();
+          await (await pdf.page({ index: at })).scaleBy({ scale });
+        }
+      }
+    });
+    made.set(file, one);
   });
   return { failed, made };
 }

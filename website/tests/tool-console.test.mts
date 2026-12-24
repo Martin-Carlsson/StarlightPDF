@@ -15,14 +15,7 @@ const ENCRYPTED = corpus("encryption", "r4-aes-128.pdf");
 const NO_PASSWORD = corpus("encryption", "r3-empty-user-password.pdf");
 const TWO = ["target.pdf", "Page 1", "Page 2"];
 const THREE = ["links.pdf", "Page 1", "Page 2", "Page 3"];
-const PLANNED = [
-  "Add password",
-  "Watermark, page numbers",
-  "Forms, signatures",
-  "Text, search, OCR",
-  "Annotations",
-  "Convert",
-];
+const PLANNED = ["Sign digitally", "OCR", "Convert to other formats"];
 /** The name of the key of each, and how its panel's heading starts. */
 const PANELS = [
   ["Split", "Split"],
@@ -32,6 +25,11 @@ const PANELS = [
   ["Details", "Details of"],
   ["Images", "Images of"],
   ["Repair", "Repair"],
+  ["Watermark", "Watermark on"],
+  ["Page numbers", "Page numbers on"],
+  ["Comments", "Comments in"],
+  ["Find", "Find in"],
+  ["Protect", "Protect"],
 ] as const;
 const TITLE = 'document.querySelector("[role=dialog] h2")?.textContent ?? null';
 const TOOLTIP =
@@ -126,6 +124,8 @@ it("what a tool acts on is on its key, on its panel and, once done, on the displ
     assert.equal(await page.settled(TITLE, "Compress 2 files"), "Compress 2 files");
     await page.click("Images");
     assert.equal(await page.settled(TITLE, "Images of 2 pages in 2 files"), "Images of 2 pages in 2 files");
+    await page.click("Comments");
+    assert.equal(await page.settled(TITLE, "Comments on 2 pages of 2 files"), "Comments on 2 pages of 2 files");
     await page.click("Close");
     await page.click("Clear selection");
     assert.deepEqual(...(await page.display("All 3 files", "Nothing selected: acting on all")));
@@ -151,6 +151,8 @@ it("a disabled key says why", { timeout: LIMIT }, async () => {
       Merge: "Needs two files",
       "Move to": "Select pages first",
       Later: "Tools that are not implemented yet",
+      "Fill form": "No file has a form",
+      Signatures: "No file has a signature",
       Redo: "Nothing to redo",
       Unlock: "No file has a password",
     };
@@ -365,11 +367,11 @@ it("tools to come are listed, disabled, and say so on hover and on focus", { tim
     const items = `[...document.querySelectorAll("[role=menuitem]")].map((item) => [nameOf(item), item.ariaDisabled])`;
     const expected = PLANNED.map((name) => [name, "true"]);
     assert.deepEqual(await page.settled(items, expected), expected);
-    await page.hover('[...document.querySelectorAll("[role=menuitem]")].find((item) => nameOf(item) === "Convert")');
+    await page.hover('[...document.querySelectorAll("[role=menuitem]")].find((item) => nameOf(item) === "OCR")');
     assert.equal(await page.settled(TOOLTIP, "Not implemented yet"), "Not implemented yet");
     await page.hover("document.querySelector('h1')");
     assert.equal(await page.settled(TOOLTIP, null), null);
-    await page.reach("Annotations", "up");
+    await page.reach("Sign digitally", "up");
     assert.equal(await page.settled(TOOLTIP, "Not implemented yet"), "Not implemented yet");
     await page.press("enter");
     assert.deepEqual(await page.settled(items, expected), expected);
@@ -391,6 +393,53 @@ it("each tool opens its panel, beside which the desk still works", { timeout: LI
     await page.sweep(inTray("target.pdf", "[role=option]"), { x: 0.5, y: 0.5 }, { x: 0.5, y: 0.5 });
     assert.deepEqual(...(await page.display("1 page in target.pdf", "Ready")));
     assert.equal(await page.settled(TITLE, SPLIT), SPLIT);
+  });
+});
+
+it("Fill form goes to the first field of the first form", { timeout: LIMIT }, async () => {
+  await onTool(async (page) => {
+    await page.choose(TARGET, corpus("forms", "text.pdf"));
+    assert.deepEqual(...(await page.desk(TWO, ["text.pdf", "Page 1", "Page 2"])));
+    await page.hover('[...document.querySelectorAll(".console button")].find((key) => nameOf(key) === "Fill form")');
+    assert.equal(await page.settled(TOOLTIP, "Fill the form in text.pdf"), "Fill the form in text.pdf");
+    await page.click("Fill form");
+    assert.equal(await page.settled("nameOf(document.activeElement)", "Left"), "Left");
+  });
+});
+
+it("Fill form is off while no field can be filled, and says so; a file remembered without that fact has it on", {
+  timeout: LIMIT,
+}, async () => {
+  await onTool(async (page) => {
+    const key = `[...document.querySelectorAll(".console button")].find((one) => nameOf(one) === "Fill form")`;
+    const off = `${key}?.ariaDisabled ?? null`;
+    const why = "Only fields that cannot be filled here yet";
+    // A signature field in one, checkboxes and a button in the other.
+    await page.choose(corpus("signatures", "approval.pdf"), corpus("forms", "buttons.pdf"));
+    assert.equal(await page.settled(`document.querySelectorAll("[data-file]").length`, 2), 2);
+    assert.equal(await page.settled(off, "true"), "true");
+    await page.hover(key);
+    assert.equal(await page.settled(TOOLTIP, why), why);
+    await page.choose(corpus("forms", "text.pdf"));
+    assert.equal(await page.settled(`${off} !== "true"`, true), true);
+    // As an earlier version of the page kept it.
+    await page.run(`const home = await (await navigator.storage.getDirectory()).getDirectoryHandle("desk");
+let text = "";
+for (let left = 100; left > 0 && !text.includes("text.pdf"); left -= 1) {
+  await new Promise((done) => setTimeout(done, 100));
+  text = await home.getFileHandle("desk.json").then((handle) => handle.getFile()).then((file) => file.text()).catch(() => "");
+}
+const kept = JSON.parse(text);
+for (const source of kept.sources) {
+  delete source.fillable;
+}
+kept.files.find(({ name }) => name === "text.pdf").name = "earlier.pdf";
+const writable = await (await home.getFileHandle("desk.json")).createWritable();
+await writable.write(JSON.stringify(kept));
+await writable.close();`);
+    await page.reload();
+    assert.equal(await page.settled(`document.body.textContent.includes("earlier.pdf")`, true), true);
+    assert.equal(await page.settled(`${off} !== "true"`, true), true);
   });
 });
 
@@ -428,8 +477,11 @@ const parts = new DOMParser().parseFromString(html, "text/html");
 return [parts.querySelector(".display").textContent.includes("Loading"),
   [...parts.querySelectorAll("button")].filter((key) => ["Add files", "Try a sample"].includes(nameOf(key))).map((key) => key.ariaDisabled)];`;
       assert.deepEqual(await page.run(early), [true, ["true", "true", "true"]]);
-      // As when its worker does not load.
-      await page.reload("globalThis.Worker = class { constructor() { throw new Error(); } };", false);
+      // As when its worker does not load, without a copy of the site to drop, which loads the page again (static/heal.js).
+      await page.reload(
+        "delete Navigator.prototype.serviceWorker; globalThis.Worker = class { constructor() { throw new Error(); } };",
+        false,
+      );
       const failed = "The PDF tools could not be loaded. Check your connection.";
       assert.equal(await page.settled(`${text}.includes(${JSON.stringify(failed)})`, true), true);
       const header = 'nameOf(document.querySelector("h1"))';
@@ -488,7 +540,7 @@ it("on a phone the console is at the bottom, with every key a drawer away", { ti
     const pages = [true, "Clear selection", "Add files", "Move to", "Rotate right", "Delete", "Undo", "More"];
     assert.deepEqual(await page.settled(keys, pages), pages);
     await page.click("More");
-    const listed = `["Rotate left", "Extract to a new file", "Merge", "Unlock", "Redo", ...${JSON.stringify([...PANELS.map(([name]) => name), ...PLANNED])}]
+    const listed = `["Rotate left", "Extract to a new file", "Merge", "Unlock", "Redo", "Redact", "Fill form", "Signatures", ...${JSON.stringify([...PANELS.map(([name]) => name), ...PLANNED])}]
   .filter((name) => ![...document.querySelectorAll("[role=dialog] button")].some((key) => nameOf(key) === name))`;
     assert.deepEqual(await page.settled(listed, []), []);
     assert.equal(await page.settled(FITS, true), true);
@@ -568,7 +620,7 @@ it("Download takes the files selected whole, else every file", { timeout: LIMIT 
   await onTool(async (page) => {
     await page.choose(TARGET, LINKS, NO_PASSWORD);
     assert.deepEqual(...(await page.desk(TWO, THREE, ["r3-empty-user-password.pdf", "Page 1"])));
-    const label = `nameOf([...document.querySelectorAll(".console > .key")].at(-1))`;
+    const label = `nameOf(document.querySelector(".console > .key[data-variant=solid]"))`;
     assert.equal(await page.settled(label, "Download all"), "Download all");
     await page.click("Select target.pdf", "checkbox");
     assert.equal(await page.settled(label, "Download 1 file"), "Download 1 file");
@@ -805,6 +857,24 @@ it("a panel stays at its key when pages are picked in a narrow window", { timeou
   });
 });
 
+it("an open panel stays in view as the window gets narrow and wide", { timeout: LIMIT }, async () => {
+  await onTool(async (page) => {
+    await page.resize(1280, 800);
+    // With two files Merge takes the place of Split, so no key of a panel is left in the small bar.
+    await page.choose(TARGET, LINKS);
+    await page.click("Find");
+    assert.equal(await page.settled(TITLE, "Find in all 2 files"), "Find in all 2 files");
+    const inside = `(() => {
+  const { left, right } = document.querySelector("[role=dialog]").getBoundingClientRect();
+  return left >= 0 && right <= innerWidth;
+})()`;
+    for (const width of [390, 1280]) {
+      await page.resize(width, 800);
+      assert.equal(await page.settled(inside, true), true, String(width));
+    }
+  });
+});
+
 it("a key that goes as the window narrows leaves the focus in the console", { timeout: LIMIT }, async () => {
   await onTool(async (page) => {
     await page.choose(TARGET);
@@ -834,10 +904,10 @@ it("an empty desk offers to add files, and a sample to try; nothing says desk", 
     // In the middle, and where it stays, so that no key moves when the first file comes.
     assert.equal(await page.run(`return ${adding};`), 2);
     await page.click("Try a sample");
-    const pages = Array.from({ length: 6 }, (_, index) => `Page ${index + 1}`);
+    const pages = Array.from({ length: 7 }, (_, index) => `Page ${index + 1}`);
     assert.deepEqual(...(await page.desk(["sample.pdf", ...pages])));
     assert.equal(await page.run(`return ${adding};`), 1);
-    assert.equal((await page.pages("sample.pdf")).length, 6);
+    assert.equal((await page.pages("sample.pdf")).length, 7);
     assert.deepEqual(await page.run(`return ${ours};`), []);
     await page.resize(390);
     await page.click("More");

@@ -1,5 +1,9 @@
 <script lang="ts">
+import { onMount } from "svelte";
 import { page } from "$app/state";
+import { passLaunched } from "../launch.ts";
+
+onMount(passLaunched);
 </script>
 
 <svelte:head>

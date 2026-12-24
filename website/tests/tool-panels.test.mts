@@ -33,7 +33,19 @@ function says(...parts: readonly string[]): string {
 it("a panel starts in its first field, also where another was open", { timeout: LIMIT }, async () => {
   await onTool(async (page) => {
     await page.choose(TARGET);
-    for (const tool of ["Split", "Pages per sheet", "Resize", "Compress", "Images", "Details", "Repair"]) {
+    for (const tool of [
+      "Split",
+      "Pages per sheet",
+      "Resize",
+      "Compress",
+      "Images",
+      "Details",
+      "Repair",
+      "Protect",
+      "Watermark",
+      "Page numbers",
+      "Comments",
+    ]) {
       await page.click(tool);
       const title = 'document.querySelector("[role=dialog] h2")?.textContent ?? ""';
       assert.equal(await page.settled(`(${title}).startsWith("${tool} ")`, true), true, tool);
@@ -82,7 +94,7 @@ it("a panel opens as it was left", { timeout: LIMIT }, async () => {
     await page.check("JPEG");
     await page.fill("Resolution (DPI)", "90");
     await page.click("Compress");
-    await page.click("Grayscale", "switch");
+    await page.click("Greyscale", "switch");
     await page.click("Split");
     await page.check("Ranges");
     await page.fill("Page ranges", "2");
@@ -125,7 +137,7 @@ it("each tool that would break a signature says so before", { timeout: LIMIT }, 
     const note =
       '[...document.querySelectorAll("[role=dialog] .signature-note")].map((found) => found.textContent.trim())';
     const said: unknown[] = [];
-    for (const tool of ["Split", "Resize", "Compress", "Details"]) {
+    for (const tool of ["Split", "Resize", "Compress", "Details", "Protect", "Watermark", "Page numbers"]) {
       await page.click(tool);
       // Until its panel is there, the note is that of the one before.
       said.push(
@@ -157,7 +169,7 @@ it("a password that goes as its pages have changed is said before and after", { 
       await page.click("Duplicate");
       await page.click(tool);
       if (tool === "Compress") {
-        await page.click("Grayscale", "switch");
+        await page.click("Greyscale", "switch");
       }
       const before = 'document.querySelector("[role=dialog] .loss-note")?.textContent.includes("password")';
       assert.equal(await page.settled(before, true), true, tool);
@@ -218,8 +230,13 @@ it("every control of a panel fits its width", { timeout: LIMIT }, async () => {
         ["Images", "JPEG"],
         ["Details", null],
         ["Repair", null],
+        ["Find", null],
         ["Resize", "Percent"],
         ["Pages per sheet", "Custom"],
+        ["Protect", "Older readers"],
+        ["Watermark", null],
+        ["Page numbers", "Custom"],
+        ["Comments", null],
       ] as const) {
         if (width === 320) {
           await page.click("More");

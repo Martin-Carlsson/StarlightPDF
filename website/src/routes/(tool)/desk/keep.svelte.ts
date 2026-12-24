@@ -13,8 +13,8 @@ import type { PdfSource, Source } from "./source.ts";
 import { openStore, type Store } from "./store.ts";
 import { pack, packAllTyped, sealerOf, unpack } from "./stored.ts";
 
-/** In milliseconds: until another tab that does not answer is told of, and that a write is told. */
-const [LATE, TOLD] = [4000, 2000];
+/** In milliseconds: until another tab that does not answer is told of. */
+const LATE = 4000;
 /** In milliseconds: how long a tab whose turn has come leaves it to the one before, which may only be loaded again, and how often it looks. */
 const [YIELD, LOOK] = [3000, 100];
 const [TURN, BACK] = ["starlightpdf:desk", "starlightpdf:back"];
@@ -179,6 +179,10 @@ async function takeOff(source: Source): Promise<void> {
   }
 }
 
+function takesPassword(source: Source): boolean {
+  return source.kind === "pdf" && source.asks;
+}
+
 /** Waits until nothing reads a file. */
 async function still(): Promise<void> {
   do {
@@ -194,8 +198,6 @@ class Keeper {
   wanted = $state(true);
   /** Whether it is being switched or cleared. */
   busy = $state(false);
-  /** Whether it was written just now. */
-  told = $state(false);
   /** Why sources could not be written, and what was typed into files, by their ids. */
   unkept: ReadonlyMap<string, string> = $state.raw(new Map());
   /** Whether anything is on the device. */
@@ -213,7 +215,6 @@ class Keeper {
   #waiting = false;
   /** Whether something here is not written yet. */
   #pending = $state(false);
-  #telling: ReturnType<typeof setTimeout> | undefined;
   /** One turn of the switch at a time. */
   #turning = Promise.resolve();
   /** One thing at a time. */
@@ -245,6 +246,28 @@ class Keeper {
   readonly saving: boolean = $derived(
     this.wanted && desk.files.length > 0 && (this.state === "off" || (this.state === "on" && this.#pending)),
   );
+
+  /** Whether all files here are remembered. */
+  readonly keeps: boolean = $derived(
+    this.wanted && this.state === "on" && desk.files.length > 0 && !this.#pending && this.refusal === null,
+  );
+
+  /** What becomes of the files here, as text. */
+  readonly status: string = $derived.by(() => {
+    if (this.refusal !== null) {
+      return this.refusal;
+    }
+    if (!this.wanted) {
+      return "Files are gone once you close this page.";
+    }
+    if (this.state === "starting") {
+      return "Looking for files from last time.";
+    }
+    if (this.saving) {
+      return "Saving…";
+    }
+    return desk.files.length > 0 ? "Your files are remembered." : "Files you add are remembered.";
+  });
 
   /** Whether closing the page loses files, or the last changes to them. */
   readonly loses: boolean = $derived(
@@ -374,6 +397,14 @@ class Keeper {
     }
   }
 
+  /** Waits until what is on the desk is written, as far as it can be. */
+  async written(): Promise<void> {
+    await this.#work;
+    if (this.#pending) {
+      await this.written();
+    }
+  }
+
   /** Runs `task` after those before, if there is a store. */
   #do(task: (store: Store) => Promise<void>): Promise<void> {
     const store = this.#store;
@@ -408,8 +439,8 @@ class Keeper {
       await this.#inRoom(store, async () => await store.write(text));
       this.#written = now;
       this.#recover();
-      this.#tell();
       await this.#tidy(store);
+      await this.#hide(store, files);
     } catch (error) {
       if (this.#failing === null) {
         this.#failing = reasonOf(error);
@@ -446,20 +477,41 @@ class Keeper {
   async #makeRoom(store: Store): Promise<boolean> {
     const { size } = this.#kept;
     await this.#tidy(store);
-    const here = new Set(desk.files.flatMap(sourcesOf));
-    const spare = [...desk.sources()].filter((source) => this.#kept.has(source.id) && !here.has(source));
-    if (spare.length > 0) {
-      await Promise.all(spare.map(takeOff));
-      await still();
-      for (const source of spare) {
-        this.#kept.delete(source.id);
-        if (source.kind === "pdf" && source.seal) {
-          this.#kept.delete(source.seal.id);
-        }
-      }
-      await store.keep(this.#kept);
-    }
+    await this.#takeOff(store, this.#spare(desk.files));
     return this.#kept.size < size;
+  }
+
+  /** While one of `files`, which were written, takes a password, deletes also what only undo needs that takes none. */
+  async #hide(store: Store, files: typeof desk.files): Promise<void> {
+    if (files.flatMap(sourcesOf).some(takesPassword)) {
+      const spare = this.#spare([...files, ...desk.files]);
+      await this.#takeOff(
+        store,
+        spare.filter((source) => source.kind !== "blank" && !takesPassword(source)),
+      );
+    }
+  }
+
+  /** What is on the device that none of `files` needs. */
+  #spare(files: typeof desk.files): Source[] {
+    const here = new Set(files.flatMap(sourcesOf));
+    return [...desk.sources()].filter((source) => this.#kept.has(source.id) && !here.has(source));
+  }
+
+  /** Deletes `sources`, which are read into memory first. */
+  async #takeOff(store: Store, sources: readonly Source[]): Promise<void> {
+    if (sources.length === 0) {
+      return;
+    }
+    await Promise.all(sources.map(takeOff));
+    await still();
+    for (const source of sources) {
+      this.#kept.delete(source.id);
+      if (source.kind === "pdf" && source.seal) {
+        this.#kept.delete(source.seal.id);
+      }
+    }
+    await store.keep(this.#kept);
   }
 
   /** What `task`, which writes, gives; if there is no room, once more after making some. */
@@ -557,14 +609,6 @@ class Keeper {
     }
   }
 
-  #tell(): void {
-    this.told = desk.files.length > 0 && this.missing === null;
-    clearTimeout(this.#telling);
-    this.#telling = setTimeout(() => {
-      this.told = false;
-    }, TOLD);
-  }
-
   /** Deletes all that is on the device, which nothing may read. */
   async #wipe(store: Store): Promise<void> {
     // First, so that if it fails halfway all is written again.
@@ -575,7 +619,6 @@ class Keeper {
     this.#recover();
     this.#tellMissing();
     this.holds = false;
-    this.told = false;
     if (this.state === "none") {
       // What could not be read is gone.
       this.state = this.wanted ? "on" : "off";
