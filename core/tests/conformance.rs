@@ -12,6 +12,8 @@ mod bookmarks;
 mod decode;
 #[path = "conformance/draw.rs"]
 mod draw;
+#[path = "conformance/forms.rs"]
+mod forms;
 #[path = "conformance/insert.rs"]
 mod insert;
 #[path = "conformance/lzw.rs"]
@@ -601,48 +603,36 @@ fn call(operation: &str, args: &[&str], expected: &str) -> Result<String, String
         }
         found
     };
-    if family == "render" && operation != family {
+    let families = [
+        "annotate",
+        "annotation",
+        "blocks",
+        "bookmarks",
+        "fields",
+        "insert_pages",
+        "redact",
+        "render",
+    ];
+    if families.contains(&family) && operation != family {
         let (&relative, rest) = args
             .split_first()
             .ok_or_else(|| format!("{operation} takes a path"))?;
-        return render::call(operation, file, relative, rest, expected);
-    }
-    if family == "annotation" && operation != family {
-        let (&relative, rest) = args
-            .split_first()
-            .ok_or_else(|| format!("{operation} takes a path"))?;
-        return annotation::call(operation, file, relative, rest, expected);
-    }
-    if family == "blocks" && operation != family {
-        let (&relative, rest) = args
-            .split_first()
-            .ok_or_else(|| format!("{operation} takes a path"))?;
-        return blocks::call(operation, file, relative, rest, expected);
-    }
-    if family == "bookmarks" && operation != family {
-        let (&relative, rest) = args
-            .split_first()
-            .ok_or_else(|| format!("{operation} takes a path"))?;
-        return bookmarks::call(operation, file, relative, rest, expected);
-    }
-    if family == "insert_pages" && operation != family {
-        let (&relative, rest) = args
-            .split_first()
-            .ok_or_else(|| format!("{operation} takes a path"))?;
-        return insert::call(operation, file, relative, rest, expected);
-    }
-    if matches!(family, "annotate" | "redact") && operation != family {
-        let (&relative, rest) = args
-            .split_first()
-            .ok_or_else(|| format!("{operation} takes a path"))?;
-        return redact::call(
-            operation,
-            family == "redact",
-            file,
-            relative,
-            rest,
-            expected,
-        );
+        return match family {
+            "annotation" => annotation::call(operation, file, relative, rest, expected),
+            "blocks" => blocks::call(operation, file, relative, rest, expected),
+            "bookmarks" => bookmarks::call(operation, file, relative, rest, expected),
+            "fields" => forms::call(operation, file, relative, rest, expected),
+            "insert_pages" => insert::call(operation, file, relative, rest, expected),
+            "render" => render::call(operation, file, relative, rest, expected),
+            _ => redact::call(
+                operation,
+                family == "redact",
+                file,
+                relative,
+                rest,
+                expected,
+            ),
+        };
     }
     let (takes, needs) = keys(family).ok_or_else(unknown)?;
     let (&relative, rest) = args

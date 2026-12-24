@@ -52,6 +52,7 @@ use starlightpdf::document::{CloseOptions, CreateOptions, OpenOptions, PageOptio
 use starlightpdf::drawing::{DrawImageOptions, DrawPathOptions, DrawTextOptions};
 use starlightpdf::edit::ApplyRedactionsOptions;
 use starlightpdf::extract::BlocksOptions;
+use starlightpdf::forms::{DeleteFieldOptions, SetValueOptions};
 use starlightpdf::input::{ReadAt, ReadAtSourceOptions};
 use starlightpdf::limits::ResourcePolicyOptions;
 use starlightpdf::metadata::SetInfoDictionaryOptions;
@@ -64,8 +65,8 @@ use starlightpdf::page::{
 use starlightpdf::progress::Progress;
 use starlightpdf::rendering::RenderOptions;
 use starlightpdf::{
-    ErrorCode, Version, annotations, compliance, document, extract, input, limits, navigation,
-    output, page,
+    ErrorCode, Version, annotations, compliance, document, extract, forms, input, limits,
+    navigation, output, page,
 };
 use wasm_bindgen::JsCast as _;
 use wasm_bindgen::convert::TryFromJsValue as _;
@@ -506,6 +507,15 @@ impl Document {
         ])
     }
 
+    /// The terminal form fields, in field tree order.
+    ///
+    /// # Errors
+    ///
+    /// The core's, as details.
+    pub fn fields(&self) -> Result<Fields, JsValue> {
+        self.0.fields().map(Fields).map_err(|error| to_js(&error))
+    }
+
     /// Whether the document differs from its source.
     ///
     /// # Errors
@@ -811,6 +821,88 @@ impl Documents {
         self.0
             .next()
             .map(|found| found.map(Document))
+            .map_err(|error| to_js(&error))
+    }
+}
+
+/// A terminal form field.
+#[wasm_bindgen]
+#[derive(Debug)]
+pub struct Field(forms::Field);
+
+#[wasm_bindgen]
+impl Field {
+    /// Removes the field, its widgets from their pages and it from the form's calculation order.
+    ///
+    /// # Errors
+    ///
+    /// The core's, as details.
+    pub fn delete(&self) -> Result<(), JsValue> {
+        self.0
+            .delete(&DeleteFieldOptions::default())
+            .map_err(|error| to_js(&error))
+    }
+
+    /// Its properties and value; the page and place, in points from the top-left, of its first widget.
+    ///
+    /// # Errors
+    ///
+    /// The core's, as details.
+    #[wasm_bindgen(
+        unchecked_return_type = "{ calculationScript: string; choices: string[]; formatScript: string; height: number; kind: import(\"../index.js\").FieldKind; name: string; page: number | null; readOnly: boolean; required: boolean; tooltip: string; validationScript: string; value: string; width: number; x: number; y: number }"
+    )]
+    pub fn info(&self) -> Result<JsValue, JsValue> {
+        let found = self.0.info().map_err(|error| to_js(&error))?;
+        let choices: Array = found.choices.into_iter().map(JsValue::from).collect();
+        record([
+            ("calculationScript", found.calculation_script.into()),
+            ("choices", choices.into()),
+            ("formatScript", found.format_script.into()),
+            ("height", found.height.into()),
+            ("kind", found.kind.name().into()),
+            ("name", found.name.into()),
+            ("page", found.page.map_or(JsValue::NULL, JsValue::from)),
+            ("readOnly", found.read_only.into()),
+            ("required", found.required.into()),
+            ("tooltip", found.tooltip.into()),
+            ("validationScript", found.validation_script.into()),
+            ("value", found.value.into()),
+            ("width", found.width.into()),
+            ("x", found.x.into()),
+            ("y", found.y.into()),
+        ])
+    }
+
+    /// Fills the field with `value`.
+    ///
+    /// # Errors
+    ///
+    /// The core's, as details; a `TypeError` for a wrong option.
+    #[wasm_bindgen(js_name = setValue)]
+    pub fn set_value(&self, options: &JsValue) -> Result<(), JsValue> {
+        let made = options!(|key| SetValueOptions {
+            value: text(options, key)?.ok_or_else(|| wrong(key, "a string"))?,
+        });
+        self.0.set_value(&made).map_err(|error| to_js(&error))
+    }
+}
+
+/// A cursor over a document's terminal form fields.
+#[wasm_bindgen]
+#[derive(Debug)]
+pub struct Fields(forms::Fields);
+
+#[wasm_bindgen]
+impl Fields {
+    /// The next field; `undefined` after the last.
+    ///
+    /// # Errors
+    ///
+    /// The core's, as details.
+    pub fn next(&self) -> Result<Option<Field>, JsValue> {
+        self.0
+            .next()
+            .map(|found| found.map(Field))
             .map_err(|error| to_js(&error))
     }
 }

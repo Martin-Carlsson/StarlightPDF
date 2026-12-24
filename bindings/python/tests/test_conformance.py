@@ -45,6 +45,7 @@ from conformance import (
 from conformance.annotation import annotation
 from conformance.bookmarks import bookmarks
 from conformance.draw import draw, drawn
+from conformance.forms import fields
 from conformance.insert import insert_pages
 from conformance.optimize import layout, size
 from conformance.redact import annotate, redact
@@ -173,6 +174,19 @@ SAVES = {"save_bytes": "bytes", "save_file": "file"}
 REDACTIONS = {"redact_bytes": "bytes", "redact_file": "file"}
 # So does an annotation case, whose read=render looks at pixels too.
 ANNOTATIONS = {"annotation_bytes": "bytes", "annotation_file": "file"}
+# So do the fields cases, whose render= looks at pixels too.
+FIELDS = {"fields_bytes": "bytes", "fields_file": "file"}
+# Each operation above, its run and its kind.
+EXPECTING: dict[str, tuple[Callable[[str, list[str], str], str], str]] = {
+    name: (run, kind)
+    for table, run in (
+        (RENDERS, render),
+        (REDACTIONS, redact),
+        (ANNOTATIONS, annotation),
+        (FIELDS, fields),
+    )
+    for name, kind in table.items()
+}
 # So does a draw: its read=render, and an error leaving the document unchanged.
 DRAWS: dict[str, Callable[[list[str], str], str]] = {
     "draw_image": drawn,
@@ -197,17 +211,13 @@ def failed(error: starlightpdf.PdfError, expected: str) -> str:
 
 def check(operation: str, args: list[str], expected: str) -> str | None:
     """Return why `operation` on `args` does not give `expected`, or None."""
-    known = OPERATIONS.keys() | RENDERS.keys() | REDACTIONS.keys() | DRAWS.keys()
-    known |= ANNOTATIONS.keys()
+    known = OPERATIONS.keys() | EXPECTING.keys() | DRAWS.keys()
     if operation not in known:
         return f"unknown operation {operation!r}"
     try:
-        if operation in RENDERS:
-            actual = render(RENDERS[operation], args, expected)
-        elif operation in REDACTIONS:
-            actual = redact(REDACTIONS[operation], args, expected)
-        elif operation in ANNOTATIONS:
-            actual = annotation(ANNOTATIONS[operation], args, expected)
+        if operation in EXPECTING:
+            run, kind = EXPECTING[operation]
+            actual = run(kind, args, expected)
         elif operation in DRAWS:
             actual = DRAWS[operation](args, expected)
         elif operation in SAVES:

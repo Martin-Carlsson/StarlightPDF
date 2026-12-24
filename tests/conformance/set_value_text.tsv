@@ -1,0 +1,38 @@
+# operation	path	argument…	expected
+# fields_bytes, fields_file: the steps, reads and results fields.tsv describes.
+# Without rendering, set= on a Text, Dropdown or List field must fail CapabilityMissing, and so must render=; the case
+#   then gives its expected value.
+# text.pdf: 200 by 400 points, so a pixel is a point; DA SLBox, whose glyphs are squares 0.8 em high and wide, centred
+#   in their 1 em advance; old appearances green. Before filling, green is where each case probes
+render_bytes	tests/corpus/forms/text.pdf	strict	200x400 30,40=00ff00 100,40=00ff00 170,40=00ff00 30,90=00ff00 100,90=00ff00 170,90=00ff00 30,140=00ff00 100,140=00ff00 170,140=00ff00 45,224=00ff00 45,199=00ff00 100,210=00ff00 30,272=00ff00 170,272=00ff00 30,294=00ff00 170,294=00ff00
+render_file	tests/corpus/forms/text.pdf	strict	200x400 30,40=00ff00 100,40=00ff00 170,40=00ff00 30,90=00ff00 100,90=00ff00 170,90=00ff00 30,140=00ff00 100,140=00ff00 170,140=00ff00 45,224=00ff00 45,199=00ff00 100,210=00ff00 30,272=00ff00 170,272=00ff00 30,294=00ff00 170,294=00ff00
+render_bytes	tests/corpus/forms/text.pdf	strict	index=1	200x400 30,40=00ff00 100,40=00ff00 30,140=00ff00 100,140=00ff00
+render_file	tests/corpus/forms/text.pdf	strict	index=1	200x400 30,40=00ff00 100,40=00ff00 30,140=00ff00 100,140=00ff00
+# ISO 32000-2:2020, 12.7.5.3: V holds the value
+fields_bytes	tests/corpus/forms/text.pdf	set=Left=A	object=AcroForm/Fields/0/V	(A)
+fields_file	tests/corpus/forms/text.pdf	set=Left=A	object=AcroForm/Fields/0/V	(A)
+# 12.7.4.3: a new appearance from the form's DA, red at 20 points, vertically centred in a 40 point widget, left,
+#   centred and right by Q; the old one gone
+fields_bytes	tests/corpus/forms/text.pdf	set=Left=A	render=0	200x400 30,40=ff0000 100,40=ffffff 170,40=ffffff
+fields_file	tests/corpus/forms/text.pdf	set=Left=A	render=0	200x400 30,40=ff0000 100,40=ffffff 170,40=ffffff
+fields_bytes	tests/corpus/forms/text.pdf	set=Centre=A	render=0	200x400 30,90=ffffff 100,90=ff0000 170,90=ffffff
+fields_file	tests/corpus/forms/text.pdf	set=Centre=A	render=0	200x400 30,90=ffffff 100,90=ff0000 170,90=ffffff
+fields_bytes	tests/corpus/forms/text.pdf	set=Right=A	render=0	200x400 30,140=ffffff 100,140=ffffff 170,140=ff0000
+fields_file	tests/corpus/forms/text.pdf	set=Right=A	render=0	200x400 30,140=ffffff 100,140=ffffff 170,140=ff0000
+# 12.7.4.3: the field's own DA, blue, of size 0: auto-sized from the widget's height, 60, the glyph reaching from
+#   below 16 to above 40 points up, and not past 70 across
+fields_bytes	tests/corpus/forms/text.pdf	set=Auto=A	render=0	200x400 45,224=0000ff 45,199=0000ff 100,210=ffffff
+fields_file	tests/corpus/forms/text.pdf	set=Auto=A	render=0	200x400 45,224=0000ff 45,199=0000ff 100,210=ffffff
+# 12.7.5.3: multiline, 160 by 80: AAAA AAAA, wider than the widget, wraps at the space, lines from the top
+fields_bytes	tests/corpus/forms/text.pdf	set=Multi=AAAA AAAA	render=0	200x400 30,272=ff0000 170,272=ffffff 30,294=ff0000 170,294=ffffff
+fields_file	tests/corpus/forms/text.pdf	set=Multi=AAAA AAAA	render=0	200x400 30,272=ff0000 170,272=ffffff 30,294=ff0000 170,294=ffffff
+# 12.7.4.3: each widget of the field, both on page 2
+fields_bytes	tests/corpus/forms/text.pdf	set=Two=A	render=1	200x400 30,40=ff0000 100,40=ffffff 30,140=ff0000 100,140=ffffff
+fields_file	tests/corpus/forms/text.pdf	set=Two=A	render=1	200x400 30,40=ff0000 100,40=ffffff 30,140=ff0000 100,140=ffffff
+# 9.6.5.2, D.2: a character beyond ASCII drawn by its WinAnsiEncoding code
+fields_bytes	tests/corpus/forms/text.pdf	set=Left=é	render=0	200x400 30,40=ff0000 100,40=ffffff
+fields_file	tests/corpus/forms/text.pdf	set=Left=é	render=0	200x400 30,40=ff0000 100,40=ffffff
+# 12.7.5.3, 7.2.3: a carriage return, a carriage return and line feed, a line feed each end a line once, lines from
+#   the top
+fields_bytes	tests/corpus/forms/text.pdf	set=Multi=A\r\nA\rA\nA	render=0	200x400 30,272=ff0000 30,294=ff0000 30,314=ff0000 30,334=ff0000
+fields_file	tests/corpus/forms/text.pdf	set=Multi=A\r\nA\rA\nA	render=0	200x400 30,272=ff0000 30,294=ff0000 30,314=ff0000 30,334=ff0000
