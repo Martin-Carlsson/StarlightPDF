@@ -121,6 +121,7 @@ export interface Signatures {
     { document: number; options: SaveOptions; progress: Callback<[number, number]> | null; sink: number },
     SaveReport,
   ];
+  scaleBy: [{ options: { readonly scale: number }; page: number }, undefined];
   search: [
     {
       document: number;
@@ -134,7 +135,6 @@ export interface Signatures {
     },
     number,
   ];
-  scaleBy: [{ options: { readonly scale: number }; page: number }, undefined];
   setAnnotationInfo: [{ annotation: number; options: SetAnnotationInfoOptions }, undefined];
   setBoundary: [{ options: SetBoundaryOptions; page: number }, undefined];
   setInfoDictionary: [{ document: number; options: { readonly [K in keyof InfoDictionary]?: string } }, undefined];
@@ -406,11 +406,11 @@ const operations: { [K in Name]: (arg: Signatures[K][0]) => Signatures[K][1] } =
     const report = saved.save(into, progress === null ? undefined : add(updates, progress), options);
     return { brokenSignatures: report.brokenSignatures, length: Number(report.length) };
   },
-  search({ document, options }) {
-    return hold(hits, get(documents, document).search(options));
-  },
   scaleBy({ options, page }) {
     get(pages, page).scaleBy(options);
+  },
+  search({ document, options }) {
+    return hold(hits, get(documents, document).search(options));
   },
   setAnnotationInfo({ annotation, options }) {
     get(annotations, annotation).setInfo(options);
