@@ -4,12 +4,14 @@ import "./layout.css";
 import "./shell.css";
 import "./prose.css";
 import "./code.css";
+import list from "@phosphor-icons/core/regular/list.svg?raw";
 import { Drawer, DrawerBackdrop, DrawerContent, DrawerTitle, DrawerTrigger } from "@ui-sdk/svelte/drawer";
 import { onMount, setContext } from "svelte";
 import { PUBLIC_STARS } from "$app/env/public";
 import { afterNavigate, goto } from "$app/navigation";
 import { page } from "$app/state";
 import GitHub from "../../GitHub.svelte";
+import { icon } from "../../icon.ts";
 import ThemeToggle from "../../ThemeToggle.svelte";
 import { LANGUAGE, Language } from "./language.svelte.ts";
 import Search from "./Search.svelte";
@@ -35,9 +37,7 @@ afterNavigate(() => {
 <header class="site-header">
   <div class="header-inner">
     <Drawer bind:open={menu} side="left">
-      <DrawerTrigger class="menu-trigger" aria-label="Menu">
-        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4.5h12M2 8h12M2 11.5h12" /></svg>
-      </DrawerTrigger>
+      <DrawerTrigger class="menu-trigger" aria-label="Menu"> {@html icon(list)} </DrawerTrigger>
       <DrawerBackdrop class="backdrop" />
       <DrawerContent class="menu">
         <DrawerTitle class="sr-only">Menu</DrawerTitle>

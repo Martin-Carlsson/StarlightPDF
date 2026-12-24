@@ -43,6 +43,7 @@ select_fuzz() {
 }
 # Corpus files changed, "0 PATH" under tests/corpus, for the fuzz areas they seed.
 : >"${tmp}/corpus"
+: >"${tmp}/named"
 while IFS= read -r path || [ -n "${path}" ]; do
   select_areas licenses
   case ${path} in
@@ -76,11 +77,11 @@ while IFS= read -r path || [ -n "${path}" ]; do
     tests/corpus/render/image-grey-alpha.png) select_areas fuzz fuzz-save fuzz-save-2 fuzz-save-3 fuzz-save-4 ;;
     *) ;;
   esac
-  # The files the website's tests open.
+  # As the website's tests name the files they open: "DIRECTORY", "NAME".
   case ${path} in
-    tests/corpus/encryption/r4-aes-128.pdf | tests/corpus/insert/links.pdf | tests/corpus/insert/target.pdf | \
-      tests/corpus/pages/page-stream.pdf | tests/corpus/split/form-fields.pdf)
-      select_areas website
+    tests/corpus/*/* | tests/corpus-generators/*)
+      directory=${path%/*}
+      printf '"%s", "%s"\n' "${directory##*/}" "${path##*/}" >>"${tmp}/named"
       ;;
     *) ;;
   esac
@@ -92,6 +93,8 @@ while IFS= read -r path || [ -n "${path}" ]; do
       select_areas website
       select_docs
       ;;
+    # ci-areas checks that the files they open select them.
+    website/tests/*) select_areas ci-areas website ;;
     website/*) select_areas website ;;
     ruff.toml) select_areas docs-python ;;
     *.md | ci/bundled_data.py) ;;
@@ -125,6 +128,7 @@ while IFS= read -r path || [ -n "${path}" ]; do
       list_areas
       selected=${selected}$(grep '^ci-' "${tmp}/every")${nl}
       ;;
+    ci/newest.sh) select_areas ci-deploy ;;
     ci/pypi.py) select_areas ci-pypi ;;
     ci/mypy.sh) select_areas corpus docs-python python ;;
     ci/memory-tests.sh) select_areas ci-memory-tests memory memory-pages ;;
@@ -236,6 +240,7 @@ while IFS= read -r path || [ -n "${path}" ]; do
     *) select_every ;;
   esac
 done
+if grep -qFf "${tmp}/named" website/tests/*.mts; then select_areas website; fi
 awk '!/^#/ && NF { print $1, $2 }' ci/fuzz-areas.txt >"${tmp}/sets"
 while read -r a seeds; do
   seeded "${seeds}" <"${tmp}/corpus" >"${tmp}/held"
