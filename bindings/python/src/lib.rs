@@ -1050,7 +1050,7 @@ impl Document {
     ///
     /// # Errors
     ///
-    /// A `TypeError` unless `pages` is a sequence of integers; else a `PdfError` from [`document::Document::search`]: [`ErrorCode::InvalidArgument`] for an empty `query`, a page past the last or a regular expression that does not parse or is too large, [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`].
+    /// A `TypeError` unless `pages` is a sequence of integers; else a `PdfError` from [`document::Document::search`]: [`ErrorCode::InvalidArgument`] for a `query` empty or past 1,024 bytes, a regular expression that does not parse, compiles past 1 MiB or has more than 32 groups, and a page past the last, [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     #[pyo3(signature = (*, query, case_sensitive = false, pages = None, regex = false, whole_words = false))]
     fn search(
         &self,
@@ -1495,7 +1495,7 @@ impl Hits {
     ///
     /// # Errors
     ///
-    /// A `PdfError` from [`extract::Hits::next`]: [`ErrorCode::CapabilityMissing`] without rendering built in, [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
+    /// A `PdfError` from [`extract::Hits::next`]: [`ErrorCode::CapabilityMissing`] without rendering built in, [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`] for a page the document no longer has, [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`] also past the work limit, [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     fn __next__(&self, py: Python<'_>) -> PyResult<Option<Hit>> {
         py.detach(|| self.0.next())
             .map(|found| {

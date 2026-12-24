@@ -82,6 +82,31 @@ text = "".join(block.text for block in page.blocks(unit="Character"))
 sys.stdout.write(f"{text}\n")  # AB
 ```
 
+### Find text
+
+```rust
+use starlightpdf::extract::SearchOptions;
+
+let mut options = SearchOptions::default();
+options.query = "B".into();
+let hits = document.search(&options)?;
+while let Some(hit) = hits.next()? {
+    let at = format!("{}, {}: {} x {}", hit.x, hit.y, hit.width, hit.height);
+    writeln!(io::stdout(), "page {}: {} at {at}", hit.page, hit.text)?;
+}
+```
+```ts
+for await (const hit of document.search({ query: "B" })) {
+  console.log(`page ${hit.page}: ${hit.text} at ${hit.x}, ${hit.y}: ${hit.width} x ${hit.height}`);
+}
+```
+```python
+for hit in document.search(query="B"):
+    sys.stdout.write(
+        f"page {hit.page}: {hit.text} at {hit.x}, {hit.y}: {hit.width} x {hit.height}\n"
+    )
+```
+
 ## API reference
 
 ### `Page.blocks`
@@ -197,10 +222,10 @@ on with the next.
 
 Fails with:
 
-- `InvalidArgument` for an empty or too large `query`, a regular expression that does not parse, or a page past the
-  last.
-- From the cursor, what `Page.blocks` fails with for the page it reads; the
-  [work limit](/docs/concepts/resource-limits) counts matching too.
+- `InvalidArgument` for a `query` empty or past 1,024 bytes, a regular expression that does not parse, compiles past
+  1 MiB or has more than 32 capture groups, and a page past the last.
+- From the cursor, `LimitExceeded` past the page's [work limit](/docs/concepts/resource-limits) whatever the pattern,
+  and what `Page.blocks` fails with for the page it reads.
 
 ## Limits
 
