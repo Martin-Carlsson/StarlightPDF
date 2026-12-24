@@ -7,14 +7,15 @@ StarlightPDF is an open-source PDF library: one Rust core and one API model in R
 ## What works today
 
 - [Open](/docs/features/open) PDFs from memory, a file or your own reader, including damaged and [encrypted](/docs/features/encryption) ones.
-- [Pages](/docs/features/pages): count, boundaries, rotation.
-- [Combine and split](/docs/features/arrange): insert, reorder, duplicate and extract pages, add blank pages, split by pages or ranges.
+- [Pages](/docs/features/pages): count, boundaries, rotation, cropping, scaling.
+- [Combine and split](/docs/features/arrange): insert, reorder, duplicate and extract pages, add blank pages, split by pages or ranges, put several pages on each sheet.
 - [Save](/docs/features/save) a rewritten file: compressed, deduplicated, with object streams, subset fonts, downsampled images or in grayscale; decrypted.
 - [Render](/docs/features/render) pages to PNG or JPEG.
 - [Redaction](/docs/features/redaction): mark areas and remove what lies under them.
 - [Annotations](/docs/features/annotations): list and delete them.
 - [Text](/docs/features/text): characters and their positions.
 - [Images](/docs/features/images): draw JPEG and PNG files on a page.
+- [Shapes and text](/docs/features/drawing): draw lines, shapes and text in the standard fonts on a page.
 - [Metadata](/docs/features/metadata): read and set the info dictionary.
 - [Bookmarks](/docs/features/bookmarks): read and add.
 - [Objects](/docs/features/objects): raw objects and stream data.

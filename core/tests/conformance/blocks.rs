@@ -4,14 +4,21 @@ use starlightpdf::PdfError;
 use starlightpdf::document::{Document, PageOptions};
 use starlightpdf::extract::{Block, BlockUnit, BlocksOptions};
 
-use crate::{OPEN, failed, integer, open, parse, render, round, source};
+use crate::{
+    Failure, IMPOSED, OPEN, combine, failed, has, integer, open, parse, render, round, sheets,
+    source,
+};
 
 /// Each block of page `index` of `document` with `options`, as [`shown`] gives it, `;`-separated, or `none`.
 ///
 /// # Errors
 ///
 /// The failure of the first call that fails.
-fn blocks(document: &Document, index: u32, options: BlocksOptions) -> Result<String, PdfError> {
+pub(crate) fn blocks(
+    document: &Document,
+    index: u32,
+    options: BlocksOptions,
+) -> Result<String, PdfError> {
     let mut at = PageOptions::default();
     at.index = index;
     let found = document.page(&at)?.blocks(&options)?;
@@ -26,7 +33,7 @@ fn blocks(document: &Document, index: u32, options: BlocksOptions) -> Result<Str
     })
 }
 
-/// The blocks of page `index=` of the file at `relative` in `unit=`.
+/// The blocks of page `index=` of the file at `relative` in `unit=`, with `imposed` of its [`sheets`].
 ///
 /// Without rendering a `Character` case passes on `CapabilityMissing`.
 ///
@@ -57,17 +64,29 @@ pub(crate) fn call(
     let (Some(index), Some(unit)) = (page, named) else {
         return Err(format!("{operation} needs index= and unit="));
     };
-    let case = parse(operation, &OPEN, &others)?;
+    let case = parse(operation, &[OPEN.as_slice(), &IMPOSED].concat(), &others)?;
+    combine(operation, "blocks", &case)?;
     // By name, so that this compiles before `BlockUnit::Character` exists.
     let rendered = unit.name() == "Character";
     let mut options = BlocksOptions::default();
     options.unit = unit;
-    let document = match source(relative, file)?.and_then(|found| open(&found, &case)) {
+    let opened = source(relative, file)?
+        .and_then(|found| open(&found, &case))
+        .map_err(Failure::Pdf)
+        .and_then(|document| {
+            if has(&case, "imposed") {
+                sheets(&document, &case, None)
+            } else {
+                Ok(document)
+            }
+        });
+    let document = match opened {
         Ok(document) => document,
-        Err(error) if cfg!(feature = "rendering") || !rendered => {
+        Err(Failure::Case(why)) => return Err(format!("{operation}: {why}")),
+        Err(Failure::Pdf(error)) if cfg!(feature = "rendering") || !rendered => {
             return Ok(failed(&error, expected));
         }
-        Err(error) => {
+        Err(Failure::Pdf(error)) => {
             return Err(format!(
                 "{operation}: {} before the blocks",
                 error.code().name()

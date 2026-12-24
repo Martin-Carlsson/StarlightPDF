@@ -65,7 +65,9 @@ test("each string-literal union the package declares lists its core kind's names
     }
   }
   const typed = [
+    "Align",
     "AnnotationKind",
+    "BlendMode",
     "BlockUnit",
     "Boundary",
     "Capability",
@@ -73,7 +75,9 @@ test("each string-literal union the package declares lists its core kind's names
     "ColorSpace",
     "ErrorCode",
     "FieldKind",
+    "FillRule",
     "ImageFormat",
+    "Imposition",
     "Optimization",
     "Permission",
     "RasterFormat",
@@ -81,6 +85,7 @@ test("each string-literal union the package declares lists its core kind's names
     "SaveMode",
     "SplitBy",
     "Standard",
+    "TextDirection",
   ];
   deepEqual([...unions.keys()].sort(), typed);
   deepEqual(

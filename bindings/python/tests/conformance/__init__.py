@@ -33,7 +33,7 @@ if TYPE_CHECKING:
         _ColorSpace as ColorSpace,
     )
     from starlightpdf import (
-        _ImageFormat as ImageFormat,
+        _Imposition as Imposition,
     )
     from starlightpdf import (
         _Optimization as Optimization,
@@ -72,6 +72,7 @@ FLAGS = {
     "details",
     "filter",
     "ignore_orientation",
+    "imposed",
     "inflate",
     "saved",
     "sfnt_checksums",
@@ -85,7 +86,7 @@ UNITS = {"Character", "Column", "Line", "Paragraph", "Word"}
 SPLITS = {"Bookmarks", "Pages", "Ranges", "Size"}
 CIPHERS = {"Aes128", "Aes256", "Rc4", "Unencrypted"}
 COLOR_SPACES = {"Cmyk", "Gray", "Rgb"}
-FORMATS = {"Gif", "Jpeg", "Png"}  # Of draw_image.
+IMPOSITIONS = {"Booklet", "NUp", "Poster", "Tile"}
 MODES = {"InPlace", "Incremental", "Rewrite"}
 OPTIMIZATIONS = {
     "CompressStreams",
@@ -124,31 +125,25 @@ SAVE = {
     "owner_password",
     "recipients",
     "restrictions",
+    "saved_password",  # Opens what was saved, instead of `password=`.
     "standards",
     "user_password",
     "version",
 }
 SPLIT = {"allow_loss", "by", "count", "starts"}
-TURNS = {"rotate_by", "set_rotation"}  # Page edits, `I@D`.
-DRAW = {
-    "decoded_limit",
-    "draws",
-    "format",
-    "frame",
-    "height",
-    "ignore_orientation",
-    "index",
-    "mask",
-    "on",
-    "opacity",
-    "page_height",
-    "page_width",
-    "read",
-    "strict",
-    "width",
-    "x",
-    "y",
+IMPOSE = {
+    "allow_loss",
+    "columns",
+    "kind",
+    "margin",
+    "rows",
+    "sheet_height",
+    "sheet_width",
 }
+IMPOSED = IMPOSE | {"imposed"}  # The keys reading an imposed result.
+# Page edits: `rotate_by=I@D`, `scale_by=I@S`, `set_boundary=I@Kind@x,y,w,h`,
+# `set_rotation=I@D`.
+EDITS = {"rotate_by", "scale_by", "set_boundary", "set_rotation"}
 WHITE = "\0\t\n\f\r "
 DELIMITERS = "()<>[]{}/%"
 
@@ -321,6 +316,17 @@ def rotation(
     shown = page(document, given)
     close()
     return str(shown.rotation)
+
+
+def user_space_matrix(
+    document: starlightpdf.Document, given: dict[str, str], close: Close
+) -> str:
+    """Give the page's user space matrix as `a b c d e f`, `rounded`; `close` before."""
+    shown = page(document, given)
+    close()
+    found = shown.user_space_matrix
+    numbers = (found.m11, found.m12, found.m21, found.m22, found.dx, found.dy)
+    return " ".join(rounded(value) for value in numbers)
 
 
 def page_id(
@@ -562,7 +568,7 @@ READS: dict[
         closing(lambda document: "true" if document.has_changes else "false"),
     ),
     "close": ({"closed"}, set(), closing(close_twice)),
-    "object": ({"closed", "id", "path", *TURNS}, set(), read_object),
+    "object": ({"closed", "id", "path", *EDITS}, set(), read_object),
     "stream_data": (
         {
             "closed",
@@ -583,11 +589,20 @@ READS: dict[
     "image": ({"index", "name", "path", "read"}, {"read"}, read_image),
     "page": ({"closed", "counted", "index"}, {"index"}, read_page),
     "blocks": ({"index", "unit"}, {"index", "unit"}, blocks),
-    "boundary": ({"box", "closed", "counted", "index"}, {"index", "box"}, boundary),
-    "rotation": ({"closed", "counted", "index", *TURNS}, {"index"}, rotation),
+    "boundary": (
+        {"box", "closed", "counted", "index", *EDITS},
+        {"index", "box"},
+        boundary,
+    ),
+    "rotation": ({"closed", "counted", "index", *EDITS}, {"index"}, rotation),
+    "user_space_matrix": (
+        {"closed", "counted", "index", *EDITS},
+        {"index"},
+        user_space_matrix,
+    ),
     "page_id": ({"closed", "counted", "index"}, {"index"}, page_id),
     "encryption": ({"closed"}, set(), encryption),
-    "warnings": ({"closed", "decode", "details", "id"}, set(), warnings),
+    "warnings": ({"closed", "decode", "details", "id", *EDITS}, set(), warnings),
     "dropped_warnings": ({"closed", "id"}, set(), dropped_warnings),
     "info": ({"closed", "key", *(f"set_{key}" for key in INFO)}, {"key"}, info),
 }
@@ -605,21 +620,57 @@ def integer(text: str, most: int = SAFE) -> int:
     return int(text)
 
 
-def turn(key: str, text: str) -> tuple[int, int]:
-    """Read the page edit `key=text`, `I@D`: a page index and degrees.
+def signed(text: str) -> int:
+    """Read the case value `text`, `-?[0-9]+` within the core's i32."""
+    magnitude = text.removeprefix("-")
+    negative = magnitude != text
+    value = integer(magnitude, I32 + 1 if negative else I32)
+    return -value if negative else value
 
-    Degrees are `-?[0-9]+` within the core's i32 for `rotate_by`, else up to U16.
+
+def edit_number(text: str) -> float:
+    """Read a page edit's number: `REAL`, optionally `e` and a `signed` exponent.
+
+    Or `inf`, `-inf` or `nan`.
     """
-    index, at, degrees = text.partition("@")
+    if text in {"inf", "-inf", "nan"}:
+        return float(text)
+    mantissa, e, exponent = text.partition("e")
+    if not REAL.fullmatch(mantissa):
+        msg = f"bad number {text!r}"
+        raise ValueError(msg)
+    signed(exponent if e else "0")
+    return float(text)
+
+
+def edit(key: str, text: str) -> tuple[int, Callable[[starlightpdf.Page], None]]:
+    """Read the page edit `key=text`: a page index and the edit of that page.
+
+    `rotate_by=I@D` and `set_rotation=I@D` take degrees, `signed` for `rotate_by`,
+    else up to U16; `scale_by=I@S` and `set_boundary=I@Kind@x,y,w,h` `edit_number`s.
+    """
+    index, at, rest = text.partition("@")
     if not at:
         msg = f"bad page edit {text!r}"
         raise ValueError(msg)
-    if key != "rotate_by":
-        return integer(index, U32), integer(degrees, U16)
-    magnitude = degrees.removeprefix("-")
-    negative = magnitude != degrees
-    value = integer(magnitude, I32 + 1 if negative else I32)
-    return integer(index, U32), -value if negative else value
+    if key == "rotate_by":
+        degrees = signed(rest)
+        return integer(index, U32), lambda shown: shown.rotate_by(degrees=degrees)
+    if key == "set_rotation":
+        degrees = integer(rest, U16)
+        return integer(index, U32), lambda shown: shown.set_rotation(degrees=degrees)
+    if key == "scale_by":
+        scale = edit_number(rest)
+        return integer(index, U32), lambda shown: shown.scale_by(scale=scale)
+    kind, at, numbers = rest.partition("@")
+    values = [edit_number(item) for item in numbers.split(",")]
+    if not at or kind not in BOXES or len(values) != PLACE:
+        msg = f"bad page edit {text!r}"
+        raise ValueError(msg)
+    x, y, width, height = values
+    return integer(index, U32), lambda shown: shown.set_boundary(
+        kind=cast("Boundary", kind), x=x, y=y, width=width, height=height
+    )
 
 
 def real_number(text: str) -> float:
@@ -629,6 +680,23 @@ def real_number(text: str) -> float:
         msg = f"bad number {text!r}"
         raise ValueError(msg)
     return value
+
+
+def any_real(text: str) -> float:
+    """Read the case value `text`, as `real_number` or one that is not finite."""
+    named = text in {"-Infinity", "Infinity", "NaN"}
+    return float(text) if named else real_number(text)
+
+
+def extended(text: str) -> float:
+    """Read the case value `text`: a `REAL`, `inf`, `-inf` or `nan`."""
+    special = {"inf": math.inf, "-inf": -math.inf, "nan": math.nan}
+    if text in special:
+        return special[text]
+    if not REAL.fullmatch(text):
+        msg = f"bad number {text!r}"
+        raise ValueError(msg)
+    return float(text)
 
 
 def pieces(text: str, separator: str, *, empty: bool) -> list[str]:
@@ -727,8 +795,7 @@ VALUES: dict[str, Callable[[str], object]] = {
     "optimizations": all_of(OPTIMIZATIONS),
     "page": sheet,
     "pages": functools.partial(integers, most=U32),
-    "rotate_by": functools.partial(turn, "rotate_by"),
-    "set_rotation": functools.partial(turn, "set_rotation"),
+    **{key: functools.partial(edit, key) for key in EDITS},
     "prefix": hex_bytes,
     "quads": reals,
     "recipients": functools.partial(hex_bytes, empty=True),
@@ -742,6 +809,7 @@ VALUES: dict[str, Callable[[str], object]] = {
     **dict.fromkeys(("image_quality", "quality"), functools.partial(integer, most=U8)),
     **dict.fromkeys(
         (
+            "columns",
             "count",
             "depth_limit",
             "draws",
@@ -751,15 +819,22 @@ VALUES: dict[str, Callable[[str], object]] = {
             "index",
             "part",
             "resolution",
+            "rows",
             "warning_limit",
         ),
         functools.partial(integer, most=U32),
     ),
     **dict.fromkeys(
-        ("height", "opacity", "page_height", "page_width", "width", "x", "y"),
+        ("height", "page_height", "page_width", "width", "x", "y"),
         real_number,
     ),
+    "opacity": any_real,
+    **dict.fromkeys(("margin", "sheet_height", "sheet_width"), extended),
 }
+
+
+# `kind=` where the impose options are taken; an annotation's is its own.
+IMPOSE_KIND = {"kind": one_of(IMPOSITIONS)}
 
 
 def parse(
@@ -769,6 +844,8 @@ def parse(
     values: dict[str, Callable[[str], object]] | None = None,
 ) -> dict[str, str]:
     """Return the keys and values of `options`: keys of `takes`, `needs` among them.
+
+    Only a page edit's key may repeat; its last value is the one given.
 
     Each value must be of the grammar `VALUES`, or `values` for `format=` and
     `read=`, gives its key.
@@ -780,7 +857,8 @@ def parse(
         # `cancel=N` is `cancel` letting N progress calls through.
         counted = key == "cancel" and INTEGER.fullmatch(value) is not None
         flag = key in FLAGS and not counted
-        if key not in takes or flag == bool(equals) or key in given:
+        repeated = key in given and key not in EDITS
+        if key not in takes or flag == bool(equals) or repeated:
             msg = f"bad argument {arg!r}"
             raise ValueError(msg)
         if equals and not counted and key in grammar:
@@ -797,20 +875,28 @@ def parse(
 
 
 def combine(given: dict[str, str]) -> None:
-    """Fail unless save options have `saved` or `part=`, split ones `part=`."""
+    """Fail unless save options have `saved` or `part=`, split ones `part=`.
+
+    Impose options need `imposed`; at most one of `saved`, `part=` and `imposed`.
+    """
     saved = "saved" in given
     part = "part" in given
+    imposed = "imposed" in given
 
     def lone(keys: set[str]) -> bool:
         return any(key in given for key in keys - {"allow_loss"})
 
     if (
-        (saved and part)
+        saved + part + imposed > 1
         or (lone(SAVE) and not saved and not part)
         or (lone(SPLIT) and not part)
-        or ("allow_loss" in given and not saved and not part)
+        or (lone(IMPOSE) and not imposed)
+        or ("allow_loss" in given and not saved and not part and not imposed)
     ):
-        msg = "save options need saved or part=, split options part=, and not both"
+        msg = (
+            "save options need saved or part=, split options part=, impose options "
+            "imposed, and one of them at most"
+        )
         raise ValueError(msg)
 
 
@@ -985,7 +1071,12 @@ def open_document(
 
 
 def reopen(data: bytes, given: dict[str, str]) -> starlightpdf.Document:
-    """Open `data` with the open options `given`."""
+    """Open the saved `data` with the open options `given`.
+
+    `saved_password=` stands for `password=`; empty opens without a password.
+    """
+    if "saved_password" in given:
+        given = given | {"password": given["saved_password"]}
     return open_document(starlightpdf.Source.from_bytes(bytes=data), given)
 
 
@@ -1023,6 +1114,77 @@ def picked(
     return part
 
 
+class ImposeOptions(TypedDict, total=False):
+    """The impose options a case gives; the others keep the binding's defaults."""
+
+    allow_loss: bool
+    columns: int
+    kind: Imposition
+    margin: float
+    rows: int
+    sheet_height: float
+    sheet_width: float
+
+
+# Each impose option's value from its case value.
+IMPOSE_VALUES: dict[str, Callable[[str], object]] = {
+    "allow_loss": flag,
+    "columns": integer,
+    "kind": str,
+    "margin": extended,
+    "rows": integer,
+    "sheet_height": extended,
+    "sheet_width": extended,
+}
+
+
+def imposed(
+    document: starlightpdf.Document,
+    given: dict[str, str],
+    progress: Callable[[int, int], bool] | None = None,
+) -> starlightpdf.Document:
+    """Return `document` imposed as `given` says, saved twice and reopened strict.
+
+    Fail if imposing changed `document` or the result warns.
+    """
+
+    def state() -> tuple[bool, int]:
+        return document.has_changes, document.page_count
+
+    def unchanged() -> None:
+        if state() != before:
+            msg = "imposing changed the source"
+            raise ValueError(msg)
+
+    before = state()
+    try:
+        result = document.impose(
+            progress, **cast("ImposeOptions", chosen(given, IMPOSE_VALUES))
+        )
+    except starlightpdf.PdfError:
+        unchanged()
+        raise
+    unchanged()
+    found = open_document(
+        starlightpdf.Source.from_bytes(bytes=twice(result, {}, given)),
+        {**given, "strict": ""},
+    )
+    boxes(found)
+    deviation = next(iter(found.warnings), None)
+    if deviation is not None:
+        msg = f"the imposed document warns: {deviation.clause}"
+        raise ValueError(msg)
+    return found
+
+
+def boxes(document: starlightpdf.Document) -> str:
+    """Each page's `MediaBox` of `document`, `;`-separated."""
+    return ";".join(
+        rect(document.page(index=index).boundary(kind="Media"))
+        for index in range(document.page_count)
+    )
+
+
 def set_info(document: starlightpdf.Document, given: dict[str, str]) -> None:
     """Set the document information the `set_<key>` options give, if any."""
     if any(f"set_{key}" in given for key in INFO):
@@ -1038,26 +1200,29 @@ def set_info(document: starlightpdf.Document, given: dict[str, str]) -> None:
         )
 
 
-def turned(document: starlightpdf.Document, given: dict[str, str]) -> None:
-    """Apply the page edits `given` holds in order; a failed one must change nothing."""
-    edits = [key for key in given if key in TURNS]
-    if len(edits) > 1:
-        msg = "holds more than one page edit"
-        raise ValueError(msg)
-    for key in edits:
-        index, degrees = turn(key, given[key])
+def turned(document: starlightpdf.Document, options: list[str]) -> None:
+    """Apply the page edits among `options` in order.
+
+    A failed one must change nothing; after one that succeeds, its page handle
+    must give the id a new handle gives.
+    """
+    for arg in options:
+        key, _, value = arg.partition("=")
+        if key not in EDITS:
+            continue
+        index, change = edit(key, value)
         before = document.has_changes
         shown = document.page(index=index)
         try:
-            if key == "rotate_by":
-                shown.rotate_by(degrees=degrees)
-            else:
-                shown.set_rotation(degrees=degrees)
+            change(shown)
         except starlightpdf.PdfError as error:
             if document.has_changes != before:
                 msg = f"failing with {error.code}, the edit changed the document"
                 raise ValueError(msg) from error
             raise
+        if shown.id != document.page(index=index).id:
+            msg = "the edit left its page another object"
+            raise ValueError(msg)
 
 
 def sheets(args: list[str], takes: set[str]) -> tuple[list[Sheet], dict[str, str]]:
@@ -1079,11 +1244,7 @@ def inserted(args: list[str]) -> str:
     document = starlightpdf.Document.create()
     for options in found:
         document.insert_blank_page(**options)
-    saved = reopen(twice(document, {}), {})
-    return ";".join(
-        rect(saved.page(index=index).boundary(kind="Media"))
-        for index in range(saved.page_count)
-    )
+    return boxes(reopen(twice(document, {}), {}))
 
 
 def created(args: list[str]) -> str:
@@ -1422,61 +1583,6 @@ IMAGE_READS = {
     "samples_sha256",
     "size",
 }
-
-
-class DrawOptions(TypedDict, total=False):
-    """The draw options a case gives; the others keep the binding's defaults."""
-
-    x: float
-    y: float
-    width: float
-    height: float
-    ignore_orientation: bool
-    format: ImageFormat
-    frame: int
-    opacity: float
-
-
-# Each draw option's value from its case value.
-DRAW_VALUES: dict[str, Callable[[str], object]] = {
-    "x": real_number,
-    "y": real_number,
-    "width": real_number,
-    "height": real_number,
-    "ignore_orientation": flag,
-    "format": str,
-    "frame": integer,
-    "opacity": real_number,
-}
-
-
-def drawn(args: list[str]) -> str:
-    """Draw the image first in `args` `draws=` times on a page; save, reopen, read."""
-    path, *options = args
-    values = {"format": one_of(FORMATS), "read": one_of(IMAGE_READS)}
-    given = parse(options, DRAW, {"read"}, values)
-    index = integer(given.get("index", "0"))
-    if "on" in given:
-        document = open_document(source("bytes", given["on"]), given)
-        new = document.page(index=index)
-    else:
-        document = starlightpdf.Document.create(policy_of(given))
-        size = {"page_width": real_number, "page_height": real_number}
-        found = chosen(given, size)
-        new = document.insert_blank_page(
-            **cast(
-                "Sheet",
-                {key.removeprefix("page_"): value for key, value in found.items()},
-            )
-        )
-    image = source("bytes", path)
-    drawing = cast("DrawOptions", chosen(given, DRAW_VALUES))
-    for _ in range(max(integer(given.get("draws", "1")), 1)):
-        if "mask" in given:
-            new.draw_image(image, source("bytes", given["mask"]), **drawing)
-        else:
-            new.draw_image(image, **drawing)
-    return image_read(reopen(twice(document, {}), given), index, given["read"])
 
 
 PLACE = 4  # Numbers of x,y,w,h.

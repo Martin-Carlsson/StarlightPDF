@@ -891,22 +891,7 @@ impl Part {
     /// [`ErrorCode::Malformed`] for a page label tree with a kid direct or reached twice or a key no integer, [`ErrorCode::LimitExceeded`] for one deeper than the depth limit; reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::StaleHandle`] for a part of a document since changed.
     pub(crate) fn catalog(&self) -> Result<Dictionary, PdfError> {
         let objects = self.store.objects(OPERATION);
-        let mut entries = vec![
-            (b"Type".to_vec(), Object::Name(b"Catalog".to_vec())),
-            (b"Pages".to_vec(), reference(self.root())),
-        ];
-        let tagged = !matches!(
-            self.source
-                .entry(objects, &self.catalog, b"StructTreeRoot")?,
-            Object::Null
-        );
-        for key in CARRIED {
-            if let Some(value) = self.catalog.get(key)
-                && !(key == b"MarkInfo" && tagged)
-            {
-                entries.push((key.to_vec(), value));
-            }
-        }
+        let mut entries = carried(objects, &self.source, &self.catalog, reference(self.root()))?;
         let labels = self.labels(objects)?;
         if !labels.is_empty() {
             entries.push((
@@ -1330,6 +1315,10 @@ impl Links for Part {
 }
 
 impl View for Part {
+    fn changes(&self) -> u64 {
+        self.source.changes()
+    }
+
     fn generation(&self, objects: Objects<'_>, number: u32) -> Result<Option<u16>, PdfError> {
         self.source.fresh(objects.operation())?;
         if self.locate(number).is_some() {
@@ -1599,6 +1588,37 @@ pub(crate) fn astray_goto(
         return Ok(false);
     };
     Ok(matches!(aim(links, objects, destination)?, Some((_, true))))
+}
+
+/// A new catalog of the document of `objects` and `source`, whose catalog is `catalog`: its page
+/// tree `pages` and the carried entries; `MarkInfo` goes with the structure tree
+/// (ISO 32000-2:2020, 7.7.2, 14.7.1).
+///
+/// # Errors
+///
+/// Reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::StaleHandle`] for a part of a document since changed.
+pub(crate) fn carried(
+    objects: Objects<'_>,
+    source: &Overlay,
+    catalog: &Object,
+    pages: Object,
+) -> Result<Dictionary, PdfError> {
+    let mut entries = vec![
+        (b"Type".to_vec(), Object::Name(b"Catalog".to_vec())),
+        (b"Pages".to_vec(), pages),
+    ];
+    let tagged = !matches!(
+        source.entry(objects, catalog, b"StructTreeRoot")?,
+        Object::Null
+    );
+    for key in CARRIED {
+        if let Some(value) = catalog.get(key)
+            && !(key == b"MarkInfo" && tagged)
+        {
+            entries.push((key.to_vec(), value));
+        }
+    }
+    Ok(entries)
 }
 
 /// `object` without references to pages and page tree nodes not kept, nor an `IRT` or `Popup` to

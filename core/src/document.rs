@@ -9,8 +9,8 @@ use std::sync::{Mutex, PoisonError};
 use crate::analysis::{CompareOptions, Differences};
 use crate::annotations::GenerateAppearancesOptions;
 use crate::arrange::{
-    ImposeOptions, InsertBlankPageOptions, InsertPagesOptions, InsertTocOptions, SplitBy,
-    SplitOptions,
+    ImposeOptions, Imposition, InsertBlankPageOptions, InsertPagesOptions, InsertTocOptions,
+    SplitBy, SplitOptions,
 };
 use crate::attachments::{
     AddAttachmentOptions, Attachment, Attachments, Collection, SetCollectionOptions,
@@ -19,10 +19,12 @@ use crate::compliance::{
     Deviations, Elements, OutputIntent, SetLanguageOptions, SetOutputIntentOptions, Standard,
     TagOptions, ValidateOptions,
 };
+use crate::decryption::Protection;
 use crate::edit::{ApplyRedactionsOptions, FlattenOptions, ReplaceTextOptions, StampOptions};
 use crate::extract::{ConvertToOptions, Hits, RecognizeOptions, SearchOptions};
 use crate::fonts::{AddFontOptions, Font, Fonts};
 use crate::forms::{self, ExportDataOptions, Fields, ImportDataOptions, SetXfaOptions, XfaOptions};
+use crate::impose::{self, Grid};
 use crate::input::Source;
 use crate::insert;
 use crate::layers::{AddLayerOptions, Layer, Layers};
@@ -680,21 +682,53 @@ impl Document {
         ))
     }
 
-    /// A new document with these pages imposed on sheets.
-    ///
-    /// Not implemented: fails with [`ErrorCode::NotImplemented`].
+    /// A new document whose sheets hold the pages in order, `columns` × `rows` a sheet, left to
+    /// right, then top to bottom, in equal cells with `margin` around the sheet and between them.
+    /// Each page shows as displayed, cut to its crop box, scaled by one factor to fit its cell and
+    /// centred there; layers keep their default visibility (ISO 32000-2:2020, 7.7.3.3, 8.10,
+    /// 8.11.4.3). Its annotations, form fields and page actions, and whatever a split part leaves
+    /// out, fail with [`ErrorCode::LossRefused`] unless `allow_loss`, which leaves them out.
+    /// `progress` is told each sheet. No cell, 0 `columns` or `rows`, or a number negative or not
+    /// finite fail with [`ErrorCode::InvalidArgument`]; [`Imposition::Booklet`],
+    /// [`Imposition::Poster`] and [`Imposition::Tile`] with [`ErrorCode::NotImplemented`]. The
+    /// result reads this document: after its next edit, it fails with
+    /// [`ErrorCode::StaleHandle`]. Its save fails with [`ErrorCode::LimitExceeded`] once decoding
+    /// the pages' content takes more work than this file's size gives.
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::NotImplemented`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`], [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::LossRefused`], [`ErrorCode::Malformed`].
+    /// [`ErrorCode::NotImplemented`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`], [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::LossRefused`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     pub fn impose(
         &self,
         progress: Option<&dyn Progress>,
         options: &ImposeOptions,
     ) -> Result<Self, PdfError> {
-        let _: Option<&dyn Progress> = progress;
-        let _: &ImposeOptions = options;
-        Err(PdfError::new(ErrorCode::NotImplemented, "Document::impose"))
+        /// The operation.
+        const IMPOSE: &str = "Document::impose";
+        self.overlay.ensure_open(IMPOSE)?;
+        if options.kind != Imposition::NUp {
+            return Err(PdfError::new(ErrorCode::NotImplemented, IMPOSE));
+        }
+        let [width, height] = A4;
+        let grid = Grid::new(options, [height, width])
+            .ok_or_else(|| PdfError::new(ErrorCode::InvalidArgument, IMPOSE))?;
+        let objects = self.store.objects(IMPOSE);
+        let reading = Reading::new(&self.overlay);
+        if !options.allow_loss {
+            part::refuse(objects, &self.overlay, (self.part, false))?;
+        }
+        let pages = Arc::new(Pages::read(objects, &self.overlay, &self.store)?);
+        reading.fresh(IMPOSE)?;
+        if pages.annotated() && !options.allow_loss {
+            return Err(PdfError::new(ErrorCode::LossRefused, IMPOSE));
+        }
+        let overlay = impose::impose((&self.store, &reading), &pages, &grid, progress)?;
+        Ok(Self {
+            overlay: Arc::new(overlay),
+            part: true,
+            sparse: false,
+            store: Arc::clone(&self.store),
+        })
     }
 
     /// The trailer, the information dictionary's id when indirect, and the dictionary, empty
@@ -1201,11 +1235,12 @@ impl Document {
     /// Writes the document; the session stays open. [`SaveMode::Rewrite`] writes only the objects
     /// reachable from the trailer, renumbered, unchanged streams byte for byte, with a file
     /// identifier from the content (ISO 32000-2:2020, 7.5, 14.4); an encrypted source is written
-    /// decrypted with [`Cipher::Unencrypted`], else with its encryption, key and passwords kept
-    /// (7.6). An `image_quality` outside 1 to 100, an `image_resolution` of 0 or no pages fail
-    /// with [`ErrorCode::InvalidArgument`]; other modes, [`Optimization::Linearize`], a
-    /// `color_space` but [`ColorSpace::Gray`], `allow_loss`, `standards`, `version`, passwords,
-    /// `recipients`, `restrictions` and a `cipher` but [`Cipher::Unencrypted`] with
+    /// decrypted with [`Cipher::Unencrypted`], with new passwords with another `cipher`, else with
+    /// its encryption, key and passwords kept (7.6). An `image_quality` outside 1 to 100, an
+    /// `image_resolution` of 0, no pages, a password or restriction without a cipher that
+    /// encrypts, and such a cipher without a password or with one it does not take fail with
+    /// [`ErrorCode::InvalidArgument`]; other modes, [`Optimization::Linearize`], a `color_space`
+    /// but [`ColorSpace::Gray`], `allow_loss`, `standards`, `version` and `recipients` with
     /// [`ErrorCode::NotImplemented`]; colour, image and font work without the rendering feature
     /// with [`ErrorCode::CapabilityMissing`].
     ///
@@ -1213,7 +1248,7 @@ impl Document {
     ///
     /// A rewrite of the same document with the same options and library version gives the
     /// same bytes on every platform, native or WebAssembly, unless the output is AES-encrypted
-    /// (its initialization vectors are random); RC4 output is reproducible.
+    /// (its initialization vectors are random, and a new AES-256 key).
     ///
     /// # Errors
     ///
@@ -1243,15 +1278,9 @@ impl Document {
                         | Optimization::SubsetFonts
                 )
             })
-            && options.owner_password.is_empty()
             && options.recipients.is_empty()
-            && options.restrictions.is_empty()
             && options.standards.is_empty()
-            && options.user_password.is_empty()
-            && options.version.is_none()
-            && options
-                .cipher
-                .is_none_or(|cipher| cipher == Cipher::Unencrypted);
+            && options.version.is_none();
         // Image and colour work and subsetting need the renderer's decoders.
         let rendered = options.color_space.is_some()
             || options.image_quality.is_some()
@@ -1276,7 +1305,8 @@ impl Document {
         } else if rendered && !cfg!(feature = "rendering") {
             Err(PdfError::new(ErrorCode::CapabilityMissing, SAVE))
         } else {
-            self.version().and_then(|version| {
+            Protection::new(options, SAVE).and_then(|protection| {
+                let version = self.version()?;
                 // Before any optimization's walk.
                 let broken = writer::check(objects, &self.overlay, options.break_signatures)?;
                 // One for the walks, the changes and finding duplicates.
@@ -1304,23 +1334,27 @@ impl Document {
                 let owner: Option<&dyn Fn(u32) -> Option<u64>> = Some(&lookup);
                 #[cfg(not(feature = "rendering"))]
                 let (changes, owner) = (None, None);
-                writer::rewrite(
-                    &Rewrite {
-                        bounds: &bounds,
-                        changes,
-                        encrypt: encrypted && options.cipher.is_none(),
-                        objects,
-                        optimizations: &options.optimizations,
-                        overlay: &self.overlay,
-                        owner,
-                        part: self.part,
-                        progress: told,
-                        sparse: self.sparse,
-                        version,
-                    },
-                    sink,
-                )
-                .map(|length| (broken, length))
+                let mut run = Rewrite {
+                    bounds: &bounds,
+                    changes,
+                    encrypt: encrypted && options.cipher.is_none(),
+                    objects,
+                    optimizations: &options.optimizations,
+                    overlay: &self.overlay,
+                    owner,
+                    part: self.part,
+                    progress: told,
+                    protection: None,
+                    sparse: self.sparse,
+                    version,
+                };
+                let protected;
+                if let Some(found) = protection {
+                    protected = found.protected(writer::identifier(&run)?, SAVE)?;
+                    run.protection = Some(&protected);
+                    run.version = found.version(version);
+                }
+                writer::rewrite(&run, sink).map(|length| (broken, length))
             })
         };
         let (broken_signatures, length) = sink.finish(result, SAVE)?;
@@ -2091,7 +2125,9 @@ pub struct SaveOptions {
     /// Allow a rewrite to invalidate signatures.
     pub break_signatures: bool,
     /// The encryption; `None`: keep the current protection, a source's encryption with its key
-    /// and passwords; [`Cipher::Unencrypted`] removes it.
+    /// and passwords; [`Cipher::Unencrypted`] removes it; another encrypts with 128-bit RC4 or AES
+    /// and the passwords here, in at least PDF 1.4 for RC4, 1.6 for AES-128 and 2.0 for AES-256
+    /// (ISO 32000-2:2020, 7.6).
     pub cipher: Option<Cipher>,
     /// Convert to this space every colour the pages draw and those of annotation, outline and form
     /// dictionaries; resources no page draws stay as they are (ISO 32000-2:2020, 10.4.2.2).
@@ -2106,16 +2142,20 @@ pub struct SaveOptions {
     pub mode: SaveMode,
     /// Whole-file optimizations to apply.
     pub optimizations: Vec<Optimization>,
-    /// The owner password.
+    /// The owner password; empty: the user password. RC4 and AES-128 take characters of
+    /// `PDFDocEncoding`, AES-256 what `SASLprep` allows (ISO 32000-2:2020, 7.6.4.3).
     pub owner_password: String,
     /// [Certificates](crate::signatures#certificates) to encrypt for, instead of passwords.
     pub recipients: Vec<u8>,
-    /// What the user password denies.
+    /// What the user password denies, and what follows from it: no [`Permission::Print`], no
+    /// [`Permission::PrintHighQuality`]; no [`Permission::FillForms`], no [`Permission::Annotate`]
+    /// (ISO 32000-2:2020, 7.6.4.2).
     pub restrictions: Vec<Permission>,
     /// Make the file conform: PDF/A, PDF/UA, PDF/X, PDF/E, PDF/VT, Factur-X; PDF/UA and PDF/A level a need
     /// [`Document::tag`] first.
     pub standards: Vec<Standard>,
-    /// The user password.
+    /// The user password, prepared as `owner_password`; empty with an owner password: the file
+    /// opens without one.
     pub user_password: String,
     /// Write this PDF version.
     pub version: Option<Version>,

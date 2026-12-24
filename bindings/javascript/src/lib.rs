@@ -43,9 +43,11 @@ use std::sync::{Mutex, PoisonError};
 use getrandom as _;
 use js_sys::{Array, BigInt, Error, Number, Object, Reflect, TypeError, Uint8Array};
 use starlightpdf::annotations::{AddAnnotationOptions, DeleteAnnotationOptions};
-use starlightpdf::arrange::{InsertBlankPageOptions, InsertPagesOptions, SplitOptions};
+use starlightpdf::arrange::{
+    ImposeOptions, InsertBlankPageOptions, InsertPagesOptions, SplitOptions,
+};
 use starlightpdf::document::{CloseOptions, CreateOptions, OpenOptions, PageOptions, SaveOptions};
-use starlightpdf::drawing::DrawImageOptions;
+use starlightpdf::drawing::{DrawImageOptions, DrawPathOptions, DrawTextOptions};
 use starlightpdf::edit::ApplyRedactionsOptions;
 use starlightpdf::extract::BlocksOptions;
 use starlightpdf::forms::{DeleteFieldOptions, SetValueOptions};
@@ -55,7 +57,9 @@ use starlightpdf::metadata::SetInfoDictionaryOptions;
 use starlightpdf::navigation::AddBookmarkOptions;
 use starlightpdf::objects::{ObjectId, ObjectOptions, StreamDataOptions};
 use starlightpdf::output::{Append, AppendSinkOptions, MemorySinkOptions};
-use starlightpdf::page::{BoundaryOptions, RotateByOptions, SetRotationOptions};
+use starlightpdf::page::{
+    BoundaryOptions, RotateByOptions, ScaleByOptions, SetBoundaryOptions, SetRotationOptions,
+};
 use starlightpdf::progress::Progress;
 use starlightpdf::rendering::RenderOptions;
 use starlightpdf::{
@@ -487,6 +491,35 @@ impl Document {
     #[wasm_bindgen(js_name = hasChanges)]
     pub fn has_changes(&self) -> Result<bool, JsValue> {
         self.0.has_changes().map_err(|error| to_js(&error))
+    }
+
+    /// A new document of the pages on sheets, reporting to callback `progress` of the JavaScript table: `allowLoss`,
+    /// `columns`, `kind`, `margin`, `rows`, `sheetHeight`, `sheetWidth`.
+    ///
+    /// # Errors
+    ///
+    /// The core's, as details; `InvalidArgument` for an integer out of range; a `TypeError` for a wrong option.
+    pub fn impose(&self, progress: Option<u32>, options: &JsValue) -> Result<Self, JsValue> {
+        /// The operation, as JavaScript names it.
+        const IMPOSE: &str = "Document.impose";
+        // First, so the table forgets the callback whatever fails.
+        let callback = progress.map(|id| Callback { id });
+        let made = options!(|key| ImposeOptions {
+            allow_loss: flag(options, key, false)?,
+            columns: whole(options, key, IMPOSE)?,
+            kind: choice(options, key)?.unwrap_or_default(),
+            margin: real(options, key)?.unwrap_or_default(),
+            rows: whole(options, key, IMPOSE)?,
+            sheet_height: real(options, key)?,
+            sheet_width: real(options, key)?,
+        });
+        self.0
+            .impose(
+                callback.as_ref().map::<&dyn Progress, _>(|held| held),
+                &made,
+            )
+            .map(Self)
+            .map_err(|error| to_js(&error))
     }
 
     /// The document information dictionary; an absent entry empty.
@@ -927,14 +960,7 @@ impl Page {
             color: text(options, key)?.unwrap_or_default(),
             height: real(options, key)?.unwrap_or_default(),
             kind: choice(options, key)?.unwrap_or_default(),
-            quads: list(options, key)?
-                .iter()
-                .map(|value| {
-                    value
-                        .as_f64()
-                        .ok_or_else(|| wrong(key, "an array of numbers"))
-                })
-                .collect::<Result<_, _>>()?,
+            quads: reals(options, key)?,
             width: real(options, key)?.unwrap_or_default(),
             x: real(options, key)?.unwrap_or_default(),
             y: real(options, key)?.unwrap_or_default(),
@@ -1023,6 +1049,53 @@ impl Page {
             .map_err(|error| to_js(&error))
     }
 
+    /// Draws a path in no layer, with the `DrawPathOptions` fields of `options`.
+    ///
+    /// # Errors
+    ///
+    /// The core's, as details; a `TypeError` for a wrong option.
+    #[wasm_bindgen(js_name = drawPath)]
+    pub fn draw_path(&self, options: &JsValue) -> Result<(), JsValue> {
+        let made = options!(|key| DrawPathOptions {
+            blend_mode: choice(options, key)?.unwrap_or_default(),
+            clip: text(options, key)?.unwrap_or_default(),
+            dash: reals(options, key)?,
+            fill: text(options, key)?.unwrap_or_default(),
+            fill_rule: choice(options, key)?.unwrap_or_default(),
+            opacity: real(options, key)?,
+            path: text(options, key)?.unwrap_or_default(),
+            pattern: text(options, key)?.unwrap_or_default(),
+            pattern_size: real(options, key)?,
+            stroke: text(options, key)?.unwrap_or_default(),
+            stroke_width: real(options, key)?,
+        });
+        self.0.draw_path(None, &made).map_err(|error| to_js(&error))
+    }
+
+    /// Draws text in no layer, with the `DrawTextOptions` fields of `options`.
+    ///
+    /// # Errors
+    ///
+    /// The core's, as details; a `TypeError` for a wrong option.
+    #[wasm_bindgen(js_name = drawText)]
+    pub fn draw_text(&self, options: &JsValue) -> Result<(), JsValue> {
+        let made = options!(|key| DrawTextOptions {
+            align: choice(options, key)?.unwrap_or_default(),
+            color: text(options, key)?.unwrap_or_default(),
+            direction: choice(options, key)?.unwrap_or_default(),
+            fallback: strings(options, key)?,
+            font: text(options, key)?.unwrap_or_default(),
+            font_size: real(options, key)?,
+            line_height: real(options, key)?,
+            opacity: real(options, key)?,
+            text: text(options, key)?.unwrap_or_default(),
+            width: real(options, key)?,
+            x: real(options, key)?.unwrap_or_default(),
+            y: real(options, key)?.unwrap_or_default(),
+        });
+        self.0.draw_text(None, &made).map_err(|error| to_js(&error))
+    }
+
     /// The page's object.
     ///
     /// # Errors
@@ -1088,6 +1161,36 @@ impl Page {
         self.0.rotation().map_err(|error| to_js(&error))
     }
 
+    /// Scales the page, its boundaries, content and annotations by `scale` about the origin of default user space.
+    ///
+    /// # Errors
+    ///
+    /// The core's, as details; a `TypeError` for a wrong option.
+    #[wasm_bindgen(js_name = scaleBy)]
+    pub fn scale_by(&self, options: &JsValue) -> Result<(), JsValue> {
+        let made = options!(|key| ScaleByOptions {
+            scale: real(options, key)?.ok_or_else(|| wrong(key, "a number"))?,
+        });
+        self.0.scale_by(&made).map_err(|error| to_js(&error))
+    }
+
+    /// Sets a boundary with the `SetBoundaryOptions` fields of `options`.
+    ///
+    /// # Errors
+    ///
+    /// The core's, as details; a `TypeError` for a wrong option.
+    #[wasm_bindgen(js_name = setBoundary)]
+    pub fn set_boundary(&self, options: &JsValue) -> Result<(), JsValue> {
+        let made = options!(|key| SetBoundaryOptions {
+            height: real(options, key)?.unwrap_or_default(),
+            kind: choice(options, key)?.unwrap_or_default(),
+            width: real(options, key)?.unwrap_or_default(),
+            x: real(options, key)?.unwrap_or_default(),
+            y: real(options, key)?.unwrap_or_default(),
+        });
+        self.0.set_boundary(&made).map_err(|error| to_js(&error))
+    }
+
     /// Sets the rotation clockwise to `degrees`.
     ///
     /// # Errors
@@ -1099,6 +1202,27 @@ impl Page {
             degrees: needed(options, key, "Page.setRotation")?,
         });
         self.0.set_rotation(&made).map_err(|error| to_js(&error))
+    }
+
+    /// The matrix from displayed coordinates to default user space.
+    ///
+    /// # Errors
+    ///
+    /// The core's, as details.
+    #[wasm_bindgen(
+        js_name = userSpaceMatrix,
+        unchecked_return_type = "{ dx: number; dy: number; m11: number; m12: number; m21: number; m22: number }"
+    )]
+    pub fn user_space_matrix(&self) -> Result<JsValue, JsValue> {
+        let matrix = self.0.user_space_matrix().map_err(|error| to_js(&error))?;
+        record([
+            ("dx", matrix.dx.into()),
+            ("dy", matrix.dy.into()),
+            ("m11", matrix.m11.into()),
+            ("m12", matrix.m12.into()),
+            ("m21", matrix.m21.into()),
+            ("m22", matrix.m22.into()),
+        ])
     }
 }
 
@@ -1538,6 +1662,21 @@ fn real(options: &JsValue, key: &str) -> Result<Option<f64>, JsValue> {
     field(options, key)?
         .map(|value| value.as_f64().ok_or_else(|| wrong(key, "a number")))
         .transpose()
+}
+
+/// The numbers of array `key` of `options`.
+///
+/// # Errors
+///
+/// As [`list`]; a `TypeError` for an item that is not a number.
+fn reals(options: &JsValue, key: &str) -> Result<Vec<f64>, JsValue> {
+    list(options, key)?
+        .iter()
+        .map(|item| {
+            item.as_f64()
+                .ok_or_else(|| wrong(key, "an array of numbers"))
+        })
+        .collect()
 }
 
 /// A plain object of `fields`.

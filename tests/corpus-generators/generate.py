@@ -14,12 +14,14 @@ import bookmarks
 import content
 import damaged
 import document
+import draw
 import fallback
 import flate
 import fn
 import forms
 import gray
 import images
+import impose
 import insert
 import jpeg
 import kids
@@ -55,12 +57,14 @@ def main() -> None:
         content.files(),
         damaged.files(),
         document.files(),
+        draw.files(),
         fallback.files(),
         flate.files(),
         fn.files(),
         forms.files(),
         gray.files(),
         images.files(),
+        impose.files(),
         insert.files(),
         jpeg.files(),
         kids.files(),

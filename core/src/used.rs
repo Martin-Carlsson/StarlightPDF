@@ -2,6 +2,7 @@
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use core::mem;
+use core::ops::Deref;
 
 use crate::inline::{Data, End, begin, ending, expanded};
 use crate::joined::{Joined, Streams};
@@ -30,22 +31,22 @@ const DEFAULTS: [&[u8]; 3] = [b"DefaultCMYK", b"DefaultGray", b"DefaultRGB"];
 
 /// Tokens of an inline image's entries a render reads as here: their names and objects hold far
 /// less than a render lets operands hold.
-const ENTRY_TOKENS: usize = 1024;
+pub(crate) const ENTRY_TOKENS: usize = 1024;
 
 /// The categories whose resources may run content.
 const RUNNING: [&[u8]; 4] = [b"ExtGState", b"Font", b"Pattern", b"XObject"];
 
 /// A page's content streams, read joined as a render reads them (ISO 32000-2:2020, 7.8.2).
-struct Listed<'doc, 'overlay> {
+pub(crate) struct Listed<'doc, O> {
     /// The streams.
-    items: Vec<Object>,
+    pub items: Vec<Object>,
     /// The objects.
-    objects: Objects<'doc>,
+    pub objects: Objects<'doc>,
     /// The changes.
-    overlay: &'overlay Overlay,
+    pub overlay: O,
 }
 
-impl<'doc> Streams<'doc> for Listed<'doc, '_> {
+impl<'doc, O: Deref<Target = Overlay>> Streams<'doc> for Listed<'doc, O> {
     fn begun(&self, _at: u64, _opened: bool) {}
 
     fn ended(&self, _at: u64) {}
@@ -56,7 +57,7 @@ impl<'doc> Streams<'doc> for Listed<'doc, '_> {
 
     fn open(&self, item: Object) -> Result<Option<Box<dyn Pull + 'doc>>, PdfError> {
         let (found, _id) = self.overlay.ended(self.objects, item)?;
-        opened((self.objects, self.overlay), &found)
+        opened((self.objects, &*self.overlay), &found)
     }
 
     fn read(&self, read: Result<usize, PdfError>) -> Result<Option<usize>, PdfError> {
@@ -140,16 +141,24 @@ fn appearances(
 ///
 /// # Errors
 ///
-/// [`ErrorCode::Malformed`] for entries nested twice or not a dictionary's, as [`entry`] and
-/// [`named`].
-fn entries(
+/// [`ErrorCode::Malformed`] for entries nested twice, not a dictionary's or of over `most` tokens,
+/// as [`entry`] and [`named`].
+pub(crate) fn entries(
     objects: Objects<'_>,
     reader: &mut Reader<Feeder<'_>>,
+    most: usize,
     found: &mut dyn FnMut(&[u8]),
 ) -> Result<(Dictionary, (usize, bool)), PdfError> {
     let (mut entries, mut tally) = (Dictionary::new(), (0, false));
+    let mut entry = |from: &mut Reader<Feeder<'_>>| {
+        if tally.0 < most {
+            entry(objects, from, &mut tally)
+        } else {
+            Err(objects.malformed())
+        }
+    };
     loop {
-        let key = match entry(objects, reader, &mut tally)? {
+        let key = match entry(reader)? {
             Token::Name(key) => key,
             Token::Keyword(Keyword::Other) if reader.word() == b"ID" => break,
             Token::ArrayEnd
@@ -162,11 +171,11 @@ fn entries(
             | Token::Reference(_)
             | Token::String(_) => return Err(objects.malformed()),
         };
-        let value = match entry(objects, reader, &mut tally)? {
+        let value = match entry(reader)? {
             Token::ArrayStart => {
                 let mut items = Vec::new();
                 loop {
-                    match entry(objects, reader, &mut tally)? {
+                    match entry(reader)? {
                         Token::ArrayEnd => break Object::Array(items),
                         item @ (Token::ArrayStart
                         | Token::DictionaryEnd
@@ -183,10 +192,10 @@ fn entries(
             Token::DictionaryStart => {
                 let mut pairs = Dictionary::new();
                 loop {
-                    match entry(objects, reader, &mut tally)? {
+                    match entry(reader)? {
                         Token::DictionaryEnd => break Object::Dictionary(pairs),
                         Token::Name(inner) => {
-                            let item = entry(objects, reader, &mut tally)?;
+                            let item = entry(reader)?;
                             pairs.push((inner, simple(objects, item, found)?));
                         }
                         Token::ArrayEnd
@@ -255,7 +264,7 @@ fn image(
     defaulted: bool,
     found: &mut dyn FnMut(&[u8]),
 ) -> Result<(), PdfError> {
-    let (read, tally) = entries(objects, reader, found)?;
+    let (read, tally) = entries(objects, reader, usize::MAX, found)?;
     let dictionary = Object::Dictionary(expanded(read));
     let value = |key: &[u8]| Ok(dictionary.get(key).unwrap_or(Object::Null));
     let count = |number: &Object| match *number {
@@ -358,7 +367,7 @@ fn names(
 /// # Errors
 ///
 /// [`ErrorCode::Unsupported`] for an image or unknown filter, [`ErrorCode::Malformed`] for damage, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
-fn opened<'doc>(
+pub(crate) fn opened<'doc>(
     (objects, overlay): (Objects<'doc>, &Overlay),
     stream: &Object,
 ) -> Result<Option<Box<dyn Pull + 'doc>>, PdfError> {

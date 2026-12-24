@@ -6,7 +6,7 @@ use crate::progress::Progress;
 use crate::store::Objects;
 use crate::stream::{self, as_stored, staged};
 use crate::writer::{
-    Body, CHUNK, FLATE, Make, OPERATION, Rewrite, digits, doubtful, external, report, size,
+    Body, CHUNK, FLATE, Make, OPERATION, Rewrite, asking, digits, doubtful, external, report, size,
 };
 use crate::{ErrorCode, PdfError};
 
@@ -127,11 +127,12 @@ pub(super) fn compress<'run>(
         return kept(entries, data);
     }
     let listed = listed(entries.iter().find(|entry| entry.0 == b"Filter"));
-    let stored = stream::length(objects, data.clone())?;
+    let reads = asking(run, &data)?;
+    let stored = stream::length(reads, data.clone())?;
     let flated = Flated {
         data,
         filters,
-        objects,
+        objects: reads,
         overlay: run.overlay,
         progress: run.progress,
     };

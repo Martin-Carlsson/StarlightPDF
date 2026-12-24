@@ -8,13 +8,17 @@ from typing import TYPE_CHECKING, TypedDict, cast
 import starlightpdf
 
 from conformance import (
+    EDITS,
+    IMPOSE,
+    IMPOSE_KIND,
+    IMPOSED,
     OPEN,
     SAVE,
     SPLIT,
-    TURNS,
     after,
     chosen,
     decode,
+    imposed,
     integer,
     one_of,
     open_document,
@@ -135,6 +139,26 @@ def matched(image: decode.Image, token: str) -> str:
     return f"{place}={found.hex()}" if close == differs else token
 
 
+def combined(given: dict[str, str]) -> None:
+    """Fail unless split options have `part=`, impose ones `imposed`, not both.
+
+    And `details` has `read=warnings`.
+    """
+    part, imposing, shared = "part" in given, "imposed" in given, {"allow_loss"}
+    if (
+        (part and imposing)
+        or (given.keys() & (SPLIT - shared) and not part)
+        or (given.keys() & (IMPOSE - shared) and not imposing)
+        or ("allow_loss" in given and not part and not imposing)
+        or ("details" in given and "read" not in given)
+    ):
+        msg = (
+            "split options need part=, impose options imposed, not both; "
+            "details read=warnings"
+        )
+        raise ValueError(msg)
+
+
 def render(kind: str, args: list[str], expected: str) -> str:
     """Render the page as `args` say; its size and the pixels `expected` names.
 
@@ -151,25 +175,26 @@ def render(kind: str, args: list[str], expected: str) -> str:
         raise ValueError(msg)
     allowed = [integer(count) for count in counts]
     named = ["cancel" if arg.startswith("cancel=") else arg for arg in options]
-    values = {"format": one_of(RASTERS), "read": one_of({"warnings"})}
+    values = {"format": one_of(RASTERS), "read": one_of({"warnings"})} | IMPOSE_KIND
     given = parse(
-        named, OPEN | RENDER | {"details", "part"} | SPLIT | TURNS, set(), values
+        named,
+        OPEN | RENDER | {"details", "part"} | SPLIT | IMPOSED | EDITS,
+        set(),
+        values,
     )
     reads = given.get("read")
-    if (given.keys() & SPLIT and "part" not in given) or (
-        "details" in given and not reads
-    ):
-        msg = "split options need part=, details read=warnings"
-        raise ValueError(msg)
+    combined(given)
     code = expected.isascii() and expected.isalpha()
     if reads is None and not code and not re.fullmatch(PIXELS, expected):
         msg = f"bad expected value {expected!r}"
         raise ValueError(msg)
     chosen = render_options(given)
     document = open_document(source(kind, path), given)
-    turned(document, given)
+    turned(document, named)
     if "part" in given:
         document = picked(document, given)
+    elif "imposed" in given:
+        document = imposed(document, given)
     if "counted" in given:
         _ = document.page_count
     shown = document.page(index=integer(given.get("index", "0")))
@@ -194,6 +219,21 @@ def render(kind: str, args: list[str], expected: str) -> str:
     return " ".join([size, *(matched(image, token) for token in tokens)])
 
 
+def shown_at(
+    document: starlightpdf.Document, index: int, options: RenderOptions, expected: str
+) -> str:
+    """Render page `index` with `options`; its size and the pixels `expected` names."""
+    if not re.fullmatch(PIXELS, expected):
+        msg = f"bad expected value {expected!r}"
+        raise ValueError(msg)
+    sink = starlightpdf.Sink.in_memory()
+    document.page(index=index).render(sink, None, **options)
+    image = decode.read(sink.take_bytes())
+    size = f"{image.width}x{image.height}"
+    tokens = expected.split(" ")[1:]
+    return " ".join([size, *(matched(image, token) for token in tokens)])
+
+
 def compared(made: starlightpdf.Source, options: list[str], expected: str) -> str:
     """Render every page before and after a save, compared as `expected` says.
 
@@ -211,7 +251,7 @@ def compared(made: starlightpdf.Source, options: list[str], expected: str) -> st
     ours = [arg for arg in options if arg.partition("=")[0] in own]
     chosen = render_options(parse(ours, own, set()))
     others = [arg for arg in options if arg.partition("=")[0] not in own]
-    given = parse(others, OPEN | SAVE | {"set_title"} | TURNS, set())
+    given = parse(others, OPEN | SAVE | {"set_title"} | EDITS, set())
     mode, _, allowed = holds.partition("~")
     tolerance = int(allowed) if allowed else 0
     if tolerance > MOST_TOLERANCE:
@@ -221,7 +261,7 @@ def compared(made: starlightpdf.Source, options: list[str], expected: str) -> st
     document = open_document(made, given)
     if "set_title" in given:
         document.set_info_dictionary(title=given["set_title"])
-    turned(document, given)
+    turned(document, others)
     chosen["color_space"] = "Gray" if grey else "Rgb"
     before = every_page(document, chosen)
     saved = reopen(twice(document, given), given)

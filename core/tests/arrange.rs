@@ -11,13 +11,16 @@ use core::error::Error;
 use core::ops::Range;
 use core::sync::atomic::{AtomicUsize, Ordering};
 use std::path::PathBuf;
+use std::sync::{Mutex, PoisonError};
 use std::{fs, io};
 
-use starlightpdf::arrange::{InsertBlankPageOptions, InsertPagesOptions, SplitBy, SplitOptions};
-use starlightpdf::document::{
-    CloseOptions, CreateOptions, Document, OpenOptions, PageOptions, SaveOptions,
+use starlightpdf::arrange::{
+    ImposeOptions, InsertBlankPageOptions, InsertPagesOptions, SplitBy, SplitOptions,
 };
-use starlightpdf::drawing::DrawImageOptions;
+use starlightpdf::document::{
+    CloseOptions, CreateOptions, Document, OpenOptions, Optimization, PageOptions, SaveOptions,
+};
+use starlightpdf::drawing::{DrawImageOptions, DrawPathOptions};
 use starlightpdf::input::{
     BytesSourceOptions, FileSourceOptions, ReadAt, ReadAtSourceOptions, Source,
 };
@@ -25,8 +28,10 @@ use starlightpdf::limits::{ResourcePolicy, ResourcePolicyOptions};
 use starlightpdf::objects::{ObjectId, ObjectOptions, StreamDataOptions};
 use starlightpdf::output::{MemorySinkOptions, Sink};
 use starlightpdf::page::{Boundary, BoundaryOptions, Page, SetRotationOptions};
+use starlightpdf::progress::Progress;
 #[cfg(feature = "rendering")]
 use starlightpdf::rendering::RenderOptions;
+use starlightpdf::security::Cipher;
 use starlightpdf::{ErrorCode, PdfError};
 
 /// The corpus directory.
@@ -186,6 +191,23 @@ type Naming = fn(&str) -> String;
 
 /// The name link `at` of [`Counted::named`] uses, by its index.
 type Order = fn(usize) -> usize;
+
+/// A progress callback that keeps what each call tells and never cancels.
+#[derive(Default)]
+struct Told {
+    /// Each call's done and total, in order.
+    calls: Mutex<Vec<(u64, u64)>>,
+}
+
+impl Progress for Told {
+    fn update(&self, done: u64, total: u64) -> bool {
+        self.calls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((done, total));
+        true
+    }
+}
 
 /// A document holding pages inserted from another inserts into itself, those pages included
 /// (ISO 32000-2:2020, 7.7.3.2, 7.7.3.4).
@@ -892,6 +914,35 @@ fn an_edit_makes_a_split_stale() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// A document imposed from another reads it as a split part does: after the source's next edit
+/// it is stale, and one imposed after the edit holds the edit (handles ADR).
+///
+/// # Errors
+///
+/// If a call fails, the imposed document is read or saved after the edit, or the later one
+/// misses it.
+#[test]
+fn an_edit_makes_an_imposed_document_stale() -> Result<(), Box<dyn Error>> {
+    let document = corpus("split/pages.pdf")?;
+    let mut alone = ImposeOptions::default();
+    alone.columns = Some(1);
+    let imposed = document.impose(None, &alone)?;
+    if imposed.page_count()? != 5 {
+        return Err("five pages one to a sheet made other than five sheets".into());
+    }
+    drop(document.insert_blank_page(&InsertBlankPageOptions::default())?);
+    let stale = Some(ErrorCode::StaleHandle);
+    if imposed.page_count().err().map(|error| error.code()) != stale
+        || bytes(&imposed).err().map(|error| error.code()) != stale
+    {
+        return Err("a document imposed before an edit was used".into());
+    }
+    if document.impose(None, &alone)?.page_count()? != 6 {
+        return Err("a document imposed after an edit missed it".into());
+    }
+    Ok(())
+}
+
 /// After an edit, a page whose `Parent` is a reference to a reference keeps its inherited crop
 /// box and rotation; one whose `Parent` refers to an integer is malformed (ISO 32000-2:2020,
 /// 7.3.10, 7.7.3.4).
@@ -1174,6 +1225,19 @@ fn describe(page: &Page, kind: Boundary) -> Result<String, PdfError> {
     ))
 }
 
+/// Draws a triangle of `opacity` on `page`.
+///
+/// # Errors
+///
+/// If the call fails.
+fn draw(page: &Page, opacity: f64) -> Result<(), PdfError> {
+    let mut options = DrawPathOptions::default();
+    options.path = "M0 0H1V1".into();
+    options.fill = "#000".into();
+    options.opacity = Some(opacity);
+    page.draw_path(None, &options)
+}
+
 /// Images drawn on a page read before saving.
 ///
 /// A JPEG's bytes unchanged, a PNG's samples as after saving, as many as its header gives, with
@@ -1225,6 +1289,58 @@ fn drawn_images_read_before_saving() -> Result<(), Box<dyn Error>> {
         return Err("a drawn PNG's samples read wrong".into());
     }
     Ok(())
+}
+
+/// Draws of one opacity on a page share a graphics state (ISO 32000-2:2020, 8.4.5).
+///
+/// # Errors
+///
+/// If a call fails or the page has none or two.
+#[test]
+fn draws_share_a_graphics_state() -> Result<(), Box<dyn Error>> {
+    let document = one_page()?;
+    let page = document.page(&PageOptions::default())?;
+    draw(&page, 0.5)?;
+    draw(&page, 0.5)?;
+    let drawn = first_page(&document)?;
+    if drawn.matches("/ca 0.5").count() == 1 {
+        Ok(())
+    } else {
+        Err(drawn.into())
+    }
+}
+
+/// Drawing on eight pages that share content with a `Q` without its `q` saves at most one more
+/// stream of it (ISO 32000-2:2020, 7.8.2, 8.4.2).
+///
+/// # Errors
+///
+/// If a call fails or the file doubles.
+#[test]
+fn draws_share_content_changed_alike() -> Result<(), Box<dyn Error>> {
+    let content: Vec<String> = (0..10_000_u32).map(|at| format!("{at} 0 m")).collect();
+    let page = b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] /Contents 3 0 R >>";
+    let kids: Vec<String> = (4..12_u32).map(|at| format!("{at} 0 R")).collect();
+    let mut objects = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        format!("<< /Type /Pages /Count 8 /Kids [{}] >>", kids.join(" ")).into_bytes(),
+        pdf::stream("", format!("Q {}", content.join(" ")).as_bytes()),
+    ];
+    objects.resize(11, page.to_vec());
+    let file = pdf::file("2.0", "\r\n", &objects);
+    let length = file.len();
+    let document = opened(file)?;
+    for index in 0..8 {
+        let mut options = PageOptions::default();
+        options.index = index;
+        draw(&document.page(&options)?, 1.0)?;
+    }
+    let after = bytes(&document)?.len();
+    if after < length.saturating_mul(2) {
+        Ok(())
+    } else {
+        Err(format!("{length} bytes became {after}").into())
+    }
 }
 
 /// Each page of `document`, as [`describe`] gives its crop box.
@@ -1339,6 +1455,202 @@ fn images(document: &Document, page: &str) -> Result<Vec<&'static str>, Box<dyn 
     Err("no /Resources".into())
 }
 
+/// Imposing tells its progress once per sheet, the sheets done of all: five pages, two to a
+/// sheet, make three.
+///
+/// # Errors
+///
+/// If a call fails or the calls differ.
+#[test]
+fn impose_tells_progress_each_sheet() -> Result<(), Box<dyn Error>> {
+    let told = Told::default();
+    drop(corpus("split/pages.pdf")?.impose(Some(&told), &ImposeOptions::default())?);
+    let calls = told
+        .calls
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    if *calls != [(1, 3), (2, 3), (3, 3)] {
+        return Err(format!("told {calls:?}").into());
+    }
+    Ok(())
+}
+
+/// Imposed pages sharing a content stream save deduplicated within work the file's size gives.
+///
+/// As [`imposed_pages_save_within_work_the_file_gives`], with `Deduplicate`, which reads each
+/// form's data to compare it before writing one.
+///
+/// # Errors
+///
+/// If a call fails, or a save ends otherwise.
+#[test]
+fn imposed_pages_deduplicated_save_within_work_the_file_gives() -> Result<(), Box<dyn Error>> {
+    let mut limits = ResourcePolicyOptions::default();
+    limits.decoded_limit = Some(0x4_0000);
+    let policy = ResourcePolicy::new(&limits)?;
+    let mut save = SaveOptions::default();
+    save.optimizations = vec![Optimization::Deduplicate];
+    for (shared, expected) in [(false, Ok(())), (true, Err(ErrorCode::LimitExceeded))] {
+        let mut options = BytesSourceOptions::default();
+        options.bytes = Arc::new(runs(16, shared));
+        let document = Document::open(
+            &Source::from_bytes(&options)?,
+            Some(&policy),
+            &OpenOptions::default(),
+        )?;
+        let imposed = document.impose(None, &ImposeOptions::default())?;
+        let sink = Sink::in_memory(&MemorySinkOptions::default())?;
+        let found = imposed
+            .save(&sink, None, &save)
+            .map(drop)
+            .map_err(|error| error.code());
+        if found != expected {
+            return Err(format!("shared {shared}: {found:?}, not {expected:?}").into());
+        }
+    }
+    Ok(())
+}
+
+/// Protecting imposed pages takes none of the work their save has: up to 16 [`runs`] pages sharing
+/// a content stream end alike saved plain and with RC4 (ISO 32000-2:2020, 7.6.4).
+///
+/// # Errors
+///
+/// If a call fails, the saves end otherwise, or all or none succeed.
+#[test]
+fn imposed_pages_save_alike_when_protected() -> Result<(), Box<dyn Error>> {
+    let mut limits = ResourcePolicyOptions::default();
+    limits.decoded_limit = Some(0x4_0000);
+    let policy = ResourcePolicy::new(&limits)?;
+    let mut protect = SaveOptions::default();
+    protect.cipher = Some(Cipher::Rc4);
+    protect.user_password = String::from("secret");
+    let mut saved = 0_usize;
+    for pages in 1..=16 {
+        let mut options = BytesSourceOptions::default();
+        options.bytes = Arc::new(runs(pages, true));
+        let document = Document::open(
+            &Source::from_bytes(&options)?,
+            Some(&policy),
+            &OpenOptions::default(),
+        )?;
+        let imposed = document.impose(None, &ImposeOptions::default())?;
+        let plain = bytes(&imposed).map(drop).map_err(|error| error.code());
+        let sink = Sink::in_memory(&MemorySinkOptions::default())?;
+        let protected = imposed
+            .save(&sink, None, &protect)
+            .map(drop)
+            .map_err(|error| error.code());
+        if protected != plain {
+            return Err(format!("{pages} pages: {protected:?}, not {plain:?}").into());
+        }
+        saved = saved.saturating_add(usize::from(plain.is_ok()));
+    }
+    if saved == 0 || saved == 16 {
+        return Err(format!("{saved} of 16 saved").into());
+    }
+    Ok(())
+}
+
+/// Imposed pages sharing a content stream save within work the file's size gives.
+///
+/// Under a decoded limit of 256 KiB, 16 pages of [`runs`] each drawing its own stream save; 16
+/// drawing one shared stream, which each form decodes again, fail `LimitExceeded`.
+///
+/// # Errors
+///
+/// If a call fails, or a save ends otherwise.
+#[test]
+fn imposed_pages_save_within_work_the_file_gives() -> Result<(), Box<dyn Error>> {
+    let mut limits = ResourcePolicyOptions::default();
+    limits.decoded_limit = Some(0x4_0000);
+    let policy = ResourcePolicy::new(&limits)?;
+    for (shared, expected) in [(false, Ok(())), (true, Err(ErrorCode::LimitExceeded))] {
+        let mut options = BytesSourceOptions::default();
+        options.bytes = Arc::new(runs(16, shared));
+        let document = Document::open(
+            &Source::from_bytes(&options)?,
+            Some(&policy),
+            &OpenOptions::default(),
+        )?;
+        let imposed = document.impose(None, &ImposeOptions::default())?;
+        let found = bytes(&imposed).map(drop).map_err(|error| error.code());
+        if found != expected {
+            return Err(format!("shared {shared}: {found:?}, not {expected:?}").into());
+        }
+    }
+    Ok(())
+}
+
+/// Imposing leaves its source as it was, whether it refuses to lose the bookmarks or, allowed
+/// to, leaves them out, and the source still edits after (ISO 32000-2:2020, 12.3.3).
+///
+/// # Errors
+///
+/// If a call fails, the first imposition is not refused, or the source saves or reads otherwise
+/// after imposing or misses its edit.
+#[test]
+fn imposing_leaves_the_source_unchanged() -> Result<(), Box<dyn Error>> {
+    let document = corpus("split/bookmarks.pdf")?;
+    let before = bytes(&document)?;
+    let pages = every(&document)?;
+    let refused = document
+        .impose(None, &ImposeOptions::default())
+        .err()
+        .map(|error| error.code());
+    if refused != Some(ErrorCode::LossRefused) {
+        return Err(format!("{refused:?}, not LossRefused").into());
+    }
+    let mut lossy = ImposeOptions::default();
+    lossy.allow_loss = true;
+    drop(bytes(&document.impose(None, &lossy)?)?);
+    if document.has_changes()? || bytes(&document)? != before || every(&document)? != pages {
+        return Err("imposing changed the source".into());
+    }
+    drop(document.insert_blank_page(&blank(200.0, 100.0, None))?);
+    same(
+        &every(&saved(&document)?)?,
+        &["0 0 200 200 0", "0 0 200 200 0", "0 0 200 100 0"],
+    )?;
+    Ok(())
+}
+
+/// Imposing reads no page's content, which saving reads: of 8 pages drawing one stream of 64 KiB,
+/// less than the stream once (ISO 32000-2:2020, 7.8.2).
+///
+/// # Errors
+///
+/// If a call fails or imposing reads the stream.
+#[test]
+fn imposing_reads_no_content() -> Result<(), Box<dyn Error>> {
+    let data = "q Q\n".repeat(0x4000);
+    let mut objects = vec![
+        String::from("<< /Type /Catalog /Pages 2 0 R >>"),
+        String::from(
+            "<< /Type /Pages /MediaBox [0 0 100 100] /Count 8 \
+             /Kids [4 0 R 5 0 R 6 0 R 7 0 R 8 0 R 9 0 R 10 0 R 11 0 R] >>",
+        ),
+        String::from_utf8(pdf::stream("", data.as_bytes()))?,
+    ];
+    objects.resize(
+        11,
+        String::from("<< /Type /Page /Parent 2 0 R /Contents 3 0 R >>"),
+    );
+    let counted = Arc::new(Counted::new(&objects, 3..4));
+    let document = open_counted(&counted)?;
+    let before = counted.watched_served.load(Ordering::Relaxed);
+    drop(document.impose(None, &ImposeOptions::default())?);
+    let read = counted
+        .watched_served
+        .load(Ordering::Relaxed)
+        .saturating_sub(before);
+    if read >= data.len() {
+        return Err(format!("{read} bytes of the stream read").into());
+    }
+    Ok(())
+}
+
 /// Reading an inserted page's encrypted content reads the source as reading it there does,
 /// decrypting it once and not again from its start for each piece read (ISO 32000-2:2020, 7.6.3).
 ///
@@ -1379,6 +1691,40 @@ fn inserted_content_reads_the_source_once() -> Result<(), Box<dyn Error>> {
     }
     if read[1] > read[0].saturating_mul(2) {
         return Err(format!("{} bytes read, {} in the source", read[1], read[0]).into());
+    }
+    Ok(())
+}
+
+/// A sheet inserted from an imposed document draws its page's content, read from the imposed
+/// document's source, after that source is edited and closed.
+///
+/// Its form's data is the page's one content stream (ISO 32000-2:2020, 7.8.2, 8.10).
+///
+/// # Errors
+///
+/// If a call fails or the form's data differs.
+#[test]
+fn inserted_imposed_sheets_draw_their_pages() -> Result<(), Box<dyn Error>> {
+    const CONTENT: &[u8] = b"0 0 m 50 50 l S";
+    let objects = [
+        String::from("<< /Type /Catalog /Pages 2 0 R >>"),
+        String::from("<< /Type /Pages /MediaBox [0 0 100 100] /Count 1 /Kids [4 0 R] >>"),
+        String::from_utf8(pdf::stream("", CONTENT))?,
+        String::from("<< /Type /Page /Parent 2 0 R /Contents 3 0 R >>"),
+    ];
+    let source = opened(pdf::file("1.7", " \n", &objects))?;
+    let target = Document::create(None, &CreateOptions::default())?;
+    target.insert_pages(
+        &source.impose(None, &ImposeOptions::default())?,
+        &InsertPagesOptions::default(),
+    )?;
+    drop(source.insert_blank_page(&blank(300.0, 400.0, Some(0)))?);
+    source.close(&CloseOptions::default())?;
+    let reopened = saved(&target)?;
+    let sheet = text(&reopened, reopened.page(&PageOptions::default())?.id()?)?;
+    let form = data(&reopened, referred(&sheet, "/P1")?, true)?;
+    if form.trim_ascii() != CONTENT {
+        return Err(format!("form data {:?}", String::from_utf8_lossy(&form)).into());
     }
     Ok(())
 }
@@ -1842,6 +2188,35 @@ fn replied(document: &Document, index: u32) -> Result<(), Box<dyn Error>> {
         return Err(format!("{reply} replies to {target}; {note} pops up {popup}").into());
     }
     Ok(())
+}
+
+/// A file of `pages` pages, each drawing 256 KiB of spaces from 4 KiB under `RunLengthDecode`:
+/// one stream all share when `shared`, else one each (ISO 32000-2:2020, 7.4.5, 7.8.2).
+fn runs(pages: usize, shared: bool) -> Vec<u8> {
+    // Each pair is 128 spaces; 128 ends the data.
+    let mut data = [129, b' '].repeat(0x800);
+    data.push(128);
+    let first = pages.saturating_add(3);
+    let kids: Vec<String> = (3..first).map(|page| format!("{page} 0 R")).collect();
+    let mut objects = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        format!(
+            "<< /Type /Pages /MediaBox [0 0 100 100] /Count {pages} /Kids [{}] >>",
+            kids.join(" ")
+        )
+        .into_bytes(),
+    ];
+    for page in 0..pages {
+        let content = first.saturating_add(if shared { 0 } else { page });
+        objects
+            .push(format!("<< /Type /Page /Parent 2 0 R /Contents {content} 0 R >>").into_bytes());
+    }
+    let streams = if shared { 1 } else { pages };
+    objects.resize(
+        objects.len().saturating_add(streams),
+        pdf::stream("/Filter /RunLengthDecode", &data),
+    );
+    pdf::file("1.7", " \n", &objects)
 }
 
 /// Fails unless `found` is `expected`.

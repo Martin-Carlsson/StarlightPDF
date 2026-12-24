@@ -2,15 +2,18 @@
 import { decode, pixel } from "./decode.mjs";
 import { needsRendering, withoutRendering } from "./optimize.mjs";
 import {
+  EDITS,
   FAMILIES,
+  IMPOSE,
+  IMPOSING,
   OPEN,
   SAVE,
   SPLIT,
-  TURNS,
   U8,
   digest,
   hex,
   image,
+  imposed,
   integer,
   oneOf,
   open,
@@ -129,12 +132,20 @@ export async function rendered(api, environment, file, args, expected) {
   const named = options.map((arg) => (arg.startsWith("cancel=") ? "cancel" : arg));
   const given = parse(
     named,
-    new Set([...OPEN, ...RENDER, "details", "part", ...SPLIT, ...TURNS]),
+    new Set([...OPEN, ...RENDER, "details", "part", ...SPLIT, "imposed", ...IMPOSE, ...EDITS]),
     [],
-    [["format", oneOf(RASTERS)]],
+    [["format", oneOf(RASTERS)], ...IMPOSING],
   );
-  if (!given.has("part") && SPLIT.some((key) => given.has(key))) {
-    throw new Error("split options need part=");
+  const [part, imposing] = [given.has("part"), given.has("imposed")];
+  /** @type {(keys: string[]) => boolean} */
+  const lone = (keys) => keys.some((key) => key !== "allow_loss" && given.has(key));
+  if (
+    (part && imposing) ||
+    (lone(SPLIT) && !part) ||
+    (lone(IMPOSE) && !imposing) ||
+    (given.has("allow_loss") && !part && !imposing)
+  ) {
+    throw new Error("split options need part=, impose options imposed, and not both");
   }
   const reads = given.get("read");
   if (reads !== undefined && reads !== "warnings") {
@@ -171,7 +182,11 @@ export async function rendered(api, environment, file, args, expected) {
     }
     const opened = await open(api, made, given);
     await turned(api, opened, given);
-    document = given.has("part") ? await picked(opened, given) : opened;
+    if (part) {
+      document = await picked(opened, given);
+    } else {
+      document = imposing ? await imposed(api, opened, given) : opened;
+    }
     if (given.has("counted")) {
       await document.pageCount();
     }
@@ -209,8 +224,33 @@ export async function rendered(api, environment, file, args, expected) {
     }
     return warnings.read(api, document, given, async () => {});
   }
-  const tokens = code ? [] : expected.split(" ").slice(1);
+  return seen(image, code ? "" : expected);
+}
+
+/** The size of `image` and, of the pixels `expected` names, each one's token or true colour. @type {(image: import("./decode.mjs").Image, expected: string) => string} */
+function seen(image, expected) {
+  const tokens = expected.split(" ").slice(1);
   return [`${image.width}x${image.height}`, ...tokens.map((token) => matched(image, token))].join(" ");
+}
+
+/**
+ * Page `index` of `document` rendered, `fit` pixels on its longer side when given, as `seen` gives it; without rendering
+ * passes on `CapabilityMissing`.
+ * @type {(api: Api, document: Document, index: number, fit: number | undefined, expected: string) => Promise<string>}
+ */
+export async function shownAt(api, document, index, fit, expected) {
+  if (!PIXELS.test(expected)) {
+    throw new Error(`bad expected value '${expected}'`);
+  }
+  const capable = (await api.capabilities()).includes("Rendering");
+  const sink = await api.Sink.inMemory();
+  const page = await document.page({ index });
+  const drawing = page.render(sink, null, fit === undefined ? {} : { fit });
+  if (!capable) {
+    return missing(api, drawing, expected);
+  }
+  await drawing;
+  return seen(await decode(await sink.takeBytes()), expected);
 }
 
 /** `expected` when `attempt`, which needs rendering, fails `CapabilityMissing` in a module without it. @type {(api: Api, attempt: Promise<unknown>, expected: string) => Promise<string>} */
@@ -254,7 +294,7 @@ async function compared(api, environment, file, path, options, expected) {
   const chosen = parse(options.filter(ours), own, []);
   const given = parse(
     options.filter((arg) => !ours(arg)),
-    new Set([...OPEN, ...SAVE, "set_title", ...TURNS]),
+    new Set([...OPEN, ...SAVE, "set_title", ...EDITS]),
     [],
   );
   const tilde = holds.indexOf("~");

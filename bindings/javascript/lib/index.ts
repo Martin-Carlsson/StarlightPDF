@@ -94,6 +94,8 @@ function unloaded<K extends Name>(name: K, arg: Signatures[K][0], why: string): 
     deleteAnnotation: "Annotation.delete",
     deleteField: "Field.delete",
     drawImage: "Page.drawImage",
+    drawPath: "Page.drawPath",
+    drawText: "Page.drawText",
     droppedWarnings: "Document.droppedWarnings",
     encryption: "Document.encryption",
     fieldInfo: "Field.info",
@@ -101,6 +103,7 @@ function unloaded<K extends Name>(name: K, arg: Signatures[K][0], why: string): 
     free: "free",
     hasChanges: "Document.hasChanges",
     headerVersion: "headerVersion",
+    impose: "Document.impose",
     infoDictionary: "Document.infoDictionary",
     insertBlankPage: "Document.insertBlankPage",
     insertPages: "Document.insertPages",
@@ -121,6 +124,8 @@ function unloaded<K extends Name>(name: K, arg: Signatures[K][0], why: string): 
     rotateBy: "Page.rotateBy",
     rotation: "Page.rotation",
     save: "Document.save",
+    scaleBy: "Page.scaleBy",
+    setBoundary: "Page.setBoundary",
     setInfoDictionary: "Document.setInfoDictionary",
     setRotation: "Page.setRotation",
     setValue: "Field.setValue",
@@ -130,6 +135,7 @@ function unloaded<K extends Name>(name: K, arg: Signatures[K][0], why: string): 
     streamData: "Document.streamData",
     takeBytes: "Sink.takeBytes",
     unsupported: typeof arg === "object" && "operation" in arg ? arg.operation : "",
+    userSpaceMatrix: "Page.userSpaceMatrix",
     version: "Document.version",
     warnings: "Document.warnings",
   };
@@ -465,11 +471,24 @@ export interface Rect {
   readonly y: number;
 }
 
+/** An affine transform: x' = m11·x + m21·y + dx, y' = m12·x + m22·y + dy. */
+export interface Matrix {
+  readonly dx: number;
+  readonly dy: number;
+  readonly m11: number;
+  readonly m12: number;
+  readonly m21: number;
+  readonly m22: number;
+}
+
 /** A block's unit. */
 export type BlockUnit = "Character" | "Column" | "Line" | "Paragraph" | "Word";
 
 /** A page boundary (ISO 32000-2:2020, 14.11.2). */
 export type Boundary = "Art" | "Bleed" | "Crop" | "Media" | "Trim";
+
+/** Horizontal text alignment. */
+export type Align = "Center" | "End" | "Justify" | "Start";
 
 /** An annotation's kind (ISO 32000-2:2020, 12.5.6.1). */
 export type AnnotationKind =
@@ -495,6 +514,25 @@ export type AnnotationKind =
   | "Underline"
   | "Widget";
 
+/** A blend mode (ISO 32000-2:2020, 11.3.5). */
+export type BlendMode =
+  | "Color"
+  | "ColorBurn"
+  | "ColorDodge"
+  | "Darken"
+  | "Difference"
+  | "Exclusion"
+  | "HardLight"
+  | "Hue"
+  | "Lighten"
+  | "Luminosity"
+  | "Multiply"
+  | "Normal"
+  | "Overlay"
+  | "Saturation"
+  | "Screen"
+  | "SoftLight";
+
 /** A part a module may include. */
 export type Capability = "Conversion" | "Ocr" | "Printing" | "Rendering" | "Signing";
 
@@ -506,6 +544,9 @@ export type Cipher = "Aes128" | "Aes256" | "Rc4" | "Unencrypted";
 
 /** A colour space. */
 export type ColorSpace = "Cmyk" | "Gray" | "Rgb";
+
+/** Which areas a fill paints (ISO 32000-2:2020, 8.5.3.3). */
+export type FillRule = "EvenOdd" | "NonZero";
 
 /** An image file format. */
 export type ImageFormat =
@@ -546,6 +587,9 @@ export type ImageFormat =
   | "Wmf"
   | "Xbm"
   | "Xpm";
+
+/** How `Document.impose` puts pages on sheets; only `NUp` is implemented. */
+export type Imposition = "Booklet" | "NUp" | "Poster" | "Tile";
 
 /** A save optimization. */
 export type Optimization = "CompressStreams" | "Deduplicate" | "Linearize" | "ObjectStreams" | "SubsetFonts";
@@ -589,6 +633,9 @@ export type Standard =
   | "PdfX4"
   | "PdfX6";
 
+/** Writing direction; `Auto`: from the text. */
+export type TextDirection = "Auto" | "LeftToRight" | "RightToLeft" | "Vertical";
+
 /** How a document is protected. */
 export interface Encryption {
   /** Certificate-based rather than password-based. */
@@ -607,7 +654,7 @@ export interface SaveOptions {
   readonly allowLoss?: boolean;
   /** Allow invalidating signatures. */
   readonly breakSignatures?: boolean;
-  /** Unset keeps the protection, `Unencrypted` removes it. */
+  /** Unset keeps the protection, `Unencrypted` removes it, the others protect with a password. */
   readonly cipher?: Cipher;
   /** To convert the colours pages draw to; all but `Gray` fail with `NotImplemented`. */
   readonly colorSpace?: ColorSpace;
@@ -619,6 +666,7 @@ export interface SaveOptions {
   readonly mode?: SaveMode;
   /** `Linearize` fails with `NotImplemented`. */
   readonly optimizations?: readonly Optimization[];
+  /** Opens the file without `restrictions`; unset is `userPassword`. */
   readonly ownerPassword?: string;
   /** Certificates to encrypt for, instead of passwords. */
   readonly recipients?: Uint8Array;
@@ -626,6 +674,7 @@ export interface SaveOptions {
   readonly restrictions?: readonly Permission[];
   /** To conform to. */
   readonly standards?: readonly Standard[];
+  /** Opens the file; if only `ownerPassword` is set, it opens without a password. */
   readonly userPassword?: string;
   /** The PDF version to write, `[major, minor]`. */
   readonly version?: readonly [number, number];
@@ -649,6 +698,24 @@ export interface SplitOptions {
   readonly count?: number;
   /** First pages of the parts, for `Ranges`. */
   readonly starts?: readonly number[];
+}
+
+/** Options for `Document.impose`; sizes in points. */
+export interface ImposeOptions {
+  /** Leave out what the sheets cannot keep instead of failing with `LossRefused`. */
+  readonly allowLoss?: boolean;
+  /** Cells across a sheet; unset 2. */
+  readonly columns?: number;
+  /** Unset: `NUp`. */
+  readonly kind?: Imposition;
+  /** Around the sheet and between cells; unset 0. */
+  readonly margin?: number;
+  /** Cells down a sheet; unset 1. */
+  readonly rows?: number;
+  /** Unset: A4 landscape. */
+  readonly sheetHeight?: number;
+  /** Unset: A4 landscape. */
+  readonly sheetWidth?: number;
 }
 
 /** The document information dictionary (ISO 32000-2:2020, 14.3.3); an absent entry empty, dates ISO 8601. */
@@ -693,6 +760,67 @@ export interface DrawImageOptions {
   /** Unset: 1. */
   readonly opacity?: number;
   /** Unset: from `height`, or the image's width at 72 DPI. */
+  readonly width?: number;
+  readonly x?: number;
+  readonly y?: number;
+}
+
+/** Options for `Page.drawPath`; points from the top-left of the displayed page, path data as in SVG 2, 9.3. */
+export interface DrawPathOptions {
+  /** Unset: `Normal`. */
+  readonly blendMode?: BlendMode;
+  /** Path data clipping the drawing; unset or empty none. */
+  readonly clip?: string;
+  /** Dash pattern lengths; unset or empty: solid. */
+  readonly dash?: readonly number[];
+  /** `#rgb`, `#rrggbb` or `device-cmyk()`; unset or empty none. */
+  readonly fill?: string;
+  /** Unset: `NonZero`. */
+  readonly fillRule?: FillRule;
+  /** Unset: 1. */
+  readonly opacity?: number;
+  readonly path?: string;
+  /** Must be empty: not implemented. */
+  readonly pattern?: string;
+  /** Tile size of `pattern`; unset: 10. */
+  readonly patternSize?: number;
+  /** As `fill`. */
+  readonly stroke?: string;
+  /** Unset: 1. */
+  readonly strokeWidth?: number;
+}
+
+/** Options for `Page.drawText`; points from the top-left of the displayed page. */
+export interface DrawTextOptions {
+  /** Unset: `Start`. */
+  readonly align?: Align;
+  /** `#rgb`, `#rrggbb` or `device-cmyk()`; unset or empty black. */
+  readonly color?: string;
+  /** Unset: `Auto`. `RightToLeft` and `Vertical` fail with `NotImplemented`. */
+  readonly direction?: TextDirection;
+  /** Must be empty: not implemented. */
+  readonly fallback?: readonly string[];
+  /** A standard Latin font (ISO 32000-2:2020, 9.6.2.2); unset or empty Helvetica. */
+  readonly font?: string;
+  /** Unset: 12. */
+  readonly fontSize?: number;
+  /** Unset: 1.2 × `fontSize`. */
+  readonly lineHeight?: number;
+  /** Unset: 1. */
+  readonly opacity?: number;
+  readonly text?: string;
+  /** Wrap within this width; unset: no wrapping. */
+  readonly width?: number;
+  readonly x?: number;
+  /** The top of the first line. */
+  readonly y?: number;
+}
+
+/** Options for `Page.setBoundary`, in default user space. */
+export interface SetBoundaryOptions {
+  readonly height?: number;
+  /** Unset: `Crop`. */
+  readonly kind?: Boundary;
   readonly width?: number;
   readonly x?: number;
   readonly y?: number;
@@ -953,6 +1081,16 @@ export class Page {
     });
   }
 
+  /** Draws lines, shapes and curves in `layer`; no layer can exist yet. */
+  async drawPath(_layer: null = null, options: DrawPathOptions = {}): Promise<void> {
+    return call("drawPath", { options, page: handles.get(this) ?? 0 });
+  }
+
+  /** Draws text in `layer`; no layer can exist yet. Without rendering fails `CapabilityMissing`. */
+  async drawText(_layer: null = null, options: DrawTextOptions = {}): Promise<void> {
+    return call("drawText", { options, page: handles.get(this) ?? 0 });
+  }
+
   /** The page's object. */
   async id(): Promise<ObjectId> {
     return call("pageId", handles.get(this) ?? 0);
@@ -983,9 +1121,24 @@ export class Page {
     return call("rotation", handles.get(this) ?? 0);
   }
 
+  /** Scales the page, its boundaries, content and annotations by `scale` about the origin of default user space. */
+  async scaleBy(options: { readonly scale: number }): Promise<void> {
+    return call("scaleBy", { options, page: handles.get(this) ?? 0 });
+  }
+
+  /** Sets a boundary as the page's own; another than the media box is stored clipped to it. */
+  async setBoundary(options: SetBoundaryOptions): Promise<void> {
+    return call("setBoundary", { options, page: handles.get(this) ?? 0 });
+  }
+
   /** Sets the rotation clockwise to `degrees`: 0, 90, 180 or 270. */
   async setRotation(options: { readonly degrees: number }): Promise<void> {
     return call("setRotation", { options, page: handles.get(this) ?? 0 });
+  }
+
+  /** The matrix from displayed coordinates, points from the displayed page's top-left, to default user space. */
+  async userSpaceMatrix(): Promise<Matrix> {
+    return call("userSpaceMatrix", handles.get(this) ?? 0);
   }
 }
 
@@ -1091,6 +1244,18 @@ export class Document {
   /** Whether the document differs from its source: an edit, or made by `create` or a split. */
   async hasChanges(): Promise<boolean> {
     return call("hasChanges", handles.get(this) ?? 0);
+  }
+
+  /**
+   * A new document of the pages, several to a sheet, calling `progress` on this thread after each sheet; rethrows what
+   * it throws. On a page's main thread, `progress` needs cross-origin isolation. After this document's next edit, the
+   * result fails `StaleHandle`.
+   */
+  async impose(progress: Progress | null = null, options: ImposeOptions = {}): Promise<Document> {
+    const thrown: unknown[] = [];
+    const [made, transfer] = progress === null ? [null, []] : await passed(progress, thrown, "Document.impose");
+    const arg = { document: handles.get(this) ?? 0, options, progress: made };
+    return hold(new Document(), await rethrown(thrown, call("impose", arg, transfer)));
   }
 
   /** The document information dictionary. */

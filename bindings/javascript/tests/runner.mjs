@@ -9,9 +9,10 @@ import { insertPages } from "./conformance/insert.mjs";
 import { blocks } from "./conformance/blocks.mjs";
 import { bookmarks } from "./conformance/bookmarks.mjs";
 import { fields } from "./conformance/forms.mjs";
+import { attempt, draw, number, read as readDrawn } from "./conformance/draw.mjs";
 
 /**
- * @import { Api, Boundary, Deviation, Document, DrawImageOptions, InfoDictionary, ObjectId, Page, PdfError, ResourcePolicy, SaveOptions, SaveReport, Sink, Source, SplitOptions } from "./api.mts"
+ * @import { Api, Boundary, Deviation, Document, DrawImageOptions, ImposeOptions, InfoDictionary, ObjectId, Page, PdfError, Progress, ResourcePolicy, SaveOptions, SaveReport, Sink, Source, SplitOptions } from "./api.mts"
  * @typedef {object} Environment Where case files come from and case positions go.
  * @property {(path: string) => Promise<Uint8Array>} bytes The bytes of the file at `path`.
  * @property {(path: string) => Promise<Source | string>} file A source over the file at `path`, or the outcome.
@@ -46,6 +47,7 @@ const FLAGS = new Set([
   "details",
   "filter",
   "ignore_orientation",
+  "imposed",
   "inflate",
   "saved",
   "sfnt_checksums",
@@ -57,6 +59,8 @@ const FLAGS = new Set([
 const BOXES = ["Art", "Bleed", "Crop", "Media", "Trim"];
 /** Each `by=` value. */
 const SPLITS = ["Bookmarks", "Pages", "Ranges", "Size"];
+/** Each `kind=` value of the impose options. */
+const IMPOSITIONS = ["Booklet", "NUp", "Poster", "Tile"];
 /** Each `cipher=` value. */
 const CIPHERS = ["Aes128", "Aes256", "Rc4", "Unencrypted"];
 /** Each `color_space=` value. */
@@ -73,7 +77,7 @@ const PERMISSIONS = ["Annotate", "Assemble", "Copy", "Edit", "FillForms", "Print
 const STANDARDS = ["PdfA2B"];
 /** Each `usage=` value. */
 const USAGES = ["Display", "Print"];
-/** The save options' keys. */
+/** The save options' keys, and `saved_password=`, which opens what was saved instead of `password=`. */
 export const SAVE = [
   "allow_loss",
   "break_signatures",
@@ -87,16 +91,24 @@ export const SAVE = [
   "owner_password",
   "recipients",
   "restrictions",
+  "saved_password",
   "standards",
   "user_password",
   "version",
 ];
 /** The split options' keys. */
 export const SPLIT = ["allow_loss", "by", "count", "starts"];
-/** The page edit keys, `I@D`. */
-export const TURNS = ["rotate_by", "set_rotation"];
+/** The impose options' keys. */
+export const IMPOSE = ["allow_loss", "columns", "kind", "margin", "rows", "sheet_height", "sheet_width"];
+/** The grammar of the impose options' `kind=`, which `annotate` reads otherwise. @type {[string, (text: string) => unknown][]} */
+export const IMPOSING = [["kind", oneOf(IMPOSITIONS)]];
+/** The page edit keys: `rotate_by=I@D`, `scale_by=I@S`, `set_boundary=I@Kind@x,y,w,h`, `set_rotation=I@D`. */
+export const EDITS = ["rotate_by", "scale_by", "set_boundary", "set_rotation"];
+/** Where `parse` keeps the page edits, `key=value` in order, tab-separated; a key no case can give. */
+const EDITED = "\tedits";
 /** The keys `draw_image` takes. */
 const DRAW = [
+  ...EDITS,
   "decoded_limit",
   "draws",
   "format",
@@ -158,9 +170,30 @@ function upTo(most) {
 }
 
 /**
- * The page edit `key=text`, `I@D`: a page index and degrees, `-?[0-9]+` within the core's i32 for `rotate_by`, else
- * up to U16.
- * @type {(key: string, text: string) => [number, number]}
+ * A page edit's number: a decimal, optionally followed by `e` and an exponent `-?[0-9]+` within the core's i32, or
+ * `inf`, `-inf` or `nan`.
+ * @type {(text: string) => number}
+ */
+function editNumber(text) {
+  const named = new Map([
+    ["inf", Infinity],
+    ["-inf", -Infinity],
+    ["nan", NaN],
+  ]).get(text);
+  if (named !== undefined) {
+    return named;
+  }
+  const match = /^-?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:e(-?)([0-9]+))?$/u.exec(text);
+  if (match === null || Number(match[2] ?? "0") > I32 + (match[1] === "-" ? 1 : 0)) {
+    throw new Error(`bad number '${text}'`);
+  }
+  return Number(text);
+}
+
+/**
+ * The page edit `key=text`: its page index and the call making it. Degrees are `-?[0-9]+` within the core's i32 for
+ * `rotate_by`, up to U16 for `set_rotation`; numbers are `editNumber`s.
+ * @type {(key: string, text: string) => [number, (shown: Page) => Promise<void>]}
  */
 function turn(key, text) {
   const at = text.indexOf("@");
@@ -168,36 +201,57 @@ function turn(key, text) {
     throw new Error(`bad page edit '${text}'`);
   }
   const index = integer(text.slice(0, at), U32);
-  const degrees = text.slice(at + 1);
-  if (key !== "rotate_by") {
-    return [index, integer(degrees, U16)];
+  const rest = text.slice(at + 1);
+  if (key === "set_rotation") {
+    const degrees = integer(rest, U16);
+    return [index, async (shown) => shown.setRotation({ degrees })];
   }
-  const magnitude = degrees.startsWith("-") ? degrees.slice(1) : degrees;
-  const negative = magnitude !== degrees;
+  if (key === "scale_by") {
+    const scale = editNumber(rest);
+    return [index, async (shown) => shown.scaleBy({ scale })];
+  }
+  if (key === "set_boundary") {
+    const split = rest.indexOf("@");
+    const values = rest
+      .slice(split + 1)
+      .split(",")
+      .map(editNumber);
+    if (split < 0 || values.length !== 4) {
+      throw new Error(`bad page edit '${text}'`);
+    }
+    const kind = /** @type {Boundary} */ (oneOf(BOXES)(rest.slice(0, split)));
+    const [x = 0, y = 0, width = 0, height = 0] = values;
+    return [index, async (shown) => shown.setBoundary({ height, kind, width, x, y })];
+  }
+  const magnitude = rest.startsWith("-") ? rest.slice(1) : rest;
+  const negative = magnitude !== rest;
   const value = integer(magnitude, negative ? I32 + 1 : I32);
-  return [index, negative ? -value : value];
+  const degrees = negative ? -value : value;
+  return [index, async (shown) => shown.rotateBy({ degrees })];
 }
 
 /**
- * Applies the page edits `given` holds in order; a failed one must change nothing.
+ * Applies the page edits `given` holds in order; a failed one must change nothing, and after one that succeeds the
+ * handle that made it must give the id a new handle of its page gives.
  * @type {(api: Api, document: Document, given: Map<string, string>) => Promise<void>}
  */
 export async function turned(api, document, given) {
-  const edits = TURNS.filter((key) => given.has(key));
-  if (edits.length > 1) {
-    throw new Error("holds more than one page edit");
-  }
-  for (const key of edits) {
-    const [index, degrees] = turn(key, /** @type {string} */ (given.get(key)));
+  for (const edit of given.get(EDITED)?.split("\t") ?? []) {
+    const equals = edit.indexOf("=");
+    const [index, make] = turn(edit.slice(0, equals), edit.slice(equals + 1));
     const before = await document.hasChanges();
     const shown = await document.page({ index });
     try {
-      await (key === "rotate_by" ? shown.rotateBy({ degrees }) : shown.setRotation({ degrees }));
+      await make(shown);
     } catch (error) {
       if (error instanceof api.PdfError && (await document.hasChanges()) !== before) {
         throw new Error(`failing with ${error.code}, the edit changed the document`);
       }
       throw error;
+    }
+    const [made, again] = [await shown.id(), await (await document.page({ index })).id()];
+    if (made.number !== again.number || made.generation !== again.generation) {
+      throw new Error("the edit left its page another object");
     }
   }
 }
@@ -208,6 +262,16 @@ export function real(text) {
     throw new Error(`bad number '${text}'`);
   }
   return Number(text);
+}
+
+/** A real case value as `real` reads it, or `inf`, `-inf` or `nan`. @type {(text: string | undefined) => number} */
+function extended(text) {
+  const named = new Map([
+    ["inf", Infinity],
+    ["-inf", -Infinity],
+    ["nan", Number.NaN],
+  ]);
+  return named.get(text ?? "") ?? real(text);
 }
 
 /**
@@ -532,7 +596,7 @@ export const FAMILIES = new Map(
         takes: ["closed"],
       },
     ],
-    ["object", { needs: [], read: readObject, takes: ["closed", "id", "path", ...TURNS] }],
+    ["object", { needs: [], read: readObject, takes: ["closed", "id", "path", ...EDITS] }],
     [
       "stream_data",
       {
@@ -575,7 +639,7 @@ export const FAMILIES = new Map(
           await close();
           return rect(await shown.boundary({ kind: /** @type {Boundary} */ (given.get("box")) }));
         },
-        takes: ["box", "closed", "counted", "index"],
+        takes: ["box", "closed", "counted", "index", ...EDITS],
       },
     ],
     [
@@ -587,7 +651,20 @@ export const FAMILIES = new Map(
           await close();
           return String(await shown.rotation());
         },
-        takes: ["closed", "counted", "index", ...TURNS],
+        takes: ["closed", "counted", "index", ...EDITS],
+      },
+    ],
+    [
+      "user_space_matrix",
+      {
+        needs: ["index"],
+        read: async (_api, document, given, close) => {
+          const shown = await page(document, given);
+          await close();
+          const { dx, dy, m11, m12, m21, m22 } = await shown.userSpaceMatrix();
+          return [m11, m12, m21, m22, dx, dy].map(rounded).join(" ");
+        },
+        takes: ["closed", "counted", "index", ...EDITS],
       },
     ],
     [
@@ -628,7 +705,7 @@ export const FAMILIES = new Map(
           }
           return found.join(";") || "none";
         },
-        takes: ["closed", "decode", "details", "id"],
+        takes: ["closed", "decode", "details", "id", ...EDITS],
       },
     ],
     [
@@ -690,7 +767,7 @@ const VALUES = new Map(
     ["quads", listOf(real, ",", false)],
     ["recipients", (text) => hexBytes(text, true)],
     ["restrictions", listOf(oneOf(PERMISSIONS), ",", true)],
-    ...TURNS.map((key) => /** @type {[string, (text: string) => unknown]} */ ([key, (text) => turn(key, text)])),
+    ...EDITS.map((key) => /** @type {[string, (text: string) => unknown]} */ ([key, (text) => turn(key, text)])),
     ["standards", listOf(oneOf(STANDARDS), ",", true)],
     ["starts", listOf(upTo(U32), ",", true)],
     ["usage", oneOf(USAGES)],
@@ -700,6 +777,7 @@ const VALUES = new Map(
     ),
     ...["image_quality", "quality"].map((key) => /** @type {[string, (text: string) => unknown]} */ ([key, upTo(U8)])),
     ...[
+      "columns",
       "count",
       "depth_limit",
       "draws",
@@ -709,10 +787,14 @@ const VALUES = new Map(
       "index",
       "part",
       "resolution",
+      "rows",
       "warning_limit",
     ].map((key) => /** @type {[string, (text: string) => unknown]} */ ([key, upTo(U32)])),
     ...["height", "opacity", "page_height", "page_width", "width", "x", "y"].map(
       (key) => /** @type {[string, (text: string) => unknown]} */ ([key, real]),
+    ),
+    ...["margin", "sheet_height", "sheet_width"].map(
+      (key) => /** @type {[string, (text: string) => unknown]} */ ([key, extended]),
     ),
   ]),
 );
@@ -735,12 +817,12 @@ function idOf(text) {
 }
 
 /**
- * The keys and values of `options`, each of `takes` once, each value of the grammar `VALUES` or `values` gives it;
- * fails unless `needs` are among them.
+ * The keys and values of `options`, each of `takes` once but the page edits, kept in order under `EDITED`, each value
+ * of the grammar `VALUES` or `values` gives it; fails unless `needs` are among them.
  * @param {string[]} options
  * @param {Set<string>} takes
  * @param {string[]} needs
- * @param {[string, (text: string) => unknown][]} [values] `format=` and `read=`.
+ * @param {[string, (text: string) => unknown][]} [values] Those that differ by operation.
  * @returns {Map<string, string>}
  */
 export function parse(options, takes, needs, values = []) {
@@ -761,7 +843,12 @@ export function parse(options, takes, needs, values = []) {
     } catch {
       throw new Error(`bad argument '${arg}'`);
     }
-    given.set(key, value);
+    if (EDITS.includes(key)) {
+      const earlier = given.get(EDITED);
+      given.set(EDITED, earlier === undefined ? arg : `${earlier}\t${arg}`);
+    } else {
+      given.set(key, value);
+    }
   }
   const missing = needs.filter((key) => !given.has(key));
   if (missing.length > 0) {
@@ -770,19 +857,25 @@ export function parse(options, takes, needs, values = []) {
   return given;
 }
 
-/** Fails unless save options come with `saved` or `part=`, split options with `part=`, not both. @type {(given: Map<string, string>) => void} */
-function combine(given) {
-  const saved = given.has("saved");
-  const part = given.has("part");
+/**
+ * Fails unless save options come with `saved` or `part=`, split options with `part=`, impose options with `imposed`,
+ * and at most one of `saved`, `part=` and `imposed`.
+ * @type {(given: Map<string, string>) => void}
+ */
+export function combine(given) {
+  const [saved, part, imposing] = [given.has("saved"), given.has("part"), given.has("imposed")];
   /** @type {(keys: string[]) => boolean} */
   const lone = (keys) => keys.some((key) => key !== "allow_loss" && given.has(key));
   if (
-    (saved && part) ||
+    [saved, part, imposing].filter(Boolean).length > 1 ||
     (lone(SAVE) && !saved && !part) ||
     (lone(SPLIT) && !part) ||
-    (given.has("allow_loss") && !saved && !part)
+    (lone(IMPOSE) && !imposing) ||
+    (given.has("allow_loss") && !saved && !part && !imposing)
   ) {
-    throw new Error("save options need saved or part=, split options part=, and not both");
+    throw new Error(
+      "save options need saved or part=, split options part=, impose options imposed, and one of them at most",
+    );
   }
 }
 
@@ -844,11 +937,16 @@ export async function save(document, sink, given) {
 /** The `save.tsv` case running while its digests are wanted: its position, arguments, saves and where they go. @type {{ position: string, args: string, count: number, digest: (line: string) => Promise<void> } | undefined} */
 let digesting;
 
-/** Gives a line of the SHA-256 of `bytes`, `position[#N]\targuments\tdigest` with N counting the saves from the second, for the `save.tsv` case running, unless `document` saved `bytes` encrypted with `given` options. @type {(document: Document, given: Map<string, string>, bytes: Uint8Array) => Promise<void>} */
+/** Gives a line of the SHA-256 of `bytes`, `position[#N]\targuments\tdigest` with N counting the saves from the second, for the `save.tsv` case running, unless `document` saved `bytes` with `given` options encrypted by AES or as its source was. @type {(document: Document, given: Map<string, string>, bytes: Uint8Array) => Promise<void>} */
 export async function digest(document, given, bytes) {
+  if (digesting === undefined) {
+    return;
+  }
+  const cipher = given.get("cipher");
   if (
-    digesting === undefined ||
-    (given.get("cipher") !== "Unencrypted" && (await document.encryption()).cipher !== "Unencrypted")
+    cipher === undefined
+      ? (await document.encryption()).cipher !== "Unencrypted"
+      : !["Rc4", "Unencrypted"].includes(cipher)
   ) {
     return;
   }
@@ -878,7 +976,7 @@ export async function twice(api, document, given, opening = given) {
 }
 
 /** Whether `first` and `second` hold the same bytes. @type {(first: Uint8Array, second: Uint8Array) => boolean} */
-function same(first, second) {
+export function same(first, second) {
   return first.length === second.length && first.every((byte, at) => byte === second[at]);
 }
 
@@ -924,9 +1022,11 @@ export async function open(api, made, given) {
   return policy === null ? api.Document.open(made) : api.Document.open(made, policy);
 }
 
-/** Opens `bytes` with the open options `given`. @type {(api: Api, bytes: Uint8Array, given: Map<string, string>) => Promise<Document>} */
+/** Opens the saved `bytes` with the open options `given`, `saved_password=` for `password=`; empty: without a password. @type {(api: Api, bytes: Uint8Array, given: Map<string, string>) => Promise<Document>} */
 export async function reopen(api, bytes, given) {
-  return open(api, await api.Source.fromBytes(bytes), given);
+  const password = given.get("saved_password");
+  const opening = password === undefined ? given : new Map([...given, ["password", password]]);
+  return open(api, await api.Source.fromBytes(bytes), opening);
 }
 
 /** The parts of `document` split by the split options `given`. @type {(document: Document, given: Map<string, string>) => Promise<Document[]>} */
@@ -956,6 +1056,53 @@ export async function picked(document, given) {
   return part;
 }
 
+/** The impose options `given`. @type {(given: Map<string, string>) => ImposeOptions} */
+function imposing(given) {
+  const [columns, kind, margin, rows] = [
+    given.get("columns"),
+    given.get("kind"),
+    given.get("margin"),
+    given.get("rows"),
+  ];
+  const [height, width] = [given.get("sheet_height"), given.get("sheet_width")];
+  return {
+    ...(given.has("allow_loss") ? { allowLoss: true } : {}),
+    ...(columns === undefined ? {} : { columns: integer(columns) }),
+    ...(kind === undefined ? {} : { kind: /** @type {NonNullable<ImposeOptions["kind"]>} */ (kind) }),
+    ...(margin === undefined ? {} : { margin: extended(margin) }),
+    ...(rows === undefined ? {} : { rows: integer(rows) }),
+    ...(height === undefined ? {} : { sheetHeight: extended(height) }),
+    ...(width === undefined ? {} : { sheetWidth: extended(width) }),
+  };
+}
+
+/**
+ * `document` imposed as the impose options `given` say with `progress`, saved twice with the default options, alike,
+ * and opened again strict, its sheets read without a warning; fails if imposing changed `document`.
+ * @type {(api: Api, document: Document, given: Map<string, string>, progress?: Progress | null) => Promise<Document>}
+ */
+export async function imposed(api, document, given, progress = null) {
+  const state = async () => `${await document.hasChanges()} ${await document.pageCount()}`;
+  const before = await state();
+  const outcome = await document.impose(progress, imposing(given)).then(
+    (made) => ({ made }),
+    (/** @type {unknown} */ error) => ({ error }),
+  );
+  if ((await state()) !== before) {
+    throw new Error("imposing changed the source");
+  }
+  if ("error" in outcome) {
+    throw outcome.error;
+  }
+  const bytes = await twice(api, outcome.made, new Map(), given);
+  const sheets = await reopen(api, bytes, new Map([...given, ["strict", ""]]));
+  await boxes(sheets);
+  for await (const deviation of sheets.warnings()) {
+    throw new Error(`the imposed document warns: ${deviation.clause}`);
+  }
+  return sheets;
+}
+
 /**
  * Opens the file at the first of `args` with the options after it, then performs `name`.
  * @param {Api} api
@@ -980,11 +1127,13 @@ async function perform(api, environment, file, name, args, expected) {
     given = parse(options, new Set([...OPEN, ...SAVE, "closed", "read"]), [], reads);
   } else if (name === "split") {
     given = parse(options, new Set([...OPEN, ...SPLIT, "closed"]), []);
+  } else if (name === "impose") {
+    given = parse(options, new Set([...OPEN, ...IMPOSE, "cancel"]), [], IMPOSING);
   } else if (family === undefined) {
     throw new Error(`unknown family '${name}'`);
   } else {
-    const takes = new Set([...OPEN, ...family.takes, "saved", "part", ...SAVE, ...SPLIT]);
-    given = parse(options, takes, family.needs, reads);
+    const takes = new Set([...OPEN, ...family.takes, "saved", "part", "imposed", ...SAVE, ...SPLIT, ...IMPOSE]);
+    given = parse(options, takes, family.needs, [...reads, ...IMPOSING]);
     combine(given);
   }
   const made = await sourceOf(api, environment, file, path);
@@ -1031,12 +1180,19 @@ async function perform(api, environment, file, name, args, expected) {
     );
     return counts.join(" ") || "none";
   }
+  if (name === "impose") {
+    const count = given.get("cancel");
+    const progress = count === undefined ? null : bounded(count === "cancel" ? 0 : integer(count));
+    return boxes(await imposed(api, document, given, progress));
+  }
   if (given.has("saved")) {
     document = await reopen(api, await twice(api, document, given), given);
   } else if (given.has("part")) {
     // There allow_loss is the split's.
     const saving = new Map([...given].filter(([key]) => key !== "allow_loss"));
     document = await reopen(api, await twice(api, await picked(document, given), saving), given);
+  } else if (given.has("imposed")) {
+    document = await imposed(api, document, given);
   }
   if (family === undefined) {
     throw new Error(`unknown family '${name}'`);
@@ -1086,12 +1242,16 @@ async function inserted(api, args) {
   for (const blank of pages) {
     await document.insertBlankPage(blank);
   }
-  const saved = await reopen(api, await twice(api, document, new Map()), new Map());
-  const boxes = [];
-  for (let index = 0; index < (await saved.pageCount()); index += 1) {
-    boxes.push(rect(await (await saved.page({ index })).boundary({ kind: "Media" })));
+  return boxes(await reopen(api, await twice(api, document, new Map()), new Map()));
+}
+
+/** Each page's MediaBox of `document`, `;`-separated. @type {(document: Document) => Promise<string>} */
+async function boxes(document) {
+  const found = [];
+  for (let index = 0; index < (await document.pageCount()); index += 1) {
+    found.push(rect(await (await document.page({ index })).boundary({ kind: "Media" })));
   }
-  return boxes.join(";");
+  return found.join(";");
 }
 
 /** Creates a document of `version=`, inserts each `page=[WxH][@I]`, with `saved` saves and reopens: its version. @type {(api: Api, args: string[]) => Promise<string>} */
@@ -1421,8 +1581,8 @@ async function imageValue(api, document, id, read, ctm) {
   }
 }
 
-/** Creates a page, draws the image first in `args` as the options after it say, saves, reopens and reads. @type {(api: Api, environment: Environment, args: string[]) => Promise<string>} */
-async function drawn(api, environment, args) {
+/** Creates a page, draws the image first in `args` as the options after it say, saves, reopens and reads. @type {(api: Api, environment: Environment, args: string[], expected: string) => Promise<string>} */
+async function drawn(api, environment, args, expected) {
   const [path, ...options] = args;
   if (path === undefined) {
     throw new Error("takes a path");
@@ -1433,13 +1593,11 @@ async function drawn(api, environment, args) {
     ["read"],
     [
       ["format", oneOf(FORMATS)],
-      ["read", oneOf([...IMAGE_READS])],
+      ["opacity", number],
+      ["read", oneOf([...IMAGE_READS, "render"])],
     ],
   );
   const read = given.get("read") ?? "";
-  if (!IMAGE_READS.has(read)) {
-    throw new Error(`bad read '${read}'`);
-  }
   const [pageWidth, pageHeight] = ["page_width", "page_height"].map((key) =>
     given.has(key) ? real(given.get(key)) : undefined,
   );
@@ -1449,17 +1607,20 @@ async function drawn(api, environment, args) {
     on === undefined
       ? await api.Document.create(await policyOf(api, given))
       : await open(api, await api.Source.fromBytes(await environment.bytes(on)), given);
-  const created =
+  const blank =
     on === undefined
       ? await document.insertBlankPage({
           ...(pageHeight === undefined ? {} : { height: pageHeight }),
           ...(pageWidth === undefined ? {} : { width: pageWidth }),
         })
-      : await document.page({ index });
+      : undefined;
+  await turned(api, document, given);
+  const created = blank ?? (await document.page({ index }));
   const mask = given.has("mask") ? await api.Source.fromBytes(await environment.bytes(given.get("mask") ?? "")) : null;
   /** @type {(key: string) => number | undefined} */
   const optional = (key) => (given.has(key) ? real(given.get(key)) : undefined);
-  const [x, y, width, height, opacity] = ["x", "y", "width", "height", "opacity"].map(optional);
+  const [x, y, width, height] = ["x", "y", "width", "height"].map(optional);
+  const opacity = given.get("opacity");
   const frame = given.has("frame") ? integer(given.get("frame")) : undefined;
   const format = given.get("format");
   const drawing = /** @type {DrawImageOptions} */ ({
@@ -1467,14 +1628,17 @@ async function drawn(api, environment, args) {
     ...(format === undefined ? {} : { format }),
     ...(frame === undefined ? {} : { frame }),
     ...(height === undefined ? {} : { height }),
-    ...(opacity === undefined ? {} : { opacity }),
+    ...(opacity === undefined ? {} : { opacity: number(opacity) }),
     ...(width === undefined ? {} : { width }),
     ...(x === undefined ? {} : { x }),
     ...(y === undefined ? {} : { y }),
   });
   const image = await api.Source.fromBytes(await environment.bytes(path));
   for (let draw = 0; draw < Math.max(given.has("draws") ? integer(given.get("draws")) : 1, 1); draw += 1) {
-    await created.drawImage(image, mask, null, drawing);
+    await attempt(api, document, expected, async () => created.drawImage(image, mask, null, drawing));
+  }
+  if (read === "render") {
+    return readDrawn(api, document, index, read, undefined, expected);
   }
   return imageRead(api, await reopen(api, await twice(api, document, new Map()), given), index, read);
 }
@@ -1644,10 +1808,22 @@ async function check(api, environment, operation, args, expected) {
   const known =
     name !== undefined &&
     (FAMILIES.has(name) ||
-      ["annotate", "blocks", "bookmarks", "fields", "insert_pages", "redact", "render", "save", "split"].includes(
-        name,
-      ));
-  if (!known && !["create", "draw_image", "header_version", "insert_blank_page"].includes(operation)) {
+      [
+        "annotate",
+        "blocks",
+        "bookmarks",
+        "fields",
+        "impose",
+        "insert_pages",
+        "redact",
+        "render",
+        "save",
+        "split",
+      ].includes(name));
+  if (
+    !known &&
+    !["create", "draw_image", "draw_path", "draw_text", "header_version", "insert_blank_page"].includes(operation)
+  ) {
     return `unknown operation '${operation}'`;
   }
   let actual;
@@ -1673,7 +1849,9 @@ async function check(api, environment, operation, args, expected) {
     } else if (operation === "create") {
       actual = await created(api, args);
     } else if (operation === "draw_image") {
-      actual = await drawn(api, environment, args);
+      actual = await drawn(api, environment, args, expected);
+    } else if (operation === "draw_path" || operation === "draw_text") {
+      actual = await draw(api, environment, operation, args, expected);
     } else if (args.length === 1 && args[0] !== undefined) {
       actual = (await api.headerVersion(await environment.bytes(args[0]))).join(".");
     } else {

@@ -6,8 +6,14 @@
 //! [`Page::user_space_matrix`] maps them to user space. Page boundaries are in default user space
 //! (ISO 32000-2:2020, 14.11.2).
 
+mod append;
+mod boundary;
 pub(crate) mod display;
 mod image;
+mod path;
+mod scale;
+#[cfg(feature = "rendering")]
+mod text;
 pub(crate) mod tree;
 
 use alloc::collections::BTreeMap;
@@ -513,8 +519,8 @@ impl Page {
 
     /// Draws a JPEG or PNG image with its top-left corner at `x`, `y`, at `width` × `height`
     /// points, one given keeping the ratio, none at 72 DPI, as its Exif orientation shows it
-    /// unless ignored; the file is read again at save (ISO 32000-2:2020, 8.9). `mask`, `layer`
-    /// and `opacity` are not implemented; a `frame` other than 0 is invalid.
+    /// unless ignored; the file is read again at save (ISO 32000-2:2020, 8.9). `mask` and `layer`
+    /// are not implemented; a `frame` other than 0 is invalid.
     ///
     /// # Errors
     ///
@@ -526,44 +532,58 @@ impl Page {
         layer: Option<&Layer>,
         options: &DrawImageOptions,
     ) -> Result<(), PdfError> {
-        if mask.is_some() || layer.is_some() || options.opacity.is_some() {
+        if mask.is_some() || layer.is_some() {
             return Err(PdfError::new(ErrorCode::NotImplemented, "Page::draw_image"));
         }
         image::draw(self, image, options)
     }
 
-    /// Draws lines, shapes and curves.
-    ///
-    /// Not implemented: fails with [`ErrorCode::NotImplemented`].
+    /// Draws lines, shapes and curves, numbers at most 1,000,000 (ISO 32000-2:2020, 8.5).
+    /// Gradients, `pattern` and `layer` are not implemented; over 64 `dash` lengths are invalid.
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::NotImplemented`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
+    /// [`ErrorCode::NotImplemented`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     pub fn draw_path(
         &self,
         layer: Option<&Layer>,
         options: &DrawPathOptions,
     ) -> Result<(), PdfError> {
-        let _: Option<&Layer> = layer;
-        let _: &DrawPathOptions = options;
-        Err(PdfError::new(ErrorCode::NotImplemented, "Page::draw_path"))
+        self.overlay.ensure_open("Page::draw_path")?;
+        if layer.is_some() {
+            return Err(PdfError::new(ErrorCode::NotImplemented, "Page::draw_path"));
+        }
+        path::draw(self, options)
     }
 
-    /// Draws text.
-    ///
-    /// Not implemented: fails with [`ErrorCode::NotImplemented`].
+    /// Draws left-to-right text of `WinAnsiEncoding` in a standard font, not embedded, its lines
+    /// starting and numbers at most 1,000,000 (ISO 32000-2:2020, 9.4, 9.6.2.2). Other fonts,
+    /// `fallback`, gradients and `layer` are not implemented.
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::NotImplemented`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
+    /// [`ErrorCode::NotImplemented`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::CapabilityMissing`] without rendering built in, [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
     pub fn draw_text(
         &self,
         layer: Option<&Layer>,
         options: &DrawTextOptions,
     ) -> Result<(), PdfError> {
-        let _: Option<&Layer> = layer;
-        let _: &DrawTextOptions = options;
-        Err(PdfError::new(ErrorCode::NotImplemented, "Page::draw_text"))
+        /// The operation.
+        const DRAW: &str = "Page::draw_text";
+        self.overlay.ensure_open(DRAW)?;
+        #[cfg(feature = "rendering")]
+        {
+            if layer.is_some() {
+                return Err(PdfError::new(ErrorCode::NotImplemented, DRAW));
+            }
+            text::draw(self, options)
+        }
+        #[cfg(not(feature = "rendering"))]
+        {
+            let _: Option<&Layer> = layer;
+            let _: &DrawTextOptions = options;
+            Err(PdfError::new(ErrorCode::CapabilityMissing, DRAW))
+        }
     }
 
     /// Writes the page as SVG or PostScript.
@@ -742,31 +762,27 @@ impl Page {
         Ok(u16::try_from(self.turned(ROTATION)?).unwrap_or_default())
     }
 
-    /// Scales the page and its content.
-    ///
-    /// Not implemented: fails with [`ErrorCode::NotImplemented`].
+    /// Scales the page, its boundaries, content and annotations about the origin of default user
+    /// space; `Rotate` and `UserUnit` stay (ISO 32000-2:2020, 14.11.2). A failure changes nothing.
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::NotImplemented`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`] for a scale not above 0 or not finite or a result that cannot be written, [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     pub fn scale_by(&self, options: &ScaleByOptions) -> Result<(), PdfError> {
-        let _: &ScaleByOptions = options;
-        Err(PdfError::new(ErrorCode::NotImplemented, "Page::scale_by"))
+        scale::by(self, options.scale)
     }
 
-    /// Sets a page boundary (crop, resize), in default user space.
-    ///
-    /// Not implemented: fails with [`ErrorCode::NotImplemented`].
+    /// Sets a page boundary (crop, resize), in default user space, as the page's own. Another box
+    /// is stored clipped to the media box; a media box set keeps the page's other boxes within it,
+    /// removing one wholly outside, and a crop box inherited wholly outside gives way to it
+    /// (ISO 32000-2:2020, 7.7.3.4, 14.11.2).
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::NotImplemented`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`] for a width or height not above 0, a number not finite or out of range, or a box other than the media box sharing no area with it, [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     pub fn set_boundary(&self, options: &SetBoundaryOptions) -> Result<(), PdfError> {
-        let _: &SetBoundaryOptions = options;
-        Err(PdfError::new(
-            ErrorCode::NotImplemented,
-            "Page::set_boundary",
-        ))
+        self.overlay.ensure_open("Page::set_boundary")?;
+        boundary::set(self, options)
     }
 
     /// Moves the page to `index`.
@@ -888,18 +904,35 @@ impl Page {
         Ok(degrees)
     }
 
-    /// Maps displayed coordinates to user space, with rotation, crop offset and `UserUnit`.
-    ///
-    /// Not implemented: fails with [`ErrorCode::NotImplemented`].
+    /// Maps displayed coordinates to default user space, with rotation, crop offset and
+    /// `UserUnit`; a `Rotate` not a multiple of 90 counts as 0 and a `UserUnit` not positive as 1
+    /// (ISO 32000-2:2020, 7.7.3.3, 8.3.2.3, 14.11.2).
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::NotImplemented`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     pub fn user_space_matrix(&self) -> Result<Matrix, PdfError> {
-        Err(PdfError::new(
-            ErrorCode::NotImplemented,
-            "Page::user_space_matrix",
-        ))
+        /// The operation.
+        const USER_SPACE_MATRIX: &str = "Page::user_space_matrix";
+        self.overlay.ensure_open(USER_SPACE_MATRIX)?;
+        let objects = self.store.objects(USER_SPACE_MATRIX);
+        let numbered = |error: PdfError| error.in_object(self.id.number);
+        let dictionary = self.overlay.resolve(objects, self.id).map_err(numbered)?;
+        if !matches!(dictionary, Object::Dictionary(_)) {
+            return Err(numbered(objects.malformed()));
+        }
+        let [m11, m12, m21, m22, dx, dy] = display::display(objects, &self.overlay, &dictionary)
+            .map_err(numbered)?
+            .matrix
+            .map(|units| display::decimal(units).parse().unwrap_or_default());
+        Ok(Matrix {
+            dx,
+            dy,
+            m11,
+            m12,
+            m21,
+            m22,
+        })
     }
 
     /// Sets the page's own `Rotate` to `degrees`, even 0, so none is inherited.

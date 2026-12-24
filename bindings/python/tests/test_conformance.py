@@ -14,16 +14,22 @@ from typing import TYPE_CHECKING
 import starlightpdf
 from conformance import (
     IMAGE_READS,
+    IMPOSE,
+    IMPOSE_KIND,
+    IMPOSED,
     OPEN,
     READS,
     SAVE,
     SPLIT,
     SUITE_DIR,
+    after,
+    boxes,
     combine,
     created,
-    drawn,
     header_version,
+    imposed,
     inserted,
+    integer,
     one_of,
     open_document,
     parse,
@@ -37,6 +43,7 @@ from conformance import (
     twice,
 )
 from conformance.bookmarks import bookmarks
+from conformance.draw import draw, drawn
 from conformance.forms import fields
 from conformance.insert import insert_pages
 from conformance.optimize import layout, size
@@ -56,10 +63,15 @@ def family_given(family: str, options: list[str]) -> dict[str, str]:
         return parse(options, OPEN | SAVE | {"closed", "read"}, set(), reads)
     if family == "split":
         return parse(options, OPEN | SPLIT | {"closed"}, set())
+    if family == "impose":
+        return parse(options, OPEN | IMPOSE | {"cancel"}, set(), IMPOSE_KIND)
     takes, needs, _ = READS[family]
-    reads = {"read": one_of(IMAGE_READS)}
+    reads = {"read": one_of(IMAGE_READS)} | IMPOSE_KIND
     given = parse(
-        options, OPEN | takes | {"saved", "part"} | SAVE | SPLIT, needs, reads
+        options,
+        OPEN | takes | {"saved", "part"} | SAVE | SPLIT | IMPOSED,
+        needs,
+        reads,
     )
     combine(given)
     return given
@@ -75,7 +87,7 @@ def perform(family: str, kind: str, args: list[str], expected: str = "") -> str:
     made = source(kind, path)
     document = open_document(made, given)
     set_info(document, given)
-    turned(document, given)
+    turned(document, options)
     if family in {"save", "split"} and "closed" in given:
         document.close()
     if family == "save" and "read" in given:
@@ -86,19 +98,31 @@ def perform(family: str, kind: str, args: list[str], expected: str = "") -> str:
     if family == "split":
         counts = [str(part.page_count) for part in split(document, given)]
         return " ".join(counts) or "none"
-    if "saved" in given:
-        document = reopen(twice(document, given), given)
-    elif "part" in given:
-        # There allow_loss is the split's.
-        saving = {key: value for key, value in given.items() if key != "allow_loss"}
-        document = reopen(twice(picked(document, given), saving), given)
-    read = document
+    if family == "impose":
+        progress = after(integer(given["cancel"] or "0")) if "cancel" in given else None
+        return boxes(imposed(document, given, progress))
+    read = derived(document, given)
 
     def close() -> None:
         if "closed" in given:
             read.close()
 
     return READS[family][2](read, given, close)
+
+
+def derived(
+    document: starlightpdf.Document, given: dict[str, str]
+) -> starlightpdf.Document:
+    """`document` as `saved`, `part=` or `imposed` says, saved and reopened."""
+    if "saved" in given:
+        return reopen(twice(document, given), given)
+    if "part" in given:
+        # There allow_loss is the split's.
+        saving = {key: value for key, value in given.items() if key != "allow_loss"}
+        return reopen(twice(picked(document, given), saving), given)
+    if "imposed" in given:
+        return imposed(document, given)
+    return document
 
 
 def save_read(
@@ -122,7 +146,6 @@ OPERATIONS: dict[str, Callable[[list[str]], str]] = {
     "header_version": lambda args: header_version(*args),
     "insert_blank_page": inserted,
     "create": created,
-    "draw_image": drawn,
     **{
         f"annotate_{kind}": functools.partial(annotate, kind)
         for kind in ("bytes", "file")
@@ -137,7 +160,7 @@ OPERATIONS: dict[str, Callable[[list[str]], str]] = {
     },
     **{
         f"{family}_{kind}": functools.partial(perform, family, kind)
-        for family in (*READS, "save", "split")
+        for family in (*READS, "save", "split", "impose")
         for kind in ("bytes", "file")
     },
 }
@@ -150,6 +173,12 @@ SAVES = {"save_bytes": "bytes", "save_file": "file"}
 REDACTIONS = {"redact_bytes": "bytes", "redact_file": "file"}
 # So do the fields cases, whose render= looks at pixels too.
 FIELDS = {"fields_bytes": "bytes", "fields_file": "file"}
+# So does a draw: its read=render, and an error leaving the document unchanged.
+DRAWS: dict[str, Callable[[list[str], str], str]] = {
+    "draw_image": drawn,
+    "draw_path": functools.partial(draw, "draw_path"),
+    "draw_text": functools.partial(draw, "draw_text"),
+}
 
 
 class SuiteError(Exception):
@@ -168,7 +197,13 @@ def failed(error: starlightpdf.PdfError, expected: str) -> str:
 
 def check(operation: str, args: list[str], expected: str) -> str | None:
     """Return why `operation` on `args` does not give `expected`, or None."""
-    known = OPERATIONS.keys() | RENDERS.keys() | REDACTIONS.keys() | FIELDS.keys()
+    known = (
+        OPERATIONS.keys()
+        | RENDERS.keys()
+        | REDACTIONS.keys()
+        | FIELDS.keys()
+        | DRAWS.keys()
+    )
     if operation not in known:
         return f"unknown operation {operation!r}"
     try:
@@ -178,6 +213,8 @@ def check(operation: str, args: list[str], expected: str) -> str | None:
             actual = redact(REDACTIONS[operation], args, expected)
         elif operation in FIELDS:
             actual = fields(FIELDS[operation], args, expected)
+        elif operation in DRAWS:
+            actual = DRAWS[operation](args, expected)
         elif operation in SAVES:
             actual = perform("save", SAVES[operation], args, expected)
         else:
