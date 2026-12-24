@@ -28,3 +28,6 @@ annotation_bytes	tests/corpus/annotate/markup.pdf	at=3	read=info	Polygon 115,95,
 annotation_bytes	tests/corpus/annotate/markup.pdf	at=4	read=info	Ink 15,155,70,30|author=|color=|contents=|icon=|line_ending=Plain|modified=|name=|opacity=1|path=M 20 160 L 40 180 M 60 160 L 80 160 L 80 180|popup=false|quads=|target=
 # An ending the API does not name reads as Plain; an M that is no date (7.9.4) as none
 annotation_bytes	tests/corpus/annotate/markup.pdf	at=5	read=info	Line 115,155,70,30|author=|color=|contents=|icon=|line_ending=Plain|modified=|name=|opacity=1|path=M 120 160 L 180 180|popup=false|quads=|target=
+# 7.3.10: an L that is a reference to itself reads as no path, a deviation strict rejects
+annotation_bytes	tests/corpus/annotate/foreign.pdf	at=0	read=info	Line 15,15,110,60|author=|color=|contents=|icon=|line_ending=Plain|modified=|name=|opacity=1|path=|popup=false|quads=|target=
+annotation_bytes	tests/corpus/annotate/foreign.pdf	strict	at=0	read=info	Malformed

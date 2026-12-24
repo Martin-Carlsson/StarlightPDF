@@ -7,7 +7,7 @@ use alloc::sync::Arc;
 use core::str;
 use std::sync::{Mutex, PoisonError};
 
-use appearance::{ICONS, appearance};
+use appearance::{ICONS, appearance, arrow};
 
 use crate::input::Source;
 use crate::metadata::{iso_date, text, text_string};
@@ -19,6 +19,7 @@ use crate::overlay::{Dictionary, Object, Overlay};
 use crate::page::append::opacity;
 use crate::page::display::{Affine, SCALE, decimal, display, fixed, product, units};
 use crate::page::path::data::{Segment, segments};
+use crate::part::Pages;
 use crate::store::{Objects, Store};
 use crate::{ErrorCode, PdfError};
 
@@ -36,6 +37,9 @@ const POPUP: [i128; 2] = [200 * SCALE, 120 * SCALE];
 
 /// The operation setting errors name.
 const SET: &str = "Annotation::set_info";
+
+/// An entry damaged or in a cycle.
+const UNREAD: &str = "annotation entry unreadable";
 
 /// Options for [`Page::add_annotation`](crate::page::Page::add_annotation).
 #[derive(Clone, Debug, Default)]
@@ -148,11 +152,12 @@ impl Annotation {
         })
     }
 
-    /// [`Self::info`] of `annotation`, on a page displayed through `matrix`.
+    /// [`Self::info`] of `annotation`, on a page displayed through `matrix`; an entry read first
+    /// here damaged or in a cycle, as [`tolerated`] reads it.
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::Malformed`] for a damaged object, a `Rect` not four numbers or, under strict, a link to a page outside the page tree, [`ErrorCode::LimitExceeded`] past a limit or for coordinates that overflow, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::StaleHandle`] once a part's source changed.
+    /// [`ErrorCode::Malformed`] for a damaged object, a `Rect` not four numbers or, under strict, such an entry or a link to a page outside the page tree, [`ErrorCode::LimitExceeded`] past a limit or for coordinates that overflow, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::StaleHandle`] once a part's source changed.
     fn info_of(
         &self,
         objects: Objects<'_>,
@@ -163,7 +168,7 @@ impl Annotation {
         let kind = kind_of(objects, overlay, annotation)?;
         let shape = shape(objects, overlay, annotation, kind, matrix)?;
         let written = |key: &[u8]| {
-            overlay
+            let found = overlay
                 .entry(objects, annotation, key)
                 .map(|found| match found {
                     Object::String(bytes) => text(&bytes),
@@ -176,7 +181,8 @@ impl Annotation {
                     | Object::Real(_)
                     | Object::Reference(_)
                     | Object::Stream(..) => String::new(),
-                })
+                });
+            tolerated(objects, found, String::new())
         };
         let author = if matches!(kind, AnnotationKind::Media | AnnotationKind::Widget) {
             String::new()
@@ -184,7 +190,10 @@ impl Annotation {
             written(b"T")?
         };
         let target = if kind == AnnotationKind::Link {
-            target((objects, &self.store), overlay, annotation, None)?
+            let listing = &self.listing.0;
+            let index = Some((listing.kept, &listing.pages));
+            let found = target((objects, &self.store), overlay, annotation, index);
+            tolerated(objects, found, String::new())?
         } else {
             String::new()
         };
@@ -217,7 +226,14 @@ impl Annotation {
             name: String::new(),
             opacity: shape.opacity,
             path,
-            popup: !matches!(overlay.entry(objects, annotation, b"Popup")?, Object::Null),
+            popup: !matches!(
+                tolerated(
+                    objects,
+                    overlay.entry(objects, annotation, b"Popup"),
+                    Object::Null
+                )?,
+                Object::Null
+            ),
             quads: shape.quads.into_iter().map(real).collect(),
             target,
             width: real(x1.saturating_sub(x0)),
@@ -607,7 +623,8 @@ names!(LineEnding {
     Plain
 });
 
-/// A page's `Annots` as read, what [`kept`] gave then, and its display matrix once computed.
+/// A page's `Annots` as read, what [`kept`] gave then, and its display matrix and page index once
+/// computed.
 #[derive(Debug)]
 struct Listing {
     /// The items.
@@ -616,6 +633,8 @@ struct Listing {
     kept: Option<(u64, bool)>,
     /// The page's display matrix, once computed.
     matrix: Mutex<Option<Affine>>,
+    /// The page index, once a link's target needs it.
+    pages: Mutex<Option<Pages>>,
 }
 
 /// An annotation's rectangle, left, top, right and bottom, quadrilaterals and runs of points, in
@@ -761,6 +780,7 @@ pub(crate) fn add(
         annots,
         kept: kept(objects, overlay),
         matrix: Mutex::new(Some(matrix)),
+        pages: Mutex::new(None),
     };
     Ok(Annotation {
         key: Arc::new(Mutex::new(Key::Indirect(id))),
@@ -1103,7 +1123,13 @@ fn edited(
             Some(colour(paint).ok_or_else(invalid)?)
         };
         if kind == AnnotationKind::Link {
-            annotation.set(b"Border", components.is_none().then(unbordered));
+            let border = annotation.get(b"Border").unwrap_or(Object::Null);
+            let bare = same(&border, &unbordered());
+            if components.is_some() && bare
+                || components.is_none() && matches!(border, Object::Null)
+            {
+                annotation.set(b"Border", components.is_none().then(unbordered));
+            }
         }
         let key: &[u8] = if kind == AnnotationKind::Redact {
             b"IC"
@@ -1233,6 +1259,7 @@ pub(crate) fn list(
             annots: items,
             kept: read,
             matrix: Mutex::new(None),
+            pages: Mutex::new(None),
         }),
         next: Arc::new(Mutex::new(0)),
         overlay: Arc::clone(overlay),
@@ -1296,27 +1323,51 @@ pub(crate) fn numbers(
 fn outlined(options: &AddAnnotationOptions) -> Result<Outlined, PdfError> {
     let kind = options.kind;
     let invalid = || PdfError::new(ErrorCode::InvalidArgument, ADD);
-    let [Some(x), Some(y), Some(width), Some(height)] =
-        [options.x, options.y, options.width, options.height].map(fixed)
-    else {
-        return Err(invalid());
+    let corner = || match [options.x, options.y].map(fixed) {
+        [Some(x), Some(y)] => Ok((x, y)),
+        _ => Err(invalid()),
     };
-    let right = x.checked_add(width).ok_or_else(invalid)?;
-    let bottom = y.checked_add(height).ok_or_else(invalid)?;
     if !options.path.is_empty() {
         let runs = runs_of(&options.path, kind).ok_or_else(invalid)?;
-        let place = padded(bounds(&runs.concat()), padding(options.line_ending));
-        return Ok((place.ok_or_else(invalid)?, Vec::new(), runs));
+        let [left, top, right, bottom] =
+            padded(bounds(&runs.concat()), padding(options.line_ending)).ok_or_else(invalid)?;
+        let ending = runs
+            .last()
+            .and_then(|run| run.last_chunk::<4>())
+            .map_or(Some(Vec::new()), |&[from_x, from_y, to_x, to_y]| {
+                arrow(options.line_ending, [from_x, from_y], [to_x, to_y])
+            })
+            .ok_or_else(invalid)?;
+        // An arrowhead longer than its segment reaches past the points' bounds.
+        let place = if ending.is_empty() {
+            [left, top, right, bottom]
+        } else {
+            let [near, high, far, low] = padded(bounds(&ending), HALF).ok_or_else(invalid)?;
+            [
+                left.min(near),
+                top.min(high),
+                right.max(far),
+                bottom.max(low),
+            ]
+        };
+        return Ok((place, Vec::new(), runs));
     }
     if kind == AnnotationKind::Note {
+        let (x, y) = corner()?;
         let far = x.checked_add(NOTE).ok_or_else(invalid)?;
         let low = y.checked_add(NOTE).ok_or_else(invalid)?;
         return Ok(([x, y, far, low], Vec::new(), Vec::new()));
     }
     let quads = if options.quads.is_empty() {
+        let (x, y) = corner()?;
+        let [Some(width), Some(height)] = [options.width, options.height].map(fixed) else {
+            return Err(invalid());
+        };
         if width <= 0 || height <= 0 {
             return Err(invalid());
         }
+        let right = x.checked_add(width).ok_or_else(invalid)?;
+        let bottom = y.checked_add(height).ok_or_else(invalid)?;
         vec![x, y, right, y, x, bottom, right, bottom]
     } else {
         let found = options
@@ -1411,7 +1462,8 @@ pub(crate) fn real(units: i128) -> f64 {
 /// give.
 ///
 /// Its rectangle and points map from the old one onto it, a path's from its bounds onto it less
-/// the padding (ISO 32000-2:2020, 12.5.2, 12.5.6).
+/// the padding unless only moved; entries damaged or in a cycle stay (ISO 32000-2:2020, 12.5.2,
+/// 12.5.6).
 ///
 /// # Errors
 ///
@@ -1439,8 +1491,9 @@ fn refitted(
         x.checked_add(width).ok_or_else(invalid)?,
         y.checked_add(height).ok_or_else(invalid)?,
     ];
-    // A path's points map from their bounds, its rectangle's from it.
-    let (from, to) = if shown.runs.is_empty() {
+    // A path's points map from their bounds, its rectangle's from it; a move alone moves them.
+    let sized = options.width.is_some() || options.height.is_some();
+    let (from, to) = if shown.runs.is_empty() || !sized {
         (shown.rect, rect)
     } else {
         let inset = padding(shown.ending).checked_neg().ok_or_else(too_large)?;
@@ -1475,13 +1528,14 @@ fn refitted(
         transformed(matrix, &placed, false).map(|values| array(&values))
     };
     for key in [b"CL".as_slice(), b"L", b"QuadPoints", b"Vertices"] {
-        if let Some(values) = numbers(objects, overlay, annotation.get(key))?
-            .filter(|found| !found.is_empty() && found.len().is_multiple_of(2))
+        let found = numbers(objects, overlay, annotation.get(key));
+        if let Some(values) = tolerated(objects, found, None)?
+            .filter(|values| !values.is_empty() && values.len().is_multiple_of(2))
         {
             annotation.set(key, Some(fitted(&values).ok_or_else(too_large)?));
         }
     }
-    let runs = inked(objects, overlay, annotation)?;
+    let runs = tolerated(objects, inked(objects, overlay, annotation), Vec::new())?;
     if !runs.is_empty() {
         let placed = runs
             .iter()
@@ -1608,15 +1662,16 @@ fn shape(
         Some(_) | None => Vec::new(),
     };
     let even = |found: &Vec<i128>| !found.is_empty() && found.len().is_multiple_of(2);
+    let tolerant = |key: &[u8]| tolerated(objects, read(key), None);
     let runs = if kind == AnnotationKind::Ink {
-        inked(objects, overlay, annotation)?
+        tolerated(objects, inked(objects, overlay, annotation), Vec::new())?
     } else if kind == AnnotationKind::Line {
-        read(b"L")?
+        tolerant(b"L")?
             .filter(|found| found.len() == 4)
             .into_iter()
             .collect()
     } else if matches!(kind, AnnotationKind::Polygon | AnnotationKind::Polyline) {
-        read(b"Vertices")?.filter(even).into_iter().collect()
+        tolerant(b"Vertices")?.filter(even).into_iter().collect()
     } else {
         Vec::new()
     };
@@ -1636,17 +1691,24 @@ fn shape(
         | Object::Stream(..)
         | Object::String(_) => 1.0_f64,
     };
+    let named = |key: &[u8]| {
+        tolerated(
+            objects,
+            overlay.entry(objects, annotation, key),
+            Object::Null,
+        )
+    };
     let icon = if kind != AnnotationKind::Note {
         Vec::new()
-    } else if let Object::Name(name) = overlay.entry(objects, annotation, b"Name")? {
+    } else if let Object::Name(name) = named(b"Name")? {
         name
     } else {
         b"Note".to_vec()
     };
     let ending = if matches!(kind, AnnotationKind::Line | AnnotationKind::Polyline)
-        && let Object::Array(names) = overlay.entry(objects, annotation, b"LE")?
+        && let Object::Array(names) = named(b"LE")?
         && let Some(last) = names.into_iter().nth(1)
-        && let Object::Name(name) = overlay.direct(objects, last)?
+        && let Object::Name(name) = tolerated(objects, overlay.direct(objects, last), Object::Null)?
     {
         match name.as_slice() {
             b"ClosedArrow" => LineEnding::ClosedArrow,
@@ -1721,7 +1783,7 @@ const fn subtype(kind: AnnotationKind) -> Option<&'static [u8]> {
 ///
 /// # Errors
 ///
-/// [`ErrorCode::NotImplemented`] for a kind not added here or a `javascript:` target, [`ErrorCode::InvalidArgument`] for `data`, any other property or a link without target.
+/// [`ErrorCode::NotImplemented`] for a kind not added here or a `javascript:` target, [`ErrorCode::InvalidArgument`] for `data`, a colour not valid, any other property or a link without target.
 fn taken(options: &AddAnnotationOptions, data: bool) -> Result<(), PdfError> {
     let kind = options.kind;
     if subtype(kind).is_none() || kind == AnnotationKind::Link && scripted(&options.target) {
@@ -1746,6 +1808,7 @@ fn taken(options: &AddAnnotationOptions, data: bool) -> Result<(), PdfError> {
     let given = |value: f64| fixed(value) != Some(0);
     let sized = given(options.width) || given(options.height);
     if data
+        || !options.color.is_empty() && colour(&options.color).is_none()
         || !options.name.is_empty()
         || (!options.icon.is_empty() || options.popup) && kind != AnnotationKind::Note
         || options.target.is_empty() == (kind == AnnotationKind::Link)
@@ -1758,6 +1821,28 @@ fn taken(options: &AddAnnotationOptions, data: bool) -> Result<(), PdfError> {
         return Err(PdfError::new(ErrorCode::InvalidArgument, ADD));
     }
     Ok(())
+}
+
+/// What `found` read of an entry; for one damaged or in a cycle, `empty` and a deviation
+/// (ISO 32000-2:2020, 7.3.10).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for such an entry under strict; `found`'s other errors.
+fn tolerated<T>(objects: Objects<'_>, found: Result<T, PdfError>, empty: T) -> Result<T, PdfError> {
+    match found {
+        Err(error) if error.code() == ErrorCode::Malformed && objects.strict() => Err(error),
+        Err(error)
+            if matches!(
+                error.code(),
+                ErrorCode::LimitExceeded | ErrorCode::Malformed
+            ) =>
+        {
+            objects.deviation("7.3.10", UNREAD, None, None)?;
+            Ok(empty)
+        }
+        Ok(_) | Err(_) => found,
+    }
 }
 
 /// The x, y pairs `points` mapped by `matrix`, or with `inverse` by its inverse.

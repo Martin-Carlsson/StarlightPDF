@@ -22,3 +22,7 @@ annotation_bytes	tests/corpus/annotate/blocks.pdf	add=Highlight	x=110	y=10	width
 annotation_bytes	tests/corpus/annotate/blocks.pdf	add=Rectangle	x=110	y=10	width=80	height=60	color=#0000ff	read=render	200x200 110,40=0000ff 150,10=0000ff 189,40=0000ff 150,69=0000ff 150,40=ffffff
 # An underline of a quadrilateral 64 high: centred 8 above its bottom edge (y 84), 4 thick, rows 74 to 78; its top half (y 20 to 52) stays white
 annotation_bytes	tests/corpus/annotate/blocks.pdf	add=Underline	x=110	y=20	width=80	height=64	color=#0000ff	read=render	200x200 150,75=0000ff 150,76=0000ff 150,30=ffffff 150,50=ffffff
+# 12.5.6.7: Rect covers an arrowhead longer than its segment: tip 152.5,20.5, base 9 back at x 143.5, its closing edge stroked over x 143 to 144
+annotation_bytes	tests/corpus/annotate/blocks.pdf	add=Line	path=M 150.5 20.5 L 152.5 20.5	line_ending=ClosedArrow	color=#000000	read=render	200x200 143,20=000000
+# A rectangle too small for a border inscribed in it is all colour
+annotation_bytes	tests/corpus/annotate/blocks.pdf	add=Rectangle	x=150	y=20	width=1	height=1	color=#000000	read=render	200x200 150,20=000000

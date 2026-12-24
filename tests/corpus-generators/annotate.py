@@ -104,6 +104,31 @@ def existing() -> bytes:
     )
 
 
+def foreign() -> bytes:
+    """Return annotations as another writer may leave them.
+
+    A line whose L is object 7, a reference to itself (7.3.10, 12.5.6.7), and a
+    link with a border 2 wide (12.5.2, 12.5.6.5).
+    """
+    return write(
+        [
+            CATALOG,
+            TREE,
+            page("5 0 R 6 0 R"),
+            stream("<< ", b""),
+            (
+                "<< /Type /Annot /Subtype /Line /Rect [15 125 125 185] /L 7 0 R "
+                "/P 3 0 R >>"
+            ),
+            (
+                "<< /Type /Annot /Subtype /Link /Rect [20 20 80 40] /Border [0 0 2] "
+                "/A << /S /URI /URI (https://example.invalid/) >> /P 3 0 R >>"
+            ),
+            "7 0 R",
+        ]
+    )
+
+
 def blocks() -> bytes:
     """Return a page of solid blocks to mark up, as displayed.
 
@@ -129,5 +154,6 @@ def files() -> dict[str, bytes]:
     return {
         "annotate/blocks.pdf": blocks(),
         "annotate/existing.pdf": existing(),
+        "annotate/foreign.pdf": foreign(),
         "annotate/markup.pdf": markup(),
     }

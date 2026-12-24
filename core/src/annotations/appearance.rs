@@ -8,6 +8,9 @@ use crate::page::display::{Affine, SCALE, decimal, product};
 use crate::page::path::coloured;
 use crate::page::path::data::operators;
 
+/// The most teeth of a squiggly appearance's lines together, each line at least one.
+const ALL_TEETH: usize = 4096;
+
 /// An arrowhead's length (ISO 32000-2:2020, 12.5.6.7).
 const ARROW_LENGTH: i128 = 9 * SCALE;
 
@@ -87,31 +90,31 @@ pub(super) fn appearance(shape: &Shape, matrix: &Affine, bounds: &[i128; 4]) -> 
     ))
 }
 
-/// Appends to `out` the arrowhead `ending` at the end of the line from `from` to `to`; none where
-/// they meet.
-fn arrowhead(out: &mut String, ending: LineEnding, from: [i128; 2], to: [i128; 2]) -> Option<()> {
+/// The points of the arrowhead `ending` at the end of the line from `from` to `to`.
+///
+/// A side, the tip and the other side; none for no ending or where they meet; `None` where a
+/// coordinate overflows.
+pub(super) fn arrow(ending: LineEnding, from: [i128; 2], to: [i128; 2]) -> Option<Vec<i128>> {
     let ([across, down], [tip_x, tip_y]) = (from, to);
     let (wide, tall) = (tip_x.checked_sub(across)?, tip_y.checked_sub(down)?);
     let squared = |part: i128| part.unsigned_abs().checked_mul(part.unsigned_abs());
     let length = i128::try_from(squared(wide)?.checked_add(squared(tall)?)?.isqrt()).ok()?;
     if length == 0 || ending == LineEnding::Plain {
-        return Some(());
+        return Some(Vec::new());
     }
     let unit = |part: i128| part.checked_mul(SCALE)?.checked_div(length);
     let (unit_x, unit_y) = (unit(wide)?, unit(tall)?);
     let base_x = tip_x.checked_sub(product(unit_x, ARROW_LENGTH)?)?;
     let base_y = tip_y.checked_sub(product(unit_y, ARROW_LENGTH)?)?;
     let (side_x, side_y) = (product(unit_y, ARROW_WIDTH)?, product(unit_x, ARROW_WIDTH)?);
-    let points = [
+    Some(vec![
         base_x.checked_sub(side_x)?,
         base_y.checked_add(side_y)?,
         tip_x,
         tip_y,
         base_x.checked_add(side_x)?,
         base_y.checked_sub(side_y)?,
-    ];
-    traced(out, &points, ending == LineEnding::ClosedArrow);
-    Some(())
+    ])
 }
 
 /// Appends to `out` the operators that draw `shape`, in page coordinates as displayed.
@@ -130,8 +133,9 @@ fn drawn(shape: &Shape, out: &mut String) -> Option<()> {
         | AnnotationKind::Strikeout
         | AnnotationKind::Underline => {
             out.push_str(&fill);
-            for quad in shape.quads.as_chunks::<8>().0 {
-                marked(out, shape.kind, quad)?;
+            let quads = shape.quads.as_chunks::<8>().0;
+            for quad in quads {
+                marked(out, (shape.kind, quads.len()), quad)?;
             }
             out.push_str("f\n");
         }
@@ -151,6 +155,20 @@ fn drawn(shape: &Shape, out: &mut String) -> Option<()> {
                 });
             out.push_str(&operators(icon)?);
             out.push_str("S\n");
+        }
+        AnnotationKind::Ellipse | AnnotationKind::Rectangle
+            if right.checked_sub(left)? <= SCALE || bottom.checked_sub(top)? <= SCALE =>
+        {
+            // Too thin for a border inscribed in it: all of it.
+            let sides = [
+                left,
+                top,
+                right.checked_sub(left)?,
+                bottom.checked_sub(top)?,
+            ];
+            out.push_str(&fill);
+            out.push_str(&sides.map(decimal).join(" "));
+            out.push_str(" re\nf\n");
         }
         AnnotationKind::Rectangle => {
             out.push_str(&stroke);
@@ -189,17 +207,7 @@ fn drawn(shape: &Shape, out: &mut String) -> Option<()> {
         AnnotationKind::Ink
         | AnnotationKind::Line
         | AnnotationKind::Polygon
-        | AnnotationKind::Polyline => {
-            out.push_str(&stroke);
-            out.push_str("1 J 1 j\n");
-            for run in &shape.runs {
-                traced(out, run, shape.kind == AnnotationKind::Polygon);
-            }
-            if let Some(&[from_x, from_y, to_x, to_y]) = shape.runs.last()?.last_chunk::<4>() {
-                arrowhead(out, shape.ending, [from_x, from_y], [to_x, to_y])?;
-            }
-            out.push_str("S\n");
-        }
+        | AnnotationKind::Polyline => stroked(out, shape, &stroke)?,
         AnnotationKind::FileAttachment
         | AnnotationKind::FreeText
         | AnnotationKind::Link
@@ -214,10 +222,15 @@ fn drawn(shape: &Shape, out: &mut String) -> Option<()> {
     Some(())
 }
 
-/// Appends to `out` the area text markup of `kind` paints on the quadrilateral `quad`: all of
-/// it, a band under its middle or at it, or a zigzag in its bottom quarter (ISO 32000-2:2020,
-/// 12.5.6.10).
-fn marked(out: &mut String, kind: AnnotationKind, quad: &[i128; 8]) -> Option<()> {
+/// Appends to `out` the area text markup of `kind` paints on the quadrilateral `quad`.
+///
+/// All of it, a band under its middle or at it, or a zigzag in its bottom quarter, of the
+/// `count` quadrilaterals' share of [`ALL_TEETH`] (ISO 32000-2:2020, 12.5.6.10).
+fn marked(
+    out: &mut String,
+    (kind, count): (AnnotationKind, usize),
+    quad: &[i128; 8],
+) -> Option<()> {
     let [
         top_x,
         top_y,
@@ -278,11 +291,13 @@ fn marked(out: &mut String, kind: AnnotationKind, quad: &[i128; 8]) -> Option<()
             };
             let long = extent([bottom_x, bottom_y], [far_x, far_y])?;
             let tall = extent([bottom_x, bottom_y], [top_x, top_y])?;
+            let share = ALL_TEETH.checked_div(count).unwrap_or(ALL_TEETH);
+            let most = i128::try_from(share).ok()?.clamp(1, TEETH);
             let teeth = long
                 .checked_mul(4)?
                 .checked_div(tall)
                 .unwrap_or(1)
-                .clamp(1, TEETH);
+                .clamp(1, most);
             let (mut upper, mut lower) = (Vec::new(), Vec::new());
             for tooth in 0..=teeth {
                 let crest = tooth.unsigned_abs().is_multiple_of(2);
@@ -313,6 +328,27 @@ fn marked(out: &mut String, kind: AnnotationKind, quad: &[i128; 8]) -> Option<()
         | AnnotationKind::Widget => return Some(()),
     };
     traced(out, &points, true);
+    Some(())
+}
+
+/// Appends to `out` the path of `shape`, a line, polyline, polygon or ink, and its arrowhead,
+/// stroked in `stroke`; nothing without a path.
+fn stroked(out: &mut String, shape: &Shape, stroke: &str) -> Option<()> {
+    let Some(last) = shape.runs.last() else {
+        return Some(());
+    };
+    out.push_str(stroke);
+    out.push_str("1 J 1 j\n");
+    for run in &shape.runs {
+        traced(out, run, shape.kind == AnnotationKind::Polygon);
+    }
+    if let Some(&[from_x, from_y, to_x, to_y]) = last.last_chunk::<4>() {
+        let points = arrow(shape.ending, [from_x, from_y], [to_x, to_y])?;
+        if !points.is_empty() {
+            traced(out, &points, shape.ending == LineEnding::ClosedArrow);
+        }
+    }
+    out.push_str("S\n");
     Some(())
 }
 

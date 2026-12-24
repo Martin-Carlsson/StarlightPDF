@@ -88,6 +88,9 @@ impl Edits {
     }
 }
 
+/// What [`kept`] gave when a page index was first needed, and the index once read.
+pub(crate) type Index<'held> = (Option<(u64, bool)>, &'held Mutex<Option<Pages>>);
+
 /// An outline item as read.
 #[derive(Clone, Copy, Debug)]
 struct Item {
@@ -522,6 +525,8 @@ fn described(
 /// The explicit destination `items` as a fragment: `#page=`, then `view` or `zoom` as RFC 8118,
 /// 3 gives them, nulls left out, positions from the top-left of the page's crop box.
 ///
+/// Pages are numbered by `index` while the document has not changed since it was made.
+///
 /// A page outside the page tree gives none and a malformed page box counts as absent, each
 /// recording a deviation (ISO 32000-2:2020, 7.7.3.3, 12.3.2.2).
 ///
@@ -532,22 +537,23 @@ fn explicit(
     (objects, store): (Objects<'_>, &Arc<Store>),
     overlay: &Overlay,
     destination: Vec<Object>,
-    outline: Option<&Outline>,
+    cache: Option<Index<'_>>,
 ) -> Result<String, PdfError> {
     let mut items = destination.into_iter();
     let Some(Object::Reference(page)) = items.next() else {
         return Ok(String::new());
     };
-    let index = if let Some(found) = outline.filter(|held| held.fresh(objects, overlay)) {
-        objects.ensure_free()?;
-        let mut pages = found.pages.lock().unwrap_or_else(PoisonError::into_inner);
-        if pages.is_none() {
-            *pages = Some(Pages::read(objects, overlay, store)?);
-        }
-        pages.as_ref().and_then(|held| held.page(page.number))
-    } else {
-        Pages::read(objects, overlay, store)?.page(page.number)
-    };
+    let index =
+        if let Some((_, kept_pages)) = cache.filter(|found| found.0 == kept(objects, overlay)) {
+            objects.ensure_free()?;
+            let mut pages = kept_pages.lock().unwrap_or_else(PoisonError::into_inner);
+            if pages.is_none() {
+                *pages = Some(Pages::read(objects, overlay, store)?);
+            }
+            pages.as_ref().and_then(|held| held.page(page.number))
+        } else {
+            Pages::read(objects, overlay, store)?.page(page.number)
+        };
     let Some(shown) = index.and_then(|found| found.checked_add(1)) else {
         objects.deviation("12.3.2.2", ASTRAY, Some(page.number), None)?;
         return Ok(String::new());
@@ -627,7 +633,8 @@ pub(crate) fn info(
     let color = numbers(objects, overlay, item.get(b"C"))?
         .filter(|found| found.len() == 3)
         .map_or_else(String::new, |found| css(&found));
-    let target = target((objects, store), overlay, &item, outline)?;
+    let index = outline.map(|held| (held.kept, &held.pages));
+    let target = target((objects, store), overlay, &item, index)?;
     Ok(BookmarkInfo {
         bold: flags & 2 != 0,
         color,
@@ -829,8 +836,10 @@ pub(crate) fn read(objects: Objects<'_>, overlay: &Overlay) -> Result<Outline, P
     Ok(outline)
 }
 
-/// The target of the outline item `item`: its `Dest`, else its `GoTo` or `URI` action; empty for
-/// none or another (ISO 32000-2:2020, 12.3.2, 12.3.3, 12.6.4.2, 12.6.4.8).
+/// The target of the outline item or link `item`: its `Dest`, else its `GoTo` or `URI` action;
+/// empty for none or another (ISO 32000-2:2020, 12.3.2, 12.3.3, 12.6.4.2, 12.6.4.8).
+///
+/// Pages are numbered as [`explicit`] numbers them.
 ///
 /// # Errors
 ///
@@ -839,7 +848,7 @@ pub(crate) fn target(
     (objects, store): (Objects<'_>, &Arc<Store>),
     overlay: &Overlay,
     item: &Object,
-    outline: Option<&Outline>,
+    index: Option<Index<'_>>,
 ) -> Result<String, PdfError> {
     let mut destination = overlay.entry(objects, item, b"Dest")?;
     if matches!(destination, Object::Null) {
@@ -861,7 +870,7 @@ pub(crate) fn target(
         }
     }
     if let Object::Array(items) = destination {
-        return explicit((objects, store), overlay, items, outline);
+        return explicit((objects, store), overlay, items, index);
     }
     let (Object::Name(name) | Object::String(name)) = destination else {
         return Ok(String::new());

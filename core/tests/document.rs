@@ -1,4 +1,4 @@
-//! Whether a document has changes, and a page's object.
+//! Whether a document has changes, a page's object, and an annotation's as edited.
 
 extern crate alloc;
 
@@ -11,6 +11,7 @@ use core::iter;
 use core::ops::Range;
 use std::path::PathBuf;
 
+use starlightpdf::annotations::SetAnnotationInfoOptions;
 use starlightpdf::arrange::{InsertBlankPageOptions, SplitBy, SplitOptions};
 use starlightpdf::document::{CreateOptions, Document, OpenOptions, PageOptions, SaveOptions};
 use starlightpdf::input::{BytesSourceOptions, FileSourceOptions, Source};
@@ -29,6 +30,12 @@ const COUNT_UNDER: &str = concat!(
 const FILE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../tests/corpus/redact/annotations.pdf"
+);
+
+/// A line, object 5, and a link with `Border [0 0 2]`, object 6.
+const FOREIGN: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../tests/corpus/annotate/foreign.pdf"
 );
 
 /// Kids of the root whose pages are looked up between inserts, each a node of `PAGES` pages.
@@ -89,6 +96,31 @@ fn has_changes_once_edited_created_or_split() -> Result<(), Box<dyn Error>> {
     } else {
         Err(format!("{found:?}").into())
     }
+}
+
+/// A link's colour, set or taken away, keeps the border its file gives (ISO 32000-2:2020, 12.5.2).
+///
+/// # Errors
+///
+/// If a call fails or the link's border changes.
+#[test]
+fn link_colour_keeps_its_border() -> Result<(), Box<dyn Error>> {
+    let document = open_at(FOREIGN)?;
+    let annotations = document.page(&PageOptions::default())?.annotations()?;
+    drop(annotations.next()?);
+    let link = annotations.next()?.ok_or("no link")?;
+    let mut object = ObjectOptions::default();
+    object.id.number = 6;
+    for colour in ["#ff0000", ""] {
+        let mut options = SetAnnotationInfoOptions::default();
+        options.color = Some(String::from(colour));
+        link.set_info(&options)?;
+        let text = document.object(&object)?;
+        if !text.contains("/Border [0 0 2]") {
+            return Err(format!("{colour}: {text}").into());
+        }
+    }
+    Ok(())
 }
 
 /// Once an insert before page 1 has given node 3 the pages under its `Kids`, lookups find every
