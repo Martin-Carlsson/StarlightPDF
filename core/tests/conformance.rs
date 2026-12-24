@@ -28,6 +28,8 @@ mod render;
 mod search;
 #[path = "conformance/sfnt.rs"]
 mod sfnt;
+#[path = "conformance/sign.rs"]
+mod sign;
 #[path = "conformance/signatures.rs"]
 mod signatures;
 #[path = "conformance/suite.rs"]
@@ -617,6 +619,7 @@ fn call(operation: &str, args: &[&str], expected: &str) -> Result<String, String
         "bookmarks" => Some(bookmarks::call),
         "fields" => Some(forms::call),
         "search" => Some(search::call),
+        "sign" => Some(sign::call),
         "signatures" => Some(signatures::call),
         "insert_pages" => Some(insert::call),
         _ => None,

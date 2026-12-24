@@ -232,24 +232,11 @@ fn listed(document: &Document, read: &Read) -> Result<String, Failure> {
 /// # Errors
 ///
 /// The failure of the first call that fails, or a case failure if a key before the last is missing.
-fn object(document: &Document, path: &str) -> Result<String, Failure> {
-    let mut value = Object::Reference(document.catalog()?);
-    let mut steps = path.split('/').peekable();
-    while let Some(step) = steps.next() {
-        let found = match resolve(document, Some(value))? {
-            Object::Array(items) => integer::<usize>(step).and_then(|at| items.into_iter().nth(at)),
-            dictionary @ Object::Dictionary(_) => entry(dictionary, step),
-            Object::Name(_) | Object::Other(_) | Object::Reference(_) => None,
-        };
-        let Some(next) = found else {
-            if steps.peek().is_some() {
-                return Err(Failure::Case(format!("path {path} misses {step}")));
-            }
-            return Ok(String::from("null"));
-        };
-        value = next;
-    }
-    displayed(document, value, 0)
+pub(crate) fn object(document: &Document, path: &str) -> Result<String, Failure> {
+    walk(document, path)?.map_or_else(
+        || Ok(String::from("null")),
+        |value| displayed(document, value, 0),
+    )
 }
 
 /// The request `args` give; `None` for a bad one.
@@ -481,6 +468,31 @@ fn unescaped(value: &str) -> Option<String> {
         }
     }
     Some(out)
+}
+
+/// What `path`, `/`-separated keys and indices, reaches from the catalog of `document`; `None` past a missing last key.
+///
+/// # Errors
+///
+/// The failure of the first call that fails, or a case failure if a key before the last is missing.
+pub(crate) fn walk(document: &Document, path: &str) -> Result<Option<Object>, Failure> {
+    let mut value = Object::Reference(document.catalog()?);
+    let mut steps = path.split('/').peekable();
+    while let Some(step) = steps.next() {
+        let found = match resolve(document, Some(value))? {
+            Object::Array(items) => integer::<usize>(step).and_then(|at| items.into_iter().nth(at)),
+            dictionary @ Object::Dictionary(_) => entry(dictionary, step),
+            Object::Name(_) | Object::Other(_) | Object::Reference(_) => None,
+        };
+        let Some(next) = found else {
+            if steps.peek().is_some() {
+                return Err(Failure::Case(format!("path {path} misses {step}")));
+            }
+            return Ok(None);
+        };
+        value = next;
+    }
+    Ok(Some(value))
 }
 
 /// Without rendering, `expected` once `failed` is `CapabilityMissing`.

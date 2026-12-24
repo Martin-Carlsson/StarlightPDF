@@ -100,6 +100,7 @@ function unloaded<K extends Name>(name: K, arg: Signatures[K][0], why: string): 
     encryption: "Document.encryption",
     fieldInfo: "Field.info",
     fields: "Document.fields",
+    finalize: "PendingSignature.finalize",
     free: "free",
     hasChanges: "Document.hasChanges",
     headerVersion: "headerVersion",
@@ -122,6 +123,7 @@ function unloaded<K extends Name>(name: K, arg: Signatures[K][0], why: string): 
     pageCount: "Document.pageCount",
     pageId: "Page.id",
     policy: "ResourcePolicy.create",
+    prepareSignature: "Document.prepareSignature",
     render: "Page.render",
     rotateBy: "Page.rotateBy",
     rotation: "Page.rotation",
@@ -140,6 +142,7 @@ function unloaded<K extends Name>(name: K, arg: Signatures[K][0], why: string): 
     split: "Document.split",
     streamData: "Document.streamData",
     takeBytes: "Sink.takeBytes",
+    toSign: "PendingSignature.toSign",
     unsupported: typeof arg === "object" && "operation" in arg ? arg.operation : "",
     userSpaceMatrix: "Page.userSpaceMatrix",
     verify: "Signature.verify",
@@ -1153,6 +1156,53 @@ export interface VerifyOptions {
   readonly time?: string;
 }
 
+/** Options for `Document.prepareSignature`; unset is the default, certificates DER, concatenated. */
+export interface PrepareSignatureOptions {
+  /** The signer's certificate chain, signer first. */
+  readonly certificates?: Uint8Array;
+  readonly contact?: string;
+  /** Unset: `Sha256`. */
+  readonly digest?: Digest;
+  /** The full name of an unsigned signature field; unset or empty: a new invisible one. */
+  readonly field?: string;
+  /** Unset: `Approval`. */
+  readonly kind?: SignatureKind;
+  readonly location?: string;
+  readonly reason?: string;
+}
+
+/** Options for `PendingSignature.finalize`. */
+export interface FinalizeSignatureOptions {
+  /** The signer's private key (PKCS #8, DER), used when `signature` is empty; fails `NotImplemented`. */
+  readonly privateKey?: Uint8Array;
+  /** The signer's signature over `toSign`. */
+  readonly signature?: Uint8Array;
+  /** An RFC 3161 token over the signature; unset or empty none. */
+  readonly timestamp?: Uint8Array;
+}
+
+/** A pending signature holding `handle`; set by `PendingSignature`, whose constructor is private. */
+let newPendingSignature: (handle: number) => PendingSignature;
+
+/** A prepared signature waiting for the signer. */
+export class PendingSignature {
+  static {
+    newPendingSignature = (handle) => hold(new PendingSignature(), handle);
+  }
+
+  private constructor() {}
+
+  /** Writes the signature, certificates and timestamp into the prepared file; a second call fails `InvalidArgument`. */
+  async finalize(options: FinalizeSignatureOptions): Promise<void> {
+    return call("finalize", { options, pending: handles.get(this) ?? 0 });
+  }
+
+  /** The bytes the signer signs: the DER signed attributes (RFC 5652, 5.4). */
+  async toSign(): Promise<Uint8Array> {
+    return call("toSign", handles.get(this) ?? 0);
+  }
+}
+
 /** A signature holding `handle`; set by `Signature`, whose constructor is private. */
 let newSignature: (handle: number) => Signature;
 
@@ -1443,6 +1493,29 @@ export class Document {
   /** The number of pages. */
   async pageCount(): Promise<number> {
     return call("pageCount", handles.get(this) ?? 0);
+  }
+
+  /**
+   * Saves incrementally to `sink` with room for a signature, for the caller to sign; calls `progress` on this thread
+   * and rethrows what it throws. On a page's main thread, `progress` needs cross-origin isolation. Needs a file sink,
+   * which JavaScript lacks, so fails `NotSeekable`; `Signing` needed.
+   */
+  async prepareSignature(
+    sink: Sink,
+    progress: Progress | null = null,
+    options: PrepareSignatureOptions = {},
+  ): Promise<PendingSignature> {
+    const thrown: unknown[] = [];
+    const [made, transfer] =
+      progress === null ? [null, []] : await passed(progress, thrown, "Document.prepareSignature");
+    const document = handles.get(this) ?? 0;
+    const pending = await rethrown(
+      thrown,
+      writing(sink, thrown, async (into) =>
+        call("prepareSignature", { document, options, progress: made, sink: into }, transfer),
+      ),
+    );
+    return newPendingSignature(pending);
   }
 
   /**

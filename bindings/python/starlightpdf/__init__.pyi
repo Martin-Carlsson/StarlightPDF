@@ -38,6 +38,7 @@ __all__ = [
     "Page",
     "Pages",
     "PdfError",
+    "PendingSignature",
     "Rect",
     "ResourcePolicy",
     "SaveReport",
@@ -702,6 +703,17 @@ class Signatures:
     def __next__(self) -> Signature: ...
 
 @final
+class PendingSignature:
+    def finalize(
+        self,
+        *,
+        private_key: bytes = b"",
+        signature: bytes = b"",
+        timestamp: bytes = b"",
+    ) -> None: ...
+    def to_sign(self) -> bytes: ...
+
+@final
 class Hit:
     @override
     def __eq__(self, other: object, /) -> bool: ...
@@ -839,6 +851,19 @@ class Document:
         *,
         pages: list[int] | None = None,
     ) -> None: ...
+    def prepare_signature(
+        self,
+        sink: Sink,
+        progress: Callable[[int, int], bool] | None = None,
+        *,
+        certificates: bytes = b"",
+        contact: str = "",
+        digest: _Digest = "Sha256",
+        field: str = "",
+        kind: _SignatureKind = "Approval",
+        location: str = "",
+        reason: str = "",
+    ) -> PendingSignature: ...
     def save(
         self,
         sink: Sink,

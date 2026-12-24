@@ -54,6 +54,7 @@ from conformance.optimize import layout, size, update
 from conformance.redact import annotate, redact
 from conformance.render import render, within_render
 from conformance.search import search
+from conformance.sign import sign
 from conformance.signatures import signatures
 
 if TYPE_CHECKING:
@@ -169,6 +170,7 @@ OPERATIONS: dict[str, Callable[[list[str]], str]] = {
         for kind in ("bytes", "file")
     },
     **{f"search_{kind}": functools.partial(search, kind) for kind in ("bytes", "file")},
+    **{f"sign_{kind}": functools.partial(sign, kind) for kind in ("bytes", "file")},
     **{
         f"signatures_{kind}": functools.partial(signatures, kind)
         for kind in ("bytes", "file")
