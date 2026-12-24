@@ -1,5 +1,7 @@
 //! SHA-256, SHA-384 and SHA-512 (FIPS 180-4).
 
+use super::blocks::{Blocks, put};
+
 /// SHA-256's initial hash value (FIPS 180-4, 5.3.3).
 const H256: [u32; 8] = [
     0x6A09_E667,
@@ -188,34 +190,115 @@ const K512: [u64; 80] = [
     0x6C44_198C_4A47_5817,
 ];
 
-/// Passes each block of `data`, padded, to `compress` (FIPS 180-4, 5.1).
-fn blocks<const N: usize, F>(data: &[u8], mut compress: F)
-where
-    F: FnMut(&[u8; N]),
-{
-    let (chunks, tail) = data.as_chunks();
-    for block in chunks {
-        compress(block);
+/// A SHA-256 digest being computed (FIPS 180-4, 6.2).
+#[derive(Clone, Debug)]
+pub(crate) struct Sha256 {
+    /// The message so far.
+    blocks: Blocks<64>,
+    /// The hash value.
+    state: [u32; 8],
+}
+
+impl Sha256 {
+    /// The digest of the bytes given.
+    pub(crate) fn finish(mut self) -> [u8; 32] {
+        let state = &mut self.state;
+        self.blocks.finish(|block| compress256(state, block));
+        let mut digest = [0; 32];
+        for (bytes, word) in digest.as_chunks_mut::<4>().0.iter_mut().zip(self.state) {
+            put(bytes, word.into());
+        }
+        digest
     }
-    let mut block = [0_u8; N];
-    for (byte, value) in block.iter_mut().zip(tail.iter().chain(&[0x80])) {
-        *byte = *value;
+
+    /// Hashes more bytes.
+    pub(crate) fn update(&mut self, data: &[u8]) {
+        let state = &mut self.state;
+        self.blocks.update(data, |block| compress256(state, block));
     }
-    let length = N >> 3_u8;
-    if tail.len() >= N.saturating_sub(length) {
-        compress(&block);
-        block = [0; N];
+}
+
+impl Default for Sha256 {
+    fn default() -> Self {
+        Self {
+            blocks: Blocks::new(),
+            state: H256,
+        }
     }
-    let bits = u128::try_from(data.len())
-        .unwrap_or_default()
-        .wrapping_shl(3);
-    put(
-        block
-            .get_mut(N.saturating_sub(length)..)
-            .unwrap_or_default(),
-        bits,
-    );
-    compress(&block);
+}
+
+/// A SHA-384 digest being computed (FIPS 180-4, 6.5).
+#[derive(Clone, Debug)]
+pub(crate) struct Sha384(
+    /// SHA-512 from SHA-384's initial hash value.
+    Sha512,
+);
+
+impl Sha384 {
+    /// The digest of the bytes given.
+    pub(crate) fn finish(self) -> [u8; 48] {
+        let mut digest = [0; 48];
+        self.0.finish_into(&mut digest);
+        digest
+    }
+
+    /// Hashes more bytes.
+    pub(crate) fn update(&mut self, data: &[u8]) {
+        self.0.update(data);
+    }
+}
+
+impl Default for Sha384 {
+    fn default() -> Self {
+        Self(Sha512::from_initial(H384))
+    }
+}
+
+/// A SHA-512 digest being computed (FIPS 180-4, 6.4).
+#[derive(Clone, Debug)]
+pub(crate) struct Sha512 {
+    /// The message so far.
+    blocks: Blocks<128>,
+    /// The hash value.
+    state: [u64; 8],
+}
+
+impl Sha512 {
+    /// The digest of the bytes given.
+    pub(crate) fn finish(self) -> [u8; 64] {
+        let mut digest = [0; 64];
+        self.finish_into(&mut digest);
+        digest
+    }
+
+    /// Writes the digest, truncated, to `digest`.
+    fn finish_into(mut self, digest: &mut [u8]) {
+        let state = &mut self.state;
+        self.blocks.finish(|block| compress512(state, block));
+        for (bytes, word) in digest.as_chunks_mut::<8>().0.iter_mut().zip(self.state) {
+            put(bytes, word.into());
+        }
+    }
+
+    /// No message yet, from the hash value `initial`.
+    const fn from_initial(initial: [u64; 8]) -> Self {
+        Self {
+            blocks: Blocks::new(),
+            state: initial,
+        }
+    }
+
+    /// Hashes more bytes.
+    pub(crate) fn update(&mut self, data: &[u8]) {
+        let state = &mut self.state;
+        self.blocks.update(data, |block| compress512(state, block));
+    }
+}
+
+impl Default for Sha512 {
+    fn default() -> Self {
+        Self::from_initial(H512)
+    }
 }
 
 /// SHA-256's compression of `block` into `state` (FIPS 180-4, 6.2.2); the working variables
@@ -333,44 +416,23 @@ fn compress512(state: &mut [u64; 8], block: &[u8; 128]) {
     }
 }
 
-/// Writes `value`'s low bytes to `out`, most significant first.
-fn put(out: &mut [u8], mut value: u128) {
-    for byte in out.iter_mut().rev() {
-        *byte = u8::try_from(value & 0xFF).unwrap_or_default();
-        value >>= 8_u8;
-    }
-}
-
 /// The SHA-256 digest of `data` (FIPS 180-4, 6.2).
 pub(crate) fn sha256(data: &[u8]) -> [u8; 32] {
-    let mut state = H256;
-    blocks(data, |block| compress256(&mut state, block));
-    let mut digest = [0; 32];
-    for (bytes, word) in digest.as_chunks_mut::<4>().0.iter_mut().zip(state) {
-        put(bytes, word.into());
-    }
-    digest
+    let mut hasher = Sha256::default();
+    hasher.update(data);
+    hasher.finish()
 }
 
 /// The SHA-384 digest of `data` (FIPS 180-4, 6.5).
 pub(crate) fn sha384(data: &[u8]) -> [u8; 48] {
-    let mut digest = [0; 48];
-    sha512_from(H384, data, &mut digest);
-    digest
+    let mut hasher = Sha384::default();
+    hasher.update(data);
+    hasher.finish()
 }
 
 /// The SHA-512 digest of `data` (FIPS 180-4, 6.4).
 pub(crate) fn sha512(data: &[u8]) -> [u8; 64] {
-    let mut digest = [0; 64];
-    sha512_from(H512, data, &mut digest);
-    digest
-}
-
-/// Writes SHA-512 from `initial` of `data`, truncated, to `digest` (FIPS 180-4, 6.4, 6.5).
-fn sha512_from(initial: [u64; 8], data: &[u8], digest: &mut [u8]) {
-    let mut state = initial;
-    blocks(data, |block| compress512(&mut state, block));
-    for (bytes, word) in digest.as_chunks_mut::<8>().0.iter_mut().zip(state) {
-        put(bytes, word.into());
-    }
+    let mut hasher = Sha512::default();
+    hasher.update(data);
+    hasher.finish()
 }

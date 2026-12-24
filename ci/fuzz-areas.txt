@@ -31,5 +31,6 @@ fuzz-save-2 *.pdf:2/4 save 1100 save-part 1100 save-joined 1100
 fuzz-save-3 *.pdf:3/4 save 1100 save-part 1100 save-joined 1100
 fuzz-save-4 *.pdf:4/4 save 1100 save-part 1100 save-joined 1100
 fuzz-shading render/shading-*.bin shading 5000
+fuzz-signatures signatures/*.pdf,signatures/*.p7s,signatures/*.der,save/signed.pdf,encryption/*signature*.pdf signatures 2000
 fuzz-structure *.pdf:1/2 page-count 22500
 fuzz-structure-2 *.pdf:2/2 page-count 22500
