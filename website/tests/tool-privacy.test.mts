@@ -44,6 +44,36 @@ async function leaks(asked: readonly Asked[], origin: string): Promise<Asked[]> 
   return found;
 }
 
+/** What the page asks for with `CONTROL`, as `leaks` finds it. */
+const CONTROLS = [
+  "GET /favicon.ico?a",
+  "Network.webSocketCreated /",
+  "POST /favicon.ico",
+  "POST /favicon.ico",
+  "shared_worker /favicon.ico",
+];
+/** Page script: asks in each way that could send something, and waits for no answer, as one may never come. */
+const CONTROL = `fetch("/favicon.ico", { method: "POST", body: "a" }).catch(() => undefined);
+fetch("/favicon.ico?a").catch(() => undefined);
+navigator.sendBeacon("/favicon.ico", "a");
+globalThis.controls = [new WebSocket("ws://" + location.host), new SharedWorker("/favicon.ico")];`;
+/** In milliseconds: how long what was asked may take to be told of, and how often to look. */
+const [HEARD, LOOK] = [10_000, 50];
+
+/** The leaks of `asked`, in a fixed order, once there are `count` or time runs out. */
+async function heard(asked: readonly Asked[], origin: string, count: number): Promise<string[]> {
+  const end = performance.now() + HEARD;
+  while (true) {
+    const found = (await leaks(asked, origin)).map(({ method, url }) => `${method} ${url.slice(url.lastIndexOf("/"))}`);
+    if (found.length >= count || performance.now() > end) {
+      return found.toSorted((one, other) => one.localeCompare(other));
+    }
+    await new Promise((done) => {
+      setTimeout(done, LOOK);
+    });
+  }
+}
+
 async function unlock(page: ToolPage): Promise<void> {
   await page.fill("Password", "user");
   await page.press("enter");
@@ -102,27 +132,8 @@ it("through a whole session, the page only gets files of the site, and sends not
       assert.equal(await page.run("return (await navigator.serviceWorker.getRegistrations()).length;"), 0);
       // What would send something is heard too.
       asked.length = 0;
-      await page.run(`await fetch("/favicon.ico", { method: "POST", body: "a" }).catch(() => undefined);
-await fetch("/favicon.ico?a").catch(() => undefined);
-navigator.sendBeacon("/favicon.ico", "a");
-const socket = new WebSocket("ws://" + location.host);
-await new Promise((done) => { socket.onerror = done; });
-globalThis.shared = new SharedWorker("/favicon.ico");
-await new Promise((done) => { shared.onerror = done; });`);
-      const wrong = (await leaks(asked, origin)).map(
-        ({ method, url }) => `${method} ${url.slice(url.lastIndexOf("/"))}`,
-      );
-      // The browser and the page tell of theirs in no fixed order.
-      assert.deepEqual(
-        wrong.toSorted((one, other) => one.localeCompare(other)),
-        [
-          "GET /favicon.ico?a",
-          "Network.webSocketCreated /",
-          "POST /favicon.ico",
-          "POST /favicon.ico",
-          "shared_worker /favicon.ico",
-        ],
-      );
+      await page.run(CONTROL);
+      assert.deepEqual(await heard(asked, origin, CONTROLS.length), CONTROLS);
     },
     { asked },
   );
@@ -138,8 +149,9 @@ it("the browser lets the library's worker reach the site only", { timeout: LIMIT
       const blocked = await page.runInWorker(`const said = new Promise((done) => {
   addEventListener("securitypolicyviolation", ({ effectiveDirective }) => done(effectiveDirective));
 });
-await fetch("https://example.invalid/").catch(() => undefined);
-return await Promise.race([said, new Promise((done) => setTimeout(done, 1000, "nothing"))]);`);
+// Not waited for: let through, it may never end.
+fetch("https://example.invalid/").catch(() => undefined);
+return await Promise.race([said, new Promise((done) => setTimeout(done, ${HEARD}, "nothing"))]);`);
       assert.equal(blocked, "connect-src");
     },
     { asked: [] },
