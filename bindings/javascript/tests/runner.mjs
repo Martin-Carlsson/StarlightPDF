@@ -8,6 +8,7 @@ import { annotate, redact } from "./conformance/redact.mjs";
 import { insertPages } from "./conformance/insert.mjs";
 import { blocks } from "./conformance/blocks.mjs";
 import { bookmarks } from "./conformance/bookmarks.mjs";
+import { fields } from "./conformance/forms.mjs";
 import { attempt, draw, number, read as readDrawn } from "./conformance/draw.mjs";
 
 /**
@@ -1807,9 +1808,18 @@ async function check(api, environment, operation, args, expected) {
   const known =
     name !== undefined &&
     (FAMILIES.has(name) ||
-      ["annotate", "blocks", "bookmarks", "impose", "insert_pages", "redact", "render", "save", "split"].includes(
-        name,
-      ));
+      [
+        "annotate",
+        "blocks",
+        "bookmarks",
+        "fields",
+        "impose",
+        "insert_pages",
+        "redact",
+        "render",
+        "save",
+        "split",
+      ].includes(name));
   if (
     !known &&
     !["create", "draw_image", "draw_path", "draw_text", "header_version", "insert_blank_page"].includes(operation)
@@ -1826,6 +1836,8 @@ async function check(api, environment, operation, args, expected) {
       actual = await blocks(api, environment, kind === "file", args, expected);
     } else if (known && name === "bookmarks") {
       actual = await bookmarks(api, environment, kind === "file", args);
+    } else if (known && name === "fields") {
+      actual = await fields(api, environment, kind === "file", args, expected);
     } else if (known && name === "insert_pages") {
       actual = await insertPages(api, environment, kind === "file", args);
     } else if (known && name === "annotate") {

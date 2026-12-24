@@ -1,0 +1,42 @@
+%PDF-2.0
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [7 0 R 8 0 R] >>
+endobj
+4 0 obj
+<< /Fields [5 0 R 8 0 R 5 0 R] >>
+endobj
+5 0 obj
+<< /T (a) /Kids [7 0 R 6 0 R] >>
+endobj
+6 0 obj
+<< /Parent 5 0 R /T (c) /Kids [5 0 R] >>
+endobj
+7 0 obj
+<< /Type /Annot /Subtype /Widget /Rect [10 10 30 30] /F 4 /FT /Tx /Parent 5 0 R /T (b) >>
+endobj
+8 0 obj
+<< /Type /Annot /Subtype /Widget /Rect [40 10 60 30] /F 4 /FT /Tx /T (d) >>
+endobj
+xref
+0 9
+0000000000 65535 f 
+0000000015 00000 n 
+0000000080 00000 n 
+0000000137 00000 n 
+0000000230 00000 n 
+0000000279 00000 n 
+0000000327 00000 n 
+0000000383 00000 n 
+0000000488 00000 n 
+trailer
+<< /Size 9 /Root 1 0 R >>
+startxref
+579
+%%EOF

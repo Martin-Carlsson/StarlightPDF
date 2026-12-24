@@ -8,6 +8,7 @@ mod codec;
 mod colour;
 mod coverage;
 mod data;
+pub(crate) mod fill;
 pub(crate) mod fixed;
 mod function;
 mod geometry;

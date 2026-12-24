@@ -6,6 +6,7 @@ use alloc::rc::Rc;
 use alloc::sync::Arc;
 use core::cell::{Cell, RefCell};
 
+use crate::forms::{self, Edits};
 use crate::objects::ObjectId;
 use crate::overlay::{Data, Object, Overlay, Reading};
 use crate::page;
@@ -90,6 +91,32 @@ impl Pull for Parts<'_, '_, '_> {
             };
             self.current = Some(part(self.job, item)?);
         }
+    }
+}
+
+/// A job's objects as a stage changes them.
+struct Staging<'run, 'doc> {
+    /// The job.
+    job: &'run Job<'doc>,
+    /// The stage.
+    stage: &'run mut Stage,
+}
+
+impl Edits for Staging<'_, '_> {
+    fn get(&mut self, id: ObjectId) -> Result<Object, PdfError> {
+        self.stage.get(self.job, id)
+    }
+
+    fn reading(&self) -> (Objects<'_>, &Overlay) {
+        (self.job.objects, &self.job.overlay)
+    }
+
+    fn set(&mut self, id: ObjectId, object: Object) -> Result<(), PdfError> {
+        self.stage.set(self.job, id, object)
+    }
+
+    fn spend(&self, units: u64) -> Result<(), PdfError> {
+        self.job.spend(units)
     }
 }
 
@@ -277,7 +304,13 @@ pub(crate) fn apply(
     bounds.work.set(scan);
     pace.checkpoint.set(scan.saturating_sub(WORK_STEP));
     let job = job(objects, (overlay, &pace));
-    detach(&job, &mut stage, widgets)?;
+    forms::detach(
+        &mut Staging {
+            job: &job,
+            stage: &mut stage,
+        },
+        widgets,
+    )?;
     let mut caches = Caches::default();
     let mut surface = Surface::new(&job, Area::default(), None)?;
     let mut run = Run {
@@ -397,113 +430,6 @@ fn content(
         dictionary.set(b"Resources", Some(made));
     }
     Ok((found, rewritten, items, overlays))
-}
-
-/// Removes `widgets`, each with its parent, from their fields, and fields left without widgets
-/// from their parents or the form's `Fields`.
-///
-/// What is removed leaves the form's `CO`; each array read once a level (12.7.3.3, 12.7.4).
-///
-/// # Errors
-///
-/// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
-fn detach(
-    job: &Job<'_>,
-    stage: &mut Stage,
-    widgets: Vec<(ObjectId, Option<ObjectId>)>,
-) -> Result<(), PdfError> {
-    let mut gone: Ids = widgets.iter().map(|widget| held(widget.0)).collect();
-    let mut tops = Ids::new();
-    let mut level = widgets;
-    for _ in 0..=job.objects.depth_limit() {
-        if level.is_empty() {
-            break;
-        }
-        let mut parents = Ids::new();
-        for (kid, parent) in level {
-            let (set, id) = parent.map_or((&mut tops, kid), |found| (&mut parents, found));
-            let _new: bool = set.insert(held(id));
-        }
-        level = Vec::new();
-        for (number, generation) in parents {
-            let parent = ObjectId { generation, number };
-            let mut node = stage.get(job, parent)?;
-            if !matches!(node, Object::Dictionary(_)) {
-                continue;
-            }
-            if detached(job, stage, &mut node, (b"Kids", &gone))? {
-                let above = match node.get(b"Parent") {
-                    Some(Object::Reference(found)) => Some(found),
-                    Some(_) | None => None,
-                };
-                level.push((parent, above));
-            }
-            stage.set(job, parent, node)?;
-        }
-        gone.extend(level.iter().map(|field| held(field.0)));
-    }
-    if !level.is_empty() {
-        return Err(job.limit());
-    }
-    if gone.is_empty() {
-        return Ok(());
-    }
-    let trailer = Object::Dictionary(job.overlay.trailer(job.objects)?);
-    let Some(Object::Reference(root)) = trailer.get(b"Root") else {
-        return Ok(());
-    };
-    let mut catalog = stage.get(job, root)?;
-    let (mut form, place) = match catalog.get(b"AcroForm") {
-        Some(Object::Reference(found)) => (stage.get(job, found)?, Some(found)),
-        Some(found @ Object::Dictionary(_)) => (found, None),
-        Some(_) | None => return Ok(()),
-    };
-    for (key, removed) in [(&b"Fields"[..], &tops), (b"CO", &gone)] {
-        let _empty: bool = detached(job, stage, &mut form, (key, removed))?;
-    }
-    if let Some(found) = place {
-        stage.set(job, found, form)
-    } else {
-        catalog.set(b"AcroForm", Some(form));
-        stage.set(job, root, catalog)
-    }
-}
-
-/// Removes `removed` from the array `key` of `owner`, staging the array where it is its own
-/// object; whether it is empty after.
-///
-/// # Errors
-///
-/// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
-fn detached(
-    job: &Job<'_>,
-    stage: &mut Stage,
-    owner: &mut Object,
-    (key, removed): (&[u8], &Ids),
-) -> Result<bool, PdfError> {
-    let keep = |items: &mut Vec<Object>| -> Result<bool, PdfError> {
-        job.spend(u64::try_from(items.len()).unwrap_or(u64::MAX))?;
-        items.retain(
-            |item| !matches!(*item, Object::Reference(found) if removed.contains(&held(found))),
-        );
-        Ok(items.is_empty())
-    };
-    match owner.get(key) {
-        Some(Object::Reference(array)) => {
-            let Object::Array(mut items) = stage.get(job, array)? else {
-                return Ok(false);
-            };
-            let empty = keep(&mut items)?;
-            stage.set(job, array, Object::Array(items))?;
-            Ok(empty)
-        }
-        Some(Object::Array(mut items)) => {
-            let empty = keep(&mut items)?;
-            owner.set(key, Some(Object::Array(items)));
-            Ok(empty)
-        }
-        Some(_) | None => Ok(false),
-    }
 }
 
 /// Sets the `Contents` of the page `dictionary`: `rewritten` where changed, else its `items`,

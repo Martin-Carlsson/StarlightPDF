@@ -1,0 +1,16 @@
+# operation	path	argument…	expected
+# fields_bytes, fields_file: the steps, reads and results fields.tsv describes.
+# Without rendering, set= on a Text, Dropdown or List field must fail CapabilityMissing, and so must render=; the case
+#   then gives its expected value.
+# ISO 32000-2:2020, 12.7.5.3: MaxLen 3 counts characters; one more fails
+fields_bytes	tests/corpus/forms/text.pdf	set=Short=ABCD	InvalidArgument
+fields_file	tests/corpus/forms/text.pdf	set=Short=ABCD	InvalidArgument
+fields_bytes	tests/corpus/forms/text.pdf	set=Short=ABC	object=AcroForm/Fields/6/V	(ABC)
+fields_file	tests/corpus/forms/text.pdf	set=Short=ABC	object=AcroForm/Fields/6/V	(ABC)
+fields_bytes	tests/corpus/forms/text.pdf	set=Short=ééé	object=AcroForm/Fields/6/V	(ééé)
+fields_file	tests/corpus/forms/text.pdf	set=Short=ééé	object=AcroForm/Fields/6/V	(ééé)
+# 12.7.4.1: MaxLen 2 inherited from the parent
+fields_bytes	tests/corpus/forms/text.pdf	set=Limited.kid=ABC	InvalidArgument
+fields_file	tests/corpus/forms/text.pdf	set=Limited.kid=ABC	InvalidArgument
+fields_bytes	tests/corpus/forms/text.pdf	set=Limited.kid=AB	object=AcroForm/Fields/7/Kids/0/V	(AB)
+fields_file	tests/corpus/forms/text.pdf	set=Limited.kid=AB	object=AcroForm/Fields/7/Kids/0/V	(AB)

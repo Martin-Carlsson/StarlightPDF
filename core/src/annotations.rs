@@ -146,14 +146,8 @@ impl Annotation {
             AnnotationKind::Other
         };
         let read = |key: &[u8]| numbers(objects, overlay, annotation.get(key));
-        let Some([left, bottom, right, top]) =
-            read(b"Rect")?.and_then(|found| <[i128; 4]>::try_from(found).ok())
-        else {
-            return Err(objects.malformed());
-        };
+        let [x0, y0, x1, y1] = placed(objects, overlay, annotation, matrix)?;
         let too_large = || PdfError::new(ErrorCode::LimitExceeded, objects.operation());
-        let corners = [left, bottom, right, bottom, left, top, right, top];
-        let [x0, y0, x1, y1] = bounds(&transformed(matrix, &corners, true).ok_or_else(too_large)?);
         let quads = match read(b"QuadPoints")? {
             Some(found) if !found.is_empty() && found.len().is_multiple_of(8) => {
                 transformed(matrix, &found, true).ok_or_else(too_large)?
@@ -873,7 +867,7 @@ pub(crate) fn numbers(
 /// # Errors
 ///
 /// [`ErrorCode::Malformed`] for a damaged object or one not a dictionary, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::StaleHandle`] once a part's source changed.
-fn page_dictionary(
+pub(crate) fn page_dictionary(
     objects: Objects<'_>,
     overlay: &Overlay,
     page: ObjectId,
@@ -886,8 +880,31 @@ fn page_dictionary(
     }
 }
 
+/// The least x and y and the greatest of `annotation`'s `Rect` in displayed page coordinates, on a
+/// page displayed through `matrix` (ISO 32000-2:2020, 12.5.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object or a `Rect` not four numbers, [`ErrorCode::LimitExceeded`] past a limit or for coordinates that overflow, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::StaleHandle`] once a part's source changed.
+pub(crate) fn placed(
+    objects: Objects<'_>,
+    overlay: &Overlay,
+    annotation: &Object,
+    matrix: &Affine,
+) -> Result<[i128; 4], PdfError> {
+    let Some([left, bottom, right, top]) = numbers(objects, overlay, annotation.get(b"Rect"))?
+        .and_then(|found| <[i128; 4]>::try_from(found).ok())
+    else {
+        return Err(objects.malformed());
+    };
+    let corners = [left, bottom, right, bottom, left, top, right, top];
+    transformed(matrix, &corners, true)
+        .map(|found| bounds(&found))
+        .ok_or_else(|| PdfError::new(ErrorCode::LimitExceeded, objects.operation()))
+}
+
 /// The fixed-point `units` as a float, from their shortest decimal.
-fn real(units: i128) -> f64 {
+pub(crate) fn real(units: i128) -> f64 {
     decimal(units).parse().unwrap_or_default()
 }
 

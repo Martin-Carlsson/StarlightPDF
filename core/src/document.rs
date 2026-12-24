@@ -23,7 +23,7 @@ use crate::decryption::Protection;
 use crate::edit::{ApplyRedactionsOptions, FlattenOptions, ReplaceTextOptions, StampOptions};
 use crate::extract::{ConvertToOptions, Hits, RecognizeOptions, SearchOptions};
 use crate::fonts::{AddFontOptions, Font, Fonts};
-use crate::forms::{ExportDataOptions, Fields, ImportDataOptions, SetXfaOptions, XfaOptions};
+use crate::forms::{self, ExportDataOptions, Fields, ImportDataOptions, SetXfaOptions, XfaOptions};
 use crate::impose::{self, Grid};
 use crate::input::Source;
 use crate::insert;
@@ -589,15 +589,15 @@ impl Document {
         ))
     }
 
-    /// The form fields.
-    ///
-    /// Not implemented: fails with [`ErrorCode::NotImplemented`].
+    /// The terminal form fields, each once, in field tree order, as the form's `Fields` and their
+    /// `Kids` give them; a field reached again, or a terminal one without a known `FT`, is left out,
+    /// a warning unless strict (ISO 32000-2:2020, 12.7.3, 12.7.4).
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::NotImplemented`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`].
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::Unsupported`].
     pub fn fields(&self) -> Result<Fields, PdfError> {
-        Err(PdfError::new(ErrorCode::NotImplemented, "Document::fields"))
+        forms::list((&self.store, &self.overlay))
     }
 
     /// Merges annotations, fields, layers or transparency into the page content.

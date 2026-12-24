@@ -6,7 +6,7 @@ The Rust crate declares the whole planned API so its shape is settled early. The
 
 ## Methods
 
-Each table lists methods that always fail. A cursor or item type you can only get from one of them (such as `Hits`, `Field` or `Image`) fails too.
+Each table lists methods that always fail. A cursor or item type you can only get from one of them (such as `Hits` or `Image`) fails too.
 
 ### Text and conversion
 
@@ -49,15 +49,15 @@ To move or delete pages today, build a new document with `Document.insert_pages`
 
 ### Annotations and forms
 
-| Method                                                                | Planned for                  |
-| --------------------------------------------------------------------- | ---------------------------- |
-| `Annotation.set_info`                                                 | Changing an annotation       |
-| `Annotation.write_to`                                                 | Writing an annotation's data |
-| `Document.generate_appearances`                                       | Appearance streams           |
-| `Document.export_data`, `Document.import_data`                        | FDF, XFDF, JSON, XML         |
-| `Document.fields` and `Field.delete`, `info`, `set_info`, `set_value` | Form fields                  |
-| `Page.add_field`                                                      | Adding a form field          |
-| `Document.xfa`, `Document.set_xfa`                                    | XFA forms                    |
+| Method                                         | Planned for                  |
+| ---------------------------------------------- | ---------------------------- |
+| `Annotation.set_info`                          | Changing an annotation       |
+| `Annotation.write_to`                          | Writing an annotation's data |
+| `Document.generate_appearances`                | Appearance streams           |
+| `Document.export_data`, `Document.import_data` | FDF, XFDF, JSON, XML         |
+| `Field.set_info`                               | Form fields                  |
+| `Page.add_field`                               | Adding a form field          |
+| `Document.xfa`, `Document.set_xfa`             | XFA forms                    |
 
 ### Navigation and metadata
 

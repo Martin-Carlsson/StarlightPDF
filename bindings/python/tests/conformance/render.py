@@ -63,7 +63,7 @@ RENDER = {
 }
 MOST_TOLERANCE = 255  # The most a channel of 8 bits may differ.
 WITHIN = "within-render"  # Each warning a save records, a render records too.
-PIXEL = r"\d+,\d+=(?:[0-9a-f]{2}|[0-9a-f]{6})(?:~\d+)?"
+PIXEL = r"\d+,\d+=!?(?:[0-9a-f]{2}|[0-9a-f]{6})(?:~\d+)?"
 PIXELS = rf"\d+x\d+(?: {PIXEL})+"
 
 
@@ -117,9 +117,13 @@ def render_options(given: dict[str, str]) -> RenderOptions:
 
 
 def matched(image: decode.Image, token: str) -> str:
-    """Give `token` where `image` is within its tolerance, else the colour it has."""
+    """Give `token` where `image` is within its tolerance, or with `!` is not.
+
+    Else the colour it has.
+    """
     place, _, value = token.partition("=")
-    colour, _, allowed = value.partition("~")
+    differs = value.startswith("!")
+    colour, _, allowed = value.removeprefix("!").partition("~")
     column, _, row = place.partition(",")
     found = image.pixel(int(column), int(row))
     if found is None:
@@ -132,7 +136,7 @@ def matched(image: decode.Image, token: str) -> str:
     close = len(found) == len(wanted) and all(
         abs(have - want) <= tolerance for have, want in zip(found, wanted, strict=True)
     )
-    return token if close else f"{place}={found.hex()}"
+    return f"{place}={found.hex()}" if close == differs else token
 
 
 def combined(given: dict[str, str]) -> None:
