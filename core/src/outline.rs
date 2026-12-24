@@ -3,7 +3,6 @@
 
 use alloc::collections::BTreeSet;
 use alloc::sync::Arc;
-use std::sync::{Mutex, PoisonError};
 
 use crate::annotations::{colour, css, kept, number, numbers};
 use crate::metadata::{text, text_string};
@@ -88,9 +87,6 @@ impl Edits {
     }
 }
 
-/// What [`kept`] gave when a page index was first needed, and the index once read.
-pub(crate) type Index<'held> = (Option<(u64, bool)>, &'held Mutex<Option<Pages>>);
-
 /// An outline item as read.
 #[derive(Clone, Copy, Debug)]
 struct Item {
@@ -118,15 +114,13 @@ struct Level {
     visible: u64,
 }
 
-/// A document's outline as read, and its page index once needed.
+/// A document's outline as read.
 #[derive(Debug)]
 pub(crate) struct Outline {
     /// The items, depth-first.
     items: Vec<Item>,
     /// The document's changes when read, see [`kept`].
     kept: Option<(u64, bool)>,
-    /// The page index, once read.
-    pages: Mutex<Option<Pages>>,
     /// The first top-level item.
     top: Option<usize>,
 }
@@ -525,7 +519,7 @@ fn described(
 /// The explicit destination `items` as a fragment: `#page=`, then `view` or `zoom` as RFC 8118,
 /// 3 gives them, nulls left out, positions from the top-left of the page's crop box.
 ///
-/// Pages are numbered by `index` while the document has not changed since it was made.
+/// Pages are numbered by the document's page index, see [`indexed`].
 ///
 /// A page outside the page tree gives none and a malformed page box counts as absent, each
 /// recording a deviation (ISO 32000-2:2020, 7.7.3.3, 12.3.2.2).
@@ -537,23 +531,12 @@ fn explicit(
     (objects, store): (Objects<'_>, &Arc<Store>),
     overlay: &Overlay,
     destination: Vec<Object>,
-    cache: Option<Index<'_>>,
 ) -> Result<String, PdfError> {
     let mut items = destination.into_iter();
     let Some(Object::Reference(page)) = items.next() else {
         return Ok(String::new());
     };
-    let index =
-        if let Some((_, kept_pages)) = cache.filter(|found| found.0 == kept(objects, overlay)) {
-            objects.ensure_free()?;
-            let mut pages = kept_pages.lock().unwrap_or_else(PoisonError::into_inner);
-            if pages.is_none() {
-                *pages = Some(Pages::read(objects, overlay, store)?);
-            }
-            pages.as_ref().and_then(|held| held.page(page.number))
-        } else {
-            Pages::read(objects, overlay, store)?.page(page.number)
-        };
+    let index = indexed((objects, store), overlay)?.page(page.number);
     let Some(shown) = index.and_then(|found| found.checked_add(1)) else {
         objects.deviation("12.3.2.2", ASTRAY, Some(page.number), None)?;
         return Ok(String::new());
@@ -606,8 +589,28 @@ fn explicit(
     Ok(fragment)
 }
 
-/// The bookmark item `id` describes. Pages are numbered by `outline`'s page index while it is
-/// fresh (ISO 32000-2:2020, 12.3.3).
+/// The page index of the document of `objects` and `overlay`, from the memory budget of `store`.
+///
+/// The overlay keeps it until the document changes or its store is rebuilt.
+///
+/// # Errors
+///
+/// As [`Pages::read`].
+fn indexed(
+    (objects, store): (Objects<'_>, &Arc<Store>),
+    overlay: &Overlay,
+) -> Result<Arc<Pages>, PdfError> {
+    let key = (overlay.changes(), objects.rebuilt());
+    if let Some(found) = overlay.page_index(key) {
+        return Ok(found);
+    }
+    let read = Arc::new(Pages::read(objects, overlay, store)?);
+    overlay.keep_page_index(key, Arc::clone(&read));
+    Ok(read)
+}
+
+/// The bookmark item `id` describes. Pages are numbered as [`explicit`] numbers them
+/// (ISO 32000-2:2020, 12.3.3).
 ///
 /// # Errors
 ///
@@ -616,7 +619,6 @@ pub(crate) fn info(
     (objects, store): (Objects<'_>, &Arc<Store>),
     overlay: &Overlay,
     id: ObjectId,
-    outline: Option<&Outline>,
 ) -> Result<BookmarkInfo, PdfError> {
     let item = overlay.direct(objects, Object::Reference(id))?;
     let title = if let Object::String(bytes) = overlay.entry(objects, &item, b"Title")? {
@@ -633,8 +635,7 @@ pub(crate) fn info(
     let color = numbers(objects, overlay, item.get(b"C"))?
         .filter(|found| found.len() == 3)
         .map_or_else(String::new, |found| css(&found));
-    let index = outline.map(|held| (held.kept, &held.pages));
-    let target = target((objects, store), overlay, &item, index)?;
+    let target = target((objects, store), overlay, &item)?;
     Ok(BookmarkInfo {
         bold: flags & 2 != 0,
         color,
@@ -753,7 +754,6 @@ pub(crate) fn read(objects: Objects<'_>, overlay: &Overlay) -> Result<Outline, P
     let mut outline = Outline {
         items: Vec::new(),
         kept: kept(objects, overlay),
-        pages: Mutex::new(None),
         top: None,
     };
     let catalog = overlay.catalog(objects)?.1;
@@ -848,7 +848,6 @@ pub(crate) fn target(
     (objects, store): (Objects<'_>, &Arc<Store>),
     overlay: &Overlay,
     item: &Object,
-    index: Option<Index<'_>>,
 ) -> Result<String, PdfError> {
     let mut destination = overlay.entry(objects, item, b"Dest")?;
     if matches!(destination, Object::Null) {
@@ -870,7 +869,7 @@ pub(crate) fn target(
         }
     }
     if let Object::Array(items) = destination {
-        return explicit((objects, store), overlay, items, index);
+        return explicit((objects, store), overlay, items);
     }
     let (Object::Name(name) | Object::String(name)) = destination else {
         return Ok(String::new());

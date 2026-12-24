@@ -11,12 +11,12 @@ use core::iter;
 use core::ops::Range;
 use std::path::PathBuf;
 
-use starlightpdf::annotations::SetAnnotationInfoOptions;
+use starlightpdf::annotations::{AddAnnotationOptions, AnnotationKind, SetAnnotationInfoOptions};
 use starlightpdf::arrange::{InsertBlankPageOptions, SplitBy, SplitOptions};
 use starlightpdf::document::{CreateOptions, Document, OpenOptions, PageOptions, SaveOptions};
 use starlightpdf::input::{BytesSourceOptions, FileSourceOptions, Source};
 use starlightpdf::metadata::SetInfoDictionaryOptions;
-use starlightpdf::objects::{ObjectId, ObjectOptions};
+use starlightpdf::objects::{ObjectId, ObjectOptions, StreamDataOptions};
 use starlightpdf::output::{MemorySinkOptions, Sink};
 use starlightpdf::{ErrorCode, PdfError};
 
@@ -49,6 +49,10 @@ const NESTED: &str = concat!(
 
 /// Pages of each of the `KIDS` nodes.
 const PAGES: u32 = 5;
+
+/// Quadrilaterals of [`squiggly_appearance_is_bounded`]: each gets one of the 4,096 teeth a
+/// squiggly appearance draws at most.
+const QUADS: usize = 4_096;
 
 /// The xorshift seed of the lookup orders.
 const SEED: u32 = 0x2545_F491;
@@ -381,4 +385,53 @@ fn random_order_lookups_between_inserts_give_in_order_pages() -> Result<(), Box<
         }
     }
     Ok(())
+}
+
+/// The number after the first `key` in `text`, past spaces, `[` and `<<`.
+fn referenced(text: &str, key: &str) -> Option<u32> {
+    let after = text.split_once(key)?.1;
+    let digits = after.trim_start_matches([' ', '\n', '[', '<']);
+    let end = digits
+        .find(|found: char| !found.is_ascii_digit())
+        .unwrap_or(digits.len());
+    digits.get(..end)?.parse().ok()
+}
+
+/// A squiggly's redrawn appearance is bounded in size by the teeth it draws at most, however many
+/// quadrilaterals it has (ISO 32000-2:2020, 12.5.6.10).
+///
+/// Each of [`QUADS`] quadrilaterals 64 by 1 gets one tooth, four points: 16,384 points at most 64
+/// bytes each ("x y l", two numbers of 3 digits, a point and 12 decimals), 1 MiB. Its 256 teeth
+/// each, 514 points, would take at least 6 bytes a point, over 12 MB.
+///
+/// # Errors
+///
+/// If a call fails or the appearance passes 1 MiB.
+#[test]
+fn squiggly_appearance_is_bounded() -> Result<(), Box<dyn Error>> {
+    let document = Document::create(None, &CreateOptions::default())?;
+    let page = document.insert_blank_page(&InsertBlankPageOptions::default())?;
+    let mut add = AddAnnotationOptions::default();
+    add.kind = AnnotationKind::Squiggly;
+    let quad: [f64; 8] = [10.0, 100.0, 74.0, 100.0, 10.0, 101.0, 74.0, 101.0];
+    add.quads = iter::repeat_n(quad, QUADS).flatten().collect();
+    let squiggly = page.add_annotation(None, &add)?;
+    let mut colour = SetAnnotationInfoOptions::default();
+    colour.color = Some(String::from("#00ff00"));
+    squiggly.set_info(&colour)?;
+    let mut object = ObjectOptions::default();
+    object.id = page.id()?;
+    object.id.number = referenced(&document.object(&object)?, "/Annots").ok_or("no Annots")?;
+    let annotation = document.object(&object)?;
+    let mut stream = StreamDataOptions::default();
+    stream.id.number = referenced(&annotation, "/N").ok_or("no appearance")?;
+    stream.decode = true;
+    let sink = Sink::in_memory(&MemorySinkOptions::default())?;
+    document.stream_data(&sink, &stream)?;
+    let bytes = sink.take_bytes()?.len();
+    if bytes <= 1 << 20 {
+        Ok(())
+    } else {
+        Err(format!("{bytes} bytes: {annotation}").into())
+    }
 }

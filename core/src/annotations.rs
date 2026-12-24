@@ -19,7 +19,6 @@ use crate::overlay::{Dictionary, Object, Overlay};
 use crate::page::append::opacity;
 use crate::page::display::{Affine, SCALE, decimal, display, fixed, product, units};
 use crate::page::path::data::{Segment, segments};
-use crate::part::Pages;
 use crate::store::{Objects, Store};
 use crate::{ErrorCode, PdfError};
 
@@ -190,9 +189,7 @@ impl Annotation {
             written(b"T")?
         };
         let target = if kind == AnnotationKind::Link {
-            let listing = &self.listing.0;
-            let index = Some((listing.kept, &listing.pages));
-            let found = target((objects, &self.store), overlay, annotation, index);
+            let found = target((objects, &self.store), overlay, annotation);
             tolerated(objects, found, String::new())?
         } else {
             String::new()
@@ -623,8 +620,7 @@ names!(LineEnding {
     Plain
 });
 
-/// A page's `Annots` as read, what [`kept`] gave then, and its display matrix and page index once
-/// computed.
+/// A page's `Annots` as read, what [`kept`] gave then, and its display matrix once computed.
 #[derive(Debug)]
 struct Listing {
     /// The items.
@@ -633,8 +629,6 @@ struct Listing {
     kept: Option<(u64, bool)>,
     /// The page's display matrix, once computed.
     matrix: Mutex<Option<Affine>>,
-    /// The page index, once a link's target needs it.
-    pages: Mutex<Option<Pages>>,
 }
 
 /// An annotation's rectangle, left, top, right and bottom, quadrilaterals and runs of points, in
@@ -780,7 +774,6 @@ pub(crate) fn add(
         annots,
         kept: kept(objects, overlay),
         matrix: Mutex::new(Some(matrix)),
-        pages: Mutex::new(None),
     };
     Ok(Annotation {
         key: Arc::new(Mutex::new(Key::Indirect(id))),
@@ -1259,7 +1252,6 @@ pub(crate) fn list(
             annots: items,
             kept: read,
             matrix: Mutex::new(None),
-            pages: Mutex::new(None),
         }),
         next: Arc::new(Mutex::new(0)),
         overlay: Arc::clone(overlay),
