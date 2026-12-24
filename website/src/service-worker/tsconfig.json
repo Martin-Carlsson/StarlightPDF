@@ -1,0 +1,6 @@
+{
+  "extends": ["../../tsconfig.json", "$app/tsconfig/service-worker"],
+  "contentMappers": [],
+  "include": ["."],
+  "exclude": []
+}

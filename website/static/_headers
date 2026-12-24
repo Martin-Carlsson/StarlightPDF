@@ -16,3 +16,8 @@
 # The library's worker: a page's policy does not cover it.
 /_app/immutable/workers/*
   Content-Security-Policy: default-src 'none'; connect-src 'self'; script-src 'self' 'wasm-unsafe-eval'
+
+# The same goes for the one that keeps a copy of the site; a stale one would hold back a new version.
+/service-worker.js
+  Cache-Control: no-cache
+  Content-Security-Policy: default-src 'none'; connect-src 'self'

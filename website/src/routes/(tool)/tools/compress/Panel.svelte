@@ -116,7 +116,7 @@ async function apply(): Promise<void> {
   {/if}
   <Label>
     <Switch bind:checked={settings.grayscale}><SwitchThumb /></Switch>
-    Grayscale
+    Greyscale
   </Label>
   <LossNote files={desk.targets} />
 </PanelForm>

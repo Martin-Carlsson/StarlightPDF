@@ -134,22 +134,32 @@
     }
 
     @media (width < 48rem) and (height >= 30rem) {
-      flex-flow: row wrap;
+      display: grid;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
       gap: 0.375rem;
 
+      /* The keys of all groups line up. */
       & .editor-keys {
-        display: flex;
-        flex: 3 1 14rem;
+        grid-column: span 3;
+        grid-template-columns: subgrid;
+        width: auto;
+
+        &:first-child {
+          grid-column: 1 / -1;
+        }
+
+        &.editor-later {
+          grid-column: span 1;
+          padding: 0;
+          border: 0;
+        }
       }
 
-      & .editor-later {
-        flex-basis: 100%;
-        align-items: center;
-        padding-top: 0.375rem;
+      & .legend {
+        display: none;
       }
 
       & .key {
-        flex: 1 1 0;
         min-width: 0;
       }
     }
@@ -159,10 +169,11 @@
 
       & > * {
         flex: none;
+        align-self: start;
       }
 
       & .editor-keys {
-        grid-template-columns: 1fr 1fr;
+        grid-template-columns: repeat(3, 1fr);
       }
 
       & .legend {
@@ -236,17 +247,11 @@
     }
   }
 
-  /* Not over Close; over the page as little as can be: the keys at the bottom do nothing yet. */
+  /* Over the page, under its header: the keys are at the bottom, or down the side. */
   &:has(.editor) [data-slot="toast-region"][data-side="bottom"] {
-    @media (width < 48rem) and (height >= 30rem) {
-      top: auto;
-      bottom: 0;
-      margin-block: 0.25rem;
-    }
-
-    @media (height < 30rem) {
-      top: auto;
-      bottom: 0.5rem;
+    @media (width < 48rem) or (height < 30rem) {
+      top: 3.25rem;
+      bottom: auto;
     }
   }
 
@@ -309,6 +314,19 @@
   /* What gets the focus is not under Apply (WCAG 2.2, 2.4.11). */
   & :is(.editor-side, .editor-sheet) {
     scroll-padding-bottom: 8rem;
+  }
+
+  /* Many scroll with what is around them, under Apply. */
+  & .edits {
+    display: grid;
+    gap: 0.375rem;
+    list-style: none;
+
+    & > li {
+      display: flex;
+      gap: 0.375rem;
+      align-items: center;
+    }
   }
 
   & .edit-row[data-slot="button"] {
@@ -389,8 +407,20 @@
       }
     }
 
-    & :is(.picture, .still, .cropped) {
+    & :is(.picture, .face, .still, .cropped, .pointed) {
       pointer-events: none;
+    }
+
+    & .lit {
+      mix-blend-mode: multiply;
+    }
+
+    /* What was looked for. */
+    & .pointed {
+      fill: rgb(255 212 0 / 0.35);
+      stroke: #b3400f;
+      stroke-width: 2;
+      vector-effect: non-scaling-stroke;
     }
 
     & .still {
@@ -410,10 +440,32 @@
       stroke-width: 1;
       vector-effect: non-scaling-stroke;
 
-      &[data-kind="image"] {
+      &:is([data-kind="image"], [data-kind="text"], [data-kind="shape"], [data-kind="note"], [data-kind="marking"]) {
+        fill: transparent;
+        stroke: transparent;
+      }
+
+      &:is([data-kind="image"], [data-kind="text"], [data-kind="link"], [data-kind="held"], [data-kind="draft"]) {
         fill: transparent;
         stroke: var(--ui-primary);
         stroke-dasharray: 4 3;
+      }
+
+      &:is([data-kind="held"], [data-kind="marking"]) {
+        cursor: pointer;
+      }
+
+      /* A line is all outline. */
+      &[data-thin] {
+        stroke-width: 16;
+      }
+
+      &[data-problem] {
+        stroke: var(--ui-destructive);
+      }
+
+      &[data-kind="trace"] {
+        display: none;
       }
 
       &:is([data-selected], [data-kind="crop"]) {
@@ -448,6 +500,11 @@
       stroke: var(--ui-primary);
       stroke-width: 2;
       vector-effect: non-scaling-stroke;
+
+      /* Text shows through. */
+      &[data-over] {
+        fill: transparent;
+      }
     }
 
     & [data-slot="board-handle"] {

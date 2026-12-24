@@ -1,3 +1,4 @@
+import appWindow from "@phosphor-icons/core/regular/app-window.svg?raw";
 import arrowClockwise from "@phosphor-icons/core/regular/arrow-clockwise.svg?raw";
 import arrowCounterClockwise from "@phosphor-icons/core/regular/arrow-counter-clockwise.svg?raw";
 import arrowDown from "@phosphor-icons/core/regular/arrow-down.svg?raw";
@@ -30,18 +31,22 @@ import folderSimplePlus from "@phosphor-icons/core/regular/folder-simple-plus.sv
 import gridFour from "@phosphor-icons/core/regular/grid-four.svg?raw";
 import handPalm from "@phosphor-icons/core/regular/hand-palm.svg?raw";
 import hardDrive from "@phosphor-icons/core/regular/hard-drive.svg?raw";
+import hash from "@phosphor-icons/core/regular/hash.svg?raw";
 import highlighter from "@phosphor-icons/core/regular/highlighter.svg?raw";
 import hourglass from "@phosphor-icons/core/regular/hourglass.svg?raw";
 import image from "@phosphor-icons/core/regular/image.svg?raw";
 import keyboard from "@phosphor-icons/core/regular/keyboard.svg?raw";
+import linkSimple from "@phosphor-icons/core/regular/link-simple.svg?raw";
 import listBullets from "@phosphor-icons/core/regular/list-bullets.svg?raw";
 import lock from "@phosphor-icons/core/regular/lock.svg?raw";
 import lockOpen from "@phosphor-icons/core/regular/lock-open.svg?raw";
+import magnifyingGlass from "@phosphor-icons/core/regular/magnifying-glass.svg?raw";
 import magnifyingGlassMinus from "@phosphor-icons/core/regular/magnifying-glass-minus.svg?raw";
 import magnifyingGlassPlus from "@phosphor-icons/core/regular/magnifying-glass-plus.svg?raw";
 import minus from "@phosphor-icons/core/regular/minus.svg?raw";
 import plus from "@phosphor-icons/core/regular/plus.svg?raw";
 import resize from "@phosphor-icons/core/regular/resize.svg?raw";
+import scan from "@phosphor-icons/core/regular/scan.svg?raw";
 import scissors from "@phosphor-icons/core/regular/scissors.svg?raw";
 import scribbleLoop from "@phosphor-icons/core/regular/scribble-loop.svg?raw";
 import signature from "@phosphor-icons/core/regular/signature.svg?raw";
@@ -49,6 +54,7 @@ import squaresFour from "@phosphor-icons/core/regular/squares-four.svg?raw";
 import stamp from "@phosphor-icons/core/regular/stamp.svg?raw";
 import tag from "@phosphor-icons/core/regular/tag.svg?raw";
 import textT from "@phosphor-icons/core/regular/text-t.svg?raw";
+import textbox from "@phosphor-icons/core/regular/textbox.svg?raw";
 import trash from "@phosphor-icons/core/regular/trash.svg?raw";
 import warning from "@phosphor-icons/core/regular/warning.svg?raw";
 import wrench from "@phosphor-icons/core/regular/wrench.svg?raw";
@@ -76,6 +82,8 @@ export const ICONS = {
   edits: listBullets,
   extract: exportIcon,
   eye,
+  fields: textbox,
+  find: magnifyingGlass,
   "fit-page": cornersOut,
   "fit-width": arrowsHorizontal,
   forms: signature,
@@ -83,14 +91,17 @@ export const ICONS = {
   hand: handPalm,
   highlight: highlighter,
   image,
+  install: appWindow,
   keyboard,
   later: arrowRight,
+  link: linkSimple,
   lock,
   merge: arrowsMerge,
   metadata: tag,
   minus,
   more: dotsThree,
   move: folderSimplePlus,
+  "page-numbers": hash,
   paste: clipboard,
   planned: hourglass,
   previous: arrowLeft,
@@ -99,7 +110,9 @@ export const ICONS = {
   resize,
   "rotate-left": arrowCounterClockwise,
   "rotate-right": arrowClockwise,
+  scan,
   sheets: gridFour,
+  signatures: signature,
   split: scissors,
   spread: squaresFour,
   text: textT,

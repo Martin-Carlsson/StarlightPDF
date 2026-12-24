@@ -24,8 +24,9 @@ node_modules/.bin/svelte-kit sync
 if [ "${part:-1/2}" = 1/2 ]; then
   node_modules/.bin/biome ci --error-on-warnings || failed=1
   node_modules/.bin/svelte-check --tsconfig ./tsconfig.json --fail-on-warnings || failed=1
-  # The tests, a TypeScript project of their own.
+  # The tests and the service worker, TypeScript projects of their own.
   node_modules/.bin/tsc -p tests/tsconfig.json || failed=1
+  node_modules/.bin/tsc -p src/service-worker || failed=1
 fi
 [ -z "${failed}" ] || exit 1
 node_modules/.bin/vite build

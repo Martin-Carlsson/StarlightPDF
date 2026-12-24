@@ -12,6 +12,7 @@ import { afterNavigate, goto } from "$app/navigation";
 import { page } from "$app/state";
 import GitHub from "../../GitHub.svelte";
 import { icon } from "../../icon.ts";
+import { passLaunched } from "../../launch.ts";
 import ThemeToggle from "../../ThemeToggle.svelte";
 import { LANGUAGE, Language } from "./language.svelte.ts";
 import Search from "./Search.svelte";
@@ -25,6 +26,7 @@ let menu = $state(false);
 
 onMount(() => {
   language.restore(page.url);
+  passLaunched();
 });
 afterNavigate(() => {
   menu = false;
@@ -32,6 +34,10 @@ afterNavigate(() => {
   language.carry();
 });
 </script>
+
+<svelte:head>
+  <script type="module" src="/heal.js"></script>
+</svelte:head>
 
 <a class="skip" href="#content">Skip to content</a>
 <header class="site-header">

@@ -12,7 +12,9 @@ import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
-from pdf import numbered, stream, write
+from pdf import V20, numbered, objects, packed, stream, write
+from security import AESV2, IV, cbc, encrypted, object_key, sealed
+from xref import FREE, ending, member, used
 
 # DER tags and the longest length of one byte (X.690, 8.1.2, 8.1.3).
 BOOLEAN, INTEGER, BIT_STRING, OCTET_STRING, NULL_TAG, OID = 1, 2, 3, 4, 5, 6
@@ -933,29 +935,139 @@ def docmdp(transform: str) -> str:
     )
 
 
-def certified(transform: str, page: str = PAGE, content: bytes = CONTENT) -> bytes:
-    """Return `page`, drawing `content`, certified by object 10 of DocMDP `transform`.
+def form(references: str = "", permissions: str = "") -> list[str | bytes]:
+    """Return the objects of a page of the fields Certifier, Name and Approver.
 
-    Fields: Certifier (5, signed), Name (6, a text field) and Approver (7, unsigned)
-    (12.8.2.2).
+    Certifier (5) is signed by object 10, of `references`; Name (6) is a text field
+    without a value; Approver (7) is unsigned. `permissions` are of the catalog.
     """
-    form = (
+    fields = (
         "/AcroForm << /Fields [5 0 R 6 0 R 7 0 R] /SigFlags 3 "
         "/DR << /Font << /Helv 8 0 R >> >> /DA (/Helv 0 Tf 0 g) >>"
     )
-    return write(
+    return [
+        f"<< /Type /Catalog /Pages 2 0 R {fields}{permissions} >>",
+        TREE,
+        PAGE.format("5 0 R 6 0 R 7 0 R"),
+        stream("<< ", CONTENT),
+        f"<< /FT /Sig /T (Certifier) /V 10 0 R {WIDGET} >>",
+        text_field("", 9),
+        f"<< /FT /Sig /T (Approver) {WIDGET} >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        appearance(""),
+        signature(f"{SIGNED_AT}{references}"),
+    ]
+
+
+def certified(transform: str, page: str = PAGE, content: bytes = CONTENT) -> bytes:
+    """Return form() on `page`, drawing `content`, certified of DocMDP `transform`.
+
+    (12.8.2.2).
+    """
+    bodies = form(f" {docmdp(transform)}", " /Perms << /DocMDP 10 0 R >>")
+    bodies[2] = page.format("5 0 R 6 0 R 7 0 R")
+    bodies[3] = stream("<< ", content)
+    return write(bodies)
+
+
+def replaced(bodies: dict[int, str | bytes]) -> bytes:
+    """Return form() with `bodies` for its objects by number, those past it added."""
+    filled = {**dict(enumerate(form(), 1)), **bodies}
+    return write([filled[at] for at in sorted(filled)])
+
+
+# The signature reference that locks all fields (12.8.2.4).
+LOCK = (
+    "<< /Type /SigRef /TransformMethod /FieldMDP /TransformParams "
+    "<< /Type /TransformParams /Action /All /V /1.2 >> >>"
+)
+
+
+def disguised() -> dict[str, bytes]:
+    """Return form() by file, what tells that Name is not free to fill easily misread.
+
+    After the empty name (7.3.5) `name-lock` has LOCK, `name-value` a V that is no text,
+    `name-shown` an appearance that shows text. `chain-lock` and `chain-kids` have LOCK,
+    and a widget that shows text, in an array two references away (7.3.10); so has
+    `kids` a widget that is blank, as only its Name is free. `repeated` gives V twice
+    (7.3.7). `uneven` shows text over a V of only a byte order mark (7.9.2.2), beside a
+    field of a value and two kids of which one has no name. `inherited` has a V that is
+    no text from the field above (12.7.4.1). `nested` shows text by a form XObject
+    (8.10).
+    """
+    name, shown = text_field("", 9), appearance("Ada Lovelace")
+    chain = {11: "12 0 R", 12: "[13 0 R]"}
+    kids: dict[int, str | bytes] = {
+        **chain,
+        3: PAGE.format("5 0 R 13 0 R 7 0 R"),
+        6: "<< /FT /Tx /T (Name) /DA (/Helv 12 Tf 0 g) /Kids 11 0 R >>",
+        13: (
+            "<< /Parent 6 0 R /Type /Annot /Subtype /Widget /Rect [20 150 180 170] "
+            "/F 4 /P 3 0 R /AP << /N 9 0 R >> >>"
+        ),
+    }
+    bodies: dict[str, dict[int, str | bytes]] = {
+        "name-lock": {10: signature(f"{SIGNED_AT} / 0 /Reference [{LOCK}]")},
+        "name-value": {6: name.replace(" /DA", " / 0 /V 1815 /DA")},
+        "name-shown": {6: name.replace("/AP", "/ 0 /AP"), 9: shown},
+        "chain-lock": {
+            10: signature(f"{SIGNED_AT} /Reference 11 0 R"),
+            **chain,
+            13: LOCK,
+        },
+        "chain-kids": {**kids, 9: shown},
+        "repeated": {6: name.replace(" /DA", " /V 1815 /V () /DA")},
+        "uneven": {
+            1: str(form()[0]).replace("6 0 R", "6 0 R 11 0 R"),
+            6: name.replace(" /DA", " /V <FEFF> /DA"),
+            9: shown,
+            11: "<< /FT /Tx /T (Group) /V (abc) /Kids [12 0 R 13 0 R] >>",
+            12: "<< /Parent 11 0 R /T (One) /DA (/Helv 12 Tf 0 g) >>",
+            13: "<< /Parent 11 0 R /DA (/Helv 12 Tf 0 g) >>",
+        },
+        "inherited": {
+            1: str(form()[0]).replace("6 0 R", "11 0 R"),
+            6: name.replace("/T (Name)", "/T (Name) /TU (Name) /Parent 11 0 R"),
+            11: "<< /T (Group) /FT /Tx /V 1815 /Kids [6 0 R] >>",
+        },
+        "nested": {
+            9: stream(
+                "<< /Type /XObject /Subtype /Form /BBox [0 0 160 20] "
+                "/Resources << /XObject << /Fm 11 0 R >> >> ",
+                b"/Tx BMC /Fm Do EMC",
+            ),
+            11: shown,
+        },
+        "kids": kids,
+    }
+    return {kind: replaced(its) for kind, its in bodies.items()}
+
+
+def locked() -> bytes:
+    """Return form() whose signature locks all fields (12.8.2.4).
+
+    Its reference, object 13, is in object stream 11 (7.5.7).
+    """
+    out = bytearray(V20)
+    bodies = [*form(" /Reference [13 0 R]"), packed([(13, LOCK)], " ", 9)]
+    rows = b"".join(used(offset) for offset in objects(out, bodies))
+    return ending(out, FREE + rows, member(11, 0))
+
+
+def encrypted_page() -> bytes:
+    """Return single() encrypted by AESV2 under the user password user (7.6)."""
+    content = cbc(object_key(4), IV, CONTENT)
+    return encrypted(
+        4,
+        AESV2,
         [
-            f"<< /Type /Catalog /Pages 2 0 R {form} /Perms << /DocMDP 10 0 R >> >>",
+            f"<< /Type /Catalog /Pages 2 0 R {FORM} >>",
             TREE,
-            page.format("5 0 R 6 0 R 7 0 R"),
+            PAGE.format("5 0 R"),
             stream("<< ", content),
-            f"<< /FT /Sig /T (Certifier) /V 10 0 R {WIDGET} >>",
-            text_field("", 9),
-            f"<< /FT /Sig /T (Approver) {WIDGET} >>",
-            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
-            appearance(""),
-            signature(f"{SIGNED_AT} {docmdp(transform)}"),
-        ]
+            f"<< /FT /Sig /T {sealed(5, b'Signature')} /V 6 0 R {WIDGET} >>",
+            signature(),
+        ],
     )
 
 
@@ -1096,6 +1208,15 @@ def files() -> dict[str, bytes]:
     first = Signing(pkcs1(pki.key, SHA256, plain=True), pki.signer, SHA256, chain[::-1])
     approval, cms = seal(single(signature(APPROVAL)), first.cms)
     wide = single(signature(" /Reason (Outside the signed bytes)" + SIGNED_AT))
+    blank = seal(write(form()), rsa.cms)[0]
+    fonts = "/Resources << /Font << /Helv 8 0 R >> >>"
+    words = {
+        3: PAGE.format("5 0 R 6 0 R 7 0 R").replace("/Resources << >>", fonts),
+        4: stream("<< ", b"BT /Helv 12 Tf 20 100 Td (Two parties) Tj ET"),
+    }
+    worded = seal(replaced(words), rsa.cms)[0]
+    later = {7: f"<< /FT /Sig /T (Approver) /V 11 0 R {WIDGET} >>"}
+    approver = signature(" /Reason (Approved) /M (D:20250201120000Z)")
     out = {
         "signatures/root.der": pki.root.der,
         "signatures/other-root.der": pki.other.der,
@@ -1103,6 +1224,19 @@ def files() -> dict[str, bytes]:
         "signatures/approval.pdf": approval,
         "signatures/byte-changed.pdf": approval.replace(b"180 180 l", b"180 181 l"),
         "signatures/wide-gap.pdf": seal(wide, rsa.cms, b"signed bytes)")[0],
+        "signatures/approval-encrypted.pdf": seal(encrypted_page(), rsa.cms)[0],
+        "signatures/approval-form.pdf": blank,
+        "signatures/approval-form-locked.pdf": seal(locked(), rsa.cms)[0],
+        # Name shows text without a value; has a value that is no text (12.7.5.3).
+        "signatures/approval-form-shown.pdf": seal(
+            replaced({9: appearance("Ada Lovelace")}), rsa.cms
+        )[0],
+        "signatures/approval-form-number.pdf": seal(
+            replaced({6: text_field("", 9).replace(" /DA", " /V 1815 /DA")}), rsa.cms
+        )[0],
+        "signatures/approval-twice.pdf": seal(
+            update(worded, {**later, 11: approver}), rsa.cms
+        )[0],
         "signatures/approval-changed.pdf": update(approval, REDRAW),
         "signatures/issuer-not-ca.pdf": signed(
             Signing(rsa.signer, pki.orphan, SHA256, [pki.orphan, pki.not_ca])
@@ -1150,8 +1284,6 @@ def files() -> dict[str, bytes]:
                 signing, "ETSI.CAdES.detached"
             )
     by_p = {p: seal(certified(p), rsa.cms)[0] for p in ("/P 1 ", "", "/P 2 ", "/P 3 ")}
-    later = {7: f"<< /FT /Sig /T (Approver) /V 11 0 R {WIDGET} >>"}
-    approver = signature(" /Reason (Approved) /M (D:20250201120000Z)")
     out |= {
         "signatures/certification-p1.pdf": by_p["/P 1 "],
         "signatures/certification-p2.pdf": by_p[""],
@@ -1166,6 +1298,10 @@ def files() -> dict[str, bytes]:
         "signatures/p3-page-changed.pdf": update(by_p["/P 3 "], REDRAW),
         "signatures/p1-docmdp-stripped.pdf": stripped(by_p["/P 1 "], "/P 1 "),
         "signatures/p2-docmdp-stripped.pdf": stripped(by_p["/P 2 "], "/P 2 "),
+    }
+    out |= {
+        f"signatures/approval-form-{kind}.pdf": seal(data, rsa.cms)[0]
+        for kind, data in disguised().items()
     }
     # The signed page draws object 12, which does not exist until a later update.
     resources = "/Resources << /XObject << /X 12 0 R >> >>"

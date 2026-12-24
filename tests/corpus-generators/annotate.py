@@ -129,6 +129,55 @@ def foreign() -> bytes:
     )
 
 
+NOTE = "<< /Type /Annot /Subtype /Text /Rect [20 160 40 180] /P 3 0 R"
+RICH = "/RC (<body xmlns=\"http://www.w3.org/1999/xhtml\"><p>Asked</p></body>)"
+
+
+def threads() -> dict[str, bytes]:
+    """Return notes by file, what belongs to the first easily missed.
+
+    Object 5 says Asked, object 6 Answered. Its reply (IRT, 12.5.6.2) is a stream in
+    `stream`, refers to it through object 7 in `chain` (7.3.10), is on another page in
+    `page`, comes after the empty name (7.3.5) in `name`, has the key twice (7.3.7) in
+    `repeated`. In `hide` a link hides it (12.6.4.11). In `rich` it has rich text, after
+    the empty name.
+    """
+    asked = f"{NOTE} /Contents (Asked)"
+    reply = f"{NOTE} /Contents (Answered)"
+    hide = "/A << /S /Hide /T 5 0 R >>"
+    bodies = {
+        "stream": [
+            f"{asked} >>",
+            stream(f"{reply} /IRT 5 0 R ", b""),
+        ],
+        "chain": [f"{asked} >>", f"{reply} /IRT 7 0 R >>", "5 0 R"],
+        "name": [f"{asked} >>", f"{reply} / 0 /IRT 5 0 R >>"],
+        "hide": [
+            f"{asked} >>",
+            f"<< /Type /Annot /Subtype /Link /Rect [20 20 80 40] /P 3 0 R {hide} >>",
+        ],
+        "rich": [f"{asked} / 0 {RICH} >>", f"{reply} >>"],
+        "repeated": [f"{asked} >>", f"{reply} /IRT 5 0 R /IRT null >>"],
+    }
+    found = {
+        kind: write([CATALOG, TREE, page("5 0 R 6 0 R"), stream("<< ", b""), *its])
+        for kind, its in bodies.items()
+    }
+    two = page("6 0 R")
+    found["page"] = write(
+        [
+            CATALOG,
+            "<< /Type /Pages /Kids [3 0 R 7 0 R] /Count 2 >>",
+            page("5 0 R"),
+            stream("<< ", b""),
+            f"{asked} >>",
+            f"{reply} /IRT 5 0 R >>".replace("/P 3", "/P 7"),
+            two,
+        ]
+    )
+    return found
+
+
 def blocks() -> bytes:
     """Return a page of solid blocks to mark up, as displayed.
 
@@ -156,4 +205,5 @@ def files() -> dict[str, bytes]:
         "annotate/existing.pdf": existing(),
         "annotate/foreign.pdf": foreign(),
         "annotate/markup.pdf": markup(),
+        **{f"annotate/thread-{kind}.pdf": data for kind, data in threads().items()},
     }

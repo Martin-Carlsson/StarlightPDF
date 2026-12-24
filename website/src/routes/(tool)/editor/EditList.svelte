@@ -8,8 +8,13 @@ import { lostOf } from "../desk/outline.ts";
 import Icon from "../parts/Icon.svelte";
 import { sizeText } from "../parts/papers.ts";
 import SignatureNote from "../parts/SignatureNote.svelte";
+import { onlyAdds } from "./adds.ts";
+import { isAnnotation, isDrawn } from "./edits.ts";
+import Form from "./Form.svelte";
 import { sameSize } from "./geometry.ts";
-import { fateOf, type Listed, type Mark, type Session } from "./session.svelte.ts";
+import Look from "./Look.svelte";
+import Notes from "./Notes.svelte";
+import { fateOf, type HeldField, type HeldNote, type Listed, type Mark, type Session } from "./session.svelte.ts";
 import Told from "./Told.svelte";
 
 // What is on the pages until it is applied, for the side of the editor or its sheet.
@@ -20,6 +25,7 @@ interface Props {
   hint: string;
   onAdd: () => void;
   onApply: () => void;
+  onAsk: (held: HeldField | HeldNote) => void;
   onPoint: (mark: Mark) => void;
   onRepeat: (edit: Listed) => void;
   onReveal: (edit: Listed) => void;
@@ -28,7 +34,7 @@ interface Props {
 
 const LIST = new Intl.ListFormat("en");
 
-const { addKey, blocked, hint, onAdd, onApply, onPoint, onRepeat, onReveal, session }: Props = $props();
+const { addKey, blocked, hint, onAdd, onApply, onAsk, onPoint, onRepeat, onReveal, session }: Props = $props();
 let add: HTMLElement | undefined;
 const coarse = new MediaQuery("pointer: coarse", false);
 /** Why the edits cannot change. */
@@ -37,25 +43,50 @@ const redacts = $derived(
   session.mode === "redact" || session.marks.length > 0 || session.listed.some(({ kind }) => kind === "box"),
 );
 const crops = $derived(session.mode === "crop" || session.listed.some(({ kind }) => kind === "crop"));
+const MOVES = "Drag what is on the page to move it, or by a corner to resize it.";
+const PANS = "Hold Space to drag the page.";
 /** Of a drag on the page and one of what is on it. */
-const drags = $derived(
-  {
-    crop: [
-      "Drag a side or corner, or draw a crop on the page. Drag the crop to move it.",
-      "Hold Space to drag the page.",
-    ],
-    hand: ["Drag what is on the page to move it, or by a corner to resize it.", ""],
-    redact: [
-      "Drag to draw a box. Drag what is on the page to move it, or by a corner to resize it.",
-      "Hold Space to drag the page.",
-    ],
-  }[session.mode],
-);
+const DRAGS: Readonly<Record<Session["mode"], readonly [string, string]>> = {
+  crop: ["Drag a side or corner, or draw a crop on the page. Drag the crop to move it.", PANS],
+  draw: [`Drag to draw. ${MOVES}`, PANS],
+  forms: ["Press a field on the page to fill it in here.", ""],
+  hand: [MOVES, ""],
+  highlight: ["Drag over text to mark its words.", PANS],
+  link: [`Drag a box where the link goes. ${MOVES}`, PANS],
+  note: ["Press the page where the note goes. Drag a note to move it.", PANS],
+  redact: [`Drag to draw a box. ${MOVES}`, PANS],
+  text: [`Press the page or drag a box where the text goes. ${MOVES}`, PANS],
+};
+/** What the key that adds without a pointer is called. */
+const ADDS: Partial<Readonly<Record<Session["mode"], string>>> = {
+  draw: "Add shape",
+  highlight: "Mark a word",
+  link: "Add link",
+  note: "Add note",
+  redact: "Add box",
+  text: "Add text",
+};
+const drags = $derived(DRAGS[session.mode]);
+const adds = $derived(ADDS[session.mode]);
+const drawn = $derived(session.listed.some(isDrawn));
+const annotated = $derived(session.listed.some(isAnnotation));
 const losing = $derived(
   session.due.map((file) => ({ file, lost: lostOf(file) })).filter(({ lost }) => lost.length > 0),
 );
 const unchosen = $derived(
-  busy ?? (session.chosen ? null : session.mode === "crop" ? "Crop the page first" : "Select a box or image first"),
+  busy ?? (session.chosen ? null : session.mode === "crop" ? "Crop the page first" : "Select an edit first"),
+);
+const marking = $derived(session.chosen?.kind === "marking" ? "It stays on its words" : null);
+/** Why nothing can be added by key. */
+const unadded = $derived(
+  busy ??
+    (session.mode === "draw" && session.looks.shape.shape === "pen"
+      ? "A pen line is drawn on the page"
+      : session.mode === "highlight"
+        ? session.wordsHere === undefined
+          ? "Reading the text of the page"
+          : session.wordsHere.why
+        : null),
 );
 /** Why the crop of the page cannot go. */
 const uncropped = $derived.by(() => {
@@ -66,16 +97,49 @@ const uncropped = $derived.by(() => {
   return sameSize(sheet, crop?.box ?? sizeOf(ref)) ? "The whole page shows" : busy;
 });
 
+/** What `edit` says. */
+function saying(edit: Listed): string | false {
+  switch (edit.kind) {
+    case "image":
+      return edit.image.name;
+    case "marking":
+      return [edit.quote, edit.text].filter((part) => part !== "").join(": ");
+    case "note":
+    case "text":
+      return edit.text;
+    case "link":
+      return edit.leads === null
+        ? edit.address
+        : `To page ${edit.file.pages.findIndex(({ id }) => id === edit.leads) + 1}`;
+    default:
+      return false;
+  }
+}
+
 /** What there is to know of `edit`. */
 function told(edit: Listed): string {
-  const { box, file, image, kind } = edit;
+  const { box, file, kind } = edit;
+  const said = saying(edit);
   const parts = [
-    image?.name,
+    said === "" ? "Empty" : said,
     kind === "crop" && (session.isWhole(edit) ? "Whole page" : `${sizeText(box)}, hides the rest`),
     session.isHidden(edit) && `Outside the crop: ${kind === "box" ? "still removed" : "hidden, not removed"}`,
+    session.isOver(edit) && "Runs off the page",
     file !== session.file && file.name,
   ];
   return parts.filter((part) => typeof part === "string").join(" · ");
+}
+
+/** What becomes of `held`. */
+function fate(held: HeldField | HeldNote): string {
+  const { change, file } = held;
+  return `${change === null ? `Deleted${"note" in held ? along(held) : ""}` : change === "" ? "Emptied" : change}${other(file, " · ")}`;
+}
+
+/** What goes with `note`. */
+function along({ note: { replies, repliesAll } }: HeldNote): string {
+  const its = replies.length === 0 ? "" : ` with its ${replies.length === 1 ? "reply" : `${replies.length} replies`}`;
+  return repliesAll ? its : `${its}. ${its === "" ? "Replies to it" : "Other replies"}, if any, stay`;
 }
 
 /** Names `file` if it is not the one shown. */
@@ -83,19 +147,38 @@ function other(file: DeskFile, before: string): string {
   return file === session.file ? "" : `${before}${file.name}`;
 }
 
-/** Removes an edit and focuses the last key of the entry beside it. */
-function remove(id: string, key: HTMLElement): void {
+/** Focuses the last key of the entry beside that of `key`, which goes. */
+function moveOn(key: HTMLElement): void {
   const entry = key.closest("li");
   const beside = entry?.nextElementSibling ?? entry?.previousElementSibling;
   const next =
     [...(beside?.querySelectorAll("button") ?? [])].at(-1) ??
     (add?.isConnected ? add : document.querySelector<HTMLElement>(".board-page"));
   next?.focus();
+}
+
+function remove(id: string, key: HTMLElement): void {
+  moveOn(key);
   session.remove(id);
+}
+
+function putBack(held: HeldField | HeldNote, key: HTMLElement): void {
+  moveOn(key);
+  session.amend(held, undefined);
 }
 </script>
 
-{#if session.listed.length + session.marks.length > 0}
+<div class="inputs stack" inert={session.applying}>
+  <Look {session} />
+  {#if session.mode === "forms"}
+    <Form {busy} {session} />
+  {/if}
+  <Notes {busy} {onAsk} {session} />
+</div>
+{#if session.mode === "forms" || session.notesHere.length > 0}
+  <h4 class="legend">Changes</h4>
+{/if}
+{#if session.listed.length + session.marks.length + session.amended.length > 0}
   <ul class="edits">
     {#each session.marks as mark (mark.id)}
       {const name = $derived(`mark ${mark.number}`)}
@@ -140,6 +223,26 @@ function remove(id: string, key: HTMLElement): void {
         />
       </li>
     {/each}
+    {#each session.amended as held (held.id)}
+      {const place = $derived(held.index === null ? "" : ` on page ${held.index + 1}`)}
+      <li>
+        <Button
+          class="edit-row"
+          aria-current={session.selected === held.id ? "true" : undefined}
+          onclick={() => onAsk(held)}
+        >
+          <span>{held.index === null ? "" : `Page ${held.index + 1}, `}{held.name}</span>
+          <span class="hint">{fate(held)}</span>
+        </Button>
+        <Told
+          blocked={busy}
+          icon="undo"
+          label={`Put back ${held.name}${place}${other(held.file, " of ")}`}
+          onclick={(event) => putBack(held, event.currentTarget as HTMLElement)}
+          tip="Put back as it was"
+        />
+      </li>
+    {/each}
   </ul>
 {:else if session.unread.length === 0}
   <p class="empty">None yet.</p>
@@ -151,29 +254,34 @@ function remove(id: string, key: HTMLElement): void {
   <p class="hint">Some annotations cannot be read; any that are redaction marks may still be applied.</p>
 {/if}
 <div class="actions">
-  {#if session.mode === "redact"}
+  {#if adds !== undefined}
     <Told
       attach={(key) => {
         add = key;
         addKey(key);
       }}
-      blocked={busy}
+      blocked={unadded}
       icon="add"
       onclick={onAdd}
     >
-      Add box
+      {adds}
     </Told>
   {:else if session.mode === "crop"}
     <Told blocked={uncropped} icon="fit-page" onclick={() => session.showWhole()}>Show whole page</Told>
   {/if}
   {#if session.edits.length > 0}
     {#if session.mode !== "crop"}
-      <Told blocked={unchosen} icon="duplicate" onclick={() => session.chosen && session.duplicate(session.chosen)}>
+      <Told
+        blocked={unchosen ?? marking}
+        icon="duplicate"
+        onclick={() => session.chosen && session.duplicate(session.chosen)}
+      >
         Duplicate
       </Told>
     {/if}
     <Told
       blocked={unchosen ??
+        marking ??
         (session.file?.pages.length === 1 ? "The file has no other page" : null) ??
         (session.unmeasured.length > 0 ? "Measuring the pages" : null)}
       icon="spread"
@@ -183,7 +291,7 @@ function remove(id: string, key: HTMLElement): void {
     </Told>
   {/if}
   <Told
-    blocked={busy ?? (session.edits.length === 0 ? "Nothing to clear" : null)}
+    blocked={busy ?? (session.count === 0 ? "Nothing to clear" : null)}
     icon="delete"
     onclick={() => session.clear()}
   >
@@ -196,15 +304,27 @@ function remove(id: string, key: HTMLElement): void {
   {:else}
     <p>{drags.join(" ")}</p>
     <p>
-      Keyboard: arrows move what is selected, Shift and arrows resize it, Delete removes it.{session.mode === "crop"
-        ? " Tab goes to its sides, which arrows move alone."
-        : ""}
+      Keyboard:
+      {session.mode === "forms"
+        ? "Tab goes from field to field."
+        : session.mode === "highlight"
+          ? "arrows move what is selected by a word, Shift and arrows lengthen or shorten it, Delete removes it."
+          : "arrows move what is selected, Shift and arrows resize it, Delete removes it."}
+      {session.mode === "crop" ? "Tab goes to its sides, which arrows move alone." : ""}
       + and − zoom, 0 is 100%.
     </p>
   {/if}
 </div>
 {#if crops}
   <p class="hint">A crop hides what is outside it, but leaves it in the file. Redact removes it.</p>
+{/if}
+{#if drawn}
+  <p class="hint">Text, drawings and images become part of the page: once applied, only Undo takes them back.</p>
+{/if}
+{#if annotated}
+  <p class="hint">
+    Highlights, notes and links stay apart from the page: they can be changed or deleted later, here too.
+  </p>
 {/if}
 {#if redacts}
   <p class="hint">
@@ -219,7 +339,7 @@ function remove(id: string, key: HTMLElement): void {
   </p>
 {/if}
 <div class="edits-end">
-  <SignatureNote files={session.due} />
+  <SignatureNote files={session.due} kept={session.due.filter((file) => onlyAdds(session, file))} />
   {#each losing as { file, lost } (file.id)}
     <p class="loses">
       <Icon name="warning" />
@@ -232,20 +352,14 @@ function remove(id: string, key: HTMLElement): void {
 </div>
 
 <style>
-/* Many scroll with what is around them, under Apply. */
-.edits {
-  display: grid;
-  gap: 0.375rem;
-  list-style: none;
-}
-
-li {
-  display: flex;
-  gap: 0.375rem;
-  align-items: center;
+.inputs:not(:has(*)) {
+  display: none;
 }
 
 .edits-end {
+  /* Over the edges of the keys below too. */
+  margin-inline: -0.25rem;
+  padding-inline: 0.25rem;
   position: sticky;
   bottom: 0;
   z-index: 1;

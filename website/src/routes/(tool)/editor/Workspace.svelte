@@ -27,6 +27,7 @@ import { plainly, type Size } from "../library.ts";
 import FileSelect from "../parts/FileSelect.svelte";
 import Icon from "../parts/Icon.svelte";
 import { namesOf } from "../parts/text.ts";
+import { onlyAdds } from "./adds.ts";
 import Board from "./Board.svelte";
 import { createBoardController, ZOOM_STEP, type Zoom } from "./board.ts";
 import EditList from "./EditList.svelte";
@@ -36,7 +37,7 @@ import Leave from "./Leave.svelte";
 import { applied, readStamp } from "./pdf.ts";
 import Repeat from "./Repeat.svelte";
 import type { Listed, Mark, Session } from "./session.svelte.ts";
-import { LATER } from "./tools.ts";
+import { LATER, TOOLS } from "./tools.ts";
 import ZoomField from "./Zoom.svelte";
 
 interface Props {
@@ -46,6 +47,9 @@ interface Props {
 
 /** Of a box added by key, in points. */
 const ADDED: Size = { height: 24, width: 120 };
+/** The same of a shape. */
+const SHAPE: Size = { height: 80, width: 120 };
+const CORNER: Point = { x: 0, y: 0 };
 /** The most of a page's side that an image added takes, and points per pixel of a small one: 96 to the inch. */
 const [SHARE, POINTS] = [0.5, 0.75];
 /** What Apply does and did where all edits are of a kind; for several, as for an image. */
@@ -90,8 +94,10 @@ let own: Job | null = null;
 
 const pages = $derived(session.file?.pages ?? []);
 const total = $derived(pages.length);
-const edited = $derived(new Set(session.edits.map(({ page }) => page)));
-const listing = $derived(session.mode !== "hand" || session.edits.length > 0);
+const edited = $derived(new Set([...session.edits, ...session.amended].flatMap(({ page }) => page ?? [])));
+/** Whether the file shown has comments, whichever page they are on: the page is to keep its size. */
+const commented = $derived(session.notes.some(({ file, note }) => file === session.file && note.kind !== "Link"));
+const listing = $derived(session.mode !== "hand" || session.count > 0 || commented || session.unnoted);
 const busy = $derived(desk.job ? `Busy: ${desk.job.label}` : null);
 /** Why Apply cannot run. */
 const blocked = $derived.by(() => {
@@ -101,7 +107,7 @@ const blocked = $derived.by(() => {
   if (session.unmeasured.length > 0) {
     return "Measuring the pages";
   }
-  return session.due.length === 0 ? "Nothing to apply" : busy;
+  return session.due.length === 0 ? "Nothing to apply" : (session.problem ?? busy);
 });
 
 $effect(() => {
@@ -110,6 +116,23 @@ $effect(() => {
   }
   for (const source of session.unmeasured) {
     session.measure(source);
+  }
+});
+
+$effect(() => session.lookUp());
+
+/** Brings the first place pointed out into view, once the page is laid out. */
+$effect(() => {
+  const [first] = session.pointed;
+  if (first && zoom) {
+    untrack(() => board.show(first));
+  }
+});
+
+$effect(() => {
+  // What is asked for is typed in the sheet, if that is where it is.
+  if (session.asked !== null && !wide) {
+    untrack(() => sheet.open());
   }
 });
 
@@ -136,6 +159,12 @@ function refitted(_beside: boolean): () => void {
   return () => board.refit();
 }
 
+/** What is typed in already, as the sheet opens for it. */
+function typing(): HTMLElement | null {
+  const { activeElement } = document;
+  return activeElement?.closest(".editor-sheet") ? (activeElement as HTMLElement) : null;
+}
+
 /** Closes the sheet of edits, if there is one. */
 function closeSheet(): void {
   if (!wide) {
@@ -155,26 +184,34 @@ async function refocus(): Promise<void> {
 /** Puts every edit on its page, as one step of the files; gives whether it did. */
 async function apply(): Promise<boolean> {
   const { due, listed } = session;
+  const traced: DeskFile[] = [];
   const work = new Map(
     due.map((file) => [
       file,
-      { edits: listed.filter((edit) => edit.file === file), redactions: session.redactionsIn(file) },
+      {
+        adds: onlyAdds(session, file),
+        edits: listed.filter((edit) => edit.file === file),
+        fields: session.fieldsOf(file),
+        notes: session.notesOf(file),
+        onTraced: () => traced.push(file),
+        redactions: session.redactionsIn(file),
+      },
     ]),
   );
   const kinds = new Set(listed.map(({ kind }) => kind));
   if ([...work.values()].some(({ redactions }) => redactions.length > 0)) {
     kinds.add("box");
   }
-  const [only] = kinds;
+  const [only = "image"] = session.amended.length > 0 ? [] : kinds;
   const hides = listed.some((edit) => edit.kind === "crop" && !session.isWhole(edit));
-  const all = kinds.size === 1 && only ? only : "image";
+  const all = kinds.size === 1 && (only === "box" || only === "crop") ? only : "image";
   const [label, did] = WORDS[all === "crop" && !hides ? "whole" : all];
   const lost = due.flatMap((file) => {
     const its = lostOf(file);
     return its.length === 0 ? [] : [`${file.name} lost its ${LIST.format(its)}.`];
   });
   const without = [...new Set(due.flatMap(lostOf))];
-  const signed = due.filter((file) => pdfsOf(file).some((source) => source.signed));
+  const signed = due.filter((file) => !onlyAdds(session, file) && pdfsOf(file).some((source) => source.signed));
   let done = false;
   let cancelled = false;
   closeSheet();
@@ -211,7 +248,11 @@ async function apply(): Promise<boolean> {
   if (done) {
     const broken = signed.length > 0 ? [`The signatures of ${namesOf(signed)} are broken.`] : [];
     const hidden = hides ? ["What is outside a crop is hidden, not removed."] : [];
-    session.said = ["Applied.", ...hidden, ...broken, ...lost, "Undo brings the original back."].join(" ");
+    const traces =
+      traced.length > 0
+        ? [`Replies to the annotations deleted, or their text, may still be in ${namesOf(traced)}.`]
+        : [];
+    session.said = ["Applied.", ...hidden, ...broken, ...traces, ...lost, "Undo brings the original back."].join(" ");
   } else if (cancelled) {
     session.said = "Cancelled. Nothing was changed.";
   } else {
@@ -237,10 +278,26 @@ function around(size: Size, page: Size, { x, y }: Point = located(board.middle()
   };
 }
 
-function addBox(): void {
+/** Adds what the tool in hand puts on the page, in the middle of what shows of it. */
+function add(): void {
   closeSheet();
-  if (session.ref) {
-    session.add(session.page, around(ADDED, sizeOf(session.ref)));
+  const { mode, ref } = session;
+  if (!ref) {
+    return;
+  }
+  if (mode === "highlight" || mode === "note" || mode === "text") {
+    session.place(located(board.middle()));
+    return;
+  }
+  const box = around(mode === "draw" ? SHAPE : ADDED, sizeOf(ref));
+  if (mode === "draw") {
+    const { looks } = session;
+    const points = looks.shape.shape === "line" ? [CORNER, { x: 1, y: 1 }] : [];
+    session.add(session.page, box, { ...looks.shape, kind: "shape", points });
+  } else if (mode === "link") {
+    session.add(session.page, box, { address: "", kind: "link", leads: null });
+  } else {
+    session.add(session.page, box);
   }
 }
 
@@ -263,7 +320,10 @@ async function addImage(file: File, middle?: Point): Promise<void> {
       session.use("hand");
     }
     const scale = Math.min(POINTS, (SHARE * room.width) / size.width, (SHARE * room.height) / size.height);
-    session.add(page, around({ height: size.height * scale, width: size.width * scale }, room, at), image);
+    session.add(page, around({ height: size.height * scale, width: size.width * scale }, room, at), {
+      image,
+      kind: "image",
+    });
   } catch (error) {
     desk.refuse(`Cannot add ${file.name}`, plainly(error));
   }
@@ -281,7 +341,8 @@ function removeShown(id: string): void {
     session.remove(id);
     return;
   }
-  const ids = session.shown.map((edit) => edit.id);
+  const held = [...session.notesHere, ...(session.fieldsHere ?? [])].find((one) => one.id === id);
+  const ids = Object.keys(session.boxes);
   const next = ids[ids.indexOf(id) - 1] ?? ids[ids.indexOf(id) + 1];
   if (next !== undefined) {
     session.wanted = next;
@@ -290,7 +351,22 @@ function removeShown(id: string): void {
   } else {
     document.querySelector<HTMLElement>(".board-page")?.focus();
   }
-  session.remove(id);
+  if (held) {
+    session.amend(held, null);
+  } else {
+    session.remove(id);
+  }
+}
+
+/** Shows what a file has already and has it typed in. */
+/** Has what is on the page under `id` typed in, if anything is. */
+function open(id: string): void {
+  const held = [...session.notesHere, ...(session.fieldsHere ?? [])].find((one) => one.id === id);
+  if (held) {
+    session.ask(held);
+  } else {
+    session.open(id);
+  }
 }
 
 function reveal(edit: Listed): void {
@@ -311,7 +387,7 @@ async function deletePage(): Promise<void> {
     await refocus();
     return;
   }
-  if (session.edits.length > 0 && !(await settled())) {
+  if (session.count > 0 && !(await settled())) {
     undo();
     return;
   }
@@ -345,8 +421,9 @@ function command(event: KeyboardEvent): boolean {
       redo();
     }
   } else if (matchesShortcut(event, "mod+d")) {
-    if (session.chosen && session.chosen.kind !== "crop" && !session.applying) {
-      session.duplicate(session.chosen);
+    const { applying, chosen } = session;
+    if (chosen && chosen.kind !== "crop" && chosen.kind !== "marking" && !applying) {
+      session.duplicate(chosen);
     }
   } else {
     return false;
@@ -366,7 +443,7 @@ function takesKeys(target: EventTarget | null, selector: string): boolean {
 
 /** Zooms, pans, turns pages or runs a command, unless what has the focus used the key or a drag is under way. */
 export function press(event: KeyboardEvent): void {
-  if (event.defaultPrevented || takesKeys(event.target, "input") || board.held() || command(event)) {
+  if (event.defaultPrevented || takesKeys(event.target, "input, textarea") || board.held() || command(event)) {
     return;
   }
   if (takesKeys(event.target, "[role=combobox]") || board.keydown(event)) {
@@ -396,7 +473,7 @@ export function leave(escaped: boolean): Promise<boolean> | null {
     session.marked = null;
     return Promise.resolve(false);
   }
-  return session.edits.length === 0 ? null : settled();
+  return session.count === 0 ? null : settled();
 }
 
 /** Asks what becomes of the edits, and does that; gives whether none is left. */
@@ -419,8 +496,9 @@ async function settled(): Promise<boolean> {
     }}
     {blocked}
     {hint}
-    onAdd={addBox}
+    onAdd={add}
     onApply={apply}
+    onAsk={(held) => session.ask(held)}
     onPoint={point}
     onRepeat={(edit) => repeating?.ask(edit)}
     onReveal={reveal}
@@ -508,34 +586,9 @@ async function settled(): Promise<boolean> {
   </header>
   <Toolbar class="editor-tools" aria-label="Tools" orientation={tall ? "horizontal" : "vertical"}>
     <ToolbarGroup class="editor-keys" aria-label="Edit">
-      <Key
-        hint="Move around the page"
-        icon="hand"
-        label="Hand"
-        legend="Hand"
-        onclick={() => {
-          session.use("hand");
-        }}
-        pressed={session.mode === "hand"}
-      />
-      <Key
-        hint="Draw boxes over what to remove"
-        icon="redact"
-        label="Redact"
-        legend="Redact"
-        onclick={() => {
-          session.use("redact");
-        }}
-        pressed={session.mode === "redact"}
-      />
-      <Key
-        hint="Choose what of the page shows"
-        icon="crop"
-        label="Crop"
-        legend="Crop"
-        onclick={() => session.use("crop")}
-        pressed={session.mode === "crop"}
-      />
+      {#each TOOLS as { hint, icon, label, legend, mode } (mode)}
+        <Key {hint} {icon} {label} {legend} onclick={() => session.use(mode)} pressed={session.mode === mode} />
+      {/each}
       <Key
         blocked={session.applying ? busy : null}
         hint="Put a JPEG or PNG on the page"
@@ -561,7 +614,7 @@ async function settled(): Promise<boolean> {
         onclick={() => session.turn(1)}
       />
       <Key
-        blocked={busy}
+        blocked={busy ?? (session.filled ? "Apply what is filled in first: the form goes with a page" : null)}
         hint="Undo brings it back"
         icon="delete"
         label="Delete page"
@@ -572,10 +625,10 @@ async function settled(): Promise<boolean> {
     {#if !wide && listing}
       <Key
         icon="edits"
-        label={`Edits, ${session.edits.length}`}
-        legend={`Edits ${session.edits.length}`}
+        label={`Edits, ${session.count}`}
+        legend={`Edits ${session.count}`}
         onclick={() => sheet.open()}
-        primary={session.edits.length > 0}
+        primary={session.count > 0}
       />
     {/if}
     <ToolbarGroup class="editor-keys editor-later" aria-label="Later">
@@ -593,6 +646,7 @@ async function settled(): Promise<boolean> {
         onBlurred={(is) => {
           blurred = is;
         }}
+        onOpen={open}
         onRemove={removeShown}
         onZoom={(now) => {
           zoom = now;
@@ -645,7 +699,7 @@ async function settled(): Promise<boolean> {
   {:else}
     <Drawer controller={sheet}>
       <DrawerBackdrop />
-      <DrawerContent class="editor-sheet">
+      <DrawerContent class="editor-sheet" initialFocus={typing}>
         <header class="panel-header">
           <DrawerTitle>Edits</DrawerTitle>
           <DrawerClose aria-label="Close edits"><Icon name="close" /></DrawerClose>
@@ -654,7 +708,7 @@ async function settled(): Promise<boolean> {
       </DrawerContent>
     </Drawer>
   {/if}
-  <Leave bind:this={question} {blocked} count={session.edits.length} paged={session.paged} />
+  <Leave bind:this={question} {blocked} count={session.count} paged={session.paged} />
   <Repeat bind:this={repeating} onRepeat={(edit, ids) => session.repeat(edit, ids)} />
 {/snippet}
 

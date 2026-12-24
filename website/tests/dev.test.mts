@@ -20,6 +20,12 @@ const TOOLTIP = `await until("a tooltip", () =>
   [...document.querySelectorAll("[role=tooltip]")].some((tip) => tip.checkVisibility()));`;
 const MIDDLE = { x: 0.5, y: 0.5 };
 
+/** Has the server at `origin` make its first page, which takes seconds, before a browser counts them. */
+async function warm(origin: string): Promise<string> {
+  await (await fetch(`${origin}/`, { signal: AbortSignal.timeout(STEP_LIMIT) })).text();
+  return origin;
+}
+
 /** Runs `use` with the origin of a dev server, which must not exit meanwhile. */
 async function withDev(use: (origin: string) => Promise<void>): Promise<void> {
   const server = spawn(join(WEBSITE, "node_modules", ".bin", "vite"), ARGS, {
@@ -49,7 +55,7 @@ async function withDev(use: (origin: string) => Promise<void>): Promise<void> {
     listening.reject(new Error(`vite dev did not listen in ${STEP_LIMIT} ms; the end of its stderr:\n${stderr}`));
   }, STEP_LIMIT);
   try {
-    await Promise.race([listening.promise.then(use), exited.promise]);
+    await Promise.race([listening.promise.then(warm).then(use), exited.promise]);
   } finally {
     clearTimeout(timer);
     server.kill();
@@ -91,22 +97,22 @@ await until("the pages " + expected, () => JSON.stringify([...document.querySele
 /** Opens, selects, drags, cuts, renames and removes files and pages, by pointer and keyboard. */
 async function arrange(page: ToolPage): Promise<void> {
   await tap(page, "Try a sample");
-  await has(page, 6);
+  await has(page, 7);
   await page.choose(
     corpus("bookmarks", "read.pdf"),
     corpus("images", "baseline-rgb.jpg"),
     corpus("images", "c2-b8.png"),
   );
-  await has(page, 6, 4, 2);
+  await has(page, 7, 4, 2);
   await tapOn(page, pageOf("sample.pdf", 1));
   await page.press("right");
   await page.pressShifted("right");
   await page.drag(pageOf("sample.pdf", 2), pageOf("read.pdf", 2));
-  await has(page, 3, 7, 2);
+  await has(page, 4, 7, 2);
   await page.drag(pageOf("sample.pdf", 1), 'document.querySelector(".new-file")');
-  await has(page, 2, 7, 2, 1);
+  await has(page, 3, 7, 2, 1);
   await page.drag(inTray("sample (2).pdf", ".tray-grip"), inTray("images.pdf", ".strip"));
-  await has(page, 2, 7, 3);
+  await has(page, 3, 7, 3);
   await page.shortcut("x");
   await page.shortcut("v");
   await page.shortcut("a");
@@ -177,7 +183,7 @@ async function look(page: ToolPage): Promise<void> {
   await inEditor(page, "Redo");
   await page.fill("Zoom", "120");
   await page.press("enter");
-  await page.hover("document.querySelector(\"[aria-label='Highlight and notes']\")");
+  await page.hover("document.querySelector(\"[aria-label='Sign digitally']\")");
   await page.run(TOOLTIP);
   await inEditor(page, "Close");
   await tap(page, "Undo");
@@ -197,7 +203,7 @@ async function workTools(page: ToolPage): Promise<void> {
   for (const preset of ["Smaller", "Keep images", "Custom"]) {
     await tap(page, preset, "radio");
   }
-  for (const name of ["Recompress images", "Recompress images", "Reduce image resolution", "Grayscale"]) {
+  for (const name of ["Recompress images", "Recompress images", "Reduce image resolution", "Greyscale"]) {
     await tap(page, name, "switch");
   }
   await tapOn(page, '[...document.querySelectorAll("[role=dialog] span")].find((stop) => stop.textContent === "72")');
@@ -275,6 +281,60 @@ input.dispatchEvent(new Event("change", { bubbles: true }));`);
   await inEditor(page, "Close");
 }
 
+/** Puts text, drawings, a highlight, a note and a link on a page, changes them, and fills in a form. */
+async function write(page: ToolPage): Promise<void> {
+  const board = 'document.querySelector("svg[role=group]")';
+  await page.choose(corpus("forms", "text.pdf"), corpus("blocks", "order.pdf"));
+  await page.run(`await until("the files", () => ${pageOf("order.pdf", 1)});`);
+  await tapOn(page, pageOf("order.pdf", 1));
+  await tap(page, "View");
+  await page.shown();
+  await inEditor(page, "Text");
+  await page.sweep(board, MIDDLE, MIDDLE);
+  await page.fill("Text", "ж");
+  await page.fill("Text", "Some text");
+  await tap(page, "Bold", "checkbox");
+  await tap(page, "Centre", "radio");
+  await page.select("Font", "Times");
+  await page.fill("Size, points", "20");
+  await inEditor(page, "Rotate right");
+  await inEditor(page, "Draw");
+  await tap(page, "Fill", "checkbox");
+  await page.sweep(board, { x: 0.1, y: 0.1 }, { x: 0.4, y: 0.3 });
+  await tap(page, "Pen", "radio");
+  await page.sweep(board, { x: 0.6, y: 0.1 }, { x: 0.9, y: 0.3 });
+  await inEditor(page, "Highlight");
+  await tap(page, "Underline", "radio");
+  await tap(page, "Mark a word");
+  await page.pressShifted("right");
+  await page.press("delete");
+  await inEditor(page, "Note");
+  await page.sweep(board, { x: 0.8, y: 0.8 }, { x: 0.8, y: 0.8 });
+  await page.type("A note");
+  await inEditor(page, "Link");
+  await page.sweep(board, { x: 0.1, y: 0.7 }, { x: 0.4, y: 0.8 });
+  await page.fill("Address", "javascript:0");
+  await tap(page, "Page of this file", "radio");
+  await tap(page, "Apply");
+  const applied =
+    'await until("the end", () => document.querySelector(".editor-said").textContent.startsWith("Applied."));';
+  await page.run(applied);
+  await inEditor(page, "Hand");
+  await tapOn(page, 'document.querySelector("[role=dialog] .edit-row")');
+  await page.fill("Text of note", "Another");
+  await tap(page, "Clear all");
+  await inEditor(page, "Close");
+  await tapOn(page, pageOf("text.pdf", 1));
+  await tap(page, "Fill form");
+  await page.shown();
+  await page.fill("Left", "Ada");
+  await tap(page, "Delete field Right");
+  await tap(page, "Put back Right on page 1");
+  await tap(page, "Apply");
+  await page.run(applied);
+  await inEditor(page, "Close");
+}
+
 /** Edits the details of a file. */
 async function edit(page: ToolPage): Promise<void> {
   await tap(page, "Clear selection");
@@ -296,6 +356,69 @@ async function edit(page: ToolPage): Promise<void> {
   );
   await page.fill("Author", "Ada");
   await tap(page, "One file", "radio");
+  await tap(page, "Close");
+}
+
+/** Draws a watermark and numbers, takes comments away, protects a file and looks at its signatures. */
+async function workMarks(page: ToolPage): Promise<void> {
+  await page.choose(corpus("bookmarks", "read.pdf"));
+  await has(page, 4);
+  const closed = 'await until("the panel to close", () => !document.querySelector("[role=dialog]"));';
+  await tap(page, "Watermark");
+  await page.fill("Text", "ж");
+  await page.fill("Text", "Draft");
+  await tap(page, "Top left", "radio");
+  await page.run('await until("the preview", () => document.querySelector("[role=dialog] img"));');
+  await tap(page, "Add watermark");
+  await page.run(closed);
+  await tap(page, "Undo");
+  await tap(page, "Page numbers");
+  await tap(page, "Custom", "radio");
+  await page.fill("Custom format", "Page");
+  await tap(page, "1 / 9", "radio");
+  await tap(page, "Skip page 1 of each file", "checkbox");
+  await tap(page, "Skip page 1 of each file", "checkbox");
+  await tap(page, "Add numbers");
+  await page.run(closed);
+  await tap(page, "Undo");
+  await tap(page, "Protect");
+  await page.fill("Password to open", "secret");
+  await tap(page, "Print", "checkbox");
+  await page.fill("Password to change permissions", "ж");
+  await tap(page, "Older readers", "radio");
+  await tap(page, "Print", "checkbox");
+  await tap(page, "Protect now");
+  await page.run(closed);
+  await tap(page, "Undo");
+  await page.choose(corpus("signatures", "approval.pdf"), corpus("annotate", "markup.pdf"));
+  await page.run('await until("the signed file", () => document.querySelector("[aria-label=\'approval.pdf\']"));');
+  await tap(page, "Signatures");
+  await page.run('await until("the signature", () => document.querySelector("[role=dialog] [data-state=unchanged]"));');
+  await tap(page, "Comments");
+  await tap(page, "Remove polygon on page 1");
+  await page.run('await until("its end", () => document.querySelector("[role=dialog] .panel-told"));');
+  await tap(page, "Remove all");
+  await page.run('await until("no more", () => !document.querySelector("[role=dialog] li"));');
+  await tap(page, "Undo");
+  await tap(page, "Close");
+}
+
+/** Looks for text, looks at a match, takes the matches away, and copies what is left. */
+async function find(page: ToolPage): Promise<void> {
+  await page.choose(corpus("blocks", "paragraph.pdf"), corpus("render", "text-type0-identity-vertical.pdf"));
+  await page.run('await until("the files", () => document.querySelectorAll(".tray").length === 2);');
+  await tap(page, "Find");
+  await page.fill("Find in all files", "c");
+  await page.run('await until("a match", () => document.querySelector("[role=dialog] mark"));');
+  await page.press("enter");
+  await page.shown();
+  await page.press("escape");
+  await tap(page, "Select pages with matches");
+  await tap(page, "Redact matches");
+  // The first file shows (CD) four times, and has no other C.
+  await tap(page, "Redact 4 matches");
+  await page.run('await until("the end", () => !document.querySelector("[role=dialog] mark"));');
+  await tap(page, "Copy text");
   await tap(page, "Close");
 }
 
@@ -347,10 +470,10 @@ async function keep(page: ToolPage): Promise<void> {
   await page.fill("Password", "user");
   await page.press("enter");
   await tap(page, "Download r4-aes-128.pdf");
-  await tap(page, "Read more");
+  await tap(page, "Your files stay on your device");
   await tap(page, "Close");
-  await tap(page, "Remember my files in this browser", "switch");
-  await tap(page, "Remember my files in this browser", "switch");
+  await tap(page, "Remember my files in this browser");
+  await tap(page, "Remember my files in this browser");
   await tap(page, "Remove all files");
   await tap(page, "Remove all");
   await tap(page, "Try a sample");
@@ -438,6 +561,19 @@ it("the desk and its console work without a warning, which would end vite dev", 
       await edit(page);
     });
     assert.deepEqual([...problems, ...more], []);
+  });
+});
+
+it("marks, protection, signatures and comments give no warning in vite dev either", { timeout: LIMIT }, async () => {
+  await withDev(async (origin) => {
+    assert.deepEqual(await onToolAt(`${origin}/`, workMarks), []);
+    assert.deepEqual(await onToolAt(`${origin}/`, find), []);
+  });
+});
+
+it("writing on a page and in a form gives no warning in vite dev either", { timeout: LIMIT }, async () => {
+  await withDev(async (origin) => {
+    assert.deepEqual(await onToolAt(`${origin}/`, write), []);
   });
 });
 

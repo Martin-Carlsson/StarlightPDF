@@ -220,7 +220,7 @@ it("once compressed, a file is left alone, and shows its first size", { timeout:
     const shown = 'document.querySelector(".tray-size").textContent.split("→")[0].replace(/\\s+/gu, " ").trim()';
     const before = await page.run(`return ${shown};`);
     await page.click("Compress");
-    await page.click("Grayscale", "switch");
+    await page.click("Greyscale", "switch");
     await page.click("Compress now");
     assert.deepEqual(await page.settled(ARROWS, [true]), [true]);
     const once = await page.download("Download noise.pdf");
@@ -277,7 +277,7 @@ it("a compressed file keeps its password, and shows its page without asking for 
     await page.press("enter");
     await page.click("Compress");
     // Gray files are kept even if larger.
-    await page.click("Grayscale", "switch");
+    await page.click("Greyscale", "switch");
     await page.click("Compress now");
     const remade = `${inTray("r4-aes-128.pdf", ".tray-size")}?.textContent.includes("→")`;
     assert.equal(await page.settled(remade, true), true);
@@ -311,7 +311,7 @@ it("grayscale leaves no colour", { timeout: LIMIT }, async () => {
     await addNoise(page);
     assert.ok(((await page.read("noise.pdf", COLOURFULNESS)) as number) > 0);
     await page.click("Compress");
-    await page.reach("Grayscale");
+    await page.reach("Greyscale");
     await page.press("space");
     await page.click("Compress now");
     assert.equal(await page.read("noise.pdf", COLOURFULNESS), 0);
@@ -336,7 +336,7 @@ it("a file is made gray once, also one whose gray saves as other bytes each time
   await onTool(async (page) => {
     await page.choose(corpus("optimize", "gray-shared-indexed.pdf"));
     await page.click("Compress");
-    await page.click("Grayscale", "switch");
+    await page.click("Greyscale", "switch");
     await page.click("Compress now");
     assert.deepEqual(await page.settled(ARROWS, [true]), [true]);
     const once = await page.download("Download gray-shared-indexed.pdf");

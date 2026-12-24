@@ -3,7 +3,7 @@ import type { Optimization } from "starlightpdf";
 import { keepReport, keptReports } from "../tools/repair/reports.svelte.ts";
 import { type DeskFile, type Sealed, sourcesOf } from "./file.ts";
 import type { Bookmark } from "./outline.ts";
-import type { PdfSource, Source } from "./source.ts";
+import { FORM, type PdfSource, type Source } from "./source.ts";
 
 /** Of the text. Raise it when what is written changes: another version is not read. */
 const VERSION = 3;
@@ -43,6 +43,10 @@ function flag(value: unknown): value is boolean {
 
 function none(value: unknown): value is null {
   return value === null;
+}
+
+function missing(value: unknown): value is undefined {
+  return value === undefined;
 }
 
 function amount(value: unknown): value is number {
@@ -91,6 +95,9 @@ const isSource = either(
       asks: flag,
       broken: flag,
       encrypted: flag,
+      // Not in what an earlier version of the page kept.
+      fillable: either(flag, missing),
+      keeps: either(word("all", "none", "notes"), missing),
       kind: word("pdf"),
       loses: list(text),
       moreProblems: whole,
@@ -126,7 +133,15 @@ const isFile = shape({
 const isDesk = shape({ files: Array.isArray, sources: Array.isArray, version: word(String(VERSION)) });
 
 /** What is said of a PDF that is not open. */
-const UNKNOWN = { loses: [], moreProblems: 0, outline: [], problems: [], signed: false } as const;
+const UNKNOWN = {
+  fillable: false,
+  keeps: "none",
+  loses: [],
+  moreProblems: 0,
+  outline: [],
+  problems: [],
+  signed: false,
+} as const;
 
 type StoredSource = Checked<typeof isSource>;
 type StoredFile = Checked<typeof isFile>;
@@ -147,12 +162,14 @@ function packSource(source: Source): StoredSource {
     return { id, kind: "image", name, size, sizes, type };
   }
   const { asks, broken, encrypted, optimizations, repaired, seal } = source;
-  const { loses, moreProblems, outline, problems, signed } = asks ? UNKNOWN : source;
+  const { fillable, keeps, loses, moreProblems, outline, problems, signed } = asks ? UNKNOWN : source;
   return {
     asks,
     broken,
     encrypted,
+    fillable,
     id,
+    keeps,
     kind: "pdf",
     loses,
     moreProblems,
@@ -263,6 +280,8 @@ async function revive(stored: StoredSource, get: (id: string) => Promise<Blob | 
   const revived = {
     ...pdf,
     blob: bytes,
+    fillable: pdf.fillable ?? pdf.loses.includes(FORM),
+    keeps: pdf.keeps ?? "none",
     password: undefined,
     // One that is gone is told of once it is to be opened.
     seal: seal && { blob: copy ?? new Blob(), id: seal.id, text: null },

@@ -1,11 +1,29 @@
 // What the editor shows and what is put on pages while it is open, until that is applied; and its own undo.
-import { announce, createUndoStack, type ResizeBox } from "@ui-sdk/core";
+import { announce, createUndoStack } from "@ui-sdk/core";
 import { desk } from "../desk/desk.svelte.ts";
-import { type DeskFile, type PageRef, pdfsOf, sizeOf } from "../desk/file.ts";
+import { type DeskFile, type PageRef, pdfsOf, pristine, sizeOf } from "../desk/file.ts";
 import { counted } from "../desk/names.ts";
-import type { ImageSource, PdfSource } from "../desk/source.ts";
-import type { Size } from "../library.ts";
+import type { PdfSource } from "../desk/source.ts";
+import { plainly, type Size } from "../library.ts";
+import { named } from "../tools/characters.ts";
 import type { Boxes } from "./board.ts";
+import {
+  boxed,
+  type Content,
+  contentOf,
+  type Edit,
+  type EditOf,
+  isAnnotation,
+  isDrawn,
+  type MarkingLook,
+  NOTE,
+  nounOf,
+  type ShapeLook,
+  sameContent,
+  type TextLook,
+  thinned,
+} from "./edits.ts";
+import { lostForm, plain, readFields, refusalOf, type SourceField } from "./fields.ts";
 import {
   fitted,
   LEAST_CROP,
@@ -18,32 +36,61 @@ import {
   turnedPoint,
   widened,
 } from "./geometry.ts";
+import { addressOf, movedTarget, targetOf } from "./links.ts";
+import { type NoteChange, noteName, readNotes, type SourceNote, type SourceNotes } from "./notes.ts";
 import { type PageWork, readMarks, readSheets, type SourceMarks } from "./pdf.ts";
+import { Shelf } from "./shelf.svelte.ts";
+import { type Layout, lackingIn, layOut } from "./typeset.ts";
+import { markedIn, NO_WORDS, type PageWords, rangeOf, readWords } from "./words.ts";
 
-export type Mode = "crop" | "hand" | "redact";
+export type Mode = "crop" | "draw" | "forms" | "hand" | "highlight" | "link" | "note" | "redact" | "text";
 
-/** A box to redact, where an `image` goes, or what the page is to show; in points from the top-left of the page as displayed. */
-export interface Edit {
-  /** A crop may start before the page does, where it has a crop already. */
-  readonly box: Pick<ResizeBox, "height" | "width" | "x" | "y">;
-  readonly id: string;
-  readonly image: ImageSource | null;
-  /** A page has at most one `crop`, with the same `id` always. */
-  readonly kind: "box" | "crop" | "image";
-  /** The `id` of its page. */
-  readonly page: string;
-  /** The clockwise quarter turns of the image, 0 to 3. */
-  readonly turns: number;
-}
+export type { Edit } from "./edits.ts";
 
 /** An edit and where it is listed. */
-export interface Listed extends Edit {
+export type Listed = Edit & {
   readonly file: DeskFile;
   /** The page's index. */
   readonly index: number;
   /** What it is called on its page. */
   readonly name: string;
   readonly ref: PageRef;
+};
+
+/** Something a file has already, on a page or, of a field, on none, that can change or go. */
+interface Held {
+  readonly box: Edit["box"];
+  /** What it is to say, null to delete it; undefined while it stays as it is. */
+  readonly change: string | null | undefined;
+  readonly file: DeskFile;
+  readonly id: string;
+  /** The page's index. */
+  readonly index: number | null;
+  readonly name: string;
+  /** The `id` of its page. */
+  readonly page: string | null;
+  /** What is wrong with `change`, as far as is known; null for nothing. */
+  readonly problem: string | null;
+}
+
+/** An annotation a file already has. */
+export interface HeldNote extends Held {
+  readonly note: SourceNote;
+  /** What it says or leads to now; null for a page that is not in the file. */
+  readonly text: string | null;
+}
+
+/** A field of the form of a file. */
+export interface HeldField extends Held {
+  readonly field: SourceField;
+}
+
+/** How what is put on a page next looks. */
+export interface Looks {
+  readonly marking: MarkingLook;
+  readonly note: { readonly color: string };
+  readonly shape: ShapeLook;
+  readonly text: TextLook;
 }
 
 /** A redaction mark a file already has. */
@@ -68,6 +115,7 @@ export interface Mark {
 interface Moment {
   /** The `id` of the page that changed. */
   readonly at: string;
+  readonly changes: Changes;
   readonly edits: readonly Edit[];
   readonly files: readonly DeskFile[];
   readonly left: ReadonlySet<string>;
@@ -76,10 +124,38 @@ interface Moment {
   readonly paged: number;
 }
 
+/** What becomes of what the files have already, by `id`: what it is to say, or null for nothing left of it. */
+type Changes = ReadonlyMap<string, string | null>;
+
 const STEPS = 100;
 const FULL_TURN = 4;
+/** How far off its page a text may be, in points, as places are rounded. */
+const OVER = 0.01;
 /** In points: how far what would be over another goes, right and down. */
 const BESIDE = 12;
+/** In points: of a text that is placed by a tap, and the least that is meant as its width. */
+const [TEXT_WIDTH, LEAST_TEXT] = [200, 24];
+/** Less both ways, in points, is no link that can be pressed. */
+const LEAST_LINK = 4;
+const LOOKS: Looks = {
+  marking: { color: "#ffd400", markup: "Highlight" },
+  note: { color: "#ffd400" },
+  shape: { color: "#d92d20", fill: null, shape: "rectangle", width: 2 },
+  text: { align: "Start", bold: false, color: "#000000", family: "Helvetica", italic: false, size: 12 },
+};
+/** What the tools put on a page. */
+export const PUTS = {
+  draw: "shape",
+  highlight: "marking",
+  link: "link",
+  note: "note",
+  redact: "box",
+  text: "text",
+} as const satisfies Partial<Readonly<Record<Mode, Edit["kind"]>>>;
+/** Where edits are listed on their page, by kind; the others are between. */
+const [FIRST, LAST]: readonly [Edit["kind"], Edit["kind"]] = ["box", "crop"];
+/** The tools that show the annotations there are; one for links shows links alone. */
+const NOTING: ReadonlySet<Mode> = new Set(["hand", "highlight", "link", "note"]);
 
 /** The marks of `source`, which never change, read once. */
 const read = new WeakMap<PdfSource, Promise<SourceMarks>>();
@@ -108,6 +184,21 @@ function cropId(page: string): string {
   return `crop ${page}`;
 }
 
+/** Whether something is still to be typed into `content`. */
+function isBlank(content: Content): boolean {
+  return content.kind === "link"
+    ? content.address === "" && content.leads === null
+    : (content.kind === "text" || content.kind === "note") && content.text === "";
+}
+
+function wordsKey({ index, source }: PageRef): string {
+  return `${source.id} ${index}`;
+}
+
+function refusalKey(id: string, value: string): string {
+  return `${id} ${value}`;
+}
+
 /** All that `ref` shows now. */
 function shownOf(ref: PageRef): Edit["box"] {
   return { ...sizeOf(ref), x: 0, y: 0 };
@@ -117,9 +208,45 @@ function shownOf(ref: PageRef): Edit["box"] {
 function withCrop(edits: readonly Edit[], ref: PageRef, box: Edit["box"]): Edit[] {
   const id = cropId(ref.id);
   const others = edits.filter((edit) => edit.id !== id);
-  return sameBox(box, shownOf(ref))
-    ? others
-    : [...others, { box, id, image: null, kind: "crop", page: ref.id, turns: 0 }];
+  return sameBox(box, shownOf(ref)) ? others : [...others, { box, id, kind: "crop", page: ref.id, turns: 0 }];
+}
+
+/** `edits` with a number to tell those of a kind on their page apart, in the order they are listed. */
+function numbered(edits: readonly Edit[]): (Edit & { readonly name: string })[] {
+  const counts = new Map<string, number>();
+  const found = edits.map((edit) => {
+    const noun = nounOf(edit);
+    const count = (counts.get(noun) ?? 0) + 1;
+    counts.set(noun, count);
+    return { ...edit, name: edit.kind === "crop" ? noun : `${noun} ${count}` };
+  });
+  return [
+    ...found.filter(({ kind }) => kind === FIRST),
+    ...found.filter(({ kind }) => kind !== FIRST && kind !== LAST),
+    ...found.filter(({ kind }) => kind === LAST),
+  ];
+}
+
+/** What tells apart how texts are laid out. */
+function layoutKey({ align, bold, box, family, italic, size, text, turns }: EditOf<"text">): string {
+  return JSON.stringify([align, bold, family, italic, size, text, turns % 2 === 0 ? box.width : box.height]);
+}
+
+function noteId({ id, source }: PageRef, { at }: SourceNote): string {
+  return `${id} ${source.id} note ${at}`;
+}
+
+/** What `target` of a link of `source` is in `file`; null for a page that is not there. */
+function leadsNow(target: string, { pages }: DeskFile, source: PageRef["source"]): string | null {
+  // The library has it lead to the first of the copies of a page.
+  return movedTarget(target, (page) => pages.findIndex((ref) => ref.source === source && ref.index === page - 1) + 1);
+}
+
+/** What `find` gives for the box of `edit` as when what it shows is upright, back on its page. */
+function within({ box, ref, turns }: Listed, find: (upright: Edit["box"]) => Edit["box"]): Edit["box"] {
+  const { height, width } = sizeOf(ref);
+  const upright = turnedBox(box, { height, width }, FULL_TURN - turns);
+  return turnedBox(find(upright), turns % 2 === 0 ? { height, width } : { height: width, width: height }, turns);
 }
 
 /** What becomes of a mark, in words. */
@@ -133,14 +260,19 @@ export class Session {
   mode: Mode = $state("hand");
   /** In the order they were made. */
   edits: readonly Edit[] = $state.raw([]);
+  /** What becomes of annotations and fields the files have. */
+  changes: Changes = $state.raw(new Map());
+  looks: Looks = $state.raw(LOOKS);
   /** The `id`s of the marks that stay as they are. */
   left: ReadonlySet<string> = $state.raw(new Set());
-  /** The edit selected, by `id`. */
+  /** The edit, annotation or field selected, by `id`. */
   selected: string | null = $state(null);
   /** The mark pointed out, by `id`. */
   marked: string | null = $state(null);
   /** The edit to focus once shown. */
   wanted: string | null = $state(null);
+  /** That whose text is to be typed now, once that can be, by `id`. */
+  asked: string | null = $state(null);
   /** Whether the edits are being applied. */
   applying = $state(false);
   /** What just happened, for all to see. */
@@ -151,6 +283,21 @@ export class Session {
   #marks: ReadonlyMap<PdfSource, SourceMarks> = $state.raw(new Map());
   /** By source, as `readSheets`. */
   #sheets: ReadonlyMap<PdfSource, readonly Edit["box"][]> = $state.raw(new Map());
+  readonly #notes = new Shelf<PdfSource, SourceNotes>();
+  readonly #forms = new Shelf<PdfSource, { readonly fields: readonly SourceField[]; readonly why: string | null }>();
+  /** By source and page. */
+  readonly #words = new Shelf<string, PageWords>();
+  /** By `layoutKey`. */
+  readonly #layouts = new Shelf<string, Layout>();
+  /** The last known of each text, by `id`, to show until the next is. */
+  readonly #laid = new Map<string, Layout>();
+  /** Why a field does not take a value, by both. */
+  readonly #refusals = new Shelf<string, string | null>();
+  #trying = false;
+  /** Whether the first field that can be filled is to be shown. */
+  #seeking: boolean;
+  /** Places to point out on the page it opened on, while that is what it was. */
+  readonly #pointed: { readonly boxes: readonly Edit["box"][]; readonly ref: PageRef } | null;
   #moment: Moment;
   readonly #stack: ReturnType<typeof createUndoStack<Moment>>;
   /** Counts the changes of `#stack`, which is not reactive. */
@@ -163,24 +310,15 @@ export class Session {
   readonly listed: readonly Listed[] = $derived.by(() => {
     const byPage = Map.groupBy(this.edits, ({ page }) => page);
     return desk.files.flatMap((file) =>
-      file.pages.flatMap((ref, index) => {
-        const {
-          box: boxes = [],
-          crop: crops = [],
-          image: images = [],
-        } = Object.groupBy(byPage.get(ref.id) ?? [], ({ kind }) => kind);
-        return [
-          ...boxes.map((edit, at) => ({ ...edit, file, index, name: `Box ${at + 1}`, ref })),
-          ...images.map((edit, at) => ({ ...edit, file, index, name: `Image ${at + 1}`, ref })),
-          ...crops.map((edit) => ({ ...edit, file, index, name: "Crop", ref })),
-        ];
-      }),
+      file.pages.flatMap((ref, index) =>
+        numbered(byPage.get(ref.id) ?? []).map((edit) => ({ ...edit, file, index, ref })),
+      ),
     );
   });
-  /** What is put on the page shown, the boxes over the images, as they are applied. */
+  /** What is put on the page shown, in the order it is applied: what is drawn, the boxes over it, then annotations. */
   readonly shown: readonly Listed[] = $derived.by(() => {
-    const here = this.listed.filter(({ page }) => page === this.page);
-    return [...here.filter(({ kind }) => kind === "image"), ...here.filter(({ kind }) => kind === "box")];
+    const here = this.listed.filter(({ page }) => page === this.page).map((edit) => this.#laidOut(edit));
+    return [...here.filter(isDrawn), ...here.filter(({ kind }) => kind === "box"), ...here.filter(isAnnotation)];
   });
   /** How the page shown is to be cropped, if it is. */
   readonly crop: Listed | undefined = $derived(
@@ -194,13 +332,91 @@ export class Session {
   readonly boxes: Boxes = $derived.by(() => {
     const { crop, mode, ref, sheet } = this;
     if (mode !== "crop") {
-      return Object.fromEntries(this.shown.map(({ box, id }) => [id, box]));
+      return Object.fromEntries([...this.shown, ...this.held].map(({ box, id }) => [id, box]));
     }
     return ref && sheet ? { [cropId(ref.id)]: shifted(crop?.box ?? shownOf(ref), { x: -sheet.x, y: -sheet.y }) } : {};
   });
   readonly chosen: Listed | undefined = $derived(
     this.mode === "crop" ? this.crop : this.shown.find(({ id }) => id === this.selected),
   );
+  /** The annotations the files have, as far as they are read. */
+  readonly notes: readonly HeldNote[] = $derived(desk.files.flatMap((file) => this.#notesIn(file)));
+  /** Those of the page shown that the tool in hand shows. */
+  readonly notesHere: readonly HeldNote[] = $derived(
+    NOTING.has(this.mode)
+      ? this.notes.filter(({ note, page }) => page === this.page && (note.kind === "Link") === (this.mode === "link"))
+      : [],
+  );
+  /** The fields of the forms the files have, as far as they are read. */
+  readonly fields: readonly HeldField[] = $derived(desk.files.flatMap((file) => this.#fieldsIn(file)));
+  /** Those of the page shown, and those of its file that show on no page; null until they are read. */
+  readonly fieldsHere: readonly HeldField[] | null = $derived.by(() => {
+    const { file, mode } = this;
+    const source = file && pristine(file);
+    if (mode !== "forms" || !file) {
+      return [];
+    }
+    return source && this.#forms.get(source) === undefined
+      ? null
+      : this.fields.filter((field) => field.file === file && (field.page ?? this.page) === this.page);
+  });
+  /** Why the file shown has no field to show; null if it may have. */
+  readonly unformed: string | null = $derived.by(() => {
+    const { file } = this;
+    const source = file && pristine(file);
+    return source
+      ? (this.#forms.get(source)?.why ?? null)
+      : file && lostForm(file)
+        ? "Its pages have changed, so its form is lost."
+        : null;
+  });
+  /** Whether some annotations of the page shown cannot be, as they cannot be read. */
+  readonly unnoted: boolean = $derived(
+    NOTING.has(this.mode) && this.ref?.source.kind === "pdf" && this.#notes.get(this.ref.source)?.whole === false,
+  );
+  /** What the page shown has already and shows. */
+  readonly held: readonly Held[] = $derived(
+    [...this.notesHere, ...(this.fieldsHere ?? [])].filter(({ change, page }) => page !== null && change !== null),
+  );
+  /** What the files have already that is to change or go. */
+  readonly amended: readonly (HeldField | HeldNote)[] = $derived(
+    [...this.notes, ...this.fields].filter(({ change }) => change !== undefined),
+  );
+  /** Whether something is filled in that goes with the form once a page of the file does. */
+  readonly filled: boolean = $derived(this.amended.some((held) => "field" in held && held.file === this.file));
+  /** How many edits there are. */
+  readonly count: number = $derived(this.edits.length + this.amended.length);
+  /** The places to point out on the page shown. */
+  readonly pointed: readonly Edit["box"][] = $derived.by(() => {
+    const [was, { ref }] = [this.#pointed, this];
+    return was && ref?.id === was.ref.id && ref.source === was.ref.source
+      ? was.boxes.map((box) => turnedBox(box, sizeOf(was.ref), (ref.turns - was.ref.turns + FULL_TURN) % FULL_TURN))
+      : [];
+  });
+  /** The words of the page shown; undefined until they are read. */
+  readonly wordsHere: PageWords | undefined = $derived(
+    this.ref && (this.ref.source.kind === "pdf" ? this.#words.get(wordsKey(this.ref)) : NO_WORDS),
+  );
+  /** What is filled in and not tried yet. */
+  readonly #untried: readonly HeldField[] = $derived(
+    this.fields.filter(
+      ({ change, id }) => typeof change === "string" && this.#refusals.get(refusalKey(id, change)) === undefined,
+    ),
+  );
+  /** Why the edits cannot be applied as they are; null if they can. */
+  readonly problem: string | null = $derived.by(() => {
+    for (const edit of this.listed) {
+      const problem = this.problemOf(edit);
+      if (problem !== null) {
+        return `Page ${edit.index + 1}, ${edit.name.toLowerCase()}: ${problem}`;
+      }
+    }
+    const held = this.amended.find(({ problem }) => problem !== null);
+    if (held) {
+      return `${held.index === null ? "" : `Page ${held.index + 1}, `}${held.name}: ${held.problem}`;
+    }
+    return this.#untried.length > 0 ? "Checking what is filled in" : null;
+  });
   /** The PDFs whose pages are to be measured without their crops. */
   readonly unmeasured: readonly PdfSource[] = $derived(
     [
@@ -239,17 +455,215 @@ export class Session {
     desk.files.filter(
       (file) =>
         this.listed.some((edit) => edit.file === file) ||
+        this.amended.some((held) => held.file === file) ||
         this.marks.some((mark) => mark.file === file && !mark.left) ||
         this.#lacking.includes(file),
     ),
   );
 
-  constructor(page: string, mode: Mode) {
+  /** With `found`, places on `page` as it shows, it points them out; with `seeks`, it goes to the first field to fill. */
+  constructor(
+    page: string,
+    mode: Mode,
+    { found = [], seeks = false }: { found?: readonly Edit["box"][]; seeks?: boolean } = {},
+  ) {
     this.page = page;
     this.start = page;
     this.mode = mode;
-    this.#moment = { at: page, edits: [], files: desk.files, left: new Set(), note: "", paged: 0 };
+    this.#seeking = seeks;
+    this.#pointed = this.ref && found.length > 0 ? { boxes: found, ref: this.ref } : null;
+    this.#moment = {
+      at: page,
+      changes: new Map(),
+      edits: [],
+      files: desk.files,
+      left: new Set(),
+      note: "",
+      paged: 0,
+    };
     this.#stack = createUndoStack(this.#moment, { limit: STEPS });
+  }
+
+  /** Reads what the tool in hand shows of the page, and what the edits need. */
+  lookUp(): void {
+    const { file, mode, ref } = this;
+    const source = ref?.source.kind === "pdf" ? ref.source : null;
+    if (source && NOTING.has(mode)) {
+      this.#notes.load(source, async () => readNotes(source).catch(() => ({ notes: [], whole: false })));
+    }
+    if (source && ref && mode === "highlight") {
+      this.#words.load(wordsKey(ref), async () => readWords(source, ref.index));
+    }
+    const form = mode === "forms" && file ? pristine(file) : null;
+    if (form) {
+      this.#forms.load(form, async () =>
+        readFields(form).then(
+          (fields) => ({ fields, why: null }),
+          (error) => ({ fields: [], why: `The form cannot be read: ${plainly(error)}` }),
+        ),
+      );
+    }
+    for (const edit of this.edits) {
+      if (edit.kind === "text" && edit.text !== "" && lackingIn(edit.text).length === 0) {
+        const { height, width } = edit.box;
+        this.#layouts.load(layoutKey(edit), async () => layOut(edit, edit.turns % 2 === 0 ? width : height));
+      }
+    }
+    this.#tryNext();
+    this.#seek();
+  }
+
+  /** Tries what is filled in, a field at a time, so that only the last of what is typed fast is. */
+  async #tryNext(): Promise<void> {
+    const [next] = this.#untried;
+    const source = next && pristine(next.file);
+    if (source && typeof next.change === "string" && !this.#trying) {
+      const { change, field, id } = next;
+      this.#trying = true;
+      await this.#refusals.load(refusalKey(id, change), async () =>
+        refusalOf(source, field.at, change).catch((error) => plainly(error)),
+      );
+      this.#trying = false;
+      // More may have come while none could start.
+      await this.#tryNext();
+    }
+  }
+
+  /** Shows the first field that can be filled, once the fields are known. */
+  #seek(): void {
+    if (this.#seeking && this.fieldsHere !== null) {
+      this.#seeking = false;
+      const first = this.fields.find(({ field, page }) => field.why === null && page !== null);
+      if (first) {
+        this.ask(first);
+      }
+    }
+  }
+
+  /** The text laid out as it is drawn, whose height only the library knows. */
+  layoutOf(edit: Edit): Layout | undefined {
+    if (edit.kind !== "text" || edit.text === "") {
+      return;
+    }
+    const found = this.#layouts.get(layoutKey(edit));
+    if (found) {
+      this.#laid.set(edit.id, found);
+    }
+    return found ?? this.#laid.get(edit.id);
+  }
+
+  /** `edit` with the box of what it shows: a text is as high as its lines. */
+  #laidOut(edit: Listed): Listed {
+    const layout = this.layoutOf(edit);
+    return layout ? { ...edit, box: within(edit, (box) => ({ ...box, height: layout.height })) } : edit;
+  }
+
+  /** Whether some of what the text `edit` draws is off its page. */
+  isOver(edit: Listed): boolean {
+    const layout = this.layoutOf(edit);
+    if (!layout) {
+      return false;
+    }
+    const { height, width, x, y } = within(edit, (box) => shifted(layout.drawn, box));
+    const size = sizeOf(edit.ref);
+    return x < -OVER || y < -OVER || x + width > size.width + OVER || y + height > size.height + OVER;
+  }
+
+  /** What is wrong with `edit`, so that it cannot be applied; null for nothing. */
+  problemOf(edit: Edit): string | null {
+    if (edit.kind === "text") {
+      const lacking = lackingIn(edit.text);
+      if (lacking.length > 0) {
+        return `The fonts do not have ${named(lacking)}`;
+      }
+      return edit.text.trim() === "" ? "Type its text" : (this.#layouts.get(layoutKey(edit))?.why ?? null);
+    }
+    if (edit.kind === "note") {
+      return edit.text.trim() === "" ? "Type its text" : null;
+    }
+    if (edit.kind === "link") {
+      if (edit.leads !== null) {
+        return desk.fileWith(edit.leads) === desk.fileWith(edit.page) ? null : "The page it leads to is gone";
+      }
+      const found = addressOf(edit.address);
+      return "why" in found ? found.why : null;
+    }
+    return null;
+  }
+
+  #notesIn(file: DeskFile): HeldNote[] {
+    return file.pages.flatMap((ref, index) => {
+      const { id: page, index: from, source, turns } = ref;
+      const size: Size = source.sizes[from] ?? { height: 1, width: 1 };
+      const found = source.kind === "pdf" ? (this.#notes.get(source)?.notes ?? []) : [];
+      const here = found.filter((note) => note.index === from);
+      // The replies go with what they are to.
+      const along = new Set(here.flatMap((note) => (this.changes.get(noteId(ref, note)) === null ? note.replies : [])));
+      return here
+        .filter(({ at }) => !along.has(at))
+        .map((note) => {
+          const id = noteId(ref, note);
+          const change = this.changes.get(id);
+          const target = note.kind === "Link" && change ? targetOf(change, file.pages.length) : null;
+          return {
+            box: turnedBox(note.box, size, turns),
+            change,
+            file,
+            id,
+            index,
+            name: noteName(note.kind),
+            note,
+            page,
+            text: note.kind === "Link" ? leadsNow(note.text, file, source) : note.text,
+            problem:
+              target && "why" in target
+                ? target.why
+                : note.kind === "Link" && change === ""
+                  ? "Enter an address"
+                  : null,
+          };
+        });
+    });
+  }
+
+  #fieldsIn(file: DeskFile): HeldField[] {
+    const source = pristine(file);
+    return (source ? (this.#forms.get(source)?.fields ?? []) : []).map((field) => {
+      const ref = field.index === null ? undefined : file.pages[field.index];
+      const id = `${file.id} ${source?.id} field ${field.at}`;
+      const change = this.changes.get(id);
+      return {
+        box: ref ? turnedBox(field.box, source?.sizes[ref.index] ?? field.box, ref.turns) : field.box,
+        change,
+        field,
+        file,
+        id,
+        index: field.index,
+        name: field.label,
+        page: ref?.id ?? null,
+        problem: typeof change === "string" ? (this.#refusals.get(refusalKey(id, change)) ?? null) : null,
+      };
+    });
+  }
+
+  /** What is to become of the annotations of `file`. */
+  notesOf(file: DeskFile): NoteChange[] {
+    return this.notes.flatMap(({ change, file: its, index, note }) => {
+      if (its !== file || change === undefined || index === null) {
+        return [];
+      }
+      const target = note.kind === "Link" && change !== null ? targetOf(change, file.pages.length) : null;
+      return [{ at: note.at, change: target && "target" in target ? target.target : change, index, kind: note.kind }];
+    });
+  }
+
+  /** What is to become of the fields of `file`, by their numbers. */
+  fieldsOf(file: DeskFile): Map<number, string | null> {
+    return new Map(
+      this.fields.flatMap(({ change, field, file: its }) =>
+        its === file && change !== undefined ? [[field.at, change] as const] : [],
+      ),
+    );
   }
 
   /** Reads the marks of `source`. */
@@ -289,10 +703,14 @@ export class Session {
 
   /** Takes up another tool. */
   use(mode: Mode): void {
-    if (mode !== this.mode && (mode === "crop" || this.mode === "crop")) {
+    const crops = mode !== this.mode && (mode === "crop" || this.mode === "crop");
+    // What it puts there next is told in place of what is selected.
+    const puts = mode in PUTS ? PUTS[mode as keyof typeof PUTS] : this.chosen?.kind;
+    const others = mode !== this.mode && this.chosen?.kind !== puts;
+    this.mode = mode;
+    if (crops || others || this.boxes[this.selected ?? ""] === undefined) {
       this.selected = null;
     }
-    this.mode = mode;
   }
 
   /** Takes up the tool that `kind` takes. */
@@ -357,8 +775,8 @@ export class Session {
 
   /** Makes what there is now one step of undo; those of one `group` in a row are one. */
   #record(note: string, { at = this.page, group, paged = 0 }: { at?: string; group?: string; paged?: number } = {}) {
-    const { edits, left } = this;
-    this.#moment = { at, edits, files: desk.files, left, note, paged: this.#moment.paged + paged };
+    const { changes, edits, left } = this;
+    this.#moment = { at, changes, edits, files: desk.files, left, note, paged: this.#moment.paged + paged };
     this.#stack.record(this.#moment, group === undefined ? {} : { group });
     this.#steps += 1;
     this.said = "";
@@ -410,6 +828,7 @@ export class Session {
     }
     this.#moment = next ?? this.#moment;
     this.edits = this.#moment.edits;
+    this.changes = this.#moment.changes;
     this.left = this.#moment.left;
     this.#steps += 1;
   }
@@ -423,7 +842,7 @@ export class Session {
     if (found !== undefined && found !== this.page) {
       this.show(found);
     }
-    this.selected = this.edits.some((edit) => edit.id === this.selected) ? this.selected : null;
+    this.selected = this.boxes[this.selected ?? ""] === undefined ? null : this.selected;
     this.marked = null;
   }
 
@@ -502,6 +921,34 @@ export class Session {
     this.wanted = id;
   }
 
+  /** Shows what a file has already, with the tool that shows it, and has its text typed unless it is to go. */
+  ask(held: HeldField | HeldNote): void {
+    const { change, id, name, page } = held;
+    if (page !== null && page !== this.page) {
+      this.show(page);
+    }
+    if ("field" in held) {
+      this.use("forms");
+    } else if ((held.note.kind === "Link") !== (this.mode === "link") || !NOTING.has(this.mode)) {
+      this.use(held.note.kind === "Link" ? "link" : "hand");
+    }
+    this.marked = null;
+    if (change !== null) {
+      this.selected = id;
+      this.asked = id;
+    }
+    announce(name);
+  }
+
+  /** Selects an edit of the page shown and has it typed in, if it says anything. */
+  open(id: string): void {
+    const edit = this.shown.find((other) => other.id === id);
+    this.selected = id;
+    if (edit && (edit.kind === "link" ? edit.leads === null : "text" in edit)) {
+      this.asked = id;
+    }
+  }
+
   /** Shows and points out a mark. */
   point({ id, index, number, page }: Mark): void {
     if (page !== this.page) {
@@ -514,33 +961,221 @@ export class Session {
   }
 
   #nameOf(id: string): string {
-    return this.edits.find((edit) => edit.id === id)?.kind ?? "box";
+    const edit = this.edits.find((other) => other.id === id);
+    return edit ? nounOf(edit).toLowerCase() : "box";
   }
 
-  /** Takes `boxes` as those of the page shown; changes `typed` by keys in a row are one step. */
-  update(boxes: Boxes, typed: boolean): void {
+  /**
+   * Takes `boxes` as those of the page shown, one of them drawn along `trace` if it is new; changes `typed` by keys in a
+   * row are one step. Gives whether anything came of it.
+   */
+  update(boxes: Boxes, typed: boolean, trace: readonly Point[] = []): boolean {
     const { ref, sheet } = this;
     if (this.mode === "crop") {
       const box = ref && boxes[cropId(ref.id)];
       if (box && sheet) {
         this.#cropTo(ref, shifted(box, sheet), typed);
       }
-      return;
+      return true;
     }
-    const known = new Map(this.edits.map((edit) => [edit.id, edit]));
-    const [changed] = Object.entries(boxes).filter(([key, now]) => known.get(key)?.box !== now);
+    const [changed] = Object.entries(boxes).filter(([key, now]) => this.boxes[key] !== now);
     if (!changed) {
-      return;
+      return false;
     }
     const [id, box] = changed;
-    const before = known.get(id);
+    const before = this.edits.find((edit) => edit.id === id);
     if (!before) {
-      this.edits = [...this.edits, { box, id, image: null, kind: "box", page: this.page, turns: 0 }];
-      this.#record("box added");
+      return this.#draw(id, box, trace);
+    }
+    const next = before.kind === "note" ? { ...box, height: NOTE, width: NOTE } : box;
+    if (sameBox(before.box, next)) {
+      return false;
+    }
+    this.edits = this.edits.map((edit) => (edit.id === id ? { ...edit, box: next } : edit));
+    this.#record(`${this.#nameOf(id)} ${sameSize(before.box, next) ? "moved" : "resized"}`, typed ? { group: id } : {});
+    return true;
+  }
+
+  /** Puts what the tool in hand draws on the page shown, in `box` or along `trace`; gives whether it did. */
+  #draw(id: string, box: Edit["box"], trace: readonly Point[]): boolean {
+    const { looks, mode, ref } = this;
+    if (!ref) {
+      return false;
+    }
+    if (mode === "highlight") {
+      const [from, to] = [trace[0], trace.at(-1)];
+      return from !== undefined && to !== undefined && this.#mark(id, from, to);
+    }
+    if (mode === "text") {
+      const { size } = looks.text;
+      const width = box.width < LEAST_TEXT ? TEXT_WIDTH : box.width;
+      this.#put({ ...looks.text, kind: "text", text: "" }, { box: { ...box, width }, id }, ref);
+      return size > 0;
+    }
+    if (mode === "link") {
+      if (Math.max(box.height, box.width) < LEAST_LINK) {
+        this.said = "Drag a box where the link goes.";
+        return false;
+      }
+      this.#put({ address: "", kind: "link", leads: null }, { box, id }, ref);
+      return true;
+    }
+    if (mode === "note") {
+      this.#place(trace[0] ?? box, ref);
+      return true;
+    }
+    if (mode === "draw") {
+      const { shape } = looks.shape;
+      const [from, to] = [trace[0] ?? box, trace.at(-1) ?? box];
+      const way = shape === "pen" ? thinned(trace) : [from, to];
+      const drawn = shape === "line" || shape === "pen" ? boxed(way, sizeOf(ref)) : { box, fractions: [] };
+      this.#put({ ...looks.shape, kind: "shape", points: drawn.fractions }, { box: drawn.box, id }, ref);
+      return true;
+    }
+    this.#put({ kind: "box" }, { box, id }, ref);
+    return true;
+  }
+
+  /** What would be marked from `from` to `to`, points of the page shown; null for nothing. */
+  marking(from: Point, to: Point): Pick<EditOf<"marking">, "box" | "quads" | "quote" | "range"> | null {
+    const { ref, wordsHere } = this;
+    if (!(ref && wordsHere)) {
+      return null;
+    }
+    const size = sizeOf(ref);
+    // The words are where the page shows them unturned.
+    const range = rangeOf(
+      wordsHere.words,
+      turnedPoint(from, size, FULL_TURN - ref.turns),
+      turnedPoint(to, size, FULL_TURN - ref.turns),
+    );
+    return range && this.#marked(ref, wordsHere, range);
+  }
+
+  #marked(ref: PageRef, { words }: PageWords, range: readonly [first: number, last: number]) {
+    const size: Size = ref.source.sizes[ref.index] ?? { height: 1, width: 1 };
+    const { quads, quote } = markedIn(words, range);
+    const corners = quads.map((quad) => quad.map((corner) => turnedPoint(corner, size, ref.turns)));
+    const { box, fractions } = boxed(corners.flat(), sizeOf(ref));
+    const count = corners[0]?.length ?? 0;
+    return { box, quads: corners.map((_, at) => fractions.slice(at * count, (at + 1) * count)), quote, range };
+  }
+
+  /** Marks the words from `from` to `to`; gives whether there are any. */
+  #mark(id: string, from: Point, to: Point): boolean {
+    const found = this.marking(from, to);
+    const { ref, wordsHere } = this;
+    if (!(found && ref)) {
+      this.said = wordsHere ? `${wordsHere.why ?? "There is no text there"}.` : "Still reading the text of the page.";
+      return false;
+    }
+    const { box, ...marked } = found;
+    this.#put({ ...this.looks.marking, ...marked, kind: "marking", text: "" }, { box, id }, ref);
+    return true;
+  }
+
+  /** What a tap at `point` of the page shown does with the tool in hand. */
+  tap(point: Point): void {
+    const { mode, ref } = this;
+    if (!ref) {
       return;
     }
-    this.edits = this.edits.map((edit) => (edit.id === id ? { ...edit, box } : edit));
-    this.#record(`${this.#nameOf(id)} ${sameSize(before.box, box) ? "moved" : "resized"}`, typed ? { group: id } : {});
+    const id = crypto.randomUUID();
+    if (mode === "highlight") {
+      if (this.#mark(id, point, point)) {
+        this.wanted = id;
+      }
+    } else if (mode === "note" || mode === "text") {
+      this.#place(point, ref);
+    }
+  }
+
+  /** Adds what the tool in hand puts there around `middle` of the page shown. */
+  place(middle: Point): void {
+    const { mode, ref } = this;
+    if (!ref) {
+      return;
+    }
+    if (mode === "highlight") {
+      // The nearest line, wherever it is.
+      const { words = [] } = this.wordsHere ?? {};
+      const [near] = words
+        .map((word) => ({ x: word.x + word.width / 2, y: word.y + word.height / 2 }))
+        .map((point) => turnedPoint(point, ref.source.sizes[ref.index] ?? { height: 1, width: 1 }, ref.turns))
+        .toSorted(
+          (one, other) =>
+            Math.hypot(one.x - middle.x, one.y - middle.y) - Math.hypot(other.x - middle.x, other.y - middle.y),
+        );
+      const id = crypto.randomUUID();
+      if (this.#mark(id, near ?? middle, near ?? middle)) {
+        this.wanted = id;
+      }
+    } else {
+      this.#place(middle, ref);
+    }
+  }
+
+  #place({ x, y }: Point, ref: PageRef): void {
+    const { looks, mode, page } = this;
+    const { width: room } = sizeOf(ref);
+    if (mode === "note") {
+      const box = { height: NOTE, width: NOTE, x: x - NOTE / 2, y: y - NOTE / 2 };
+      this.add(page, fitted(box, sizeOf(ref)), { ...looks.note, kind: "note", text: "" });
+    } else if (mode === "text") {
+      const height = looks.text.size;
+      const box = { height, width: Math.min(TEXT_WIDTH, Math.max(LEAST_TEXT, room - x)), x, y: y - height / 2 };
+      this.add(page, fitted(box, sizeOf(ref)), { ...looks.text, kind: "text", text: "" });
+    }
+  }
+
+  /** Has `edit` look or say otherwise; changes of the same in a row are one step. */
+  change(edit: Edit, how: Partial<Omit<Content, "kind">> & Readonly<Record<string, unknown>>): void {
+    const [key = ""] = Object.keys(how);
+    this.edits = this.edits.map((other) => (other.id === edit.id ? ({ ...other, ...how } as Edit) : other));
+    this.#record(`${this.#nameOf(edit.id)} changed`, { at: edit.page, group: `${edit.id} ${key}` });
+  }
+
+  /** Has what is put there next look otherwise, and what is selected too if it is of that kind. */
+  restyle<K extends keyof Looks>(kind: K, how: Partial<Looks[K]>): void {
+    this.looks = { ...this.looks, [kind]: { ...this.looks[kind], ...how } };
+    const { chosen } = this;
+    if (chosen?.kind === kind) {
+      this.change(chosen, how);
+    }
+  }
+
+  /** Moves the marking `id` by words, or with `extends` its end; changes in a row are one step. */
+  nudge(id: string, by: number, extend: boolean): void {
+    const { ref, wordsHere } = this;
+    const edit = this.edits.find((other) => other.id === id);
+    if (!(ref && wordsHere && edit?.kind === "marking")) {
+      return;
+    }
+    const [first, last] = edit.range;
+    const most = wordsHere.words.length - 1;
+    const range: [number, number] = extend ? [first, last + by] : [first + by, last + by];
+    if (range[0] < 0 || range[1] > most || range[1] < range[0]) {
+      return;
+    }
+    this.change(edit, { ...this.#marked(ref, wordsHere, range), turns: 0 });
+  }
+
+  /** Has what a file has already say `text`, or go for null, or stay as it was for undefined. */
+  amend(held: HeldField | HeldNote, text: string | null | undefined): void {
+    const { change, id, name, page } = held;
+    const was = plain("note" in held ? (held.text ?? "") : held.field.value);
+    const next = text === was ? undefined : text;
+    if (next !== change) {
+      this.changes = new Map([
+        ...[...this.changes].filter(([other]) => other !== id),
+        ...(next === undefined ? [] : [[id, next] as const]),
+      ]);
+      const what = next === undefined ? "as it was" : next === null ? "deleted" : "changed";
+      this.#record(`${name.toLowerCase()} ${what}`, {
+        at: page ?? this.page,
+        ...(typeof text === "string" && { group: id }),
+      });
+    }
   }
 
   #cropTo(ref: PageRef, box: Edit["box"], typed: boolean): void {
@@ -571,24 +1206,35 @@ export class Session {
     return places.findLast((place) => there.every((other) => !sameBox(other, place))) ?? box;
   }
 
-  /** Adds an edit to `page`, unless it is gone, and focuses it if that is shown. */
-  add(page: string, box: Edit["box"], image: ImageSource | null = null, turns = 0): void {
-    const ref = desk.fileWith(page)?.pages.find(({ id }) => id === page);
-    if (ref) {
-      const id = crypto.randomUUID();
-      this.edits = [
-        ...this.edits,
-        { box: this.#beside(box, ref), id, image, kind: image ? "image" : "box", page, turns },
-      ];
-      if (page === this.page) {
+  /** Puts `content` on the page `ref`, to be typed in or focused if that is shown. */
+  #put(content: Content, { box, id, turns = 0 }: Pick<Edit, "box" | "id"> & { turns?: number }, ref: PageRef): void {
+    const blank = isBlank(content);
+    this.edits = [
+      // One left empty is taken for a slip.
+      ...this.edits.filter((edit) => !(blank && edit.kind === content.kind && isBlank(edit))),
+      { ...content, box, id, page: ref.id, turns } as Edit,
+    ];
+    if (ref.id === this.page) {
+      if (blank) {
+        this.selected = id;
+        this.asked = id;
+      } else {
         this.wanted = id;
       }
-      this.#record(image ? "image added" : "box added", { at: page });
+    }
+    this.#record(`${nounOf(content).toLowerCase()} added`, { at: ref.id });
+  }
+
+  /** Adds an edit to `page`, unless it is gone. */
+  add(page: string, box: Edit["box"], content: Content = { kind: "box" }, turns = 0): void {
+    const ref = desk.fileWith(page)?.pages.find(({ id }) => id === page);
+    if (ref) {
+      this.#put(content, { box: this.#beside(box, ref), id: crypto.randomUUID(), turns }, ref);
     }
   }
 
-  duplicate({ box, image, page, turns }: Edit): void {
-    this.add(page, box, image, turns);
+  duplicate(edit: Edit): void {
+    this.add(edit.page, edit.box, contentOf(edit), edit.turns);
   }
 
   /** Crops `ref` as `edit` does its page: to all there is, or to the same place on it, whatever each shows now. */
@@ -619,24 +1265,25 @@ export class Session {
     const pages = edit.file.pages.filter(({ id }) => id !== edit.page && ids.includes(id));
     const count = edit.kind === "crop" ? this.#repeatCrop(edit, pages) : this.#copyTo(edit, pages);
     if (count > 0) {
-      this.#record(`${edit.kind} repeated on ${counted(count, "page")}`);
+      this.#record(`${nounOf(edit).toLowerCase()} repeated on ${counted(count, "page")}`);
     }
     this.said = count > 0 ? `Repeated on ${counted(count, "page")}` : "Already on those pages";
   }
 
   /** Puts a copy of `edit` on each of `pages` that lacks one; gives how many. */
-  #copyTo({ box, image, kind, turns }: Edit, pages: readonly PageRef[]): number {
+  #copyTo(edit: Edit, pages: readonly PageRef[]): number {
+    const { box, turns } = edit;
+    const content = contentOf(edit);
     const made = pages.flatMap((ref) => {
       const fit = fitted(box, sizeOf(ref));
       const there = this.edits.some(
         (other) =>
           other.page === ref.id &&
-          other.kind === kind &&
-          other.image === image &&
           other.turns === turns &&
-          sameBox(other.box, fit),
+          sameBox(other.box, fit) &&
+          sameContent(contentOf(other), content),
       );
-      return there ? [] : [{ box: fit, id: crypto.randomUUID(), image, kind, page: ref.id, turns }];
+      return there ? [] : [{ ...content, box: fit, id: crypto.randomUUID(), page: ref.id, turns } as Edit];
     });
     this.edits = [...this.edits, ...made];
     return made.length;
@@ -654,6 +1301,7 @@ export class Session {
 
   clear(): void {
     this.edits = [];
+    this.changes = new Map();
     this.selected = null;
     this.#record("edits cleared");
   }
@@ -680,6 +1328,7 @@ export class Session {
       }
     }
     this.edits = this.edits.filter(({ id }) => edits.every((edit) => edit.id !== id));
+    this.changes = new Map();
     this.left = left;
     this.selected = null;
     this.#record("edits applied");

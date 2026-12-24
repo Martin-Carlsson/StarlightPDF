@@ -1,11 +1,10 @@
 // What PDFs have besides the content of their pages, read once a panel needs it.
 import type { AnnotationKind } from "starlightpdf";
-import { keysOf, openSource, type PdfSource } from "../desk/source.ts";
+import { openSource, type PdfSource } from "../desk/source.ts";
 import { failedWith, plainly } from "../library.ts";
+import { catalogOf, dictionaryOf, has, orElse } from "../objects.ts";
+import type { Dictionary } from "../syntax.ts";
 
-const ANNOTATIONS = /\/Annots\b/u;
-/** A page's own actions (ISO 32000-2:2020, 12.6.3). */
-const ACTIONS = /\/AA\b/u;
 export const LINKS = "links";
 const KINDS: Partial<Record<AnnotationKind, string>> = { Link: LINKS, Widget: "form fields" };
 const OTHERS = "comments and other markings";
@@ -19,19 +18,24 @@ interface Found {
   readonly refused: boolean;
 }
 
+/** Whether `dictionary` has an entry `key`, or may have one. */
+async function mayHave(dictionary: Promise<Dictionary>, key: string): Promise<boolean> {
+  const found = await orElse(dictionary, null);
+  return found === null || has(found, key);
+}
+
 async function read(source: PdfSource): Promise<Found> {
   const pages: Set<string>[] = [];
   const pdf = await openSource(source);
   try {
     for (const index of source.sizes.keys()) {
       const page = await pdf.page({ index });
-      const written = await pdf.object({ id: await page.id() });
-      const names = new Set(ACTIONS.test(written) ? ["actions"] : []);
-      if (ANNOTATIONS.test(written)) {
-        for await (const annotation of page.annotations()) {
-          const info = await annotation.info().catch(() => null);
-          names.add((info && KINDS[info.kind]) ?? OTHERS);
-        }
+      const written = dictionaryOf(pdf, { ...(await page.id()), kind: "reference" });
+      // Its own (ISO 32000-2:2020, 12.6.3).
+      const names = new Set((await mayHave(written, "AA")) ? ["actions"] : []);
+      for await (const annotation of page.annotations()) {
+        const info = await annotation.info().catch(() => null);
+        names.add((info && KINDS[info.kind]) ?? OTHERS);
       }
       pages.push(names);
     }
@@ -45,7 +49,7 @@ async function read(source: PdfSource): Promise<Found> {
         },
         async (error: unknown) => failedWith(error, "LossRefused"),
       );
-    const labelled = keysOf(await pdf.object({ id: await pdf.catalog() })).includes("PageLabels");
+    const labelled = await mayHave(catalogOf(pdf), "PageLabels");
     return { labelled, pages, refused };
   } finally {
     await pdf.close();

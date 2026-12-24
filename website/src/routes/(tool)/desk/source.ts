@@ -1,23 +1,27 @@
 // What the pages on the desk come from. A source never changes.
-import type { Deviation, Document, Optimization } from "starlightpdf";
+import type { Deviation, Document, Optimization, Page, SignatureInfo } from "starlightpdf";
+import { whyNever } from "../editor/fillable.ts";
 import { Cancelled } from "../job.svelte.ts";
-import { displayedSize, failedWith, loadLibrary, type Size } from "../library.ts";
+import { failedWith, loadLibrary, type Size } from "../library.ts";
+import { catalogOf, dictionaryOf, entryOf, has, orElse } from "../objects.ts";
 import { askPassword } from "../password.ts";
+import { canFill } from "./form.ts";
 import { type Bookmark, readOutline } from "./outline.ts";
 
+const [QUARTER, HALF] = [90, 180];
 const IMAGE = /\.(?:jpe?g|png)$/iu;
-/** What a catalog entry holds that a rebuilt file loses (ISO 32000-2:2020, 7.7.2). */
-const LOST: readonly (readonly [entry: RegExp, name: string])[] = [
-  [/\/AcroForm\b/u, "form fields"],
-  [/\/(?:AF|EmbeddedFiles)\b/u, "attachments"],
-  [/\/StructTreeRoot\b/u, "accessibility tags"],
-  [/\/(?:AA|JavaScript|OpenAction)\b/u, "actions"],
+/** The name of a form among what is lost. */
+export const FORM = "form fields";
+/** What an entry of the catalog, or a name tree of it, holds that a rebuilt file loses (ISO 32000-2:2020, 7.7.2, 7.7.4). */
+const LOST: readonly (readonly [keys: readonly string[], name: string])[] = [
+  [["AcroForm"], FORM],
+  [["AF", "EmbeddedFiles"], "attachments"],
+  [["StructTreeRoot"], "accessibility tags"],
+  [["AA", "JavaScript", "OpenAction"], "actions"],
 ];
-/** The object that has the catalog's name trees, which are also one of its entries (7.7.4). */
-const NAMES = /\/Names (?<number>\d+) (?<generation>\d+) R/u;
+/** What is lost if the catalog cannot be told. */
+const UNREAD = "parts that cannot be read";
 
-/** Lost too, but one by one (outline.ts). */
-const OUTLINE = /\/Outlines\b/u;
 /** The entries that are kept, made anew or lost by name (7.7.2): any other is lost without one. */
 const KNOWN: ReadonlySet<string> = new Set([
   "AA",
@@ -43,8 +47,19 @@ const KNOWN: ReadonlySet<string> = new Set([
   "Version",
   "ViewerPreferences",
 ]);
-/** What an object is written with (7.3): the library escapes parentheses in strings. */
-const TOKEN = /\((?:\\.|[^\\)])*\)|<<|>>|<[^<>]*>|[[\]]|\/?[^\s()<>[\]/]+/gsu;
+/**
+ * What can be added to a signed PDF so that its signatures stay valid: notes, highlights and links; `all` is those, and
+ * values for fields that are empty.
+ */
+export type Keeps = "all" | "none" | "notes";
+
+/** What a certifying signature allows (ISO 32000-2:2020, 12.8.2.2); after another, all can be added. */
+const ALLOWED: Partial<Readonly<Record<SignatureInfo["kind"], Keeps>>> = {
+  Certification: "none",
+  CertificationAnnotations: "notes",
+  // Filling in is allowed too, but the library finds that its own is not.
+  CertificationForms: "none",
+};
 
 interface Origin {
   readonly id: string;
@@ -55,6 +70,10 @@ interface Origin {
 
 /** What is known of a PDF only once it is open. */
 interface Inside {
+  /** Whether it has a field of a kind that can be filled here. */
+  fillable: boolean;
+  /** What can be added and leave its signatures valid; `none` too if that is not certain. */
+  keeps: Keeps;
   /** What a file rebuilt from its pages leaves out besides bookmarks and its password, by name. */
   loses: readonly string[];
   /** How many more problems there are than `problems` holds. */
@@ -162,27 +181,6 @@ async function refused(task: Promise<unknown>, code: "LossRefused" | "Signatures
   }
 }
 
-/** The keys of the dictionary written as `object`. */
-export function keysOf(object: string): string[] {
-  const keys: string[] = [];
-  let depth = 0;
-  let valued = true;
-  for (const [token] of object.matchAll(TOKEN)) {
-    if (token === ">>" || token === "]") {
-      depth -= 1;
-    } else {
-      if (depth === 1) {
-        valued = !(valued && token.startsWith("/"));
-        if (!valued) {
-          keys.push(token.slice(1));
-        }
-      }
-      depth += token === "<<" || token === "[" ? 1 : 0;
-    }
-  }
-  return keys;
-}
-
 /** What a file rebuilt from the pages of `pdf` leaves out: the library tells only that it is something. */
 async function lossesOf(pdf: Document, encrypted: boolean): Promise<string[]> {
   const library = await loadLibrary();
@@ -194,13 +192,27 @@ async function lossesOf(pdf: Document, encrypted: boolean): Promise<string[]> {
   } finally {
     await trial.close();
   }
-  const catalog = await pdf.object({ id: await pdf.catalog() });
-  const { generation, number } = NAMES.exec(catalog)?.groups ?? {};
-  const names =
-    number === undefined ? "" : await pdf.object({ id: { generation: Number(generation), number: Number(number) } });
-  const found = LOST.filter(([entry]) => entry.test(catalog + names)).map(([, name]) => name);
-  const told = found.length > 0 || encrypted || OUTLINE.test(catalog);
-  return told && keysOf(catalog).every((key) => KNOWN.has(key)) ? found : [...found, "document settings"];
+  return await orElse(namedLosses(pdf, encrypted), [...((await hasFields(pdf)) ? [FORM] : []), UNREAD]);
+}
+
+async function namedLosses(pdf: Document, encrypted: boolean): Promise<string[]> {
+  const catalog = await catalogOf(pdf);
+  const trees = has(catalog, "Names") ? [await dictionaryOf(pdf, catalog.entries.get("Names"))] : [];
+  const found = LOST.filter(([keys]) => [catalog, ...trees].some((its) => keys.some((key) => has(its, key)))).map(
+    ([, name]) => name,
+  );
+  const told = found.length > 0 || encrypted || has(catalog, "Outlines");
+  return told && [...catalog.entries.keys()].every((key) => KNOWN.has(key)) ? found : [...found, "document settings"];
+}
+
+/** Whether `pdf` has a field; if its form cannot be read too. */
+async function hasFields(pdf: Document): Promise<boolean> {
+  try {
+    const { done } = await pdf.fields()[Symbol.asyncIterator]().next();
+    return done !== true;
+  } catch {
+    return true;
+  }
 }
 
 /** Whether a save would break signatures; it is cancelled before it writes. */
@@ -212,13 +224,73 @@ async function isSigned(pdf: Document): Promise<boolean> {
   );
 }
 
+/** Whether `pdf` has a field that can be filled; if its form cannot be read too, as the editor says why. */
+async function isFillable(pdf: Document): Promise<boolean> {
+  try {
+    for await (const field of pdf.fields()) {
+      if (whyNever((await field.info()).kind) === null) {
+        return true;
+      }
+    }
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+/** Whether every signature of `pdf` is intact and allows what came after it. */
+async function isIntact(pdf: Document): Promise<boolean> {
+  for await (const signature of pdf.signatures()) {
+    const { changes, intact } = await signature.verify();
+    if (!intact || changes === "Disallowed") {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** Whether a save can only add to `pdf`; it is cancelled before it writes. */
+async function isAppendable(pdf: Document): Promise<boolean> {
+  const { Sink } = await loadLibrary();
+  try {
+    await pdf.save(await Sink.inMemory(), () => false, { mode: "Incremental" });
+    return true;
+  } catch (error) {
+    return await failedWith(error, "Cancelled");
+  }
+}
+
+/** What can be added to `pdf`, which is signed, and leave its signatures valid. */
+async function addableTo(pdf: Document): Promise<Keeps> {
+  try {
+    if (!((await isAppendable(pdf)) && (await isIntact(pdf)))) {
+      return "none";
+    }
+    const allowed = new Set<Keeps>();
+    for await (const signature of pdf.signatures()) {
+      allowed.add(ALLOWED[(await signature.info()).kind] ?? "all");
+    }
+    if (allowed.size === 0 || allowed.has("none")) {
+      return "none";
+    }
+    return allowed.has("notes") || (await canFill(pdf)) !== "yes" ? "notes" : "all";
+  } catch {
+    // Such as a signature that the library cannot check.
+    return "none";
+  }
+}
+
 async function insideOf(pdf: Document, id: string, encrypted: boolean): Promise<Inside> {
+  const signed = await isSigned(pdf);
+  const loses = await lossesOf(pdf, encrypted);
   return {
-    loses: await lossesOf(pdf, encrypted),
+    fillable: loses.includes(FORM) && (await isFillable(pdf)),
+    keeps: signed ? await addableTo(pdf) : "none",
+    loses,
     moreProblems: await pdf.droppedWarnings(),
     outline: await readOutline(pdf, id),
     problems: await Array.fromAsync(pdf.warnings()),
-    signed: await isSigned(pdf),
+    signed,
   };
 }
 
@@ -232,6 +304,20 @@ export async function recall(source: PdfSource, password: string): Promise<void>
   } finally {
     await pdf.close();
   }
+}
+
+/** Points per unit of the page's user space (7.7.3.3), 1 if it gives none that is valid. */
+async function userUnit(pdf: Document, page: Page): Promise<number> {
+  const unit = await entryOf(pdf, await dictionaryOf(pdf, { ...(await page.id()), kind: "reference" }), "UserUnit");
+  return unit?.kind === "number" && unit.value > 0 ? unit.value : 1;
+}
+
+/** The size in points of `page` of `pdf` as displayed: its CropBox in its UserUnit, turned by its rotation. */
+async function displayedSize(pdf: Document, page: Page): Promise<Size> {
+  const box = await page.boundary();
+  const unit = await orElse(userUnit(pdf, page), 1);
+  const [height, width] = [box.height * unit, box.width * unit];
+  return (await page.rotation()) % HALF === QUARTER ? { height: width, width: height } : { height, width };
 }
 
 /** The PDF in `blob`, whose `password`, if it takes another, the user is asked for; throws `Cancelled` if they give none. */

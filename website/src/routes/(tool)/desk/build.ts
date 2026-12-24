@@ -5,6 +5,7 @@ import { loadLibrary, saveDocument } from "../library.ts";
 import { reportOf } from "../tools/repair/reports.svelte.ts";
 import { isSheets, noteSheets } from "../tools/sheets/made.ts";
 import { bytesOf, type DeskFile, type PageRef, pagesOf, pdfsOf, pristine, QUARTER, untouched } from "./file.ts";
+import { giveUp } from "./keeps.svelte.ts";
 import { addedUnder, bookmarkAt, outlineOf, writeOutline } from "./outline.ts";
 import { placeImage } from "./place.ts";
 import { openSource, type PdfSource, readPdf } from "./source.ts";
@@ -15,6 +16,8 @@ interface PdfPage extends PageRef {
 
 /** What `saveKept` saved each PDF with. */
 const optimized = new WeakMap<Blob, readonly Optimization[]>();
+/** What `saveAdded` saved. */
+const additions = new WeakSet<Blob>();
 
 /** Fills `made` with `pages`. */
 async function gather(made: Document, pages: readonly PageRef[]): Promise<void> {
@@ -132,6 +135,13 @@ export async function saveKept(
   return blob;
 }
 
+/** `pdf`, only added to, saved after the bytes it had, so that its signatures stay valid; reports to `job`. */
+export async function saveAdded(pdf: Document, job: Job): Promise<Blob> {
+  const blob = await saveDocument(pdf, job, { mode: "Incremental" });
+  additions.add(blob);
+  return blob;
+}
+
 /** `file` as a PDF, saved with `options`; reports to `job` if given. */
 export async function build(file: DeskFile, job: Job | null = null, options: SaveOptions = {}): Promise<Blob> {
   const source = pristine(file);
@@ -152,15 +162,36 @@ export async function build(file: DeskFile, job: Job | null = null, options: Sav
   }
 }
 
-/** `file` once `blob`, made of it with all its changes, takes its place; `before` is its size until then. */
-export async function remade(file: DeskFile, blob: Blob, before = bytesOf(file)): Promise<DeskFile> {
-  const read = await readPdf(file.name, blob, pristine(file)?.password);
+/**
+ * `file` once `blob`, made of it with all its changes, takes its place; `before` is its size until then, and `password`
+ * what opens it, null for nothing. Throws if `saveAdded` made `blob` and a signature is not valid after all.
+ */
+export async function remade(
+  file: DeskFile,
+  blob: Blob,
+  before = bytesOf(file),
+  password: string | null = pristine(file)?.password ?? null,
+): Promise<DeskFile> {
+  const read = await readPdf(file.name, blob, password ?? undefined);
   const optimizations = optimized.get(blob) ?? optimizationsOf(file);
-  // The library does not check signatures: those still there are broken by the save.
+  const isAdded = additions.has(blob);
+  if (isAdded && read.keeps === "none") {
+    giveUp(file);
+    throw new Error(
+      "Its signatures would not stay valid. Nothing was changed. Apply again to save it anyway, which breaks them.",
+    );
+  }
   const repaired = pdfsOf(file)
     .map(reportOf)
     .some((report) => report.repaired || report.problems.length + report.dropped > 0);
-  const source = { ...read, broken: read.signed, optimizations, repaired, signed: false };
+  // Any other save breaks the signatures that are still there.
+  const source = {
+    ...read,
+    broken: read.signed && !isAdded,
+    optimizations,
+    repaired: repaired && !isAdded,
+    signed: read.signed && isAdded,
+  };
   if (isSheets(file.origin)) {
     noteSheets(source);
   }

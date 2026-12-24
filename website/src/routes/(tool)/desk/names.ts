@@ -37,6 +37,6 @@ export function distinct(files: readonly DeskFile[], before: readonly DeskFile[]
 }
 
 /** `count` of `noun`, as text. */
-export function counted(count: number, noun: string): string {
-  return `${count} ${noun}${count === 1 ? "" : "s"}`;
+export function counted(count: number, noun: string, nouns = `${noun}s`): string {
+  return `${count} ${count === 1 ? noun : nouns}`;
 }

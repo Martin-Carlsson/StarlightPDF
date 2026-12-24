@@ -240,7 +240,7 @@ it("a signature that was broken stays marked so", { timeout: LIMIT }, async () =
     await page.choose(SIGNED);
     await page.click("Compress");
     // Gray files are kept even if larger.
-    await page.click("Grayscale", "switch");
+    await page.click("Greyscale", "switch");
     await page.click("Compress now");
     assert.deepEqual(await page.settled(MARKS, ["Signature broken"]), ["Signature broken"]);
     await page.click("Close");
@@ -267,7 +267,7 @@ prototype.save = async function (...given) {
   return save.apply(this, given);
 };`);
     await page.click("Compress");
-    await page.click("Grayscale", "switch");
+    await page.click("Greyscale", "switch");
     await page.click("Compress now");
     await page.click("More for baseline-rgb.pdf");
     await page.click("Remove", "menuitem");

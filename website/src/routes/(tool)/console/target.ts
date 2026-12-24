@@ -46,7 +46,8 @@ export function titleOf({ label, surface, takes, targets, title }: Tool): string
   if (surface === "editor") {
     // It opens on one page.
     const [page] = desk.targetPages;
-    return `${title} in ${page && desk.fileWith(page.id)?.name}`;
+    const file = targets ? targets()[0] : page && desk.fileWith(page.id);
+    return file ? `${title} in ${file.name}` : label;
   }
   const paged = takes === "pages" && (desk.chosen.length > 0 || !targets);
   return `${title} ${paged ? pagesText() : filesText(targets?.())}`;

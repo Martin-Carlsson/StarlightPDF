@@ -1,0 +1,184 @@
+<script lang="ts">
+import {
+  Autocomplete,
+  AutocompleteContent,
+  AutocompleteInput,
+  AutocompleteItem,
+  AutocompleteList,
+} from "@ui-sdk/svelte/autocomplete";
+import { Checkbox, CheckboxGroup, CheckboxIndicator } from "@ui-sdk/svelte/checkbox";
+import { Field, FieldDescription, FieldError, FieldLabel } from "@ui-sdk/svelte/field";
+import { Input } from "@ui-sdk/svelte/input";
+import { Label } from "@ui-sdk/svelte/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@ui-sdk/svelte/select";
+import { Textarea } from "@ui-sdk/svelte/textarea";
+import Icon from "../parts/Icon.svelte";
+import { asking } from "./asking.ts";
+import type { HeldField, Session } from "./session.svelte.ts";
+import Told from "./Told.svelte";
+
+// The fields of the form on the page shown.
+interface Props {
+  /** Why nothing can change now; null if it can. */
+  busy: string | null;
+  session: Session;
+}
+
+const { busy, session }: Props = $props();
+const fields = $derived(session.fieldsHere?.filter(({ change }) => change !== null) ?? null);
+const others = $derived(session.fields.some(({ file, page }) => file === session.file && page !== session.page));
+
+function what({ box: _, field: { kind, required, why }, page }: HeldField): string {
+  const parts = [
+    why,
+    required && "Required",
+    page === null && "Shows on no page",
+    why === null && kind === "List" && "At least one",
+  ];
+  return parts.filter((part) => typeof part === "string").join(". ");
+}
+
+/** The choices of a field, and what it has if that is none of them. */
+function choicesOf({ change, field: { choices, value } }: HeldField): readonly string[] {
+  const now = change ?? value;
+  return choices.includes(now) || now === "" ? choices : [now, ...choices];
+}
+
+/** Points out the field that has the focus. */
+function point({ id, page }: HeldField): void {
+  session.selected = page === null ? null : id;
+}
+</script>
+
+{#snippet control(one: HeldField)}
+  {const { free, kind, many, why } = $derived(one.field)}
+  {const value = $derived(one.change ?? one.field.value)}
+  {const disabled = $derived((why ?? busy) !== null)}
+  {#if kind === "Text" || (disabled && !(kind === "Dropdown" || kind === "List"))}
+    {#if many || value.includes("\n")}
+      <Textarea
+        autoResize
+        rows={2}
+        {disabled}
+        {value}
+        onfocus={() => point(one)}
+        onValueChange={(next) => session.amend(one, next)}
+        {@attach asking(session, one.id)}
+      />
+    {:else}
+      <Input
+        autocomplete="off"
+        {disabled}
+        {value}
+        onfocus={() => point(one)}
+        onValueChange={(next) => session.amend(one, next)}
+        {@attach asking(session, one.id)}
+      />
+    {/if}
+  {:else if free}
+    <Autocomplete {value} onValueChange={(next) => session.amend(one, next)}>
+      <AutocompleteInput {disabled} onfocus={() => point(one)} {@attach asking(session, one.id)} />
+      <AutocompleteContent>
+        <AutocompleteList>
+          {#each one.field.choices as choice (choice)}
+            <AutocompleteItem value={choice}>{choice}</AutocompleteItem>
+          {/each}
+        </AutocompleteList>
+      </AutocompleteContent>
+    </Autocomplete>
+  {:else if many}
+    <CheckboxGroup
+      {disabled}
+      value={value === "" ? [] : value.split("\n")}
+      onValueChange={(next) => session.amend(one, next.join("\n"))}
+    >
+      {#each one.field.choices as choice, index (choice)}
+        <Label>
+          <Checkbox value={choice} onfocus={() => point(one)} {@attach index === 0 && asking(session, one.id)}>
+            <CheckboxIndicator />
+          </Checkbox>
+          {choice}
+        </Label>
+      {/each}
+    </CheckboxGroup>
+  {:else}
+    <Select
+      items={choicesOf(one).map((choice) => ({ label: choice, value: choice }))}
+      {disabled}
+      value={value === "" ? null : value}
+      onValueChange={(next) => next !== null && session.amend(one, next)}
+    >
+      <SelectTrigger onfocus={() => point(one)} {@attach asking(session, one.id)}>
+        <SelectValue placeholder="None" />
+        <Icon name="chevron" />
+      </SelectTrigger>
+      <SelectContent>
+        {#each choicesOf(one) as choice (choice)}
+          <SelectItem value={choice}>{choice}</SelectItem>
+        {/each}
+      </SelectContent>
+    </Select>
+  {/if}
+{/snippet}
+
+{#if fields === null}
+  <p class="hint">Reading the form…</p>
+{:else if fields.length === 0}
+  <p class="empty">{session.unformed ?? (others ? "No fields on this page." : "The file has no form fields.")}</p>
+{:else}
+  <ul class="fields">
+    {#each fields as one (one.id)}
+      {const about = $derived(what(one))}
+      <li data-current={session.selected === one.id ? "" : undefined}>
+        <Field invalid={one.problem !== null}>
+          <FieldLabel>{one.name}</FieldLabel>
+          {@render control(one)}
+          {#if about !== ""}
+            <FieldDescription>{about}</FieldDescription>
+          {/if}
+          <FieldError>{one.problem}</FieldError>
+        </Field>
+        <Told
+          blocked={busy}
+          icon="delete"
+          label={`Delete field ${one.name}`}
+          onclick={() => session.amend(one, null)}
+          tip="Delete the field"
+        />
+      </li>
+    {/each}
+  </ul>
+  {#if fields.some(({ field }) => field.computed)}
+    <p class="hint">The form’s own sums and checks do not run here.</p>
+  {/if}
+{/if}
+
+<style>
+.fields {
+  display: grid;
+  gap: 0.75rem;
+  list-style: none;
+}
+
+li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0.375rem;
+  align-items: start;
+  padding-inline-start: 0.5rem;
+  border-inline-start: 2px solid transparent;
+
+  &[data-current] {
+    border-color: var(--ui-primary);
+  }
+}
+
+li :global(:is([data-slot="field"], [data-slot="select-trigger"], input:not([type="checkbox"]))) {
+  width: 100%;
+}
+
+li :global([data-slot="checkbox-group"]) {
+  display: grid;
+  gap: 0.375rem;
+}
+</style>
