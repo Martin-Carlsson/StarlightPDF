@@ -1,7 +1,7 @@
 // Serves website/build to headless Chrome as Cloudflare does (wrangler.jsonc): the headers of build/_headers alone, and
 // 404.html for an unknown path.
 import { spawn } from "node:child_process";
-import { access, mkdtemp, readFile, rm } from "node:fs/promises";
+import { access, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { createServer, type IncomingMessage } from "node:http";
 import { tmpdir } from "node:os";
 import { extname, join, resolve, sep } from "node:path";
@@ -10,6 +10,8 @@ import { chrome, SWITCHES } from "../../bindings/javascript/tests/chrome.mts";
 const SITE = resolve(import.meta.dirname, "..", "build");
 const REPORT_LIMIT = 30_000;
 const STDERR_LIMIT = 4096;
+/** Else a service worker, which shows no page, hardly runs beside other tests. */
+const FAIR = "--disable-renderer-backgrounding";
 const OK = 200;
 const NO_CONTENT = 204;
 const NOT_FOUND = 404;
@@ -35,6 +37,20 @@ const UNTIL = `const until = async (what, check) => {
 const started = (frame, what = "SvelteKit to start") =>
   until(what, () => frame.contentWindow.history.scrollRestoration === "manual");`;
 
+/** Page script: waits until the browser has a copy of the site, for which the tool's page asks once it is idle. */
+const COPIED = `for (const end = performance.now() + 20_000; !(await caches.match("/")); ) {
+  if (performance.now() > end) {
+    throw new Error("timed out waiting for the copy of the site");
+  }
+  await new Promise((done) => setTimeout(done, 50));
+}`;
+
+/** The name of a file that has the hash of its content, of which only the last character is told apart. */
+const HASHED = /(?<start>[^/]+)(?<hash>[\w-])(?<end>\.\w+)$/u;
+const NAME = /[\w.-]+\.\w+/gu;
+const TEXT = /\.(?:css|html|js|json)$/u;
+const SCRIPT = /<script>(.*?)<\/script>/gsu;
+
 const TYPES = new Map([
   [".html", HTML],
   [".js", "text/javascript"],
@@ -42,6 +58,8 @@ const TYPES = new Map([
   [".wasm", "application/wasm"],
   [".json", "application/json"],
   [".ico", "image/x-icon"],
+  [".png", "image/png"],
+  [".webmanifest", "application/manifest+json"],
 ]);
 
 /** The built file of the page at `path`: its path plus .html; the site's root is index.html. */
@@ -51,6 +69,11 @@ function builtFile(path: string): string {
   }
   return `${path.slice(1)}.html`;
 }
+/** The file of the build at `name`. */
+async function readBuilt(name: string): Promise<Uint8Array> {
+  return await readFile(join(SITE, name));
+}
+
 interface Served {
   readonly path: string;
   readonly status: number;
@@ -153,21 +176,24 @@ await fetch("/result", { method: "POST", body: JSON.stringify(report) });
 `;
 }
 
+/** What a file of the site has, by its path in the build. */
+type Read = (name: string) => Promise<Uint8Array | string>;
+
 /** The file at `path`, else its page's built file, else 404.html. */
-async function file(path: string): Promise<Reply> {
+async function file(path: string, read: Read): Promise<Reply> {
   const inside = [path.slice(1), builtFile(path)]
     .map((candidate) => resolve(SITE, candidate))
-    .filter((found) => found.startsWith(SITE + sep));
-  const read = await Promise.all(
-    inside.map((found) =>
-      readFile(found).then(
-        (body): Reply => ({ body, status: OK, type: TYPES.get(extname(found)) ?? "application/octet-stream" }),
+    .filter((one) => one.startsWith(SITE + sep));
+  const found = await Promise.all(
+    inside.map((one) =>
+      read(one.slice(SITE.length + 1)).then(
+        (body): Reply => ({ body, status: OK, type: TYPES.get(extname(one)) ?? "application/octet-stream" }),
         () => null,
       ),
     ),
   );
   return (
-    read.find((reply) => reply !== null) ?? {
+    found.find((reply) => reply !== null) ?? {
       body: await readFile(join(SITE, "404.html")),
       status: NOT_FOUND,
       type: HTML,
@@ -179,7 +205,12 @@ function pathOf(request: IncomingMessage): string {
   return decodeURIComponent(new URL(request.url ?? "/", "http://localhost").pathname);
 }
 
-async function answer(request: IncomingMessage, run: string, report: (body: unknown) => void): Promise<Reply> {
+async function answer(
+  request: IncomingMessage,
+  read: Read,
+  run: string,
+  report: (body: unknown) => void,
+): Promise<Reply> {
   const path = pathOf(request);
   if (request.method === "POST" && path === "/result") {
     const decoder = new TextDecoder();
@@ -193,20 +224,25 @@ async function answer(request: IncomingMessage, run: string, report: (body: unkn
   if (path === "/harness.html") {
     return { body: harness(run), status: OK, type: HTML };
   }
-  return file(path);
+  return file(path, read);
 }
 
-/** Serves the build and a harness page running `run`; records every request. */
-async function serve(run: string) {
+/** Serves the build, as `read` gives it, and a harness page running `run`; the browser may keep some if it `stores`; records every request. */
+async function serve(run: string, read: Read = readBuilt, stores = true) {
   const served: Served[] = [];
   const reported = Promise.withResolvers<unknown>();
   const rules = await headerRules();
   const server = createServer((request, response) => {
-    answer(request, run, reported.resolve).then(({ body, status, type }) => {
+    answer(request, read, run, reported.resolve).then(({ body, status, type }) => {
       const path = pathOf(request);
       served.push({ path, status });
       response
-        .writeHead(status, { "cache-control": "no-store", "content-type": type, ...headersFor(path, rules) })
+        .writeHead(status, {
+          "cache-control": "no-store",
+          "content-type": type,
+          ...headersFor(path, rules),
+          ...(!stores && { "cache-control": "no-store" }),
+        })
         .end(body);
     }, reported.reject);
   });
@@ -230,6 +266,45 @@ async function serve(run: string) {
   };
 }
 
+/** The part of a CSP that allows `script`. */
+async function hashOf(script: string): Promise<string> {
+  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(script));
+  return `sha256-${btoa(String.fromCharCode(...new Uint8Array(hash)))}`;
+}
+
+/** The site's next version: each file named by its content has another name. */
+async function newer(): Promise<Read> {
+  const { version } = JSON.parse(await readFile(join(SITE, "_app", "version.json"), "utf8")) as { version: string };
+  const names = new Map<string, string>();
+  for (const path of await readdir(join(SITE, "_app", "immutable"), { recursive: true })) {
+    const { end, hash, start } = HASHED.exec(path)?.groups ?? {};
+    if (start !== undefined) {
+      names.set(`${start}${hash}${end}`, `${start}${hash === "x" ? "y" : "x"}${end}`);
+    }
+  }
+  const before = new Map([...names].map(([name, next]) => [next, name]));
+  function renewed(text: string): string {
+    return text.replaceAll(version, `${version}1`).replace(NAME, (name) => names.get(name) ?? name);
+  }
+  return async (path) => {
+    const start = path.lastIndexOf("/") + 1;
+    const name = path.slice(start);
+    if (names.has(name)) {
+      throw new Error(`${path} is of the version before`);
+    }
+    const read = await readBuilt(`${path.slice(0, start)}${before.get(name) ?? name}`);
+    if (!TEXT.test(name)) {
+      return read;
+    }
+    const text = new TextDecoder().decode(read);
+    let next = renewed(text);
+    for (const [, script = ""] of text.matchAll(SCRIPT)) {
+      next = next.replaceAll(await hashOf(script), await hashOf(renewed(script)));
+    }
+    return name.endsWith(".html") ? next.replace("<html", "<html data-newer") : next;
+  };
+}
+
 /**
  * What `use` gives beside a new headless Chrome started with `arg`; `use` gets its DevTools address, if it has one. If it
  * takes too long, the error has what `stuck` gives.
@@ -240,7 +315,7 @@ async function withChrome<T>(
   stuck: () => Promise<string> = async () => "",
 ): Promise<T> {
   const profile = await mkdtemp(join(tmpdir(), "starlightpdf-site-"));
-  const browser = spawn(chrome(), [...SWITCHES, `--user-data-dir=${profile}`, arg], {
+  const browser = spawn(chrome(), [...SWITCHES, FAIR, `--user-data-dir=${profile}`, arg], {
     stdio: ["ignore", "ignore", "pipe"],
   });
   const devtools = Promise.withResolvers<string>();
@@ -294,4 +369,4 @@ async function browse(run: string, before?: (origin: string) => Promise<void>) {
   }
 }
 
-export { browse, builtFile, NOT_FOUND, OK, SITE, serve, UNTIL, withChrome };
+export { browse, builtFile, COPIED, NOT_FOUND, newer, OK, type Read, readBuilt, SITE, serve, UNTIL, withChrome };

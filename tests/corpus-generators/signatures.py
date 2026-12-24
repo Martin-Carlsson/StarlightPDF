@@ -13,6 +13,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from pdf import numbered, stream, write
+from security import AESV2, IV, cbc, encrypted, object_key, sealed
 
 # DER tags and the longest length of one byte (X.690, 8.1.2, 8.1.3).
 BOOLEAN, INTEGER, BIT_STRING, OCTET_STRING, NULL_TAG, OID = 1, 2, 3, 4, 5, 6
@@ -933,29 +934,104 @@ def docmdp(transform: str) -> str:
     )
 
 
-def certified(transform: str, page: str = PAGE, content: bytes = CONTENT) -> bytes:
-    """Return `page`, drawing `content`, certified by object 10 of DocMDP `transform`.
+def form(references: str = "", permissions: str = "") -> list[str | bytes]:
+    """Return the objects of a page of the fields Certifier, Name and Approver.
 
-    Fields: Certifier (5, signed), Name (6, a text field) and Approver (7, unsigned)
-    (12.8.2.2).
+    Certifier (5) is signed by object 10, of `references`; Name (6) is a text field
+    without a value; Approver (7) is unsigned. `permissions` are of the catalog.
     """
-    form = (
+    fields = (
         "/AcroForm << /Fields [5 0 R 6 0 R 7 0 R] /SigFlags 3 "
         "/DR << /Font << /Helv 8 0 R >> >> /DA (/Helv 0 Tf 0 g) >>"
     )
-    return write(
+    return [
+        f"<< /Type /Catalog /Pages 2 0 R {fields}{permissions} >>",
+        TREE,
+        PAGE.format("5 0 R 6 0 R 7 0 R"),
+        stream("<< ", CONTENT),
+        f"<< /FT /Sig /T (Certifier) /V 10 0 R {WIDGET} >>",
+        text_field("", 9),
+        f"<< /FT /Sig /T (Approver) {WIDGET} >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        appearance(""),
+        signature(f"{SIGNED_AT}{references}"),
+    ]
+
+
+def certified(transform: str, page: str = PAGE, content: bytes = CONTENT) -> bytes:
+    """Return form() on `page`, drawing `content`, certified of DocMDP `transform`.
+
+    (12.8.2.2).
+    """
+    bodies = form(f" {docmdp(transform)}", " /Perms << /DocMDP 10 0 R >>")
+    bodies[2] = page.format("5 0 R 6 0 R 7 0 R")
+    bodies[3] = stream("<< ", content)
+    return write(bodies)
+
+
+def replaced(bodies: dict[int, str | bytes]) -> bytes:
+    """Return form() with `bodies` for its objects by number, those past it added."""
+    filled = {**dict(enumerate(form(), 1)), **bodies}
+    return write([filled[at] for at in sorted(filled)])
+
+
+def locked() -> bytes:
+    """Return form() whose signature locks all fields and permits no change.
+
+    By its reference (FieldMDP, 12.8.2.4) and its field (Lock, 12.7.5.5).
+    """
+    lock = "/Lock << /Type /SigFieldLock /Action /All /P 1 >>"
+    reference = (
+        "<< /Type /SigRef /TransformMethod /FieldMDP /TransformParams "
+        "<< /Type /TransformParams /Action /All /V /1.2 >> >>"
+    )
+    return replaced(
+        {
+            5: f"<< /FT /Sig /T (Certifier) /V 10 0 R {lock} {WIDGET} >>",
+            10: signature(f"{SIGNED_AT} /Reference [{reference}]"),
+        }
+    )
+
+
+def unsealed() -> bytes:
+    """Return form() encrypted as encrypted_page(), but for what Name has.
+
+    Its value, and the appearance that shows text, are as in a file that is not
+    encrypted, and shorter than the initialization vector they lack (7.6.3.1).
+    """
+    bodies = form()
+    texts = {
+        1: b"/Helv 0 Tf 0 g",
+        5: b"Certifier",
+        6: b"/Helv 12 Tf 0 g",
+        7: b"Approver",
+    }
+    for at, text in texts.items():
+        plain = f"({text.decode()})"
+        bodies[at - 1] = str(bodies[at - 1]).replace(plain, sealed(at, text))
+    name = str(bodies[5]).replace("(Name)", f"{sealed(6, b'Name')} /V (Ada Lovelace)")
+    bodies[5] = name
+    bodies[3] = stream("<< ", cbc(object_key(4), IV, CONTENT))
+    keys = "<< /Type /XObject /Subtype /Form /BBox [0 0 160 20] /Resources << >> "
+    bodies[8] = stream(keys, b"BT(Ada)Tj ET")
+    bodies[9] = signature()
+    return encrypted(4, AESV2, bodies)
+
+
+def encrypted_page() -> bytes:
+    """Return single() encrypted by AESV2 under the user password user (7.6)."""
+    content = cbc(object_key(4), IV, CONTENT)
+    return encrypted(
+        4,
+        AESV2,
         [
-            f"<< /Type /Catalog /Pages 2 0 R {form} /Perms << /DocMDP 10 0 R >> >>",
+            f"<< /Type /Catalog /Pages 2 0 R {FORM} >>",
             TREE,
-            page.format("5 0 R 6 0 R 7 0 R"),
+            PAGE.format("5 0 R"),
             stream("<< ", content),
-            f"<< /FT /Sig /T (Certifier) /V 10 0 R {WIDGET} >>",
-            text_field("", 9),
-            f"<< /FT /Sig /T (Approver) {WIDGET} >>",
-            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
-            appearance(""),
-            signature(f"{SIGNED_AT} {docmdp(transform)}"),
-        ]
+            f"<< /FT /Sig /T {sealed(5, b'Signature')} /V 6 0 R {WIDGET} >>",
+            signature(),
+        ],
     )
 
 
@@ -1099,6 +1175,14 @@ def files() -> dict[str, bytes]:
     first = Signing(pkcs1(pki.key, SHA256, plain=True), pki.signer, SHA256, chain[::-1])
     approval, cms = seal(single(signature(APPROVAL)), first.cms)
     wide = single(signature(" /Reason (Outside the signed bytes)" + SIGNED_AT))
+    fonts = "/Resources << /Font << /Helv 8 0 R >> >>"
+    words: dict[int, str | bytes] = {
+        3: PAGE.format("5 0 R 6 0 R 7 0 R").replace("/Resources << >>", fonts),
+        4: stream("<< ", b"BT /Helv 12 Tf 20 100 Td (Two parties) Tj ET"),
+    }
+    worded = seal(replaced(words), rsa.cms)[0]
+    later = {7: f"<< /FT /Sig /T (Approver) /V 11 0 R {WIDGET} >>"}
+    approver = signature(" /Reason (Approved) /M (D:20250201120000Z)")
     out = {
         "signatures/root.der": pki.root.der,
         "signatures/other-root.der": pki.other.der,
@@ -1109,6 +1193,16 @@ def files() -> dict[str, bytes]:
         "signatures/approval.pdf": approval,
         "signatures/byte-changed.pdf": approval.replace(b"180 180 l", b"180 181 l"),
         "signatures/wide-gap.pdf": seal(wide, rsa.cms, b"signed bytes)")[0],
+        "signatures/approval-encrypted.pdf": seal(encrypted_page(), rsa.cms)[0],
+        # Name shows text without a value (12.7.4.3).
+        "signatures/approval-form-shown.pdf": seal(
+            replaced({9: appearance("Ada Lovelace")}), rsa.cms
+        )[0],
+        "signatures/approval-form-locked.pdf": seal(locked(), rsa.cms)[0],
+        "signatures/approval-form-unsealed.pdf": seal(unsealed(), rsa.cms)[0],
+        "signatures/approval-twice.pdf": seal(
+            update(worded, {**later, 11: approver}), rsa.cms
+        )[0],
         "signatures/approval-changed.pdf": update(approval, REDRAW),
         "signatures/issuer-not-ca.pdf": signed(
             Signing(rsa.signer, pki.orphan, SHA256, [pki.orphan, pki.not_ca])
@@ -1157,8 +1251,6 @@ def files() -> dict[str, bytes]:
                 signing, "ETSI.CAdES.detached"
             )
     by_p = {p: seal(certified(p), rsa.cms)[0] for p in ("/P 1 ", "", "/P 2 ", "/P 3 ")}
-    later = {7: f"<< /FT /Sig /T (Approver) /V 11 0 R {WIDGET} >>"}
-    approver = signature(" /Reason (Approved) /M (D:20250201120000Z)")
     out |= {
         "signatures/certification-p1.pdf": by_p["/P 1 "],
         "signatures/certification-p2.pdf": by_p[""],

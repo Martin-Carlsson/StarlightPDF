@@ -26,6 +26,8 @@ class PageError extends Error {}
 interface Event {
   readonly method?: string;
   readonly params?: Record<string, unknown>;
+  /** Of the worker it is from. */
+  readonly sessionId?: string;
 }
 
 /** The result of a DevTools command, for the worker with that session if given. */
@@ -105,7 +107,7 @@ async function evaluate(send: Send, expression: string): Promise<unknown> {
  */
 async function withPage<T>(
   url: string,
-  use: (page: SendTo, browser: Send) => Promise<T>,
+  use: (page: SendTo, browser: SendTo) => Promise<T>,
   heard?: (event: Event) => void,
   stuck?: () => Promise<string>,
 ): Promise<T> {

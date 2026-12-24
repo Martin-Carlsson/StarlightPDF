@@ -65,6 +65,7 @@ export default defineConfig({
           "connect-src": ["self"],
           "form-action": ["none"],
           "img-src": ["self", "blob:"],
+          "manifest-src": ["self"],
           // The inline script of app.html, which puts the saved colour scheme on <html> before the first paint.
           "script-src": ["self", "wasm-unsafe-eval", "sha256-Hw3wXuvvib2FxGi09t4yw/tFqDkd/nxR97Le5LzK+eg="],
           "style-src": ["self"],

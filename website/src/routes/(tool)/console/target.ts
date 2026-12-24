@@ -14,11 +14,16 @@ export function filesText(files: readonly DeskFile[] = desk.targets, all = "all 
   return `${files.length === desk.files.length ? all : ""}${counted(files.length, "file")}${without}`;
 }
 
+/** Whether the keys act on whole files. */
+function isWhole(): boolean {
+  const { chosen, targets } = desk;
+  return chosen.length === 0 || chosen.length === targets.reduce((sum, { pages }) => sum + pages.length, 0);
+}
+
 /** The selected pages and their files, or those alone if nothing else is in them. */
 export function pagesText(all?: string): string {
   const { chosen, targets } = desk;
-  const whole = chosen.length === 0 || chosen.length === targets.reduce((sum, { pages }) => sum + pages.length, 0);
-  return whole ? filesText(targets, all) : `${counted(chosen.length, "page")} in ${filesText(targets, "")}`;
+  return isWhole() ? filesText(targets, all) : `${counted(chosen.length, "page")} in ${filesText(targets, "")}`;
 }
 
 /** What the display says that the keys act on. */
@@ -46,8 +51,12 @@ export function titleOf({ label, surface, takes, targets, title }: Tool): string
   if (surface === "editor") {
     // It opens on one page.
     const [page] = desk.targetPages;
-    return `${title} in ${page && desk.fileWith(page.id)?.name}`;
+    const file = targets ? targets()[0] : page && desk.fileWith(page.id);
+    return file ? `${title} in ${file.name}` : label;
   }
   const paged = takes === "pages" && (desk.chosen.length > 0 || !targets);
+  if (paged && !isWhole() && title.endsWith(" in")) {
+    return `${title.slice(0, -" in".length)} on ${counted(desk.chosen.length, "page")} of ${filesText(desk.targets, "")}`;
+  }
   return `${title} ${paged ? pagesText() : filesText(targets?.())}`;
 }

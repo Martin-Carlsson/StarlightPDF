@@ -32,11 +32,15 @@ case $1 in
   *) exit 1 ;;
 esac
 """
-PARTS = (
-    '{"include":[{"area":"website","os":"ubuntu-26.04","part":"1/2"},'
-    '{"area":"website","os":"ubuntu-26.04","part":"2/2"}]}'
+PARTS = ("1/3", "2/3", "3/3")
+JOBS = ",".join(
+    f'{{"area":"website","os":"ubuntu-26.04","part":"{part}"}}' for part in PARTS
 )
-TESTS = ("dev", "new", "site", "stars", "tool-console", "tool-new")
+# The website's test files, and one of each kind that no part names.
+TESTS = sorted(
+    {path.name for path in (ROOT / "website/tests").glob("*.test.mts")}
+    | {"new.test.mts", "tool-new.test.mts"}
+)
 # Logs a test run's files.
 NODE = """#!/bin/sh
 [ "$1" = --test ] || exit 0
@@ -187,7 +191,7 @@ def tested(*part: str) -> list[str]:
             (root / path).touch()
         (root / "target/website/package/LICENSE").touch()
         for name in TESTS:
-            (root / f"website/tests/{name}.test.mts").touch()
+            (root / "website/tests" / name).touch()
         for name in ("biome", "npx", "svelte-check", "svelte-kit", "tsc", "vite"):
             (tools / name).write_text("#!/bin/sh\n")
         (tools / "wasm-bindgen").write_text("#!/bin/sh\n")
@@ -523,7 +527,7 @@ class Deploy(unittest.TestCase):
     """A push to main deploys the website it changes; the nightly tags and deploys."""
 
     def test_push_deploys_without_tagging(self) -> None:
-        """A push of website changes, or of commits, checks both parts, then deploys."""
+        """A push of website changes, or of commits, checks every part, then deploys."""
         cases = {
             "website": (WEBSITE, PARENT, True),
             "other": (OTHER, PARENT, False),
@@ -533,7 +537,8 @@ class Deploy(unittest.TestCase):
             with self.subTest(case):
                 out = areas("push", changed, before)
                 self.assertEqual(out.get("website", ""), "true" if deploys else "")
-                self.assertEqual(out.get("matrix", ""), PARTS if deploys else "")
+                want = f'{{"include":[{JOBS}]}}' if deploys else ""
+                self.assertEqual(out.get("matrix", ""), want)
                 results = simulate("push", MAIN, {"changes": out})
                 want = "changes check deploy" if deploys else "changes"
                 self.assertEqual(ran(results), want)
@@ -585,11 +590,11 @@ class Deploy(unittest.TestCase):
                 for job in ("tag", "deploy", "issue"):
                     self.assertEqual(results[job], "skipped")
 
-    def test_website_checked_in_both_parts(self) -> None:
-        """The matrix holds both parts of the website's check, each once."""
+    def test_website_checked_in_every_part(self) -> None:
+        """The matrix holds every part of the website's check, each once."""
         matrix = areas("pull_request", WEBSITE)["matrix"]
-        self.assertIn(PARTS[len('{"include":[') : -len("]}")], matrix)
-        self.assertEqual(matrix.count('"part"'), 2)
+        self.assertIn(JOBS, matrix)
+        self.assertEqual(matrix.count('"part"'), len(PARTS))
 
     def test_area_step_passes_the_event(self) -> None:
         """An area only for the nightly and runs by hand is in their matrix alone."""
@@ -631,7 +636,7 @@ class Scripts(unittest.TestCase):
     def test_part_reaches_the_check(self) -> None:
         """Each system's check gets the job's area and, if it has one, its part."""
         for system in ("Linux", "macOS", "Windows"):
-            for area, part in (("website", "1/2"), ("core", "")):
+            for area, part in (("website", "1/3"), ("core", "")):
                 with self.subTest(system=system, area=area):
                     self.assertEqual(
                         checked(system, area, part), f"{area} {part}".strip()
@@ -660,14 +665,18 @@ class Scripts(unittest.TestCase):
                 self.assertIs(reported(cancelled, notes), opens)
 
     def test_every_file_runs_in_one_part(self) -> None:
-        """Both parts together run each test file once, as no argument does."""
-        every = sorted(f"website/tests/{name}.test.mts" for name in TESTS)
-        for ran_files in (tested(), tested("1/2") + tested("2/2")):
+        """The parts together run each test file once, as no argument does."""
+        every = [f"website/tests/{name}" for name in TESTS]
+        for ran_files in (tested(), [file for part in PARTS for file in tested(part)]):
             self.assertEqual(" ".join(sorted(ran_files)), " ".join(every))
 
     def test_deployed_build_is_tested(self) -> None:
         """The build to deploy runs every test file but the tool's and the server's."""
-        every = [f"website/tests/{name}.test.mts" for name in ("new", "site", "stars")]
+        every = [
+            f"website/tests/{name}"
+            for name in TESTS
+            if not name.startswith(("dev.", "tool-"))
+        ]
         self.assertEqual(" ".join(sorted(tested("deploy"))), " ".join(every))
 
     def test_newest(self) -> None:

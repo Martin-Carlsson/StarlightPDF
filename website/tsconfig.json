@@ -13,12 +13,18 @@
     "noUncheckedSideEffectImports": true,
     "noUnusedLocals": true,
     "noUnusedParameters": true,
-    "paths": { "starlightpdf": ["../target/website/package/index.d.ts"] },
+    "paths": {
+      // For Biome, which does not see the modules that SvelteKit's types declare; TypeScript prefers those.
+      "$app/*": ["./node_modules/@sveltejs/kit/src/runtime/app/*/index.js"],
+      "starlightpdf": ["../target/website/package/index.d.ts"]
+    },
     // Off would fail on @mdsvex/render's declarations, which break exactOptionalPropertyTypes. tests/tsconfig.json turns it off.
     "skipLibCheck": true,
     "strict": true
   },
   // svelte-check type-checks Svelte files through it with TypeScript 7.
   "contentMappers": [{ "package": "@sveltejs/ts-content-mapper", "include": ["src/**/*"] }],
-  "include": ["src", "vite.config.ts"]
+  "include": ["src", "vite.config.ts"],
+  // A project of its own, as its globals are a worker's.
+  "exclude": ["src/service-worker"]
 }

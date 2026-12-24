@@ -220,7 +220,7 @@ it("once compressed, a file is left alone, and shows its first size", { timeout:
     const shown = 'document.querySelector(".tray-size").textContent.split("→")[0].replace(/\\s+/gu, " ").trim()';
     const before = await page.run(`return ${shown};`);
     await page.click("Compress");
-    await page.click("Grayscale", "switch");
+    await page.click("Greyscale", "switch");
     await page.click("Compress now");
     assert.deepEqual(await page.settled(ARROWS, [true]), [true]);
     const once = await page.download("Download noise.pdf");
@@ -238,6 +238,48 @@ it("once compressed, a file is left alone, and shows its first size", { timeout:
     await page.click("Undo");
     await page.click("Undo");
     assert.equal(String(await page.download("Download noise.pdf")), String(first));
+  });
+});
+
+it("sizes before and after are both shown only if they do not read the same", { timeout: LIMIT }, async () => {
+  await onTool(async (page) => {
+    const pages = `const pdf = await Document.create();
+for (let index = 0; index < 4; index += 1) {
+  await pdf.insertBlankPage({ height: 100, width: 100 });
+}`;
+    // A JPEG image stays as it is: with a comment that makes it 9700 bytes, what is saved is lost in the rounding.
+    const noise = `const canvas = new OffscreenCanvas(8, 8);
+canvas.getContext("2d").fillRect(0, 0, 8, 8);
+const plain = new Uint8Array(await (await canvas.convertToBlob({ type: "image/jpeg" })).arrayBuffer());
+const jpeg = new Uint8Array(9700);
+const length = jpeg.length - plain.length;
+let state = 1;
+jpeg.set(plain.subarray(0, 2));
+for (let at = 2; at < length + 2; at += 1) {
+  state = (state * 48271) % 2147483647;
+  jpeg[at] = state % 256;
+}
+jpeg.set([0xff, 0xfe, (length - 2) >> 8, (length - 2) % 256], 2);
+jpeg.set(plain.subarray(2), length + 2);
+await (await pdf.page({ index: 0 })).drawImage(await Source.fromBytes(jpeg), null, null, { height: 100, width: 100 });`;
+    const names = ["noise.pdf", "plain.pdf"];
+    const before = [await page.give("noise.pdf", `${pages}\n${noise}`), await page.give("plain.pdf", pages)];
+    assert.deepEqual(await page.settled(ARROWS, [false, false]), [false, false]);
+    await page.click("Compress");
+    await page.check("Keep images");
+    await page.click("Compress now");
+    assert.deepEqual(await page.settled(ARROWS, [false, true]), [false, true]);
+    const told = `[...document.querySelectorAll("[role=dialog] .panel-told p")].slice(0, 2).map((line) =>
+  [line.textContent.split(":")[0], line.textContent.includes("→")])`;
+    const lines = [
+      ["noise.pdf", false],
+      ["plain.pdf", true],
+    ];
+    assert.deepEqual(await page.settled(told, lines), lines);
+    for (const [index, name] of names.entries()) {
+      const after = await size(page, name);
+      assert.ok(after < (before[index] ?? 0), `${name}: ${after} bytes of ${before[index]}`);
+    }
   });
 });
 
@@ -277,7 +319,7 @@ it("a compressed file keeps its password, and shows its page without asking for 
     await page.press("enter");
     await page.click("Compress");
     // Gray files are kept even if larger.
-    await page.click("Grayscale", "switch");
+    await page.click("Greyscale", "switch");
     await page.click("Compress now");
     const remade = `${inTray("r4-aes-128.pdf", ".tray-size")}?.textContent.includes("→")`;
     assert.equal(await page.settled(remade, true), true);
@@ -311,7 +353,7 @@ it("grayscale leaves no colour", { timeout: LIMIT }, async () => {
     await addNoise(page);
     assert.ok(((await page.read("noise.pdf", COLOURFULNESS)) as number) > 0);
     await page.click("Compress");
-    await page.reach("Grayscale");
+    await page.reach("Greyscale");
     await page.press("space");
     await page.click("Compress now");
     assert.equal(await page.read("noise.pdf", COLOURFULNESS), 0);
@@ -336,7 +378,7 @@ it("a file is made gray once, also one whose gray saves as other bytes each time
   await onTool(async (page) => {
     await page.choose(corpus("optimize", "gray-shared-indexed.pdf"));
     await page.click("Compress");
-    await page.click("Grayscale", "switch");
+    await page.click("Greyscale", "switch");
     await page.click("Compress now");
     assert.deepEqual(await page.settled(ARROWS, [true]), [true]);
     const once = await page.download("Download gray-shared-indexed.pdf");

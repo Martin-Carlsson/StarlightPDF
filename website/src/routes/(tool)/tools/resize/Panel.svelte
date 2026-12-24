@@ -9,7 +9,7 @@ import LossNote from "../../parts/LossNote.svelte";
 import NumberField from "../../parts/NumberField.svelte";
 import PaperField from "../../parts/PaperField.svelte";
 import { LONGEST, MM, paperSize, sizeText } from "../../parts/papers.ts";
-import { noted } from "../../parts/text.ts";
+import { changeText, noted } from "../../parts/text.ts";
 import { wholeProblem } from "../../parts/whole.ts";
 import type { PanelProps } from "../../tools.ts";
 import { LINKS, reader } from "../inside.svelte.ts";
@@ -39,7 +39,7 @@ const files = $derived(desk.targets.filter((file) => file.pages.some((page) => s
 const changes = $derived([
   ...Map.groupBy(scales, ([page, scale]) => {
     const size = sizeOf(page);
-    return `${sizeText(size)} → ${sizeText(scaled(size, scale))}`;
+    return changeText(sizeText(size), sizeText(scaled(size, scale)));
   }),
 ]);
 

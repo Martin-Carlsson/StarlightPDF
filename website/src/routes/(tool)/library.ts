@@ -2,9 +2,6 @@
 import type { Document, ErrorCode, Page, RenderOptions, SaveOptions, Sink } from "starlightpdf";
 import type { Job } from "./job.svelte.ts";
 
-const QUARTER = 90;
-const HALF = 180;
-const UNIT = /\/UserUnit (?<value>[+\d.]+)(?: (?<generation>\d+) R)?/u;
 const UNSUPPORTED = "It uses something that is not supported yet.";
 export const NOT_LOADED = "The PDF tools could not be loaded. Check your connection.";
 const PERIOD = /\.$/u;
@@ -85,11 +82,11 @@ async function toBlob(sink: Sink, type: string): Promise<Blob> {
   return new Blob([bytes.slice()], { type });
 }
 
-/** Saves `pdf`, whose signatures, if it has any, break; reports to `job` if given. */
+/** Saves `pdf`, whose signatures, if it has any, break unless it is only added to; reports to `job` if given. */
 export async function saveDocument(pdf: Document, job: Job | null = null, options: SaveOptions = {}): Promise<Blob> {
   const library = await loadLibrary();
   const sink = await library.Sink.inMemory();
-  await pdf.save(sink, job?.report ?? null, { ...options, breakSignatures: true });
+  await pdf.save(sink, job?.report ?? null, { ...options, breakSignatures: options.mode !== "Incremental" });
   return toBlob(sink, "application/pdf");
 }
 
@@ -108,25 +105,6 @@ export async function renderPage(
 export interface Size {
   readonly height: number;
   readonly width: number;
-}
-
-/** Points per unit of the page's user space (ISO 32000-2:2020, 7.7.3.3), 1 if it gives none that is valid. */
-async function userUnit(pdf: Document, page: Page): Promise<number> {
-  const { generation, value } = UNIT.exec(await pdf.object({ id: await page.id() }))?.groups ?? {};
-  const written =
-    generation === undefined
-      ? value
-      : await pdf.object({ id: { generation: Number(generation), number: Number(value) } });
-  const unit = Number(written);
-  return unit > 0 ? unit : 1;
-}
-
-/** The size in points of `page` of `pdf` as displayed: its CropBox in its UserUnit, turned by its rotation. */
-export async function displayedSize(pdf: Document, page: Page): Promise<Size> {
-  const box = await page.boundary();
-  const unit = await userUnit(pdf, page);
-  const [height, width] = [box.height * unit, box.width * unit];
-  return (await page.rotation()) % HALF === QUARTER ? { height: width, width: height } : { height, width };
 }
 
 /** `name` without its extension. */
