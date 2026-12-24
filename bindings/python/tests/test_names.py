@@ -30,6 +30,7 @@ TYPED = {
     "ImageFormat",
     "Imposition",
     "Optimization",
+    "OutputFormat",
     "Permission",
     "RasterFormat",
     "RenderUsage",

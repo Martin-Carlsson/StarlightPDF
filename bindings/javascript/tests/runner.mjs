@@ -7,6 +7,7 @@ import { rendered, withinRender } from "./conformance/render.mjs";
 import { annotate, redact } from "./conformance/redact.mjs";
 import { insertPages } from "./conformance/insert.mjs";
 import { blocks } from "./conformance/blocks.mjs";
+import { convertTo } from "./conformance/convert.mjs";
 import { bookmarks } from "./conformance/bookmarks.mjs";
 import { fields } from "./conformance/forms.mjs";
 import { attempt, draw, number, read as readDrawn } from "./conformance/draw.mjs";
@@ -1812,6 +1813,7 @@ async function check(api, environment, operation, args, expected) {
         "annotate",
         "blocks",
         "bookmarks",
+        "convert_to",
         "fields",
         "impose",
         "insert_pages",
@@ -1834,6 +1836,8 @@ async function check(api, environment, operation, args, expected) {
       actual = await redact(api, environment, kind === "file", args, expected);
     } else if (known && name === "blocks") {
       actual = await blocks(api, environment, kind === "file", args, expected);
+    } else if (known && name === "convert_to") {
+      actual = await convertTo(api, environment, kind === "file", args, expected);
     } else if (known && name === "bookmarks") {
       actual = await bookmarks(api, environment, kind === "file", args);
     } else if (known && name === "fields") {
