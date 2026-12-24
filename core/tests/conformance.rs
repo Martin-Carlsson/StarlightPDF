@@ -6,6 +6,8 @@ extern crate alloc;
 mod blocks;
 #[path = "conformance/bookmarks.rs"]
 mod bookmarks;
+#[path = "conformance/convert.rs"]
+mod convert;
 #[path = "conformance/decode.rs"]
 mod decode;
 #[path = "conformance/draw.rs"]
@@ -222,6 +224,17 @@ const OPTIMIZATIONS: [(Optimization, &str); 5] = [
     (Optimization::Linearize, "Linearize"),
     (Optimization::ObjectStreams, "ObjectStreams"),
     (Optimization::SubsetFonts, "SubsetFonts"),
+];
+
+/// The families whose module's `call` takes the operation, `_file` or not, the path, the arguments after it and the
+/// expected value.
+const PATHED: [(&str, Pathed); 6] = [
+    ("blocks", blocks::call),
+    ("bookmarks", bookmarks::call),
+    ("convert_to", convert::call),
+    ("fields", forms::call),
+    ("insert_pages", insert::call),
+    ("render", render::call),
 ];
 
 /// Each permission's name.
@@ -518,6 +531,9 @@ enum Object {
     Reference(ObjectId),
 }
 
+/// A family module's `call`, as [`PATHED`] lists them.
+type Pathed = fn(&str, bool, &str, &[&str], &str) -> Result<String, String>;
+
 /// A page edit of a case.
 #[derive(Clone, Debug)]
 enum Turn {
@@ -601,35 +617,13 @@ fn call(operation: &str, args: &[&str], expected: &str) -> Result<String, String
         }
         found
     };
-    if family == "render" && operation != family {
+    if operation != family
+        && let Some(&(_, pathed)) = PATHED.iter().find(|&&(name, _)| name == family)
+    {
         let (&relative, rest) = args
             .split_first()
             .ok_or_else(|| format!("{operation} takes a path"))?;
-        return render::call(operation, file, relative, rest, expected);
-    }
-    if family == "blocks" && operation != family {
-        let (&relative, rest) = args
-            .split_first()
-            .ok_or_else(|| format!("{operation} takes a path"))?;
-        return blocks::call(operation, file, relative, rest, expected);
-    }
-    if family == "bookmarks" && operation != family {
-        let (&relative, rest) = args
-            .split_first()
-            .ok_or_else(|| format!("{operation} takes a path"))?;
-        return bookmarks::call(operation, file, relative, rest, expected);
-    }
-    if family == "fields" && operation != family {
-        let (&relative, rest) = args
-            .split_first()
-            .ok_or_else(|| format!("{operation} takes a path"))?;
-        return forms::call(operation, file, relative, rest, expected);
-    }
-    if family == "insert_pages" && operation != family {
-        let (&relative, rest) = args
-            .split_first()
-            .ok_or_else(|| format!("{operation} takes a path"))?;
-        return insert::call(operation, file, relative, rest, expected);
+        return pathed(operation, file, relative, rest, expected);
     }
     if matches!(family, "annotate" | "redact") && operation != family {
         let (&relative, rest) = args
