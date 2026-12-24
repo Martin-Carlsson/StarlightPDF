@@ -71,6 +71,7 @@ def ligature() -> bytes:
 def seeds(file: bytes) -> dict[str, bytes]:
     """Return each seed's name and bytes; `file` is a whole file to search."""
     words = b"BT /F 10 Tf 20 100 Td (Ada Lovelace) Tj 0 -12 Td (ADAM ada) Tj ET"
+    text = b"BT /F 10 Tf 20 100 Td (Ada) Tj ET"
     two = b"BT /F 10 Tf 20 150 Td (AB) Tj ET BT /F 10 Tf 20 135 Td (CD) Tj ET"
     # 64 lines of 64 A in 2 points, each line a word.
     many = b"BT /F 2 Tf 3 TL 10 195 Td" + (b" (" + b"A" * 64 + b") '") * 64 + b" ET"
@@ -89,6 +90,8 @@ def seeds(file: bytes) -> dict[str, bytes]:
         # Alive to the end from each word start, so each restart scans the rest.
         "costly-words": b"rw (?:A| )+Z|A\n" + many,
         "file": b"- fi\n" + file,
+        # 2000 capture groups, whose matching cache size_limit does not bound.
+        "groups": b"r " + b"()" * 2000 + b"\n" + text,
     }
 
 
