@@ -35,7 +35,7 @@ const DEPTH: u32 = 16;
 const IDENTITY: [f64; 6] = [1.0_f64, 0.0_f64, 0.0_f64, 1.0_f64, 0.0_f64, 0.0_f64];
 
 /// Each kind's name.
-const KINDS: [(AnnotationKind, &str); 21] = [
+pub(crate) const KINDS: [(AnnotationKind, &str); 21] = [
     (AnnotationKind::Ellipse, "Ellipse"),
     (AnnotationKind::FileAttachment, "FileAttachment"),
     (AnnotationKind::FreeText, "FreeText"),
@@ -85,7 +85,7 @@ const WHITE: &[u8] = b"\0\t\n\x0C\r ";
 
 /// An axis-aligned area between two x and two y.
 #[derive(Clone, Copy)]
-struct Area {
+pub(crate) struct Area {
     /// The larger y.
     high: f64,
     /// The smaller x.
@@ -103,7 +103,7 @@ impl Area {
     }
 
     /// The area `x`, `y`, `w`, `h`.
-    const fn of(place: &[f64; 4]) -> Self {
+    pub(crate) const fn of(place: &[f64; 4]) -> Self {
         let [x, y, width, height] = *place;
         Self {
             high: height.mul_add(1.0_f64, y),
@@ -114,7 +114,7 @@ impl Area {
     }
 
     /// Whether the unit square from `column`, `row` overlaps the area.
-    fn overlaps(&self, column: f64, row: f64) -> bool {
+    pub(crate) fn overlaps(&self, column: f64, row: f64) -> bool {
         column.mul_add(1.0_f64, 1.0_f64) > self.left
             && column < self.right
             && row.mul_add(1.0_f64, 1.0_f64) > self.low
@@ -704,7 +704,7 @@ fn kid(document: &Document, index: u32) -> Result<Object, Failure> {
 /// # Errors
 ///
 /// The failure of the first call that fails.
-fn listing(document: &Document, index: u32) -> Result<(String, Vec<Area>), Failure> {
+pub(crate) fn listing(document: &Document, index: u32) -> Result<(String, Vec<Area>), Failure> {
     let mut at = PageOptions::default();
     at.index = index;
     let all = document.page(&at)?.annotations()?;
@@ -882,7 +882,7 @@ fn painted(document: &Document, index: u32) -> Result<(Vec<(ObjectId, Object)>, 
 }
 
 /// The numbers of `x,y,w,h`.
-fn places(text: &str) -> Option<[f64; 4]> {
+pub(crate) fn places(text: &str) -> Option<[f64; 4]> {
     let values = text
         .split(',')
         .map(|item| decimal(item).filter(|found| found.is_finite()))
@@ -1106,7 +1106,7 @@ fn redacted(
 /// # Errors
 ///
 /// As [`Document::page`] and [`Page::render`](starlightpdf::page::Page::render): [`ErrorCode::BudgetExceeded`], [`ErrorCode::CapabilityMissing`] without rendering built in, [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`] past the last page, [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::NotImplemented`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
-fn rendered(document: &Document, index: u32) -> Result<Vec<u8>, PdfError> {
+pub(crate) fn rendered(document: &Document, index: u32) -> Result<Vec<u8>, PdfError> {
     let sink = Sink::in_memory(&MemorySinkOptions::default())?;
     let mut at = PageOptions::default();
     at.index = index;
@@ -1121,7 +1121,7 @@ fn rendered(document: &Document, index: u32) -> Result<Vec<u8>, PdfError> {
 /// # Errors
 ///
 /// The failure of the first call that fails, or a case failure if there is no render before, or the renders cannot be read or differ in size.
-fn same(
+pub(crate) fn same(
     before: Option<Vec<u8>>,
     document: &Document,
     index: u32,
@@ -1167,7 +1167,7 @@ fn same(
 /// # Errors
 ///
 /// The failure of the render but [`ErrorCode::CapabilityMissing`] without rendering, or a case failure if its file cannot be read.
-fn shown(document: &Document, index: u32) -> Result<Option<Image>, Failure> {
+pub(crate) fn shown(document: &Document, index: u32) -> Result<Option<Image>, Failure> {
     match rendered(document, index) {
         Ok(bytes) => Ok(Some(
             Image::read(&bytes).map_err(|why| Failure::Case(String::from(why)))?,

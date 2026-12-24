@@ -1,0 +1,11 @@
+# Grammar: annotation_info.tsv. Clauses are ISO 32000-2:2020; positions are points on the page as displayed.
+# 7.7.3.3 (Rotate), 14.11.2 (CropBox): rotated.pdf, MediaBox 0 0 300 200, CropBox 50 20 250 180, Rotate 90, shows 160 by 200; a point (x, y) shown is (50 + y, 20 + x)
+#   in default user space. What is added at a position shown reads back there, before and after a save
+annotation_bytes	tests/corpus/redact/rotated.pdf	add=Rectangle	x=20	y=30	width=40	height=50	read=info	Rectangle 20,30,40,50|author=|color=#ff0000|contents=|icon=|line_ending=Plain|modified=|name=|opacity=1|path=|popup=false|quads=|target=
+annotation_bytes	tests/corpus/redact/rotated.pdf	add=Rectangle	x=20	y=30	width=40	height=50	saved	read=info	Rectangle 20,30,40,50|author=|color=#ff0000|contents=|icon=|line_ending=Plain|modified=|name=|opacity=1|path=|popup=false|quads=|target=
+annotation_bytes	tests/corpus/redact/rotated.pdf	add=Highlight	quads=20,30,60,30,20,50,60,50	saved	read=info	Highlight 20,30,40,20|author=|color=#ffff00|contents=|icon=|line_ending=Plain|modified=|name=|opacity=1|path=|popup=false|quads=20,30,60,30,20,50,60,50|target=
+annotation_bytes	tests/corpus/redact/rotated.pdf	add=Line	path=M 20 30 L 100 150	saved	read=info	Line 19.5,29.5,81,121|author=|color=#ff0000|contents=|icon=|line_ending=Plain|modified=|name=|opacity=1|path=M 20 30 L 100 150|popup=false|quads=|target=
+annotation_bytes	tests/corpus/redact/rotated.pdf	add=Note	x=20	y=30	saved	read=info	Note 20,30,20,20|author=|color=#ffff00|contents=|icon=Note|line_ending=Plain|modified=|name=|opacity=1|path=|popup=false|quads=|target=
+# ... and renders there: the border on the edge pixels shown, the inside white, nothing else changed
+annotation_bytes	tests/corpus/redact/rotated.pdf	add=Rectangle	x=20	y=30	width=40	height=50	color=#0000ff	read=render	160x200 20,55=0000ff 40,30=0000ff 59,55=0000ff 40,79=0000ff 40,55=ffffff
+annotation_bytes	tests/corpus/redact/rotated.pdf	add=Rectangle	x=20	y=30	width=40	height=50	read=changes	inside=changed outside=same

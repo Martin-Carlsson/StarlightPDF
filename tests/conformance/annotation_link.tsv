@@ -1,0 +1,7 @@
+# Grammar: annotation_info.tsv. Clauses are ISO 32000-2:2020; positions are points on the page as displayed.
+# 12.5.6.5, 12.6.4.8: a link to a URI; no colour by default
+annotation_bytes	tests/corpus/redact/annotations.pdf	index=1	add=Link	x=20	y=30	width=60	height=20	target=https://example.invalid/a	read=info	Link 20,30,60,20|author=|color=|contents=|icon=|line_ending=Plain|modified=|name=|opacity=1|path=|popup=false|quads=|target=https://example.invalid/a
+annotation_bytes	tests/corpus/redact/annotations.pdf	index=1	add=Link	x=20	y=30	width=60	height=20	target=https://example.invalid/a	saved	read=info	Link 20,30,60,20|author=|color=|contents=|icon=|line_ending=Plain|modified=|name=|opacity=1|path=|popup=false|quads=|target=https://example.invalid/a
+# 12.5.6.5, 12.6.4.2, RFC 8118: a link to a page of this document, numbered from 1
+annotation_bytes	tests/corpus/redact/annotations.pdf	index=1	add=Link	x=20	y=30	width=60	height=20	target=#page=1	saved	read=info	Link 20,30,60,20|author=|color=|contents=|icon=|line_ending=Plain|modified=|name=|opacity=1|path=|popup=false|quads=|target=#page=1
+annotation_file	tests/corpus/redact/annotations.pdf	index=1	add=Link	x=20	y=30	width=60	height=20	target=#page=1	saved	read=info	Link 20,30,60,20|author=|color=|contents=|icon=|line_ending=Plain|modified=|name=|opacity=1|path=|popup=false|quads=|target=#page=1

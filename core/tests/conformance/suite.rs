@@ -24,6 +24,19 @@ macro_rules! suites {
 use super::run_file;
 
 suites!(
+    annotation_appearance_tsv,
+    annotation_info_tsv,
+    annotation_invalid_tsv,
+    annotation_link_tsv,
+    annotation_markup_tsv,
+    annotation_not_implemented_tsv,
+    annotation_note_tsv,
+    annotation_properties_tsv,
+    annotation_rotated_tsv,
+    annotation_saved_tsv,
+    annotation_set_info_tsv,
+    annotation_shapes_tsv,
+    annotation_unsupported_tsv,
     blocks_tsv,
     bookmarks_tsv,
     boundary_tsv,

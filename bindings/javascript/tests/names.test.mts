@@ -80,6 +80,7 @@ test("each string-literal union the package declares lists its core kind's names
     "FillRule",
     "ImageFormat",
     "Imposition",
+    "LineEnding",
     "Optimization",
     "OutputFormat",
     "Permission",

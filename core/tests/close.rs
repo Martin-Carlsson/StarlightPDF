@@ -3,7 +3,9 @@
 use core::error::Error;
 use std::path::PathBuf;
 
-use starlightpdf::annotations::{AddAnnotationOptions, DeleteAnnotationOptions};
+use starlightpdf::annotations::{
+    AddAnnotationOptions, DeleteAnnotationOptions, SetAnnotationInfoOptions,
+};
 use starlightpdf::arrange::{InsertBlankPageOptions, InsertPagesOptions, SplitBy, SplitOptions};
 use starlightpdf::document::{CloseOptions, Document, OpenOptions, PageOptions, SaveOptions};
 use starlightpdf::edit::ApplyRedactionsOptions;
@@ -82,11 +84,12 @@ fn closed_document_fails_every_call() -> Result<(), Box<dyn Error>> {
         code(page.set_rotation(&SetRotationOptions::default())),
         code(annotation.info()),
         code(annotation.delete(&DeleteAnnotationOptions::default())),
+        code(annotation.set_info(&SetAnnotationInfoOptions::default())),
         code(annotations.next()),
         code(warnings.next()),
         code(parts.next()),
     ];
-    if count == 2 && codes == [Some(ErrorCode::DocumentClosed); 31] {
+    if count == 2 && codes == [Some(ErrorCode::DocumentClosed); 32] {
         Ok(())
     } else {
         Err(format!("{count} pages, {codes:?}").into())

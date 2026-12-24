@@ -2,6 +2,8 @@
 
 extern crate alloc;
 
+#[path = "conformance/annotation.rs"]
+mod annotation;
 #[path = "conformance/blocks.rs"]
 mod blocks;
 #[path = "conformance/bookmarks.rs"]
@@ -230,7 +232,8 @@ const OPTIMIZATIONS: [(Optimization, &str); 5] = [
 
 /// The families whose module's `call` takes the operation, `_file` or not, the path, the arguments after it and the
 /// expected value.
-const PATHED: [(&str, Pathed); 7] = [
+const PATHED: [(&str, Pathed); 8] = [
+    ("annotation", annotation::call),
     ("blocks", blocks::call),
     ("bookmarks", bookmarks::call),
     ("convert_to", convert::call),

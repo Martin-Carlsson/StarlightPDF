@@ -42,7 +42,9 @@ use std::sync::{Mutex, PoisonError};
 // Only enables its `wasm_js` backend for the core.
 use getrandom as _;
 use js_sys::{Array, BigInt, Error, Number, Object, Reflect, TypeError, Uint8Array};
-use starlightpdf::annotations::{AddAnnotationOptions, DeleteAnnotationOptions};
+use starlightpdf::annotations::{
+    AddAnnotationOptions, DeleteAnnotationOptions, SetAnnotationInfoOptions,
+};
 use starlightpdf::arrange::{
     ImposeOptions, InsertBlankPageOptions, InsertPagesOptions, SplitOptions,
 };
@@ -116,26 +118,57 @@ impl Annotation {
             .map_err(|error| to_js(&error))
     }
 
-    /// Its kind, place in points from the top-left, colour (a redaction mark's interior colour) and quadrilaterals.
+    /// Every property of the core's `AnnotationInfo`, place in points from the top-left.
     ///
     /// # Errors
     ///
     /// The core's, as details.
     #[wasm_bindgen(
-        unchecked_return_type = "{ color: string; height: number; kind: import(\"../index.js\").AnnotationKind; quads: number[]; width: number; x: number; y: number }"
+        unchecked_return_type = "{ author: string; color: string; contents: string; height: number; icon: string; kind: import(\"../index.js\").AnnotationKind; lineEnding: import(\"../index.js\").LineEnding; modified: string; name: string; opacity: number; path: string; popup: boolean; quads: number[]; target: string; width: number; x: number; y: number }"
     )]
     pub fn info(&self) -> Result<JsValue, JsValue> {
         let found = self.0.info().map_err(|error| to_js(&error))?;
         let quads: Array = found.quads.into_iter().map(JsValue::from).collect();
         record([
+            ("author", found.author.into()),
             ("color", found.color.into()),
+            ("contents", found.contents.into()),
             ("height", found.height.into()),
+            ("icon", found.icon.into()),
             ("kind", found.kind.name().into()),
+            ("lineEnding", found.line_ending.name().into()),
+            ("modified", found.modified.into()),
+            ("name", found.name.into()),
+            ("opacity", found.opacity.into()),
+            ("path", found.path.into()),
+            ("popup", found.popup.into()),
             ("quads", quads.into()),
+            ("target", found.target.into()),
             ("width", found.width.into()),
             ("x", found.x.into()),
             ("y", found.y.into()),
         ])
+    }
+
+    /// Sets the `SetAnnotationInfoOptions` fields `options` gives; one unset changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// The core's, as details; a `TypeError` for a wrong option.
+    #[wasm_bindgen(js_name = setInfo)]
+    pub fn set_info(&self, options: &JsValue) -> Result<(), JsValue> {
+        let made = options!(|key| SetAnnotationInfoOptions {
+            author: text(options, key)?,
+            color: text(options, key)?,
+            contents: text(options, key)?,
+            height: real(options, key)?,
+            opacity: real(options, key)?,
+            target: text(options, key)?,
+            width: real(options, key)?,
+            x: real(options, key)?,
+            y: real(options, key)?,
+        });
+        self.0.set_info(&made).map_err(|error| to_js(&error))
     }
 }
 
@@ -995,8 +1028,8 @@ pub struct Page(page::Page);
 
 #[wasm_bindgen]
 impl Page {
-    /// Adds an annotation with `data`, which it takes (see `Source::share`), and the `AddAnnotationOptions` fields
-    /// `color`, `height`, `kind`, `quads`, `width`, `x` and `y` of `options`; only `kind` `Redact` is implemented.
+    /// Adds an annotation with `data`, which it takes (see `Source::share`), and the `AddAnnotationOptions` of
+    /// `options`.
     ///
     /// # Errors
     ///
@@ -1008,10 +1041,19 @@ impl Page {
         options: &JsValue,
     ) -> Result<Annotation, JsValue> {
         let made = options!(|key| AddAnnotationOptions {
+            author: text(options, key)?.unwrap_or_default(),
             color: text(options, key)?.unwrap_or_default(),
+            contents: text(options, key)?.unwrap_or_default(),
             height: real(options, key)?.unwrap_or_default(),
+            icon: text(options, key)?.unwrap_or_default(),
             kind: choice(options, key)?.unwrap_or_default(),
+            line_ending: choice(options, key)?.unwrap_or_default(),
+            name: text(options, key)?.unwrap_or_default(),
+            opacity: real(options, key)?,
+            path: text(options, key)?.unwrap_or_default(),
+            popup: flag(options, key, false)?,
             quads: reals(options, key)?,
+            target: text(options, key)?.unwrap_or_default(),
             width: real(options, key)?.unwrap_or_default(),
             x: real(options, key)?.unwrap_or_default(),
             y: real(options, key)?.unwrap_or_default(),

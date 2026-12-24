@@ -149,8 +149,7 @@ impl Bookmark {
         const INFO: &str = "Bookmark::info";
         self.overlay.ensure_open(INFO)?;
         self.store.looked_up(INFO, |objects| {
-            let outline = self.listing.as_ref().map(|listing| &*listing.0);
-            outline::info((objects, &self.store), &self.overlay, self.id, outline)
+            outline::info((objects, &self.store), &self.overlay, self.id)
         })
     }
 
