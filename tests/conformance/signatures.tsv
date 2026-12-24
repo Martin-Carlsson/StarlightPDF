@@ -115,6 +115,12 @@ signatures_bytes	tests/corpus/signatures/issuer-not-ca.pdf	index=0	read=trusted	
 signatures_file	tests/corpus/signatures/issuer-not-ca.pdf	index=0	read=trusted	roots=tests/corpus/signatures/root.der	time=2026-01-01T00:00:00Z	false
 signatures_bytes	tests/corpus/signatures/byte-changed.pdf	index=0	read=trusted	roots=tests/corpus/signatures/root.der	time=2026-01-01T00:00:00Z	true
 signatures_file	tests/corpus/signatures/byte-changed.pdf	index=0	read=trusted	roots=tests/corpus/signatures/root.der	time=2026-01-01T00:00:00Z	true
+# RFC 5280, 6.1: past 16 certificate signature checks a path search ends without a path, an answer, not an error;
+#   with no roots there is none to search, so the signature still reads intact
+signatures_bytes	tests/corpus/signatures/crowded-issuers.pdf	index=0	read=trusted	roots=tests/corpus/signatures/root.der	time=2026-01-01T00:00:00Z	false
+signatures_file	tests/corpus/signatures/crowded-issuers.pdf	index=0	read=trusted	roots=tests/corpus/signatures/root.der	time=2026-01-01T00:00:00Z	false
+signatures_bytes	tests/corpus/signatures/crowded-issuers.pdf	index=0	read=intact	time=2026-01-01T00:00:00Z	true
+signatures_file	tests/corpus/signatures/crowded-issuers.pdf	index=0	read=intact	time=2026-01-01T00:00:00Z	true
 # 12.8.2.2: the signed bytes run to the end; after them DocMDP P 1 allows no change, P 2 filling fields and signing,
 #   P 3 also annotations; with no DocMDP every change is allowed
 signatures_bytes	tests/corpus/signatures/approval.pdf	index=0	read=changes	time=2026-01-01T00:00:00Z	Unchanged
@@ -133,6 +139,17 @@ signatures_bytes	tests/corpus/signatures/p3-page-changed.pdf	index=0	read=change
 signatures_file	tests/corpus/signatures/p3-page-changed.pdf	index=0	read=changes	time=2026-01-01T00:00:00Z	Disallowed
 signatures_bytes	tests/corpus/signatures/approval-changed.pdf	index=0	read=changes	time=2026-01-01T00:00:00Z	Allowed
 signatures_file	tests/corpus/signatures/approval-changed.pdf	index=0	read=changes	time=2026-01-01T00:00:00Z	Allowed
+# 12.8.2.2: P is that of the signature dictionary as signed, not as an update rewrote it without DocMDP; a new
+#   object that fills a reference the signed revision held is no free addition; 7.5.6: an update whose trailer has
+#   no Prev leaves the signed revision unread, so its changes are not allowed
+signatures_bytes	tests/corpus/signatures/p1-docmdp-stripped.pdf	index=0	read=changes	time=2026-01-01T00:00:00Z	Disallowed
+signatures_file	tests/corpus/signatures/p1-docmdp-stripped.pdf	index=0	read=changes	time=2026-01-01T00:00:00Z	Disallowed
+signatures_bytes	tests/corpus/signatures/p2-docmdp-stripped.pdf	index=0	read=changes	time=2026-01-01T00:00:00Z	Disallowed
+signatures_file	tests/corpus/signatures/p2-docmdp-stripped.pdf	index=0	read=changes	time=2026-01-01T00:00:00Z	Disallowed
+signatures_bytes	tests/corpus/signatures/p2-dangling-filled.pdf	index=0	read=changes	time=2026-01-01T00:00:00Z	Disallowed
+signatures_file	tests/corpus/signatures/p2-dangling-filled.pdf	index=0	read=changes	time=2026-01-01T00:00:00Z	Disallowed
+signatures_bytes	tests/corpus/signatures/approval-unchained.pdf	index=0	read=changes	time=2026-01-01T00:00:00Z	Disallowed
+signatures_file	tests/corpus/signatures/approval-unchained.pdf	index=0	read=changes	time=2026-01-01T00:00:00Z	Disallowed
 # Revocation is not checked (no CRL or OCSP is read)
 signatures_bytes	tests/corpus/signatures/approval.pdf	index=0	read=revocation	roots=tests/corpus/signatures/root.der	time=2026-01-01T00:00:00Z	Unknown
 signatures_file	tests/corpus/signatures/approval.pdf	index=0	read=revocation	roots=tests/corpus/signatures/root.der	time=2026-01-01T00:00:00Z	Unknown
@@ -155,3 +172,6 @@ signatures_bytes	tests/corpus/signatures/key-ed25519.pdf	index=0	read=intact	tim
 signatures_file	tests/corpus/signatures/key-ed25519.pdf	index=0	read=intact	time=2026-01-01T00:00:00Z	Unsupported
 signatures_bytes	tests/corpus/signatures/curve-p521.pdf	index=0	read=intact	time=2026-01-01T00:00:00Z	Unsupported
 signatures_file	tests/corpus/signatures/curve-p521.pdf	index=0	read=intact	time=2026-01-01T00:00:00Z	Unsupported
+# RFC 8017, 3.1: an RSA modulus over 4096 bits
+signatures_bytes	tests/corpus/signatures/key-rsa-4104.pdf	index=0	read=intact	time=2026-01-01T00:00:00Z	Unsupported
+signatures_file	tests/corpus/signatures/key-rsa-4104.pdf	index=0	read=intact	time=2026-01-01T00:00:00Z	Unsupported

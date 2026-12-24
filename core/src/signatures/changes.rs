@@ -7,7 +7,7 @@ use crate::limits::{Charge, mapped};
 use crate::objects::{ObjectId, XrefEntry, XrefKind};
 use crate::overlay::{Dictionary, Object};
 use crate::pull;
-use crate::signatures::ChangeStatus;
+use crate::signatures::{ChangeStatus, level};
 use crate::store::{self, Objects};
 use crate::stream::stored_data;
 use crate::syntax::{At, Value};
@@ -34,6 +34,14 @@ const PIECE: usize = 4096;
 
 /// Work per cross-reference section a lookup may read.
 const SECTION_WORK: u64 = 32;
+
+/// What the later sections change of the signed revision's objects.
+struct Changed {
+    /// The numbers of objects in use only after it.
+    added: BTreeSet<u32>,
+    /// The objects in use in it and no longer as they were there, each with its entry there.
+    objects: Vec<(u32, XrefEntry)>,
+}
 
 /// The signed revision and the file as it is, compared under the `DocMDP` permission
 /// `permission`.
@@ -195,6 +203,35 @@ fn allowed<'store>(
             && (comparison.permission == 3 || gained(comparison, (&before, now), true)?)))
 }
 
+/// The `DocMDP` permission `P` that applies to the signature dictionary, object `signature`.
+///
+/// It is read as of the signed revision `old`: its own, else that of the signature the catalog,
+/// object `catalog`, names in `Perms` as `DocMDP` there (ISO 32000-2:2020, 12.8.2.2, 12.8.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] where the signed revision does not hold the dictionary; as
+/// [`compared`].
+fn applying(
+    objects: Objects<'_>,
+    old: View,
+    signature: ObjectId,
+    catalog: ObjectId,
+) -> Result<Option<u8>, PdfError> {
+    let own = read(objects, old, signature)?.ok_or_else(|| objects.malformed())?;
+    if let Some(found) = permission(objects, old, &own)? {
+        return Ok(Some(found));
+    }
+    let root = read(objects, old, catalog)?.unwrap_or(Object::Null);
+    let permissions = resolved(objects, old, root.get(b"Perms").unwrap_or(Object::Null))?;
+    let certifying = resolved(
+        objects,
+        old,
+        permissions.get(b"DocMDP").unwrap_or(Object::Null),
+    )?;
+    permission(objects, old, &certifying)
+}
+
 /// Whether the catalog changed only in its form, as [`form_allowed`] allows, and its metadata.
 ///
 /// # Errors
@@ -225,7 +262,7 @@ fn catalog_allowed(
 }
 
 /// The objects the later sections list that were in use in the signed revision and are no longer
-/// as they were there, each with its entry there.
+/// as they were there, and those in use only now.
 ///
 /// # Errors
 ///
@@ -234,10 +271,13 @@ fn changed(
     comparison: Comparison<'_>,
     ranges: &mut [(u64, u64)],
     held: &mut Charge<'_>,
-) -> Result<Vec<(u32, XrefEntry)>, PdfError> {
+) -> Result<Changed, PdfError> {
     let objects = comparison.objects;
     ranges.sort_unstable();
-    let mut found = Vec::new();
+    let mut found = Changed {
+        added: BTreeSet::new(),
+        objects: Vec::new(),
+    };
     let mut next = 0_u64;
     for &(first, count) in &*ranges {
         let end = first.saturating_add(count);
@@ -246,11 +286,15 @@ fn changed(
                 return Ok(found);
             };
             let Some(old) = live(objects, comparison.old, number)? else {
+                if live(objects, comparison.new, number)?.is_some() {
+                    held.take(mapped::<u32, ()>(1), objects.operation())?;
+                    let _new = found.added.insert(number);
+                }
                 continue;
             };
             if live(objects, comparison.new, number)? != Some(old) {
-                held.reserve(&mut found, 1, objects.operation())?;
-                found.push((number, old));
+                held.reserve(&mut found.objects, 1, objects.operation())?;
+                found.objects.push((number, old));
             }
         }
         next = next.max(end);
@@ -258,12 +302,11 @@ fn changed(
     Ok(found)
 }
 
-/// What changed in the source of `objects` after the signed bytes, which end at `end`, under
-/// the `DocMDP` permission `permission`, if any.
+/// What changed in the source of `objects` after the signed bytes, which end at `end`, of the
+/// signature dictionary, object `signature` where indirect.
 ///
-/// [`ChangeStatus::Unchanged`] when the signed bytes end the file; else, without a permission,
-/// [`ChangeStatus::Allowed`]; under `P` 1, [`ChangeStatus::Disallowed`]; under `P` 2 or 3, as
-/// [`compared`] finds, [`ChangeStatus::Disallowed`] where the signed revision cannot be read.
+/// [`ChangeStatus::Unchanged`] when the signed bytes end the file; else as [`compared`] finds,
+/// [`ChangeStatus::Disallowed`] where the signed revision or the dictionary in it cannot be read.
 ///
 /// # Errors
 ///
@@ -271,21 +314,18 @@ fn changed(
 pub(crate) fn changes(
     objects: Objects<'_>,
     end: Option<u64>,
-    permission: Option<u8>,
+    signature: Option<ObjectId>,
 ) -> Result<ChangeStatus, PdfError> {
     let length = objects.file_length()?;
     if end == Some(length) {
         return Ok(ChangeStatus::Unchanged);
     }
-    let allowed = match (permission, end) {
-        (None, _) => true,
-        (Some(permitted @ (2 | 3)), Some(signed)) if signed < length => {
-            match compared(objects, signed, permitted) {
-                Err(error) if error.code() == ErrorCode::Malformed => false,
-                found => found?,
-            }
-        }
-        (Some(_), _) => false,
+    let allowed = match (end, signature) {
+        (Some(signed), Some(id)) if signed < length => match compared(objects, signed, id) {
+            Err(error) if error.code() == ErrorCode::Malformed => false,
+            found => found?,
+        },
+        (Some(_) | None, _) => false,
     };
     Ok(if allowed {
         ChangeStatus::Allowed
@@ -294,13 +334,15 @@ pub(crate) fn changes(
     })
 }
 
-/// Whether `DocMDP` permission `permission`, 2 or 3, allows every change after the signed bytes,
-/// which end at `end` (ISO 32000-2:2020, 7.5.6, 12.8.2.2).
+/// Whether the `DocMDP` permission of the signature dictionary, object `signature`, as of the
+/// signed revision allows every change after the signed bytes, which end at `end` (ISO
+/// 32000-2:2020, 7.5.6, 12.8.2.2).
 ///
 /// The signed revision is that whose `startxref` the signed bytes end with, which must be the
 /// newest section before `end` along the `Prev` chain.
 ///
-/// New objects are free. Fields and widgets may change in [`FIELD`], the form in [`FORM`] and
+/// Without a permission every change is allowed, under `P` 1 none. Under `P` 2 or 3 new objects
+/// are free unless an object the signed revision reaches refers to them. Fields and widgets may change in [`FIELD`], the form in [`FORM`] and
 /// the catalog in [`CATALOG`], the form's `Fields` and pages' `Annots` only gaining new signature
 /// fields and their widgets; the metadata and information dictionary freely. Under `P` 3 also
 /// pages in `Annots`, `Annots` arrays freely, and annotations but widgets changed or freed. The
@@ -310,7 +352,7 @@ pub(crate) fn changes(
 ///
 /// [`ErrorCode::Malformed`] for a damaged section, trailer or object, or a signed revision that
 /// reads past `end`, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget.
-fn compared(objects: Objects<'_>, end: u64, permission: u8) -> Result<bool, PdfError> {
+fn compared(objects: Objects<'_>, end: u64, signature: ObjectId) -> Result<bool, PdfError> {
     if objects.rebuilt() {
         return Ok(false);
     }
@@ -329,6 +371,16 @@ fn compared(objects: Objects<'_>, end: u64, permission: u8) -> Result<bool, PdfE
     else {
         return Ok(false);
     };
+    let old = View {
+        end: Some(end),
+        newest: revisions.signed,
+        sections: revisions.sections,
+    };
+    let permission = match applying(worked, old, signature, catalog)? {
+        None => return Ok(true),
+        Some(found @ (2 | 3)) => found,
+        Some(_) => return Ok(false),
+    };
     if catalog != current {
         return Ok(false);
     }
@@ -339,20 +391,19 @@ fn compared(objects: Objects<'_>, end: u64, permission: u8) -> Result<bool, PdfE
             sections: revisions.sections,
         },
         objects: worked,
-        old: View {
-            end: Some(end),
-            newest: revisions.signed,
-            sections: revisions.sections,
-        },
+        old,
         permission,
     };
     let changes = changed(comparison, &mut revisions.ranges, &mut held)?;
-    if changes.is_empty() {
+    if !changes.added.is_empty() && filled(comparison, catalog, &changes.added)? {
+        return Ok(false);
+    }
+    if changes.objects.is_empty() {
         return Ok(true);
     }
     let named = named(comparison, revisions.trailer, catalog)?;
     let mut roles = None;
-    for &change in &changes {
+    for &change in &changes.objects {
         if !allowed(comparison, &named, &mut roles, change)? {
             return Ok(false);
         }
@@ -393,6 +444,47 @@ fn entries(
     found.sort_unstable_by_key(|entry| entry.number);
     found.dedup_by_key(|entry| entry.number);
     Ok(Some(found))
+}
+
+/// Whether an object the signed revision reaches from the catalog, object `catalog`, refers to a
+/// number in `added`, of objects in use only after it: a reference that dangled when signed.
+///
+/// # Errors
+///
+/// As [`compared`].
+fn filled(
+    comparison: Comparison<'_>,
+    catalog: ObjectId,
+    added: &BTreeSet<u32>,
+) -> Result<bool, PdfError> {
+    let (objects, old) = (comparison.objects, comparison.old);
+    let operation = objects.operation();
+    let mut held = objects.memory();
+    let (mut seen, mut pending, mut found) = (BTreeSet::new(), Vec::new(), Vec::new());
+    held.take(mapped::<u32, ()>(1), operation)?;
+    let _catalog = seen.insert(catalog.number);
+    held.reserve(&mut pending, 1, operation)?;
+    pending.push(catalog);
+    while let Some(id) = pending.pop() {
+        let Some(object) = read(objects, old, id)? else {
+            continue;
+        };
+        found.clear();
+        references(&object, &mut found, (&mut held, operation))?;
+        for &to in &found {
+            if added.contains(&to.number) {
+                return Ok(true);
+            }
+            if seen.contains(&to.number) {
+                continue;
+            }
+            held.take(mapped::<u32, ()>(1), operation)?;
+            let _seen = seen.insert(to.number);
+            held.reserve(&mut pending, 1, operation)?;
+            pending.push(to);
+        }
+    }
+    Ok(false)
 }
 
 /// Whether the form, absent as an empty one, changed only in [`FORM`], its `Fields` only gaining
@@ -560,6 +652,33 @@ fn page_allowed(
         )?)
 }
 
+/// The `P` of the `DocMDP` transform among the signature references of the signature dictionary
+/// `dictionary`, read as of the signed revision `old` (ISO 32000-2:2020, 12.8.1, 12.8.2.2).
+///
+/// # Errors
+///
+/// As [`compared`].
+fn permission(
+    objects: Objects<'_>,
+    old: View,
+    dictionary: &Object,
+) -> Result<Option<u8>, PdfError> {
+    let entry =
+        |value: &Object, key: &[u8]| resolved(objects, old, value.get(key).unwrap_or(Object::Null));
+    let references = entry(dictionary, b"Reference")?;
+    for item in items(&references).unwrap_or_default() {
+        let reference = resolved(objects, old, item.clone())?;
+        if matches!(
+            entry(&reference, b"TransformMethod")?,
+            Object::Name(ref method) if method == b"DocMDP"
+        ) {
+            let parameters = entry(&reference, b"TransformParams")?;
+            return Ok(Some(level(&entry(&parameters, b"P")?)));
+        }
+    }
+    Ok(None)
+}
+
 /// Object `id` as of `view`; none where it is not in use there.
 ///
 /// # Errors
@@ -569,6 +688,41 @@ fn read(objects: Objects<'_>, view: View, id: ObjectId) -> Result<Option<Object>
     entries(objects, view, id, false)?.map_or(Ok(None), |found| {
         objects.through(&found).owned(id).map(Some)
     })
+}
+
+/// Adds the references `object` holds, at any depth, to `found`, charged to `held`.
+///
+/// # Errors
+///
+/// [`ErrorCode::BudgetExceeded`] past the memory budget.
+fn references(
+    object: &Object,
+    found: &mut Vec<ObjectId>,
+    (held, operation): (&mut Charge<'_>, &'static str),
+) -> Result<(), PdfError> {
+    match *object {
+        Object::Reference(id) => {
+            held.reserve(found, 1, operation)?;
+            found.push(id);
+        }
+        Object::Array(ref items) => {
+            for item in items {
+                references(item, found, (&mut *held, operation))?;
+            }
+        }
+        Object::Dictionary(ref entries) | Object::Stream(ref entries, _) => {
+            for entry in entries {
+                references(&entry.1, found, (&mut *held, operation))?;
+            }
+        }
+        Object::Boolean(_)
+        | Object::Integer(_)
+        | Object::Name(_)
+        | Object::Null
+        | Object::Real(_)
+        | Object::String(_) => {}
+    }
+    Ok(())
 }
 
 /// `value`, a reference read as of `view`, null where not in use there.

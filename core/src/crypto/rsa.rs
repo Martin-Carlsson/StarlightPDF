@@ -8,7 +8,7 @@ use super::modular::{self, Modulus};
 pub(crate) const MAX_EXPONENT_BITS: usize = 256;
 
 /// The longest modulus verified, in bits.
-pub(crate) const MAX_MODULUS_BITS: usize = 8192;
+pub(crate) const MAX_MODULUS_BITS: usize = 4096;
 
 /// The DER of `DigestInfo` up to the digest, for `hash` (RFC 8017, 9.2, note 1).
 const fn digest_info(hash: Hash) -> &'static [u8] {

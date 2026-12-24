@@ -20,6 +20,10 @@ use starlightpdf::signatures::VerifyOptions;
 /// The `ByteRange` written before its numbers are known, each as wide as any written over it.
 const PLACEHOLDER: &[u8] = b"[0000000000 0000000000 0000000000 0000000000]";
 
+/// The most signatures verified: fields sharing one signature dictionary each verify it again, so
+/// many take longer than a fuzz input may.
+const SIGNATURES: usize = 4;
+
 /// The validation date: fixed, as an empty one reads the clock.
 const TIME: &str = "2026-01-01T00:00:00Z";
 
@@ -66,13 +70,16 @@ fn signed(data: &[u8]) -> Vec<u8> {
     built
 }
 
-/// Reads each signature of `document` and verifies it with no roots, then with `roots`, or without them the
-/// certificates it holds.
+/// Reads the first [`SIGNATURES`] signatures of `document` and verifies each with no roots, then with `roots`, or
+/// without them the certificates it holds.
 fn verify(document: &Document, roots: Option<&[u8]>) {
     let Ok(signatures) = document.signatures() else {
         return;
     };
-    while let Ok(Some(signature)) = signatures.next() {
+    for _ in 0..SIGNATURES {
+        let Ok(Some(signature)) = signatures.next() else {
+            break;
+        };
         let held = signature.info().map_or_default(|info| info.certificates);
         let mut options = VerifyOptions::default();
         options.time = String::from(TIME);

@@ -23,8 +23,8 @@ const PATH: usize = 8;
 /// The bytes read from the source at a time.
 const PIECE: usize = 0x1_0000;
 
-/// The most certificate signatures one path search checks; past them it fails.
-const SIGNATURE_CHECKS: u32 = 32;
+/// The most certificate signatures one path search checks; past them it finds no path.
+const SIGNATURE_CHECKS: u32 = 16;
 
 /// The `keyUsage` bits `digitalSignature` and `nonRepudiation`.
 const SIGNING: u16 = 0b11;
@@ -87,18 +87,11 @@ struct Search<'list, 'der> {
 
 impl<'list, 'der> Search<'list, 'der> {
     /// Whether the last of `path` leads to a root through issuers each valid for `below`
-    /// certificates under it that are not self-issued (RFC 5280, 6.1.4 l, m).
-    ///
-    /// # Errors
-    ///
-    /// [`ErrorCode::LimitExceeded`] past [`SIGNATURE_CHECKS`].
-    fn climb(
-        &mut self,
-        path: &mut Vec<&'list Certificate<'der>>,
-        below: u64,
-    ) -> Result<bool, PdfError> {
+    /// certificates under it that are not self-issued (RFC 5280, 6.1.4 l, m), within
+    /// [`SIGNATURE_CHECKS`].
+    fn climb(&mut self, path: &mut Vec<&'list Certificate<'der>>, below: u64) -> bool {
         let Some(&child) = path.last() else {
-            return Ok(false);
+            return false;
         };
         let candidates = self
             .roots
@@ -113,24 +106,24 @@ impl<'list, 'der> Search<'list, 'der> {
             {
                 continue;
             }
-            self.checks = self.checks.saturating_add(1);
-            if self.checks > SIGNATURE_CHECKS {
-                return Err(PdfError::new(ErrorCode::LimitExceeded, VERIFY));
+            if self.checks >= SIGNATURE_CHECKS {
+                return false;
             }
+            self.checks = self.checks.saturating_add(1);
             if !signed_by(child, candidate) {
                 continue;
             }
             if root {
-                return Ok(true);
+                return true;
             }
             path.push(candidate);
             let self_issued = candidate.subject == candidate.issuer;
-            if self.climb(path, below.saturating_add(u64::from(!self_issued)))? {
-                return Ok(true);
+            if self.climb(path, below.saturating_add(u64::from(!self_issued))) {
+                return true;
             }
             let _: Option<&Certificate<'der>> = path.pop();
         }
-        Ok(false)
+        false
     }
 }
 
@@ -424,23 +417,22 @@ fn signed_by(certificate: &Certificate<'_>, issuer: &Certificate<'_>) -> bool {
 /// certificates long; `time` is seconds since 1970-01-01T00:00:00Z. Every certificate is valid
 /// then, the root's too; each issuer a CA with `keyCertSign` when `keyUsage` is present, within its
 /// `pathLenConstraint`; the signer with `digitalSignature` or `nonRepudiation` when `keyUsage` is
-/// present; none with a critical extension unknown. A signer that is a root is trusted.
-///
-/// # Errors
-///
-/// [`ErrorCode::LimitExceeded`] past [`SIGNATURE_CHECKS`] signature checks.
+/// present; none with a critical extension unknown. A signer that is a root is trusted. False
+/// with no roots, and past [`SIGNATURE_CHECKS`] certificate signature checks.
 pub(crate) fn trusted(
     (signer, chain): (Option<&Certificate<'_>>, &[&[u8]]),
     roots: &[Certificate<'_>],
     time: i64,
-) -> Result<bool, PdfError> {
+) -> bool {
     let Some(leaf) = signer.filter(|found| {
-        usable_at(found, time) && found.usage.is_none_or(|bits| bits & SIGNING != 0)
+        !roots.is_empty()
+            && usable_at(found, time)
+            && found.usage.is_none_or(|bits| bits & SIGNING != 0)
     }) else {
-        return Ok(false);
+        return false;
     };
     if roots.iter().any(|root| root.encoding == leaf.encoding) {
-        return Ok(true);
+        return true;
     }
     let pool: Vec<Certificate<'_>> = chain
         .iter()

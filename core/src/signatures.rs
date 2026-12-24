@@ -222,19 +222,19 @@ impl Signature {
         const INFO: &str = "Signature::info";
         self.overlay.ensure_open(INFO)?;
         self.store.looked_up(INFO, |objects| {
-            let (field, dictionary) = self.read(objects)?;
+            let (field, dictionary, _) = self.read(objects)?;
             info_of(objects, &self.overlay, field, &dictionary)
         })
     }
 
-    /// The field's name and the signature dictionary, as listed while the document has not
-    /// changed since, else read again; [`ErrorCode::StaleHandle`] once the field is no longer
-    /// signed.
+    /// The field's name, the signature dictionary and its object, where indirect, as listed
+    /// while the document has not changed since, else read again; [`ErrorCode::StaleHandle`]
+    /// once the field is no longer signed.
     ///
     /// # Errors
     ///
     /// [`ErrorCode::Malformed`] for a damaged object or catalog, [`ErrorCode::LimitExceeded`] past a limit or fields nested past the depth limit, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::StaleHandle`] once the field is no longer signed or a part's source changed.
-    fn read(&self, objects: Objects<'_>) -> Result<(String, Object), PdfError> {
+    fn read(&self, objects: Objects<'_>) -> Result<(String, Object, Option<ObjectId>), PdfError> {
         let (listing, at) = (&self.listing.0, self.listing.1);
         let listed = listing
             .found
@@ -249,8 +249,8 @@ impl Signature {
                 .find(|again| again.field == listed.field && again.name == listed.name)
                 .ok_or_else(|| PdfError::new(ErrorCode::StaleHandle, objects.operation()))?
         };
-        let number = match found.value {
-            Object::Reference(id) => Some(id.number),
+        let id = match found.value {
+            Object::Reference(id) => Some(id),
             Object::Array(_)
             | Object::Boolean(_)
             | Object::Dictionary(_)
@@ -261,14 +261,14 @@ impl Signature {
             | Object::Stream(..)
             | Object::String(_) => None,
         };
-        let dictionary =
-            self.overlay
-                .direct(objects, found.value)
-                .map_err(|error| match number {
-                    Some(inside) => error.in_object(inside),
-                    None => error,
-                })?;
-        Ok((found.name, dictionary))
+        let dictionary = self
+            .overlay
+            .direct(objects, found.value)
+            .map_err(|error| match id {
+                Some(inside) => error.in_object(inside.number),
+                None => error,
+            })?;
+        Ok((found.name, dictionary, id))
     }
 
     /// Checks the signature: `intact` and `trusted` from the CMS `SignedData` in `Contents`,
@@ -278,7 +278,7 @@ impl Signature {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::CapabilityMissing`] without signing built in, [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`] for a `time` that is no [date](crate#dates), or empty where there is no clock, or `roots` that are no certificates, [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`] also past 32 certificate signature checks, [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`] for a `SubFilter` other than `adbe.pkcs7.detached` and `ETSI.CAdES.detached`, or a digest, signature algorithm, key type, curve or key size the library cannot check.
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::CapabilityMissing`] without signing built in, [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`] for a `time` that is no [date](crate#dates), or empty where there is no clock, or `roots` that are no certificates, [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`] for a `SubFilter` other than `adbe.pkcs7.detached` and `ETSI.CAdES.detached`, or a digest, signature algorithm, key type, curve or key size the library cannot check.
     pub fn verify(&self, options: &VerifyOptions) -> Result<Verification, PdfError> {
         self.overlay.ensure_open(VERIFY)?;
         #[cfg(feature = "signing")]
@@ -286,8 +286,8 @@ impl Signature {
             let time = moment(&options.time)?;
             let roots = intact::roots(&options.roots)?;
             self.store.looked_up(VERIFY, |objects| {
-                let (_, dictionary) = self.read(objects)?;
-                verified(objects, &self.overlay, &dictionary, (&roots, time))
+                let (_, dictionary, id) = self.read(objects)?;
+                verified(objects, &self.overlay, (&dictionary, id), (&roots, time))
             })
         }
         #[cfg(not(feature = "signing"))]
@@ -475,28 +475,6 @@ pub struct VerifyOptions {
     pub time: String,
 }
 
-/// The `DocMDP` permission `P` that applies to the signature dictionary `dictionary`: its own,
-/// else that of the signature the catalog's `Perms` names as `DocMDP` (ISO 32000-2:2020,
-/// 12.8.2.2, 12.8.4).
-///
-/// # Errors
-///
-/// [`ErrorCode::Malformed`] for a damaged object or catalog, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::StaleHandle`] once a part's source changed.
-#[cfg(feature = "signing")]
-fn applying(
-    objects: Objects<'_>,
-    overlay: &Overlay,
-    dictionary: &Object,
-) -> Result<Option<u8>, PdfError> {
-    if let Some(own) = permission(objects, overlay, dictionary)? {
-        return Ok(Some(own));
-    }
-    let (_, catalog) = overlay.catalog(objects)?;
-    let permissions = overlay.entry(objects, &catalog, b"Perms")?;
-    let certifying = overlay.entry(objects, &permissions, b"DocMDP")?;
-    permission(objects, overlay, &certifying)
-}
-
 /// The count of bits of big-endian `magnitude` from its highest set bit.
 #[cfg(feature = "signing")]
 fn bit_length(magnitude: &[u8]) -> u64 {
@@ -637,6 +615,25 @@ fn kind(
     })
 }
 
+/// The `DocMDP` permission `P` whose value is `value`: 1, 2 or 3; 2 for another value
+/// (ISO 32000-2:2020, 12.8.2.2).
+pub(crate) const fn level(value: &Object) -> u8 {
+    match *value {
+        Object::Integer(1) => 1,
+        Object::Integer(3) => 3,
+        Object::Array(_)
+        | Object::Boolean(_)
+        | Object::Dictionary(_)
+        | Object::Integer(_)
+        | Object::Name(_)
+        | Object::Null
+        | Object::Real(_)
+        | Object::Reference(_)
+        | Object::Stream(..)
+        | Object::String(_) => 2,
+    }
+}
+
 /// The signatures of the document of `store` and `overlay` (ISO 32000-2:2020, 12.7.5.5).
 ///
 /// # Errors
@@ -720,20 +717,7 @@ fn permission(
             Object::Name(ref method) if method == b"DocMDP"
         ) {
             let parameters = overlay.entry(objects, &reference, b"TransformParams")?;
-            return Ok(Some(match overlay.entry(objects, &parameters, b"P")? {
-                Object::Integer(1) => 1,
-                Object::Integer(3) => 3,
-                Object::Array(_)
-                | Object::Boolean(_)
-                | Object::Dictionary(_)
-                | Object::Integer(_)
-                | Object::Name(_)
-                | Object::Null
-                | Object::Real(_)
-                | Object::Reference(_)
-                | Object::Stream(..)
-                | Object::String(_) => 2,
-            }));
+            return Ok(Some(level(&overlay.entry(objects, &parameters, b"P")?)));
         }
     }
     Ok(None)
@@ -840,7 +824,7 @@ pub(crate) fn signed(
 /// Fails for a digest, signature algorithm, key type, curve or key size of the signer `signer` of
 /// `cms` the library cannot check.
 ///
-/// RSA keys past 8192 bits or with an exponent past 256 bits (FIPS 186-4, B.3.1) are among them,
+/// RSA keys past 4096 bits or with an exponent past 256 bits (FIPS 186-4, B.3.1) are among them,
 /// as are elliptic curve points not uncompressed.
 ///
 /// # Errors
@@ -874,7 +858,7 @@ fn supported(cms: &Cms<'_>, signer: Option<&Certificate<'_>>) -> Result<(), PdfE
         }
         Some(PublicKey::Other) => false,
         Some(PublicKey::Rsa { exponent, modulus }) => {
-            bit_length(modulus) <= 8_192 && bit_length(exponent) <= 256
+            bit_length(modulus) <= 4_096 && bit_length(exponent) <= 256
         }
         None => true,
     };
@@ -885,8 +869,8 @@ fn supported(cms: &Cms<'_>, signer: Option<&Certificate<'_>>) -> Result<(), PdfE
     }
 }
 
-/// [`Signature::verify`] of the signature dictionary `dictionary` with the roots `roots` at
-/// `time`, in seconds since 1970-01-01T00:00:00Z.
+/// [`Signature::verify`] of the signature dictionary `dictionary`, object `id` where indirect,
+/// with the roots `roots` at `time`, in seconds since 1970-01-01T00:00:00Z.
 ///
 /// # Errors
 ///
@@ -895,7 +879,7 @@ fn supported(cms: &Cms<'_>, signer: Option<&Certificate<'_>>) -> Result<(), PdfE
 fn verified(
     objects: Objects<'_>,
     overlay: &Overlay,
-    dictionary: &Object,
+    (dictionary, id): (&Object, Option<ObjectId>),
     (roots, time): (&[Certificate<'_>], i64),
 ) -> Result<Verification, PdfError> {
     // 12.8.3.3.1: the CMS signs the bytes ByteRange names, not their digest.
@@ -924,13 +908,13 @@ fn verified(
             supported(&cms, signer.as_ref())?;
             (
                 intact::intact(objects, (&cms, signer.as_ref()), (range, &contents))?,
-                intact::trusted((signer.as_ref(), &chain), roots, time)?,
+                intact::trusted((signer.as_ref(), &chain), roots, time),
             )
         }
         None => (false, false),
     };
     let end = range.and_then(|[_, _, start, length]| start.checked_add(length));
-    let changes = changes::changes(objects, end, applying(objects, overlay, dictionary)?)?;
+    let changes = changes::changes(objects, end, id)?;
     Ok(Verification {
         changes,
         intact,

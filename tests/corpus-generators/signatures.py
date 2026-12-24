@@ -162,6 +162,8 @@ class Signer:
 
 
 E = 65537
+# A modulus wider than verification takes (RFC 8017, 3.1).
+LARGE_BITS = 4104
 SMALL = [n for n in range(2, 2000) if all(n % d for d in range(2, math.isqrt(n) + 1))]
 WITNESSES = 24
 
@@ -187,6 +189,14 @@ def probable(n: int) -> bool:
     return True
 
 
+def expand(label: str, size: int) -> bytes:
+    """Return `size` bytes: the SHA-512 of `label`, then of each 64 bytes before."""
+    out = hashlib.sha512(label.encode()).digest()
+    while len(out) < size:
+        out += hashlib.sha512(out[-64:]).digest()
+    return out[:size]
+
+
 def prime(label: str) -> int:
     """Return the first 1024-bit prime p from `label`'s digest on, gcd(E, p - 1) 1."""
     seed = hashlib.sha512(label.encode()).digest()
@@ -194,6 +204,26 @@ def prime(label: str) -> int:
     while (candidate - 1) % E == 0 or not probable(candidate):
         candidate += 2
     return candidate
+
+
+def junk_key(label: str, width: int, exponent: int = E) -> Public:
+    """Return an RSA public key of `exponent`, its modulus of `width` bits junk."""
+    modulus = int.from_bytes(b"\xff" + expand(label, width // 8 - 1)) | 1
+    return Public(
+        seq(oid(RSA_ENCRYPTION), NULL), seq(integer(modulus), integer(exponent))
+    )
+
+
+def junk(label: str, width: int) -> Signer:
+    """Return RSA with SHA-256, its signature of `width` bits junk.
+
+    The signature is below any junk_key() modulus as wide.
+    """
+
+    def sign(_message: bytes) -> bytes:
+        return b"\1" + expand(label, width // 8 - 1)
+
+    return Signer(seq(oid(SHA256.rsa), NULL), sign)
 
 
 @dataclass(frozen=True)
@@ -629,6 +659,7 @@ class Pki:
     p384: tuple[Ec, Cert]
     p521: tuple[Ec, Cert]
     ed: tuple[Ed, Cert]
+    large: Cert
 
 
 def build() -> Pki:
@@ -636,7 +667,8 @@ def build() -> Pki:
 
     The root and other root are self-signed. The root issues the CA and Not A CA, whose
     certificate has keyUsage keyCertSign but no basicConstraints; Not A CA issues the
-    orphan. The CA issues the RSA signer, the TSA and the other curves' signers.
+    orphan. The CA issues the RSA signer, the TSA, the other curves' signers and the
+    large signer, whose key of LARGE_BITS bits is junk: its size alone matters.
     """
     root_key, other_key = Rsa.derive("root"), Rsa.derive("other root")
     ca_key, not_ca_key = Rsa.derive("intermediate CA"), Rsa.derive("not a CA")
@@ -701,6 +733,13 @@ def build() -> Pki:
         subject = tests(label + " Signer")
         return own, certify(subject, own.public(), by_ca, SIGNER_YEARS, [SIGNING])
 
+    large = certify(
+        tests("Large Signer"),
+        junk_key("large signer", LARGE_BITS),
+        by_ca,
+        SIGNER_YEARS,
+        [SIGNING],
+    )
     ed = Ed(hashlib.sha256(b"Ed25519 Signer").digest())
     ed_cert = certify(
         tests("Ed25519 Signer"), ed.public(), by_ca, SIGNER_YEARS, [SIGNING]
@@ -718,6 +757,7 @@ def build() -> Pki:
         curve("P-384", P384),
         curve("P-521", P521),
         (ed, ed_cert),
+        large,
     )
 
 
@@ -793,22 +833,26 @@ APPROVAL = (
 
 
 def signature(
-    entries: str = "", *, kind: str = "Sig", subfilter: str = "adbe.pkcs7.detached"
+    entries: str = "",
+    *,
+    kind: str = "Sig",
+    subfilter: str = "adbe.pkcs7.detached",
+    size: int = SIZE,
 ) -> str:
-    """Return a signature dictionary, then `entries` (12.8.1, Table 255)."""
+    """Return a signature dictionary of `size` bytes of Contents, then `entries`."""
     return (
         f"<< /Type /{kind} /Filter /Adobe.PPKLite /SubFilter /{subfilter} "
-        f"/ByteRange [{PLACEHOLDER}] /Contents <{'0' * 2 * SIZE}>{entries} >>"
+        f"/ByteRange [{PLACEHOLDER}] /Contents <{'0' * 2 * size}>{entries} >>"
     )
 
 
 def seal(
-    data: bytes, sign: Callable[[bytes], bytes], until: bytes = b">"
+    data: bytes, sign: Callable[[bytes], bytes], until: bytes = b">", size: int = SIZE
 ) -> tuple[bytes, bytes]:
     """Return `data` signed by `sign` of its signed bytes, and that signature.
 
-    The ByteRange placeholder gets the range up to the next /Contents and from the end
-    of `until` on.
+    The ByteRange placeholder gets the range up to the next /Contents, of `size` bytes,
+    and from the end of `until` on.
     """
     at = data.index(PLACEHOLDER.encode())
     start = data.index(b"<", at)
@@ -816,11 +860,11 @@ def seal(
     ranges = " ".join(f"{n:010d}" for n in (0, start, end, len(data) - end))
     data = data.replace(PLACEHOLDER.encode(), ranges.encode())
     der = sign(data[:start] + data[end:])
-    if len(der) > SIZE:
-        message = f"a signature of {len(der)} bytes passes {SIZE}"
+    if len(der) > size:
+        message = f"a signature of {len(der)} bytes passes {size}"
         raise ValueError(message)
-    filled = der.hex().encode().ljust(2 * SIZE, b"0")
-    return data[: start + 1] + filled + data[start + 1 + 2 * SIZE :], der
+    filled = der.hex().encode().ljust(2 * size, b"0")
+    return data[: start + 1] + filled + data[start + 1 + 2 * size :], der
 
 
 def update(data: bytes, bodies: dict[int, str | bytes]) -> bytes:
@@ -881,15 +925,20 @@ def appearance(value: str) -> bytes:
     return stream(keys, f"/Tx BMC{shown} EMC".encode())
 
 
-def certified(transform: str) -> bytes:
-    """Return a page certified by object 10, its DocMDP of `transform` (12.8.2.2).
-
-    Fields: Certifier (5, signed), Name (6, a text field) and Approver (7, unsigned).
-    """
-    reference = (
+def docmdp(transform: str) -> str:
+    """Return the signature references of a DocMDP of `transform` (12.8.1, 12.8.2.2)."""
+    return (
         "/Reference [<< /Type /SigRef /TransformMethod /DocMDP /TransformParams "
         f"<< /Type /TransformParams {transform}/V /1.2 >> >>]"
     )
+
+
+def certified(transform: str, page: str = PAGE, content: bytes = CONTENT) -> bytes:
+    """Return `page`, drawing `content`, certified by object 10 of DocMDP `transform`.
+
+    Fields: Certifier (5, signed), Name (6, a text field) and Approver (7, unsigned)
+    (12.8.2.2).
+    """
     form = (
         "/AcroForm << /Fields [5 0 R 6 0 R 7 0 R] /SigFlags 3 "
         "/DR << /Font << /Helv 8 0 R >> >> /DA (/Helv 0 Tf 0 g) >>"
@@ -898,14 +947,14 @@ def certified(transform: str) -> bytes:
         [
             f"<< /Type /Catalog /Pages 2 0 R {form} /Perms << /DocMDP 10 0 R >> >>",
             TREE,
-            PAGE.format("5 0 R 6 0 R 7 0 R"),
-            stream("<< ", CONTENT),
+            page.format("5 0 R 6 0 R 7 0 R"),
+            stream("<< ", content),
             f"<< /FT /Sig /T (Certifier) /V 10 0 R {WIDGET} >>",
             text_field("", 9),
             f"<< /FT /Sig /T (Approver) {WIDGET} >>",
             "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
             appearance(""),
-            signature(f"{SIGNED_AT} {reference}"),
+            signature(f"{SIGNED_AT} {docmdp(transform)}"),
         ]
     )
 
@@ -967,6 +1016,78 @@ def pkcs7_sha1(pki: Pki) -> bytes:
     )[0]
 
 
+# Issuers a crowded signer's certificate names, more than one path search checks (RFC
+# 5280, 6.1), their moduli of 4096 bits and exponent of 256 (FIPS 186-4, B.3.1), and
+# fields that share its signature dictionary.
+CROWD = 33
+CROWD_BITS = 4096
+CROWD_EXPONENT = 2**256 - 1
+CROWD_FIELDS = 8
+
+
+def crowded(pki: Pki) -> bytes:
+    """Return a page of fields sharing one signature dictionary, signed by a crowd.
+
+    The signer's key is the RSA signer's, its certificate's signature junk, its issuer
+    the name of CROWD self-issued CA certificates stored before it. Their moduli are
+    junk of CROWD_BITS bits, over the signature's value, and their signatures junk.
+    """
+    issuer = tests("Crowded CA")
+    cas = []
+    for at in range(CROWD):
+        label = f"crowded CA {at}"
+        key = junk_key(label, CROWD_BITS, CROWD_EXPONENT)
+        by = Authority(None, junk(label, CROWD_BITS))
+        cas.append(certify(issuer, key, by, FOREVER, authority()))
+    cert = certify(
+        tests("Crowded Signer"),
+        pki.key.public(),
+        Authority(cas[0], junk("crowded signer", CROWD_BITS)),
+        SIGNER_YEARS,
+        [SIGNING],
+    )
+    signing = Signing(pkcs1(pki.key, SHA256), cert, SHA256, [*cas, cert])
+    numbers: list[int] = [5, *range(7, 6 + CROWD_FIELDS)]
+    kids = " ".join(f"{number} 0 R" for number in numbers)
+    size = 1536 * CROWD
+    fields = [
+        f"<< /FT /Sig /T (Signature{at}) /V 6 0 R {WIDGET} >>"
+        for at in range(1, CROWD_FIELDS + 1)
+    ]
+    form = f"/AcroForm << /Fields [{kids}] /SigFlags 3 >>"
+    bodies: list[str | bytes] = [
+        f"<< /Type /Catalog /Pages 2 0 R {form} >>",
+        TREE,
+        PAGE.format(kids),
+        stream("<< ", CONTENT),
+        fields[0],
+        signature(SIGNED_AT, size=size),
+        *fields[1:],
+    ]
+    return seal(write(bodies), signing.cms, size=size)[0]
+
+
+def body(data: bytes, number: int) -> bytes:
+    """Return the body of the last definition of object `number` in `data`."""
+    head = f"\n{number} 0 obj\n".encode()
+    start = data.rindex(head) + len(head)
+    return data[start : data.index(b"\nendobj", start)]
+
+
+def stripped(data: bytes, transform: str) -> bytes:
+    """Return `data`, certified of DocMDP `transform`, then an update stripping it.
+
+    The update repaints the page and writes the signature dictionary again without
+    the DocMDP (12.8.2.2).
+    """
+    signed_body = body(data, 10)
+    references = f" {docmdp(transform)}".encode()
+    if references not in signed_body:
+        message = "no DocMDP to strip"
+        raise ValueError(message)
+    return update(data, {10: signed_body.replace(references, b""), **REDRAW})
+
+
 def files() -> dict[str, bytes]:
     """Return each file by its path under tests/corpus."""
     pki = build()
@@ -992,7 +1113,19 @@ def files() -> dict[str, bytes]:
         "signatures/digest-sha224.pdf": signed(
             Signing(pkcs1(pki.key, SHA224), pki.signer, SHA224, chain)
         ),
+        "signatures/crowded-issuers.pdf": crowded(pki),
     }
+    # An update whose trailer has no Prev, so the signed revision is out of reach.
+    changed = update(approval, REDRAW)
+    prev = changed.rindex(b" /Prev ")
+    out["signatures/approval-unchained.pdf"] = (
+        changed[:prev] + changed[changed.index(b" >>", prev) :]
+    )
+    out["signatures/key-rsa-4104.pdf"] = signed(
+        Signing(
+            junk("large signer", LARGE_BITS), pki.large, SHA256, [pki.large, pki.ca]
+        )
+    )
     ed, ed_cert = pki.ed
     out["signatures/key-ed25519.pdf"] = signed(
         Signing(eddsa(ed), ed_cert, SHA512, [ed_cert, pki.ca])
@@ -1031,5 +1164,13 @@ def files() -> dict[str, bytes]:
         "signatures/p2-annotated.pdf": update(by_p["/P 2 "], ANNOTATE),
         "signatures/p3-annotated.pdf": update(by_p["/P 3 "], ANNOTATE),
         "signatures/p3-page-changed.pdf": update(by_p["/P 3 "], REDRAW),
+        "signatures/p1-docmdp-stripped.pdf": stripped(by_p["/P 1 "], "/P 1 "),
+        "signatures/p2-docmdp-stripped.pdf": stripped(by_p["/P 2 "], "/P 2 "),
     }
+    # The signed page draws object 12, which does not exist until a later update.
+    resources = "/Resources << /XObject << /X 12 0 R >> >>"
+    page = PAGE.replace("/Resources << >>", resources)
+    dangling = seal(certified("/P 2 ", page, CONTENT + b" /X Do"), rsa.cms)[0]
+    drawn = stream("<< /Type /XObject /Subtype /Form /BBox [0 0 200 200] ", REPAINT)
+    out["signatures/p2-dangling-filled.pdf"] = update(dangling, {12: drawn})
     return out
