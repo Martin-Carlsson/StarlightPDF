@@ -234,8 +234,8 @@ pub(crate) fn hits(
 /// search's worst case before it: the bytes it may read times the work of a byte.
 ///
 /// With `whole_words`, at each word start in turn, after the last match counted, the match from
-/// there counts where it starts there and ends at a word's end; else the next start after it is
-/// tried.
+/// there counts where it starts there and ends at a word's end; else the first later start not
+/// before the match's start is tried.
 ///
 /// # Errors
 ///
@@ -265,7 +265,9 @@ where
                 found([start, next.end()])?;
                 words.partition_point(|&[at, _]| at < next.end())
             } else {
-                words.partition_point(|&[at, _]| at <= next.start())
+                words
+                    .partition_point(|&[at, _]| at < next.start())
+                    .max(word.saturating_add(1))
             };
         }
         return Ok(());

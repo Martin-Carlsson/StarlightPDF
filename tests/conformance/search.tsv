@@ -46,6 +46,9 @@ search_file	tests/corpus/search/ada.pdf	query=E\u0301	case_sensitive	0 U+00C9 40
 # Ad starts Ada's word but does not end it.
 search_bytes	tests/corpus/search/ada.pdf	query=Ad	whole_words	none
 search_file	tests/corpus/search/ada.pdf	query=Ad	whole_words	none
+# É is the whole second word, after Ada, which é does not match: its box as without whole_words.
+search_bytes	tests/corpus/search/ada.pdf	query=\u00e9	whole_words	0 U+00C9 40 92 5 10
+search_file	tests/corpus/search/ada.pdf	query=\u00e9	whole_words	0 U+00C9 40 92 5 10
 # regex crate syntax: . is any character but a line feed; x* matches only no characters.
 search_bytes	tests/corpus/search/ada.pdf	query=A.a	regex	0 U+0041+U+0064+U+0061 20 92 15 10
 search_file	tests/corpus/search/ada.pdf	query=A.a	regex	0 U+0041+U+0064+U+0061 20 92 15 10
