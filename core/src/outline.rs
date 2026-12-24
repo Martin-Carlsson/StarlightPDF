@@ -238,6 +238,52 @@ pub(crate) fn add(
     Ok(added)
 }
 
+/// The `Dest` or `A` entry that goes to the target `text`; none for an empty one
+/// (ISO 32000-2:2020, 12.3.2, 12.6.4.2, 12.6.4.8).
+///
+/// # Errors
+///
+/// [`ErrorCode::InvalidArgument`] for a target not valid or past the last page; [`ErrorCode::Malformed`] under strict for a malformed page box under a position; reading the page tree, as [`tree::find`]; for a named destination, as [`catalogued`].
+pub(crate) fn aim(
+    objects: Objects<'_>,
+    overlay: &Overlay,
+    text: &str,
+) -> Result<Option<(Vec<u8>, Object)>, PdfError> {
+    let invalid = || PdfError::new(ErrorCode::InvalidArgument, objects.operation());
+    Ok(Some(match aimed(text).ok_or_else(invalid)? {
+        Aim::Named(name) => {
+            let dest = if catalogued(objects, overlay, &name)? {
+                Object::Name(name)
+            } else {
+                Object::String(name)
+            };
+            (b"Dest".to_vec(), dest)
+        }
+        Aim::Nowhere => return Ok(None),
+        Aim::Page(page, kind, mut values) => {
+            let index = u64::from(page.checked_sub(1).ok_or_else(invalid)?);
+            let id = tree::find(objects, overlay, index)?.ok_or_else(invalid)?;
+            let bad = || objects.deviation("7.7.3.3", UNBOXED, Some(id.number), None);
+            let page_box = || cropped(objects, overlay, &Object::Reference(id), bad);
+            moved(&kind, &mut values, page_box, true)?;
+            let mut destination = vec![Object::Reference(id), Object::Name(kind)];
+            destination.extend(
+                values
+                    .into_iter()
+                    .map(|value| value.map_or(Object::Null, number)),
+            );
+            (b"Dest".to_vec(), Object::Array(destination))
+        }
+        Aim::Uri(uri) => (
+            b"A".to_vec(),
+            Object::Dictionary(vec![
+                (b"S".to_vec(), Object::Name(b"URI".to_vec())),
+                (b"URI".to_vec(), Object::String(uri)),
+            ]),
+        ),
+    }))
+}
+
 /// The target `text` names; `None` when not valid: empty, `#` and RFC 8118 fragment of a page,
 /// with `view` or `zoom`, or of `nameddest`, or an absolute URI other than `javascript:`.
 fn aimed(text: &str) -> Option<Aim> {
@@ -458,38 +504,7 @@ fn described(
         b"Title".to_vec(),
         Object::String(text_string(&options.title)),
     )];
-    match aimed(&options.target).ok_or_else(invalid)? {
-        Aim::Named(name) => {
-            let dest = if catalogued(objects, overlay, &name)? {
-                Object::Name(name)
-            } else {
-                Object::String(name)
-            };
-            item.push((b"Dest".to_vec(), dest));
-        }
-        Aim::Nowhere => {}
-        Aim::Page(page, kind, mut values) => {
-            let index = u64::from(page.checked_sub(1).ok_or_else(invalid)?);
-            let id = tree::find(objects, overlay, index)?.ok_or_else(invalid)?;
-            let bad = || objects.deviation("7.7.3.3", UNBOXED, Some(id.number), None);
-            let page_box = || cropped(objects, overlay, &Object::Reference(id), bad);
-            moved(&kind, &mut values, page_box, true)?;
-            let mut destination = vec![Object::Reference(id), Object::Name(kind)];
-            destination.extend(
-                values
-                    .into_iter()
-                    .map(|value| value.map_or(Object::Null, number)),
-            );
-            item.push((b"Dest".to_vec(), Object::Array(destination)));
-        }
-        Aim::Uri(uri) => item.push((
-            b"A".to_vec(),
-            Object::Dictionary(vec![
-                (b"S".to_vec(), Object::Name(b"URI".to_vec())),
-                (b"URI".to_vec(), Object::String(uri)),
-            ]),
-        )),
-    }
+    item.extend(aim(objects, overlay, &options.target)?);
     if options.open {
         item.push((b"Count".to_vec(), Object::Integer(0)));
     }
@@ -820,7 +835,7 @@ pub(crate) fn read(objects: Objects<'_>, overlay: &Overlay) -> Result<Outline, P
 /// # Errors
 ///
 /// As [`explicit`].
-fn target(
+pub(crate) fn target(
     (objects, store): (Objects<'_>, &Arc<Store>),
     overlay: &Overlay,
     item: &Object,

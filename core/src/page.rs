@@ -6,11 +6,11 @@
 //! [`Page::user_space_matrix`] maps them to user space. Page boundaries are in default user space
 //! (ISO 32000-2:2020, 14.11.2).
 
-mod append;
+pub(crate) mod append;
 mod boundary;
 pub(crate) mod display;
 mod image;
-mod path;
+pub(crate) mod path;
 mod scale;
 #[cfg(feature = "rendering")]
 mod text;
