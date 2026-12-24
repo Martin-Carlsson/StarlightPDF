@@ -768,7 +768,10 @@ it("a mark left out is the same one after an Apply that leaves the marks", { tim
     await page.run(
       "(await until('Redact', () => document.querySelector('[role=dialog] [aria-label=Redact]'))).click();",
     );
-    const rows = ["Page 1, mark 1: Already in file", "Page 1, mark 2: Keeps only its place and colour"];
+    const rows = [
+      "Page 1, mark 1: Already in file",
+      "Page 1, mark 2: Keeps only its place, colour, author and comment",
+    ];
     const all = [...rows, "Page 2, mark 1: Already in file"];
     assert.deepEqual(await page.settled(ROWS, all), all);
     await apply(page, 0);
@@ -778,21 +781,49 @@ it("a mark left out is the same one after an Apply that leaves the marks", { tim
   });
 });
 
-it("a mark left out stays whole, or is said to keep only its place and colour", { timeout: LIMIT }, async () => {
+it("a mark left out stays whole, or is said to lose what is not its place, colour, author or comment", {
+  timeout: LIMIT,
+}, async () => {
   await onTool(async (page) => {
     await page.give("reviewed.pdf", GIVEN);
     await open(page);
     await page.click("Leave out mark 1 on page 1");
     await page.click("Leave out mark 1 on page 2");
     const rows = [
-      "Page 1, mark 1: Keeps only its place and colour",
+      "Page 1, mark 1: Keeps only its place, colour, author and comment",
       "Page 1, mark 2: Already in file",
       "Page 2, mark 1: Stays as it is",
     ];
     assert.deepEqual(await page.settled(ROWS, rows), rows);
     await apply(page, 0);
     assert.deepEqual(await squares(page, "reviewed.pdf"), [RED, BLUE]);
-    assert.deepEqual(await marksIn(page, "reviewed.pdf", "Ann", "Bob", "Cy"), [[[LEFT, []]], [[LEFT, noted("Cy")]]]);
+    assert.deepEqual(await marksIn(page, "reviewed.pdf", "Ann", "Bob", "Cy"), [
+      // The library writes no overlay text.
+      [[LEFT, noted("Ann").slice(0, 2)]],
+      [[LEFT, noted("Cy")]],
+    ]);
+  });
+});
+
+it("a mark with a popup can be left out", { timeout: LIMIT }, async () => {
+  await onTool(async (page) => {
+    const [mark] = noted("Ann");
+    const bytes = pdfOf(
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> /Annots [4 0 R 5 0 R 6 0 R] >>",
+      `<< /Type /Annot /Subtype /Redact /Rect [20 140 60 180] /Popup 5 0 R ${mark} >>`,
+      "<< /Type /Annot /Subtype /Popup /Rect [70 100 130 180] /Parent 4 0 R >>",
+      "<< /Type /Annot /Subtype /Redact /Rect [140 140 180 180] >>",
+    );
+    await page.give(
+      "popup.pdf",
+      `const pdf = await Document.open(await Source.fromBytes(new Uint8Array([${bytes}])));`,
+    );
+    await open(page);
+    await page.click("Leave out mark 1 on page 1");
+    await apply(page, 0);
+    assert.deepEqual(await marksIn(page, "popup.pdf", "Ann"), [[[LEFT, [mark]]]]);
   });
 });
 
@@ -809,7 +840,7 @@ it("Apply shows with many edits, and each says in full what becomes of it", { ti
     await pickFile(page, "order.pdf");
     const cut = `[...document.querySelectorAll("[role=dialog] .edit-row > *")]
   .filter((part) => part.scrollWidth > part.clientWidth).map((part) => part.textContent)`;
-    const kept = "Page 1, mark 1: Keeps only its place and colour · pages.pdf";
+    const kept = "Page 1, mark 1: Keeps only its place, colour, author and comment · pages.pdf";
     assert.equal(await page.settled(`${ROWS}[0]`, kept), kept);
     assert.deepEqual(await page.run(`return ${cut};`), []);
     const shows = `[...document.querySelectorAll("[role=dialog] button")].filter((key) => key.textContent.trim() === "Apply")

@@ -184,8 +184,21 @@ async function redact(job: Job, pdf: Document, { boxes, index, left }: PageWork)
   }
   await pdf.applyRedactions(job.report, { pages: [index] });
   for (const mark of aside) {
-    // One without an area is refused.
-    await (await pdf.page({ index })).addAnnotation(null, { ...mark, quads: quadsOf(mark).flat() });
+    const { author, color, contents, height, kind, opacity, width, x, y } = mark;
+    // A quadrilateral without an area is refused, and so is all else a mark has, as a popup.
+    const quads = quadsOf(mark).flat();
+    await (await pdf.page({ index })).addAnnotation(null, {
+      author,
+      color,
+      contents,
+      height,
+      kind,
+      opacity,
+      quads,
+      width,
+      x,
+      y,
+    });
   }
 }
 
