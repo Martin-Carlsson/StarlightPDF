@@ -55,8 +55,12 @@ const UNFILTERED: [&[u8]; 13] = [
 
 /// What a walk needs beside the run.
 pub(super) struct Context<'cx> {
+    /// A space stayed for the replacement text of marked content a mark then touched.
+    pub again: bool,
     /// The objects and property lists content draws as they are.
     pub drawn: shared::Keys,
+    /// The marked-content levels opened in content that is rewritten.
+    pub levels: u32,
     /// The marks.
     pub marks: &'cx Marks,
     /// The `XObject` names content that is measured draws, which no copy leaves out.
@@ -72,6 +76,8 @@ pub(super) struct Context<'cx> {
     pub procedures: BTreeMap<(u32, (u32, u8), i64, i64), Ink>,
     /// What is changed.
     pub stage: &'cx mut Stage,
+    /// The marked content with replacement text a mark touches, by [`Level::number`], as far as known.
+    pub touched: BTreeSet<u32>,
 }
 
 /// What became of a form walked.
@@ -789,6 +795,10 @@ fn ended(
     frame: &mut Frame,
     level: Level,
 ) -> Result<(), PdfError> {
+    if level.touched && level.replaces {
+        cx.again |= level.held;
+        let _new: bool = cx.touched.insert(level.number);
+    }
     let listed = match (level.name.as_deref(), level.properties.as_ref()) {
         (Some(key), Some(list)) => listed(run, cx, key, list)?,
         _ => None,
@@ -1142,7 +1152,12 @@ fn marked(
             if frame.marked.len() >= job::SAVED {
                 return Err(run.job.limit());
             }
-            let level = structure::level(run, name, operands, frame.span)?;
+            let mut level = structure::level(run, name, operands, frame.span)?;
+            if frame.mode == Mode::Rewrite {
+                cx.levels = cx.levels.saturating_add(1);
+                level.number = cx.levels;
+                level.touched = level.replaces && cx.touched.contains(&level.number);
+            }
             let kept = level.id.is_some();
             frame.found.ink.paints |= kept;
             frame.marked.push(level);
@@ -1667,8 +1682,13 @@ fn showing(
     }
     // Kept as it was where the operator fails.
     let mut gap = frame.gap.clone();
-    let replaces = |level: &Level| level.replaces && !level.touched;
-    let given = (&*items, frame.marked.iter().any(replaces));
+    let mut replaces = false;
+    for level in &mut frame.marked {
+        let own = level.replaces && !level.touched;
+        level.held |= own && gap.is_open();
+        replaces |= own;
+    }
+    let given = (&*items, replaces);
     let shown = match glyph::show(run, cx, block, given, (marks, &mut gap, frame.span.0)) {
         Ok(found) => found,
         Err(error) => {

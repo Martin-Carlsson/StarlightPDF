@@ -29,10 +29,14 @@ const WORDS: [&[u8]; 4] = [b"AF", b"ActualText", b"Alt", b"E"];
 
 /// A marked-content level open.
 pub(super) struct Level {
+    /// A space after removed glyphs stayed for its replacement text.
+    pub held: bool,
     /// Its `MCID`.
     pub id: Option<i64>,
     /// Its property list's name in `Properties`; none where inline or absent.
     pub name: Option<Vec<u8>>,
+    /// Which of the page's it is, as they are walked; 0 in content only measured.
+    pub number: u32,
     /// Its property list, where [`worded`].
     pub properties: Option<Resolved>,
     /// Its replacement text is more than white space (14.9.4).
@@ -177,8 +181,10 @@ pub(super) fn level(
     let job = run.job;
     let tag = operands.first().and_then(data::name).unwrap_or_default();
     let mut level = Level {
+        held: false,
         id: None,
         name: None,
+        number: 0,
         properties: None,
         replaces: false,
         span,

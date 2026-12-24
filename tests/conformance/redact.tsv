@@ -261,6 +261,12 @@ redact_bytes	tests/corpus/redact/text-invisible.pdf	marks=2@20.1,95,19.8,12;2@20
 # So does a code without a Unicode value, which other readers may know, and a space that stands for text (14.9.4).
 redact_bytes	tests/corpus/redact/text-invisible.pdf	marks=3@20.1,95,19.8,12	read=content	index=3	BT 3 Tr /O 10 Tf 20 100 Td [ -2000 <0100> ] TJ ET
 redact_bytes	tests/corpus/redact/text-invisible.pdf	marks=4@20.1,95,19.8,12	read=content	index=4	3 Tr /O 10 Tf /Span << /ActualText <496e766f696365> >> BDC BT 20 40 Td <0020> Tj ET EMC
+# Nor does such a space stay once a mark meets what comes after it there, in a form either.
+redact_bytes	tests/corpus/redact/text-invisible.pdf	marks=5@20.1,95,19.8,12;5@45.1,95,14.8,12	read=content	index=5	none
+redact_bytes	tests/corpus/redact/text-invisible.pdf	marks=5@20.1,95,19.8,12	read=content	index=5	BT 3 Tr /O 10 Tf 20 100 Td /Span << /ActualText <20446f65> >> BDC [ -2000 <0020> ] TJ <0044006f0065> Tj EMC ET
+redact_bytes	tests/corpus/redact/text-invisible.pdf	marks=6@20.1,95,19.8,12;6@45.1,95,14.8,12	read=content	index=6	BT 3 Tr /O 10 Tf 20 100 Td /Span << >> BDC [ -4500 <0049006e0076006f006900630065> ] TJ EMC ET
+redact_bytes	tests/corpus/redact/text-invisible.pdf	marks=7@20.1,95,19.8,12;7@45.1,95,14.8,12	read=content	index=7	none
+redact_bytes	tests/corpus/redact/text-invisible.pdf	marks=7@20.1,95,19.8,12;7@45.1,95,14.8,12	read=text	bytes=2d32303030	absent
 # Text drawn, its first word redacted: the next keeps its place; all of it: nothing stays (9.4.4).
 redact_bytes	tests/corpus/redact/text-gaps.pdf	drawn=20,20,Jane Example	marks=1@19,15,27,20	index=1	read=words	CDE;Example
 redact_bytes	tests/corpus/redact/text-gaps.pdf	drawn=20,20,Jane Example	marks=1@19,15,27,20	index=1	read=pixels	same

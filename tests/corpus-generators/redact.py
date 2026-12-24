@@ -777,7 +777,12 @@ def wide(text: str) -> bytes:
     return b"<" + text.encode("utf-16-be").hex().encode() + b">"
 
 
-JANE, INVOICE = wide("Jane"), wide("Invoice")
+JANE, DOE, INVOICE = wide("Jane"), wide("Doe"), wide("Invoice")
+# A space whose marked content gives other text for it, and for what comes after.
+REPLACED = (
+    b"BT 3 Tr /O 10 Tf 20 100 Td " + JANE + b" Tj "
+    b"/Span <</ActualText ( Doe)>> BDC <0020> Tj " + DOE + b" Tj EMC ET"
+)
 # As a scan's text: font O has no outlines and Unicode values for codes 32 to 126.
 INVISIBLE: list[list[bytes]] = [
     [
@@ -798,6 +803,9 @@ INVISIBLE: list[list[bytes]] = [
         b"/Span <</ActualText ( )>> BDC BT 20 60 Td <0020> Tj ET EMC",
         b"/Span <</ActualText (Invoice)>> BDC BT 20 40 Td <0020> Tj ET EMC",
     ],
+    [REPLACED],
+    [REPLACED.replace(b"EMC", b"<0020> Tj " + INVOICE + b" Tj EMC")],
+    [b"/Z Do"],
 ]
 
 
@@ -819,7 +827,7 @@ def gaps(shown: list[list[bytes]]) -> list[str | bytes]:
     glyphs = [gap_glyph(width) for width in GAP_WIDTHS[:-1]]
     glyphs.append(content(b"%d 0 d0" % GAP_WIDTHS[-1]))
     # After the catalog, page tree, forms X and Y, the fonts, their parts and a glyph.
-    first = 20
+    first = 21
     pages = first + len(glyphs)
     at = pages + len(shown)
     names = ("A", "B", "C", "D", "E", "space")
@@ -827,8 +835,8 @@ def gaps(shown: list[list[bytes]]) -> list[str | bytes]:
     widths = " ".join(map(str, GAP_WIDTHS))
     resources = (
         "/Resources << /Font << /F 4 0 R /V 5 0 R /H 11 0 R /T 13 0 R "
-        "/O 15 0 R >> "
-        "/XObject << /X 3 0 R /Y 10 0 R >> /ExtGState << /G << /LW 2 >> /M << "
+        "/O 15 0 R >> /XObject << /X 3 0 R /Y 10 0 R /Z 20 0 R >> "
+        "/ExtGState << /G << /LW 2 >> /M << "
         "/SMask << /S /Luminosity /G 3 0 R >> >> >> /Properties "
         "<< /P << /Type /Pagination /BBox [28 100 44.125 108] >> >> >>"
     )
@@ -889,6 +897,10 @@ def gaps(shown: list[list[bytes]]) -> list[str | bytes]:
         spelled(0x20, 0x7E, 0x20),
         # CID 792 is a space.
         spelled(792, 792, 0x20),
+        stream(
+            f"<< /Type /XObject /Subtype /Form /BBox [0 0 200 200] {resources} ",
+            REPLACED,
+        ),
         *glyphs,
         *kids,
         *contents,
