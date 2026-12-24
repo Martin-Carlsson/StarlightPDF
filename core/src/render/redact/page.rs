@@ -332,6 +332,8 @@ pub(crate) fn apply(
 /// content rewritten when changed, and its streams.
 ///
 /// It sets the resources a copy adds, and adds what it touched and draws as it is to `released`.
+/// Where it matters which marked content marks touch before all of it is walked, it walks again,
+/// `known` telling (14.9.4).
 ///
 /// # Errors
 ///
@@ -340,8 +342,10 @@ fn content(
     job: &Job<'_>,
     (marks, stage, released): (&Marks, &mut Stage, &mut Released),
     (id, dictionary, kept): (ObjectId, &mut Object, &[Object]),
+    known: Option<BTreeSet<u32>>,
 ) -> Result<Walked, PdfError> {
     let (objects, reading) = (job.objects, &*job.overlay);
+    let (first, work) = (known.is_none(), job.work.get());
     let inherited = job.tolerate(
         display::inherited(objects, reading, dictionary, b"Resources"),
         "7.7.3.4",
@@ -374,8 +378,11 @@ fn content(
         state: State::new(Matrix::identity(), Area::default()),
         surface: &mut surface,
     };
+    stage.start();
     let mut cx = Context {
+        again: false,
         drawn: BTreeSet::new(),
+        levels: 0,
         marks,
         measured: BTreeSet::new(),
         meshes: BTreeMap::new(),
@@ -383,6 +390,7 @@ fn content(
         place,
         procedures: BTreeMap::new(),
         stage,
+        touched: known.unwrap_or_default(),
     };
     let ends = RefCell::new(Vec::new());
     let parts = Box::new(Parts {
@@ -394,28 +402,20 @@ fn content(
     });
     let held = Some(visible(job, dictionary)?);
     let mut found = walk::stream(&mut run, &mut cx, parts, Mode::Rewrite, (false, held))?;
+    if first && cx.again {
+        cx.stage.undo();
+        job.work.set(work);
+        job.pace.checkpoint.set(work.saturating_sub(WORK_STEP));
+        let given = (marks, cx.stage, released);
+        return content(job, given, (id, dictionary, kept), Some(cx.touched));
+    }
+    cx.stage.keep();
     let (rewritten, replaced) = if found.changed() {
         rewrite(job, cx.stage, (&found, &items, &ends.into_inner()))?
     } else {
         (None, Vec::new())
     };
-    // Each overlay with its origin at its mark's corner (12.5.6.23).
-    let mut overlays = String::new();
-    for &(shown, corner) in marks.list().iter().filter_map(|mark| mark.overlay.as_ref()) {
-        let name = walk::fresh(&run, &mut found.named, Category::XObject)?;
-        overlays.push_str("q 1 0 0 1");
-        for value in [corner.across, corner.down] {
-            overlays.push(' ');
-            marks::decimal(&mut overlays, value);
-        }
-        overlays.push_str(" cm ");
-        write_name(&mut overlays, &name);
-        overlays.push_str(" Do Q\n");
-        found
-            .added
-            .push((b"XObject", name, Object::Reference(shown)));
-        released.overlay(shown, Rc::clone(&run.scope));
-    }
+    let overlays = overlaid(&run, marks, (&mut found, released))?;
     released.add(id, (&found, &replaced), &cx.drawn);
     released.cut(
         cx.meshes
@@ -498,6 +498,37 @@ fn job<'job>(
         usage: RenderUsage::Display,
         work: pace.work,
     }
+}
+
+/// Draws the overlays of `marks`, whose names `found` adds, and adds them to `released`
+/// (12.5.6.23).
+///
+/// # Errors
+///
+/// As [`walk::fresh`].
+fn overlaid(
+    run: &Run<'_, '_>,
+    marks: &Marks,
+    (found, released): (&mut Found, &mut Released),
+) -> Result<String, PdfError> {
+    // Each overlay with its origin at its mark's corner (12.5.6.23).
+    let mut overlays = String::new();
+    for &(shown, corner) in marks.list().iter().filter_map(|mark| mark.overlay.as_ref()) {
+        let name = walk::fresh(run, &mut found.named, Category::XObject)?;
+        overlays.push_str("q 1 0 0 1");
+        for value in [corner.across, corner.down] {
+            overlays.push(' ');
+            marks::decimal(&mut overlays, value);
+        }
+        overlays.push_str(" cm ");
+        write_name(&mut overlays, &name);
+        overlays.push_str(" Do Q\n");
+        found
+            .added
+            .push((b"XObject", name, Object::Reference(shown)));
+        released.overlay(shown, Rc::clone(&run.scope));
+    }
+    Ok(overlays)
 }
 
 /// A reader of the content stream `item`, as [`Joined`] reads it.
@@ -593,6 +624,7 @@ fn redact(
         job,
         (&marks, stage, released),
         (id, &mut dictionary, &kept.left),
+        None,
     )?;
     // A form a mark touched is one content item, as an annotation is (14.7.5.3).
     kept.parents
@@ -651,7 +683,7 @@ fn rewrite(
     for (item, &to) in items.iter().zip(ends) {
         job.spend(1)?;
         let (mut reached, first, before) = (reach > from, next, reach);
-        while let Some(edit) = found.edits.get(next).filter(|edit| edit.from < to) {
+        while let Some(edit) = found.edits.list.get(next).filter(|edit| edit.from < to) {
             (reached, reach, next) = (true, reach.max(edit.to), next.saturating_add(1));
         }
         if reached {
