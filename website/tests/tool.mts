@@ -83,6 +83,37 @@ interface PdfPage {
   readonly size: readonly number[];
 }
 
+type Matrix = readonly [number, number, number, number, number, number];
+
+const COMMENT = /%.*/gu;
+const SPACES = /\s+/u;
+const PLACING = /(?<matrix>(?:-?[\d.]+\s+){6})cm\b|\b(?<operator>q|Q|Do)\b/gu;
+
+/**
+ * Where `content` puts each XObject that it paints, whatever its other operators: all matrices in force at the `Do`, as
+ * one (ISO 32000-2:2020, 8.3.4, 8.4.2).
+ */
+function placesOf(content: string): Matrix[] {
+  const places: Matrix[] = [];
+  const saved: Matrix[] = [];
+  let now: Matrix = [1, 0, 0, 1, 0, 0];
+  for (const { groups } of content.replaceAll(COMMENT, "").matchAll(PLACING)) {
+    const { matrix, operator } = groups ?? {};
+    if (operator === "q") {
+      saved.push(now);
+    } else if (operator === "Q") {
+      now = saved.pop() ?? now;
+    } else if (operator === "Do") {
+      places.push(now);
+    } else {
+      const [a = 0, b = 0, c = 0, d = 0, e = 0, f = 0] = matrix?.trim().split(SPACES).map(Number) ?? [];
+      const [g, h, i, j, k, l] = now;
+      now = [a * g + b * i, a * h + b * j, c * g + d * i, c * h + d * j, e * g + f * i + k, e * h + f * j + l];
+    }
+  }
+  return places;
+}
+
 /** Page expression for a page, by the name of its file and its number. */
 function pageOf(file: string, number: number): string {
   return `document.querySelector(${JSON.stringify(`.tray[aria-label="${file}"] [role=option]:nth-child(${number})`)})`;
@@ -726,4 +757,17 @@ async function onTool(
   }
 }
 
-export { type Asked, corpus, inTray, LIMIT, onTool, onToolAt, type PdfPage, type Point, pageOf, ToolPage, unzip };
+export {
+  type Asked,
+  corpus,
+  inTray,
+  LIMIT,
+  onTool,
+  onToolAt,
+  type PdfPage,
+  type Point,
+  pageOf,
+  placesOf,
+  ToolPage,
+  unzip,
+};

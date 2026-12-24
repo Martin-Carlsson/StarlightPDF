@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { it } from "node:test";
-import { corpus, inTray, LIMIT, onTool, type PdfPage, pageOf, type ToolPage, unzip } from "./tool.mts";
+import { corpus, inTray, LIMIT, onTool, type PdfPage, pageOf, placesOf, type ToolPage, unzip } from "./tool.mts";
 
 const TARGET = corpus("insert", "target.pdf");
 const FORM = corpus("split", "form-fields.pdf");
@@ -26,7 +26,6 @@ const LATIN = new TextDecoder("latin1");
 const OBJECT_STREAM = /\/Type\s*\/ObjStm/u;
 /** Points per millimetre. */
 const MM = 72 / 25.4;
-const MATRIX = /(?<matrix>(?:-?[\d.]+ ){6})cm/u;
 
 function millimetres(points: number): number {
   return Math.round(points / MM);
@@ -116,13 +115,9 @@ it("an image is a page of its size as shown, or in the middle of a sheet of pape
         [210, 297],
       ],
     );
-    // 13 by 9 as large as 10 mm margins allow: scaled and moved by its matrix (ISO 32000-2:2020, 8.3.4).
-    const [width = 0, , , height = 0, x = 0, y = 0] =
-      MATRIX.exec(wide?.content ?? "")
-        ?.groups?.["matrix"]?.trim()
-        .split(" ")
-        .map(Number) ?? [];
-    assert.deepEqual([width, height, x, y].map(millimetres), [274, 190, 11, 10]);
+    // 13 by 9 as large as 10 mm margins allow, upright: 190 mm high, so 274 wide, with 11 on either side.
+    const places = placesOf(wide?.content ?? "").map((matrix) => matrix.map(millimetres));
+    assert.deepEqual(places, [[274, 0, 0, 190, 11, 10]]);
   });
 });
 

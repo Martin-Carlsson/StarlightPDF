@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { it } from "node:test";
-import { corpus, inTray, LIMIT, onTool, type ToolPage } from "./tool.mts";
+import { corpus, inTray, LIMIT, onTool, placesOf, type ToolPage } from "./tool.mts";
 
 const LINKS = corpus("insert", "links.pdf");
 const LINKS_TRAY = ["links.pdf", "Page 1", "Page 2", "Page 3"];
@@ -45,13 +45,6 @@ function near(sizes: readonly (readonly number[])[]): number[][] {
 
 function sheets(count: number, size: readonly number[] = []): number[][] {
   return near(Array.from({ length: count }, () => size));
-}
-
-/** What each sheet draws: the scale and place of each page on it, as its operators have them (ISO 32000-2:2020, 8.3.4). */
-function placesOf(content: string): number[][] {
-  return [...content.matchAll(/q (?<matrix>[-\d. ]+) cm/gu)].map(({ groups }) =>
-    (groups?.["matrix"] ?? "").split(" ").map((number) => Number(number)),
-  );
 }
 
 it("five pages, two on each, make three sheets in a new file beside theirs, as one step", {
