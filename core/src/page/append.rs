@@ -261,7 +261,7 @@ fn named(
 /// # Errors
 ///
 /// [`ErrorCode::InvalidArgument`] outside 0 to 1.
-pub(super) fn opacity(given: Option<f64>, operation: &'static str) -> Result<f64, PdfError> {
+pub(crate) fn opacity(given: Option<f64>, operation: &'static str) -> Result<f64, PdfError> {
     let value = given.unwrap_or(1.0_f64);
     if (0.0_f64..=1.0_f64).contains(&value) {
         Ok(value)
@@ -271,7 +271,7 @@ pub(super) fn opacity(given: Option<f64>, operation: &'static str) -> Result<f64
 }
 
 /// The graphics state parameters of `opacity` and `blend` (ISO 32000-2:2020, 8.4.5).
-fn state(opacity: f64, blend: BlendMode) -> Object {
+pub(crate) fn state(opacity: f64, blend: BlendMode) -> Object {
     Object::Dictionary(vec![
         (b"BM".to_vec(), Object::Name(blend.name().into())),
         (b"CA".to_vec(), Object::Real(opacity)),

@@ -1,0 +1,25 @@
+# Grammar: annotation_info.tsv. Clauses are ISO 32000-2:2020; positions are points on the page as displayed.
+# A failed call leaves the page as it was, also when it would add a popup, fails in a later run, or would also move
+annotation_bytes	tests/corpus/annotate/blocks.pdf	add=Note	x=50	y=60	popup	icon=Star	read=list	InvalidArgument
+annotation_bytes	tests/corpus/annotate/blocks.pdf	add=Ink	path=M 20 30 L 40 50 M 60 30 C 70 40 80 40 90 30	read=list	InvalidArgument
+annotation_bytes	tests/corpus/annotate/existing.pdf	at=0	set_x=40	set_color=#ff0000	read=list	Unsupported
+# A save of each kind added, with every property, opens strict with no warnings, its annotations read and rendered (12.5)
+annotation_bytes	tests/corpus/annotate/blocks.pdf	add=Highlight	x=110	y=10	width=80	height=30	author=Ada	contents=Look	color=#0000ff	opacity=0.5	saved	read=warnings	none
+annotation_bytes	tests/corpus/annotate/blocks.pdf	add=Underline	x=110	y=10	width=80	height=30	author=Ada	contents=Look	color=#0000ff	opacity=0.5	saved	read=warnings	none
+annotation_bytes	tests/corpus/annotate/blocks.pdf	add=Strikeout	x=110	y=10	width=80	height=30	author=Ada	contents=Look	color=#0000ff	opacity=0.5	saved	read=warnings	none
+annotation_bytes	tests/corpus/annotate/blocks.pdf	add=Squiggly	x=110	y=10	width=80	height=30	author=Ada	contents=Look	color=#0000ff	opacity=0.5	saved	read=warnings	none
+annotation_bytes	tests/corpus/annotate/blocks.pdf	add=Rectangle	x=110	y=10	width=80	height=30	author=Ada	contents=Look	color=#0000ff	opacity=0.5	saved	read=warnings	none
+annotation_bytes	tests/corpus/annotate/blocks.pdf	add=Ellipse	x=110	y=10	width=80	height=30	author=Ada	contents=Look	color=#0000ff	opacity=0.5	saved	read=warnings	none
+annotation_bytes	tests/corpus/annotate/blocks.pdf	add=Redact	x=110	y=10	width=80	height=30	author=Ada	contents=Look	color=#0000ff	opacity=0.5	saved	read=warnings	none
+annotation_bytes	tests/corpus/annotate/blocks.pdf	add=Note	x=140	y=40	icon=Comment	popup	author=Ada	contents=Look	color=#0000ff	opacity=0.5	saved	read=warnings	none
+annotation_bytes	tests/corpus/annotate/blocks.pdf	add=Line	path=M 110 10 L 190 90	line_ending=ClosedArrow	author=Ada	contents=Look	color=#0000ff	opacity=0.5	saved	read=warnings	none
+annotation_bytes	tests/corpus/annotate/blocks.pdf	add=Polyline	path=M 110 90 L 150 10 L 190 90	line_ending=OpenArrow	author=Ada	contents=Look	color=#0000ff	opacity=0.5	saved	read=warnings	none
+annotation_bytes	tests/corpus/annotate/blocks.pdf	add=Polygon	path=M 110 90 L 150 10 L 190 90	author=Ada	contents=Look	color=#0000ff	opacity=0.5	saved	read=warnings	none
+annotation_bytes	tests/corpus/annotate/blocks.pdf	add=Ink	path=M 110 10 L 190 10 M 110 50 L 190 50	author=Ada	contents=Look	color=#0000ff	opacity=0.5	saved	read=warnings	none
+annotation_bytes	tests/corpus/redact/annotations.pdf	index=1	add=Link	x=20	y=30	width=60	height=20	target=#page=1	author=Ada	contents=Look	color=#0000ff	opacity=0.5	saved	read=warnings	none
+annotation_file	tests/corpus/redact/annotations.pdf	index=1	add=Link	x=20	y=30	width=60	height=20	target=#page=1	author=Ada	contents=Look	color=#0000ff	opacity=0.5	saved	read=warnings	none
+# So does one edited, with a new appearance
+annotation_bytes	tests/corpus/annotate/existing.pdf	at=2	set_x=30	set_color=#0000ff	saved	read=warnings	none
+# and info gives the same after the save as before
+annotation_bytes	tests/corpus/annotate/existing.pdf	at=2	set_x=30	set_color=#0000ff	read=info	Rectangle 30,120,80,60|author=|color=#0000ff|contents=|icon=|line_ending=Plain|modified=|name=|opacity=1|path=|popup=false|quads=|target=
+annotation_bytes	tests/corpus/annotate/existing.pdf	at=2	set_x=30	set_color=#0000ff	saved	read=info	Rectangle 30,120,80,60|author=|color=#0000ff|contents=|icon=|line_ending=Plain|modified=|name=|opacity=1|path=|popup=false|quads=|target=

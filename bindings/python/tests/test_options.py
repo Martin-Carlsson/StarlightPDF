@@ -22,17 +22,6 @@ BY_HAND = re.compile(r"let mut \w+ = [\w:]*Options::default\(\)")
 FIELD = re.compile(r"\w+(?=:(?!:))")
 # Core fields the binding does not take, each record's in the core's order.
 NOT_TAKEN = {
-    "AddAnnotationOptions": [
-        "author",
-        "contents",
-        "icon",
-        "line_ending",
-        "name",
-        "opacity",
-        "path",
-        "popup",
-        "target",
-    ],
     "OpenOptions": ["private_key"],
     "ResourcePolicyOptions": [
         "cache_limit",

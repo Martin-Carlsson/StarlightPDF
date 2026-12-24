@@ -91,6 +91,13 @@ RUST = """//! The documentation's Rust examples; `docs-examples NAME` runs one.
 use core::error::Error;
 use std::env;
 
+/// Each example's name and run, a table so `main` stays short however many there are.
+const EXAMPLES: &[(&str, Example)] = &[
+{arms}];
+
+/// Runs an example.
+type Example = fn() -> Result<(), Box<dyn Error>>;
+
 /// An example's outcome.
 trait Outcome {{
     /// The outcome as one error type.
@@ -120,8 +127,9 @@ impl<E: Into<Box<dyn Error>>> Outcome for Result<(), E> {{
 /// The example's, or one when no example has that name.
 fn main() -> Result<(), Box<dyn Error>> {{
     let name = env::args().nth(1).unwrap_or_default();
-    match name.as_str() {{
-{arms}        _ => Err(format!("no example {{name}}").into()),
+    match EXAMPLES.iter().find(|&&(known, _)| known == name) {{
+        Some(&(_, run)) => run(),
+        None => Err(format!("no example {{name}}").into()),
     }}
 }}
 """
@@ -758,7 +766,7 @@ def write(lang: str, examples: list[Fence], out: pathlib.Path) -> list[str]:
         arg = fence.name if lang == "rust" else str(file.resolve())
         if lang == "rust":
             mods.append(fence.name)
-            arms.append(f'        "{fence.name}" => {fence.name}::main().result(),\n')
+            arms.append(f'    ("{fence.name}", || {fence.name}::main().result()),\n')
         file.write_text(f"// {fence.location}\n{code}" if lang == "ts" else code)
         if runs_it:
             runs.append(f"{arg}\t{fence.location}\t{work.resolve()}\n")

@@ -1,0 +1,10 @@
+# Grammar: annotation_info.tsv. Clauses are ISO 32000-2:2020; positions are points on the page as displayed.
+# 12.5.5: a FreeText with an appearance, which the library cannot make anew: a colour, opacity, width or height fails Unsupported
+annotation_bytes	tests/corpus/annotate/existing.pdf	at=0	set_color=#ff0000	read=info	Unsupported
+annotation_bytes	tests/corpus/annotate/existing.pdf	at=0	set_opacity=0.5	read=info	Unsupported
+annotation_bytes	tests/corpus/annotate/existing.pdf	at=0	set_width=100	read=info	Unsupported
+annotation_bytes	tests/corpus/annotate/existing.pdf	at=0	set_height=50	read=info	Unsupported
+# A position moves it: the appearance is fitted to the rectangle (12.5.5)
+annotation_bytes	tests/corpus/annotate/existing.pdf	at=0	set_x=40	set_y=30	saved	read=info	FreeText 40,30,80,40|author=|color=|contents=|icon=|line_ending=Plain|modified=|name=|opacity=1|path=|popup=false|quads=|target=
+# A Stamp without an appearance takes them all
+annotation_bytes	tests/corpus/annotate/existing.pdf	at=1	set_color=#0000ff	set_opacity=0.5	set_width=80	set_height=50	saved	read=list	FreeText 20,20,80,40;RubberStamp 120,20,80,50 c=0000ff;Rectangle 20,120,80,60 c=ff0000;Rectangle 120,140,60,40
