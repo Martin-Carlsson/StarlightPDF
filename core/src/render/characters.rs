@@ -3,6 +3,7 @@
 
 use alloc::rc::Rc;
 use core::cell::{Cell, RefCell};
+use core::mem;
 use core::ops::ControlFlow;
 
 use crate::PdfError;
@@ -33,16 +34,18 @@ const GLYPH_WORK: u64 = 256;
 /// The operation errors name.
 const OPERATION: &str = "Page::blocks";
 
-/// The blocks found, charged to the memory budget.
+/// The characters found, charged to the memory budget.
 struct Found<'held> {
-    /// The blocks.
+    /// A block for each, where not grouped.
     blocks: Vec<Block>,
-    /// The characters to group, where grouped.
+    /// The characters, where grouped.
     glyphs: Vec<Glyph>,
+    /// Whether they are grouped.
+    grouped: bool,
     /// What they take.
     held: &'held mut Held,
-    /// The unit to group in and what its blocks take; `None` for characters.
-    into: Option<(BlockUnit, &'held mut Held)>,
+    /// The operation errors name.
+    operation: &'static str,
 }
 
 impl Found<'_> {
@@ -53,9 +56,9 @@ impl Found<'_> {
     /// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) where it does not fit.
     fn add(&mut self, glyph: Glyph) -> Result<(), PdfError> {
         let text = u64::try_from(glyph.text.capacity()).unwrap_or(u64::MAX);
-        if self.into.is_some() {
-            self.held.reserve(&mut self.glyphs, 1, OPERATION)?;
-            self.held.take(text, OPERATION)?;
+        if self.grouped {
+            self.held.reserve(&mut self.glyphs, 1, self.operation)?;
+            self.held.take(text, self.operation)?;
             self.glyphs.push(glyph);
             return Ok(());
         }
@@ -68,8 +71,8 @@ impl Found<'_> {
             x: real(left),
             y: real(top),
         };
-        self.held.reserve(&mut self.blocks, 1, OPERATION)?;
-        self.held.take(text, OPERATION)?;
+        self.held.reserve(&mut self.blocks, 1, self.operation)?;
+        self.held.take(text, self.operation)?;
         self.blocks.push(block);
         Ok(())
     }
@@ -238,47 +241,37 @@ pub(crate) fn list(
     unit: BlockUnit,
     held: &mut Held,
 ) -> Result<Vec<Block>, PdfError> {
-    let bounds = Bounds::default();
-    let unbounded = target.store.objects(OPERATION);
-    let start = work_limit(unbounded, 0);
-    let pace = Pace::new(&bounds, target.overlay, None, (start, OPERATION));
-    let objects = unbounded.within(&bounds).paced(&pace);
-    // Holds the characters while they are grouped.
-    let mut scratch = None;
-    let (kept, into) = if unit == BlockUnit::Character {
-        (held, None)
-    } else {
-        (scratch.insert(held.hold(0, OPERATION)?), Some((unit, held)))
-    };
-    let mut found = Found {
-        blocks: Vec::new(),
-        glyphs: Vec::new(),
-        held: kept,
-        into,
-    };
-    let listed = page(target, objects, &pace, &mut found);
-    // Its page found once, within the work left, for a walk that kept a deviation.
-    if !bounds.noted.borrow().is_empty()
-        && let Ok(Some(index)) = tree::index(objects, target.overlay, target.id)
-        && let Ok(page) = u32::try_from(index)
-    {
-        target.store.paged(&bounds, page);
+    if unit == BlockUnit::Character {
+        return walked(
+            target,
+            (OPERATION, held, false),
+            |_job, blocks, _glyphs, _held| Ok(blocks),
+        );
     }
-    listed.map(|()| found.blocks)
+    // Holds the characters while they are grouped.
+    let mut scratch = held.hold(0, OPERATION)?;
+    walked(
+        target,
+        (OPERATION, &mut scratch, true),
+        |job, _blocks, glyphs, kept| grouping::blocks(job, glyphs, unit, (kept, held)),
+    )
 }
 
-/// Walks the page `target`, read through `objects` at `pace`, into `found`, grouped where it asks
-/// (7.8.2).
+/// Walks the page `target`, read through `objects` at `pace`, into `found`, then gives `then` the
+/// job, the blocks, the characters and what holds them (7.8.2).
 ///
 /// # Errors
 ///
-/// As [`list`].
-fn page(
+/// As [`list`], and those of `then`.
+fn page<T, F>(
     target: &Subject<'_>,
     objects: Objects<'_>,
     pace: &Pace<'_>,
-    found: &mut Found<'_>,
-) -> Result<(), PdfError> {
+    (found, then): (&mut Found<'_>, F),
+) -> Result<T, PdfError>
+where
+    F: FnOnce(&Job<'_>, Vec<Block>, &[Glyph], &mut Held) -> Result<T, PdfError>,
+{
     let reading = Reading::new(target.overlay);
     let value = if reading.is_changed() {
         reading.resolve(objects, target.id)?
@@ -303,7 +296,7 @@ fn page(
         overlay: reading,
         pace,
         page: Area::default(),
-        planes: Planes::new(true, OPERATION),
+        planes: Planes::new(true, found.operation),
         refused: Cell::new(false),
         sharing: Cell::new(false),
         usage: RenderUsage::Display,
@@ -340,11 +333,8 @@ fn page(
     let listed = data::made(&job, Object::Array(contents.unwrap_or_default()), None)?;
     let joined = content::Joined::new(&job, listed);
     walk(&mut run, found, Box::new(joined))?;
-    if let Some((unit, ref mut held)) = found.into {
-        let holding = (&mut *found.held, &mut **held);
-        found.blocks = grouping::blocks(&job, &found.glyphs, unit, holding)?;
-    }
-    Ok(())
+    let blocks = mem::take(&mut found.blocks);
+    then(&job, blocks, &found.glyphs, found.held)
 }
 
 /// The value of `number`, through its decimal as other numbers leave the library.
@@ -485,4 +475,42 @@ fn walk(
         text: None,
     });
     content::drive(run, &mut operations, &mut *frame)
+}
+
+/// Walks the page `target` for `operation`, its characters held in `held` and grouped where
+/// `grouped` asks, else each a block, then gives `then` the job, the blocks, the characters and
+/// `held`.
+///
+/// # Errors
+///
+/// As [`list`], and those of `then`.
+pub(crate) fn walked<T, F>(
+    target: &Subject<'_>,
+    (operation, held, grouped): (&'static str, &mut Held, bool),
+    then: F,
+) -> Result<T, PdfError>
+where
+    F: FnOnce(&Job<'_>, Vec<Block>, &[Glyph], &mut Held) -> Result<T, PdfError>,
+{
+    let bounds = Bounds::default();
+    let unbounded = target.store.objects(operation);
+    let start = work_limit(unbounded, 0);
+    let pace = Pace::new(&bounds, target.overlay, None, (start, operation));
+    let objects = unbounded.within(&bounds).paced(&pace);
+    let mut found = Found {
+        blocks: Vec::new(),
+        glyphs: Vec::new(),
+        grouped,
+        held,
+        operation,
+    };
+    let listed = page(target, objects, &pace, (&mut found, then));
+    // Its page found once, within the work left, for a walk that kept a deviation.
+    if !bounds.noted.borrow().is_empty()
+        && let Ok(Some(index)) = tree::index(objects, target.overlay, target.id)
+        && let Ok(page) = u32::try_from(index)
+    {
+        target.store.paged(&bounds, page);
+    }
+    listed
 }

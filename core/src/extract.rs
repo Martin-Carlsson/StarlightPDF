@@ -4,11 +4,33 @@ use alloc::collections::VecDeque;
 use alloc::sync::Arc;
 use std::sync::{Mutex, PoisonError};
 
+use regex::{Regex, RegexBuilder};
+use unicode_normalization::UnicodeNormalization as _;
+
 use crate::layers::Layer;
 use crate::names::names;
 use crate::overlay::Overlay;
-use crate::store::Held;
+#[cfg(feature = "rendering")]
+use crate::render;
+use crate::store::{Held, Store};
 use crate::{ErrorCode, PdfError};
+
+/// Work per byte a regular expression's search reads, beside 1 per 256 bytes of its compiled size.
+const BYTE_WORK: u64 = 3;
+
+/// The most groups of a regular expression: matching keeps 2 slots for each in each of up to
+/// about 40,000 states.
+const GROUPS: usize = 32;
+
+/// The most bytes of a query: parsing one takes up to about 15 KB and, at each of up to 4 sizes,
+/// 16 µs a byte.
+const QUERY: usize = 1024;
+
+/// The operation errors of a search name.
+pub(crate) const SEARCH: &str = "Document::search";
+
+/// Compiled sizes a query is tried at, largest first; the least it fits sets the work of a byte.
+const SIZES: [usize; 4] = [1 << 20, 1 << 16, 1 << 12, 1 << 10];
 
 /// A character, word, line, paragraph or column; the text of a line, paragraph or column is its
 /// words joined by U+0020.
@@ -112,6 +134,15 @@ pub struct ConvertToOptions {
     pub pages: Option<Vec<u32>>,
 }
 
+/// Hits of a page not yet taken.
+#[derive(Debug, Default)]
+struct Found {
+    /// What they hold.
+    _kept: Option<Held>,
+    /// The hits.
+    hits: VecDeque<Hit>,
+}
+
 /// A match, one per line it spans.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -133,21 +164,87 @@ pub struct Hit {
 /// Search hits.
 #[derive(Clone, Debug)]
 pub struct Hits {
-    /// Reference to the shared state.
-    _shared: Arc<()>,
+    /// The document's changes.
+    overlay: Arc<Overlay>,
+    /// The search, shared by clones.
+    search: Arc<Mutex<Search>>,
+    /// The document's shared state.
+    store: Arc<Store>,
 }
 
 impl Hits {
-    /// The next hit, or `None` after the last.
-    ///
-    /// Not implemented: fails with [`ErrorCode::NotImplemented`].
+    /// The hits of `options` in the `count` pages of the document of `store` and `overlay`.
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::NotImplemented`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`].
-    pub fn next(&self) -> Result<Option<Hit>, PdfError> {
-        Err(PdfError::new(ErrorCode::NotImplemented, "Hits::next"))
+    /// As [`compiled`], and [`ErrorCode::InvalidArgument`] for a page past the last.
+    pub(crate) fn new(
+        (store, overlay): (&Arc<Store>, &Arc<Overlay>),
+        options: &SearchOptions,
+        count: u32,
+    ) -> Result<Self, PdfError> {
+        let (regex, cost) = compiled(options)?;
+        let mut listed = options.pages.clone();
+        if let Some(pages) = listed.as_mut() {
+            if pages.iter().any(|&index| index >= count) {
+                return Err(PdfError::new(ErrorCode::InvalidArgument, SEARCH));
+            }
+            // Taken from the end.
+            pages.sort_unstable_by(|one, other| other.cmp(one));
+            pages.dedup();
+        }
+        #[cfg(not(feature = "rendering"))]
+        drop((regex, cost));
+        let search = Search {
+            count,
+            found: Found::default(),
+            listed,
+            #[cfg(feature = "rendering")]
+            matcher: Matcher {
+                cost,
+                regex,
+                whole_words: options.whole_words,
+            },
+            next: 0,
+        };
+        Ok(Self {
+            overlay: Arc::clone(overlay),
+            search: Arc::new(Mutex::new(search)),
+            store: Arc::clone(store),
+        })
     }
+
+    /// The next hit, or `None` after the last; pages are searched one at a time, none after the
+    /// hit's. After a page fails, the next call goes on with the following one.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::CapabilityMissing`] without rendering built in, [`ErrorCode::DocumentClosed`], and for a page as [`Page::blocks`](crate::page::Page::blocks): [`ErrorCode::BudgetExceeded`], [`ErrorCode::InvalidArgument`] for a page the document no longer has, [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`] also past the work limit, whatever the pattern, [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
+    pub fn next(&self) -> Result<Option<Hit>, PdfError> {
+        self.overlay.ensure_open(SEARCH)?;
+        let mut search = self.search.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            if let Some(hit) = search.found.hits.pop_front() {
+                return Ok(Some(hit));
+            }
+            let Some(page) = search.page() else {
+                return Ok(None);
+            };
+            search.found = search.searched((&self.store, &self.overlay), page)?;
+        }
+    }
+}
+
+/// A query compiled.
+#[cfg(feature = "rendering")]
+#[derive(Debug)]
+pub(crate) struct Matcher {
+    /// Work per byte a search of `regex` reads.
+    pub cost: u64,
+    /// The query as a regular expression.
+    pub regex: Regex,
+    /// A match counts only from a word's start to a word's end.
+    pub whole_words: bool,
 }
 
 /// A format to convert a document to.
@@ -191,6 +288,63 @@ pub struct RecognizeOptions {
     pub pages: Option<Vec<u32>>,
     /// Pixels per inch to recognize at; `None`: 300.
     pub resolution: Option<u32>,
+}
+
+/// The state of a search.
+#[derive(Debug)]
+struct Search {
+    /// The document's pages.
+    count: u32,
+    /// The hits of the page last searched not yet taken.
+    found: Found,
+    /// The pages asked for and not yet searched, descending; `None`: those from `next` on.
+    listed: Option<Vec<u32>>,
+    /// The query.
+    #[cfg(feature = "rendering")]
+    matcher: Matcher,
+    /// The first page not yet searched, where `listed` is `None`.
+    next: u32,
+}
+
+impl Search {
+    /// The next page to search, taken.
+    fn page(&mut self) -> Option<u32> {
+        if let Some(pages) = self.listed.as_mut() {
+            return pages.pop();
+        }
+        let page = (self.next < self.count).then_some(self.next);
+        self.next = self.next.saturating_add(1).min(self.count);
+        page
+    }
+
+    /// The hits of page `page` of the document of `store` and `overlay`.
+    ///
+    /// # Errors
+    ///
+    /// As [`render::search::hits`].
+    #[cfg(feature = "rendering")]
+    fn searched(
+        &self,
+        (store, overlay): (&Arc<Store>, &Arc<Overlay>),
+        page: u32,
+    ) -> Result<Found, PdfError> {
+        let (hits, kept) = render::search::hits((store, overlay), &self.matcher, page)?;
+        Ok(Found {
+            _kept: Some(kept),
+            hits: VecDeque::from(hits),
+        })
+    }
+
+    /// Fails: pages are searched with rendering only.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::CapabilityMissing`].
+    #[cfg(not(feature = "rendering"))]
+    fn searched(&self, shared: (&Arc<Store>, &Arc<Overlay>), page: u32) -> Result<Found, PdfError> {
+        let _: (&Self, _, u32) = (self, shared, page);
+        Err(PdfError::new(ErrorCode::CapabilityMissing, SEARCH))
+    }
 }
 
 /// Options for [`Document::search`](crate::document::Document::search).
@@ -306,4 +460,40 @@ impl TextSpans {
     pub fn next(&self) -> Result<Option<TextSpan>, PdfError> {
         Err(PdfError::new(ErrorCode::NotImplemented, "TextSpans::next"))
     }
+}
+
+/// The query of `options` as a regular expression, and the work of a byte its search reads.
+///
+/// # Errors
+///
+/// [`ErrorCode::InvalidArgument`] for a query empty or past [`QUERY`] bytes, or a regular expression that does not parse, compiles past 1 MiB or has more than [`GROUPS`] groups.
+fn compiled(options: &SearchOptions) -> Result<(Regex, u64), PdfError> {
+    let invalid = || PdfError::new(ErrorCode::InvalidArgument, SEARCH);
+    let query = &options.query;
+    if query.is_empty() || query.len() > QUERY {
+        return Err(invalid());
+    }
+    let pattern = if options.regex {
+        query.clone()
+    } else {
+        regex::escape(&query.nfkc().collect::<String>())
+    };
+    let mut found = None;
+    for size in SIZES {
+        let built = RegexBuilder::new(&pattern)
+            .case_insensitive(!options.case_sensitive)
+            .size_limit(size)
+            .build();
+        let Ok(regex) = built else {
+            break;
+        };
+        found = Some((regex, size));
+    }
+    let (regex, size) = found.ok_or_else(invalid)?;
+    // The whole match counts as one.
+    if regex.captures_len().saturating_sub(1) > GROUPS {
+        return Err(invalid());
+    }
+    let compiled = u64::try_from(size >> 8_u32).unwrap_or(u64::MAX);
+    Ok((regex, BYTE_WORK.saturating_add(compiled)))
 }
