@@ -201,6 +201,11 @@ redact_file	tests/corpus/redact/properties-named-elsewhere.pdf	marks=0@10,50,40,
 # A change at the start of a content stream leaves the stream before it as it is (7.8.2).
 redact_bytes	tests/corpus/redact/content-start.pdf	marks=0@10,50,40,40	read=text	bytes=53545245414d4b45505431	present
 redact_file	tests/corpus/redact/content-start.pdf	marks=0@10,50,40,40	read=text	bytes=53545245414d4b45505431	present
+# A Contents entry that is no stream, the page itself, another page or a dictionary, is no content stream: it stays (7.7.3.3, 7.8.2).
+redact_bytes	tests/corpus/redact/content-not-stream.pdf	marks=0@10,50,40,40	read=pixels	index=0	same
+redact_file	tests/corpus/redact/content-not-stream.pdf	marks=0@10,50,40,40	read=pixels	index=0	same
+redact_bytes	tests/corpus/redact/content-not-stream.pdf	marks=0@10,50,40,40	read=pixels	index=1	same
+redact_file	tests/corpus/redact/content-not-stream.pdf	marks=0@10,50,40,40	read=pixels	index=1	same
 # A touched property list in shared resources loses its words unless kept content elsewhere names it (14.6.2, 14.9.3 to 14.9.5).
 redact_bytes	tests/corpus/redact/properties-shared.pdf	marks=0@10,50,40,40	read=text	bytes=50524f5053454352455431	absent
 redact_file	tests/corpus/redact/properties-shared.pdf	marks=0@10,50,40,40	read=text	bytes=50524f5053454352455431	absent
