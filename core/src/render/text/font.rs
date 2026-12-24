@@ -185,6 +185,30 @@ impl Font {
         composite.is_none_or(|found| found.cmap.is_some())
     }
 
+    /// Whether its code `bytes` reads as white space; not where it has no Unicode value, as other
+    /// readers may know one (9.10.2).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::texts`], but for [`ErrorCode::Unsupported`] and, outside strict, [`ErrorCode::Malformed`].
+    pub(crate) fn is_space(&self, run: &mut Run<'_, '_>, bytes: &[u8]) -> Result<bool, PdfError> {
+        let found = if let Some(found) = self.tables.spaces.get() {
+            found.clone()
+        } else {
+            let read = self.texts(run);
+            let made = match read {
+                Err(error) if error.code() == ErrorCode::Unsupported => None,
+                Ok(_) | Err(_) => {
+                    run.job
+                        .tolerate(read, "9.10.2", "the text of a font's codes cannot be read")?
+                }
+            };
+            let _held: Result<(), Option<Rc<Texts>>> = self.tables.spaces.set(made.clone());
+            made
+        };
+        Ok(found.is_some_and(|texts| texts.text(bytes).chars().all(char::is_whitespace)))
+    }
+
     /// Whether it writes downwards.
     pub(crate) fn is_vertical(&self) -> bool {
         let composite = self.tables.composite.as_ref();
@@ -268,6 +292,31 @@ impl Font {
             return Ok(None);
         };
         drawn(job, cache, embedded, chosen)
+    }
+
+    /// Whether every reader draws nothing for `code` of a font without procedures: an empty outline
+    /// of its program, or a space where none is embedded.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::outline`].
+    pub(crate) fn paints_nothing(
+        &self,
+        job: &Job<'_>,
+        cache: &mut Cache,
+        code: &Code,
+    ) -> Result<bool, PdfError> {
+        if !self.is_embedded() {
+            return Ok(self.is_blank(code));
+        }
+        let Some(embedded) = self.program.as_deref() else {
+            return Ok(false);
+        };
+        let Some(chosen) = self.chosen(&embedded.program, code) else {
+            return Ok(false);
+        };
+        let traced = cache.traced(job, embedded, chosen)?;
+        Ok(traced.bounds.is_none() && !traced.broken)
     }
 
     /// Its procedures, as a Type 3 font.
@@ -547,6 +596,8 @@ struct Tables {
     proxy: OnceCell<Option<Rc<Proxy>>>,
     /// Each code's advance up, where a Type 3 font's `FontMatrix` turns it.
     rises: Vec<Fixed>,
+    /// As `texts`, once read for [`Font::is_space`]; none: they cannot be.
+    spaces: OnceCell<Option<Rc<Texts>>>,
     /// What kind of simple font not embedded it is.
     stand_in: StandIn,
     /// What characters take of it, once read.
@@ -662,6 +713,8 @@ impl Texts {
 pub(crate) struct Traced {
     /// Left, bottom, right and top of its points.
     bounds: Option<[i32; 4]>,
+    /// Its program is damaged, so other readers may draw it otherwise.
+    broken: bool,
     /// The points.
     points: Vec<[i32; 2]>,
     /// The segments.

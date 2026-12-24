@@ -59,6 +59,11 @@ pub(crate) struct Block {
 }
 
 impl Block {
+    /// The text line matrix.
+    pub(crate) const fn line(&self) -> Matrix {
+        self.line
+    }
+
     /// The text matrix.
     pub(crate) const fn matrix(&self) -> Matrix {
         self.matrix

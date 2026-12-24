@@ -133,7 +133,8 @@ document.apply_redactions(pages=[0])
 
 ## What is removed
 
-- **Text:** every glyph whose box meets a mark. The rest stays text, in place.
+- **Text:** every glyph whose box meets a mark. The rest stays text, in place, so text that follows on the line shows
+  how wide the removed text was.
 - **Images:** an image wholly under a mark is removed. In one partly under, each sample a mark meets becomes
   transparent; the copy is stored losslessly.
 - **Vector graphics:** paths are cut so no point inside a mark remains. Shadings and patterns are clipped; a mesh
@@ -141,7 +142,8 @@ document.apply_redactions(pages=[0])
 - **Annotations** whose rectangle meets a mark, with their popups, and form fields whose widget it meets.
 - The page's thumbnail, and the metadata, private data and associated files of the page and of the forms and images
   a mark changes.
-- Alternate and actual text that marked content or the structure tree gives for what is removed.
+- Alternate and actual text that marked content or the structure tree gives for what is removed, and the titles and
+  attributes of the structure elements that hold it. Elements around those keep their titles.
 - Objects only the removed content used, unless another page draws them.
 
 What stays: bookmarks, the document's info dictionary and metadata, embedded files, and everything other pages show.

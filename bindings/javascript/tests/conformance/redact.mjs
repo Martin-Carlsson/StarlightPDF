@@ -1,6 +1,6 @@
 // Runs `annotate_*` and `redact_*` cases and reads what a redaction left.
 import { decode, pixel } from "./decode.mjs";
-import { PIXELS, matched } from "./render.mjs";
+import { PIXELS, matched, missing } from "./render.mjs";
 import { update } from "./optimize.mjs";
 import {
   EDITS,
@@ -68,10 +68,24 @@ const ANNOTATE = [
   "y",
 ];
 /** The keys `redact` takes besides those of open. */
-const REDACT = ["bytes", "cancel", "cipher", "closed", "do", "except", "index", "marks", "mode", "pages", "read"];
+const REDACT = [
+  "bytes",
+  "cancel",
+  "cipher",
+  "closed",
+  "do",
+  "drawn",
+  "except",
+  "index",
+  "marks",
+  "mode",
+  "pages",
+  "read",
+];
 /** Each `read=` of `redact`, and whether it takes `index=`. */
 const REDACT_READS = new Map([
   ["annotations", true],
+  ["content", true],
   ["image_raw", false],
   ["image_samples", false],
   ["mask_samples", false],
@@ -81,7 +95,9 @@ const REDACT_READS = new Map([
   ["points", true],
   ["render", true],
   ["text", false],
+  ["text_objects", true],
   ["thumb", true],
+  ["words", true],
 ]);
 /** The reads of the `do=`-th image. */
 const IMAGE_SAMPLES = new Set(["image_raw", "image_samples", "mask_samples"]);
@@ -97,6 +113,8 @@ const COORDINATES = new Map([
 ]);
 /** An inline image's data, from ID to EI (ISO 32000-2:2020, 8.9.7). */
 const INLINE = /(?:(?<=[\0\t\n\f\r ])|^)ID[\0\t\n\f\r ][^]*?(?<=[\0\t\n\f\r ])EI(?=[\0\t\n\f\r ]|$)/gu;
+/** A number (ISO 32000-2:2020, 7.3.3). */
+const NUMBER = /^[+-]?(?:\d+\.?\d*|\.\d+)$/u;
 /** A whole string token: literal, or hexadecimal (ISO 32000-2:2020, 7.3.4). */
 const STRING = /^(?:\([^]*\)|<[0-9A-Fa-f\0\t\n\f\r ]*>)$/u;
 
@@ -327,6 +345,20 @@ function shownText(content) {
     }
   }
   return Uint8Array.from(joined);
+}
+
+/** The tokens of page `index`'s content, or without `whole` of its text objects, strings as hexadecimal and numbers rounded, or `none` (ISO 32000-2:2020, 7.8.2, 9.4.1). @type {(api: Api, document: Document, index: number, whole: boolean) => Promise<string>} */
+async function pageTokens(api, document, index, whole) {
+  const found = [];
+  let inside = false;
+  for (const word of contentTokens(await contents(api, document, entry(await kid(document, index), "Contents")))) {
+    inside ||= word === "BT";
+    if (inside || whole) {
+      inside &&= word !== "ET";
+      found.push(STRING.test(word) ? `<${hex(stringBytes(word))}>` : NUMBER.test(word) ? rounded(Number(word)) : word);
+    }
+  }
+  return found.join(" ") || "none";
 }
 
 /** Whether `word` is an operator (ISO 32000-2:2020, 7.8.2). @type {(word: string) => boolean} */
@@ -617,6 +649,17 @@ async function redactRead(api, applied, given, expected) {
       return "ok";
     case "text":
       return foundText(applied.saved, stringBytes(`<${given.get("bytes") ?? ""}>`));
+    case "content":
+      return pageTokens(api, document, index, true);
+    case "text_objects":
+      return pageTokens(api, document, index, false);
+    case "words": {
+      const words = [];
+      for await (const block of (await document.page({ index })).blocks({ unit: "Word" })) {
+        words.push(block.text);
+      }
+      return words.join(";") || "none";
+    }
     case "annotations":
       return (await listing(document, index))[0];
     case "thumb":
@@ -664,12 +707,23 @@ export async function redact(api, environment, file, args, expected) {
   }
   const document = await open(api, made, given);
   await turned(api, document, given);
-  for (const { colour, page: index, place } of marks) {
+  const index = given.has("index") ? integer(given.get("index")) : 0;
+  const drawn = given.get("drawn");
+  if (drawn !== undefined) {
+    const [x, y, ...rest] = drawn.split(",");
+    const page = await document.page({ index });
+    const drawing = page.drawText(null, { text: rest.join(","), x: real(x ?? ""), y: real(y ?? "") });
+    if (!(await api.capabilities()).includes("Rendering")) {
+      return missing(api, drawing, expected);
+    }
+    await drawing;
+  }
+  for (const { colour, page: marked, place } of marks) {
     const [x = 0, y = 0, width = 0, height = 0] = place;
-    await (await document.page({ index })).addAnnotation(null, { color: colour, height, kind: "Redact", width, x, y });
+    const page = await document.page({ index: marked });
+    await page.addAnnotation(null, { color: colour, height, kind: "Redact", width, x, y });
   }
   const [listed, areas] = await survey(document);
-  const index = given.has("index") ? integer(given.get("index")) : 0;
   const pages = given.has("pages") ? listOf(integer, ",", true)(given.get("pages") ?? "") : undefined;
   const marked = (pages ?? areas.map((_areas, at) => at)).some((at) => (areas[at] ?? []).length > 0);
   const rendering = (await api.capabilities()).includes("Rendering");
