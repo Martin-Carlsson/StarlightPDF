@@ -79,6 +79,7 @@ The two JavaScript entry points have the same API; the one without rendering dow
 
 - `Page.render`
 - `Page.blocks`
+- `Page.draw_text`
 - `Document.apply_redactions` when a page in scope has a redaction mark
 - `Document.save` with `color_space`, `image_quality`, `image_resolution` or the `SubsetFonts` optimization
 - `Signature.verify`, without signing

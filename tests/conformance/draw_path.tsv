@@ -1,0 +1,104 @@
+# operation	arguments	expected
+# draw_path PDF|- [page_width=W] [page_height=H] [index=I] OPTIONS [then OPTIONS]... [read=render|blocks] [fit=N]: draws on page I
+#   (default 0) of the PDF, or with - on a new document's one page (default A4), once for the options before each then and once
+#   after the last; saves twice alike, reopens strict and reads, which must leave no warning: without read= ok; render, the pixels
+#   render.tsv describes, N on the longer side with fit=; blocks, the characters blocks.tsv describes.
+# An option is key=value, named as the core names it; dash= is a comma list; a number may also be NaN, Infinity or -Infinity.
+#   A draw that fails gives its error code, once the document saves as it did before that draw.
+# Coordinates are displayed points from the top left, one a pixel at the default resolution. A render passes without rendering
+#   when it fails CapabilityMissing.
+# ISO 32000-2:2020, 8.5.2, 8.5.3: the square is red, pixels 20 to 69 each way, the rest white; it reopens strict without rendering
+draw_path	-	page_width=200	page_height=100	path=M 20 20 H 70 V 70 H 20 Z	fill=#ff0000	read=render	200x100 20,20=ff0000 69,20=ff0000 20,69=ff0000 69,69=ff0000 45,45=ff0000 19,45=ffffff 70,45=ffffff 45,19=ffffff 45,70=ffffff
+draw_path	-	page_width=200	page_height=100	path=M 20 20 H 70 V 70 H 20 Z	fill=#ff0000	ok
+# SVG 2, 9.3: the same square by relative commands; by L and l, implicitly repeated; and in the number grammar of 9.3.9: signs
+#   and points that separate, exponents, no white space
+draw_path	-	page_width=200	page_height=100	path=m 20 20 h 50 v 50 h -50 z	fill=#ff0000	read=render	200x100 20,20=ff0000 69,20=ff0000 20,69=ff0000 69,69=ff0000 45,45=ff0000 19,45=ffffff 70,45=ffffff 45,19=ffffff 45,70=ffffff
+draw_path	-	page_width=200	page_height=100	path=M 20 20 L 70 20 70 70 l -50 0 Z	fill=#ff0000	read=render	200x100 20,20=ff0000 69,20=ff0000 20,69=ff0000 69,69=ff0000 45,45=ff0000 19,45=ffffff 70,45=ffffff 45,19=ffffff 45,70=ffffff
+draw_path	-	page_width=200	page_height=100	path=m2e1+20h49.5.5v5E1l-50-0z	fill=#ff0000	read=render	200x100 20,20=ff0000 69,20=ff0000 20,69=ff0000 69,69=ff0000 45,45=ff0000 19,45=ffffff 70,45=ffffff 45,19=ffffff 45,70=ffffff
+# 9.3.3, 9.3.4: after z the current point is the subpath's start, 20,20, so m 50 0 starts a square at 70,20 whose further
+#   pairs are l; the last point before z, 20,40, would put it 20 lower
+draw_path	-	page_width=200	page_height=100	path=m 20 20 h 20 v 20 h -20 z m 50 0 20 0 0 20 -20 0 z	fill=#ff0000	read=render	200x100 30,30=ff0000 70,20=ff0000 89,39=ff0000 80,41=ffffff 50,30=ffffff
+# 9.3.6: C from 20,50 by 20,20 and 60,20 to 60,50 peaks at (50 + 3 x 20 + 3 x 20 + 50) / 8 = 27.5 at x 40; S mirrors 60,20 to
+#   60,80, so it peaks at (50 + 3 x 80 + 3 x 80 + 50) / 8 = 72.5 at x 80
+draw_path	-	page_width=200	page_height=100	path=M 20 50 C 20 20 60 20 60 50 S 100 80 100 50 Z	fill=#ff0000	read=render	200x100 40,28=ff0000 40,26=ffffff 80,71=ff0000 80,73=ffffff
+draw_path	-	page_width=200	page_height=100	path=m 20 50 c 0 -30 40 -30 40 0 s 40 30 40 0 z	fill=#ff0000	read=render	200x100 40,28=ff0000 40,26=ffffff 80,71=ff0000 80,73=ffffff
+# 9.3.7: Q from 20,50 by 40,10 to 60,50 peaks at (50 + 2 x 10 + 50) / 4 = 30 at x 40; T mirrors 40,10 to 80,90, so it peaks at
+#   (50 + 2 x 90 + 50) / 4 = 70 at x 80
+draw_path	-	page_width=200	page_height=100	path=M 20 50 Q 40 10 60 50 T 100 50 Z	fill=#ff0000	read=render	200x100 40,31=ff0000 40,29=ffffff 80,68=ff0000 80,70=ffffff
+draw_path	-	page_width=200	page_height=100	path=m 20 50 q 20 -40 40 0 t 40 0 z	fill=#ff0000	read=render	200x100 40,31=ff0000 40,29=ffffff 80,68=ff0000 80,70=ffffff
+# 9.3.6, 9.3.7: T after no Q or T, and S after no C or S, mirror nothing: T is a line; S by 60,50 and 100,80 is at
+#   (60 + 3 x 60 + 3 x 100 + 100) / 8 = 80, (50 + 3 x 50 + 3 x 80 + 50) / 8 = 61.25; by a mirrored 80,90 it would be at y 76.25
+draw_path	-	page_width=200	page_height=100	path=M 20 50 C 20 20 60 20 60 50 T 100 50 Z	fill=#ff0000	read=render	200x100 40,28=ff0000 70,60=ffffff
+draw_path	-	page_width=200	page_height=100	path=M 20 50 Q 40 10 60 50 S 100 80 100 50 Z	fill=#ff0000	read=render	200x100 80,60=ff0000 80,65=ffffff
+# 9.3.8, 9.5.1: from 60,40 to 100,60 the radii 40, 20 fit ellipses about 60,60 and 100,40. The flags, large arc and sweep, choose:
+#   0 1 the first's upper right quarter; 0 0 the second's lower left one; 1 0 the rest of the first; 1 1 that of the second.
+#   Each fills the side of the chord y = 40 + (x - 60) / 2 its arc is on
+draw_path	-	page_width=200	page_height=100	path=M 60 40 A 40 20 0 0 1 100 60 Z	fill=#ff0000	read=render	200x100 84,48=ff0000 76,52=ffffff 30,60=ffffff 130,40=ffffff
+draw_path	-	page_width=200	page_height=100	path=M 60 40 a 40 20 0 0 0 40 20 z	fill=#ff0000	read=render	200x100 84,48=ffffff 76,52=ff0000 30,60=ffffff 130,40=ffffff
+draw_path	-	page_width=200	page_height=100	path=M60 40a40 20 0 1040 20z	fill=#ff0000	read=render	200x100 84,48=ffffff 76,52=ff0000 30,60=ff0000 130,40=ffffff
+draw_path	-	page_width=200	page_height=100	path=M 60 40 A 40 20 0 1 1 100 60 Z	fill=#ff0000	read=render	200x100 84,48=ff0000 76,52=ffffff 30,60=ffffff 130,40=ff0000
+# 9.5.1: radii too small, of either sign, grow to the smallest that reach: a half circle of radius 40 about 60,50, up to y 10.
+#   A radius of 0 is a line and an arc to its own start is nothing: the square
+draw_path	-	page_width=200	page_height=100	path=M 20 50 A -1 1 0 0 1 100 50 Z	fill=#ff0000	read=render	200x100 60,11=ff0000 60,9=ffffff 60,51=ffffff
+draw_path	-	page_width=200	page_height=100	path=M 20 20 A 0 10 0 0 1 70 20 V 70 A 5 5 0 1 1 70 70 H 20 Z	fill=#ff0000	read=render	200x100 20,20=ff0000 69,20=ff0000 20,69=ff0000 69,69=ff0000 45,45=ff0000 19,45=ffffff 70,45=ffffff 45,19=ffffff 45,70=ffffff
+# ISO 32000-2:2020, 8.5.2.2: an arc is within 0.01 point of its ellipse: 1 point of it at 200 pixels, so 0.01 point is 2 pixels.
+#   The circle of radius 10000 about -7999.5,-5999.5 passes 0.5,0.5, pixel 100,100, where its normal is 0.8,0.6: 97,98 lies at
+#   least 0.8 x 2 + 0.6 x 1 = 2.2 pixels inside, 102,101 as far outside. One curve for the quarter would be off by over 100
+draw_path	-	page_width=1	page_height=1	path=M -7999.5 -5999.5 H 2000.5 A 10000 10000 0 0 1 -7999.5 4000.5 Z	fill=#ff0000	fit=200	read=render	200x200 97,98=ff0000 102,101=ffffff
+# 9.5.1: an ellipse of radii 500, 300 turned by atan(3/4), axes u 0.8,0.6 and v -0.6,0.8, about -95.5,-371.5, from the end of u,
+#   304.5,-71.5, to that of v, -275.5,-131.5: 0.6 x 500 u + 0.8 x 300 v = 96,372 from the centre is again 0.5,0.5. The normal there
+#   is 0.6 / 500 u + 0.8 / 300 v, of length 1 -0.219,0.976: 101,97 lies 0.219 + 0.976 x 2 = 2.17 pixels inside, 98,102 outside
+draw_path	-	page_width=1	page_height=1	path=M -95.5 -371.5 L 304.5 -71.5 A 500 300 36.86989764584402 0 1 -275.5 -131.5 Z	fill=#ff0000	fit=200	read=render	200x200 101,97=ff0000 98,102=ffffff
+# ISO 32000-2:2020, 8.4.3.2, 8.4.3.3: a line 4 wide along y 50 covers rows 48 to 51, its butt ends at x 10 and 190; 1 wide by
+#   default, along y 50.5, row 50
+draw_path	-	page_width=200	page_height=100	path=M 10 50 H 190	stroke=#000000	stroke_width=4	read=render	200x100 100,47=ffffff 100,48=000000 100,51=000000 100,52=ffffff 9,50=ffffff 10,50=000000 189,50=000000 190,50=ffffff
+draw_path	-	page_width=200	page_height=100	path=M 10 50.5 H 190	stroke=#000000	read=render	200x100 100,49=ffffff 100,50=000000 100,51=ffffff
+# 8.4.3.6: dashes of 20 and gaps of 10 from x 10; one length serves for both. SVG 2, 13.5.6: lengths all 0 are a solid line
+draw_path	-	page_width=200	page_height=100	path=M 10 50 H 190	stroke=#000000	stroke_width=4	dash=20,10	read=render	200x100 10,50=000000 29,50=000000 30,50=ffffff 39,50=ffffff 40,50=000000 59,50=000000 60,50=ffffff
+draw_path	-	page_width=200	page_height=100	path=M 10 50 H 190	stroke=#000000	stroke_width=4	dash=20	read=render	200x100 29,50=000000 30,50=ffffff 49,50=ffffff 50,50=000000
+draw_path	-	page_width=200	page_height=100	path=M 10 50 H 190	stroke=#000000	stroke_width=4	dash=0,0	read=render	200x100 10,50=000000 100,50=000000 189,50=000000
+# 8.5.3.4: fill, then stroke, centred on the edge: rows 18 to 21 blue, then red
+draw_path	-	page_width=200	page_height=100	path=M 20 20 H 70 V 70 H 20 Z	fill=#ff0000	stroke=#0000ff	stroke_width=4	read=render	200x100 45,17=ffffff 45,18=0000ff 45,21=0000ff 45,22=ff0000 45,67=ff0000 45,68=0000ff 45,71=0000ff 45,72=ffffff
+# 8.5.3.3: of two nested squares drawn in the same direction EvenOdd leaves the inner unpainted, NonZero, the default, paints it
+draw_path	-	page_width=200	page_height=100	path=M 20 20 H 80 V 80 H 20 Z M 40 40 H 60 V 60 H 40 Z	fill=#ff0000	fill_rule=EvenOdd	read=render	200x100 30,30=ff0000 40,40=ffffff 59,59=ffffff 60,50=ff0000
+draw_path	-	page_width=200	page_height=100	path=M 20 20 H 80 V 80 H 20 Z M 40 40 H 60 V 60 H 40 Z	fill=#ff0000	fill_rule=NonZero	read=render	200x100 30,30=ff0000 50,50=ff0000
+draw_path	-	page_width=200	page_height=100	path=M 20 20 H 80 V 80 H 20 Z M 40 40 H 60 V 60 H 40 Z	fill=#ff0000	read=render	200x100 30,30=ff0000 50,50=ff0000
+# 8.5.4: a clip up to x 45 cuts the square there and not the blue one drawn next
+draw_path	-	page_width=200	page_height=100	path=M 20 20 H 70 V 70 H 20 Z	fill=#ff0000	clip=M 0 0 H 45 V 100 H 0 Z	then	path=M 100 20 H 150 V 70 H 100 Z	fill=#0000ff	read=render	200x100 20,45=ff0000 44,45=ff0000 45,45=ffffff 100,45=0000ff 149,45=0000ff
+# CSS Color 4, 5.2: #f80 is #ff8800. ISO 32000-2:2020, 10.4.2.4: 0 1 1 0 of cyan, magenta, yellow and black is red,
+#   0 0 0 1 black
+draw_path	-	page_width=200	page_height=100	path=M 20 20 H 70 V 70 H 20 Z	fill=#f80	stroke=#1e90ff	stroke_width=4	read=render	200x100 45,45=ff8800 45,20=1e90ff
+draw_path	-	page_width=200	page_height=100	path=M 20 20 H 70 V 70 H 20 Z	fill=device-cmyk(0 1 1 0)	stroke=device-cmyk(0% 0% 0% 100%)	stroke_width=4	read=render	200x100 45,45=ff0000 45,20=000000
+# 8.6.4.4, 8.6.5.6: only DeviceCMYK is painted by the page's DefaultCMYK, whose tint transform makes cyan red and black green:
+#   1 0 0 0.5 is ff8000 filled and 1 0 0 1 is ffff00 stroked
+draw_path	tests/corpus/render/colour-default-space-initial.pdf	path=M 20 20 H 70 V 70 H 20 Z	fill=device-cmyk(1 0 0 0.5)	stroke=device-cmyk(1 0 0 1)	stroke_width=4	read=render	100x100 45,45=ff8000~1 45,20=ffff00
+# InvalidArgument: path data that does not parse, by SVG 2, 9.3.9: an unknown command, no moveto first, a coordinate missing, an
+#   arc flag of 2, no number; a clip that does not parse; an empty path
+draw_path	-	path=M 20 20 X 70 70	fill=#ff0000	InvalidArgument
+draw_path	-	path=L 70 70	fill=#ff0000	InvalidArgument
+draw_path	-	path=M 20 20 L 70	fill=#ff0000	InvalidArgument
+draw_path	-	path=M 20 20 A 5 5 0 2 0 70 70	fill=#ff0000	InvalidArgument
+draw_path	-	path=M NaN 20 H 70	fill=#ff0000	InvalidArgument
+draw_path	-	path=M 20 20 H 70 V 70 H 20 Z	fill=#ff0000	clip=M 0 0 H	InvalidArgument
+draw_path	-	path=	fill=#ff0000	InvalidArgument
+# Neither fill nor stroke; a color that is none of #rgb, #rrggbb and device-cmyk() of four
+draw_path	-	path=M 20 20 H 70 V 70 H 20 Z	InvalidArgument
+draw_path	-	path=M 20 20 H 70 V 70 H 20 Z	fill=red	InvalidArgument
+draw_path	-	path=M 20 20 H 70 V 70 H 20 Z	fill=#ff00	InvalidArgument
+draw_path	-	path=M 20 20 H 70 V 70 H 20 Z	fill=rgb(255 0 0)	InvalidArgument
+draw_path	-	path=M 20 20 H 70 V 70 H 20 Z	stroke=device-cmyk(0 0 0)	InvalidArgument
+# An opacity outside 0 to 1, a negative width or dash length, a number not finite, one in the path no page can hold
+draw_path	-	path=M 20 20 H 70 V 70 H 20 Z	fill=#ff0000	opacity=-0.1	InvalidArgument
+draw_path	-	path=M 20 20 H 70 V 70 H 20 Z	fill=#ff0000	opacity=1.1	InvalidArgument
+draw_path	-	path=M 20 20 H 70 V 70 H 20 Z	fill=#ff0000	opacity=NaN	InvalidArgument
+draw_path	-	path=M 20 20 H 70 V 70 H 20 Z	stroke=#000000	stroke_width=-1	InvalidArgument
+draw_path	-	path=M 20 20 H 70 V 70 H 20 Z	stroke=#000000	stroke_width=Infinity	InvalidArgument
+draw_path	-	path=M 20 20 H 70 V 70 H 20 Z	stroke=#000000	dash=5,-1	InvalidArgument
+draw_path	-	path=M 20 20 H 70 V 70 H 20 Z	stroke=#000000	dash=5,NaN	InvalidArgument
+draw_path	-	path=M 20 20 H 1e300	fill=#ff0000	InvalidArgument
+# More dash lengths than the 64 a strict render reads
+draw_path	-	path=M 20 20 H 70 V 70 H 20 Z	stroke=#000000	dash=1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1	InvalidArgument
+# Not implemented yet: gradients (CSS Images 3, 3.1, 3.2) and patterns
+draw_path	-	path=M 20 20 H 70 V 70 H 20 Z	fill=linear-gradient(#ff0000, #0000ff)	NotImplemented
+draw_path	-	path=M 20 20 H 70 V 70 H 20 Z	stroke=radial-gradient(#ff0000, #0000ff)	NotImplemented
+draw_path	-	path=M 20 20 H 70 V 70 H 20 Z	fill=#ff0000	pattern=M 0 0 H 5 V 5 Z	NotImplemented

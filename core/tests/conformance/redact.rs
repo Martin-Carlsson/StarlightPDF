@@ -427,6 +427,15 @@ fn annotated(document: &Document, request: &Request, case: &Case) -> Result<Stri
     Ok(listing(document, request.index)?.0)
 }
 
+/// Page `index`'s annotations as a case gives them.
+///
+/// # Errors
+///
+/// The failure of the first call that fails.
+pub(crate) fn annotations(document: &Document, index: u32) -> Result<String, Failure> {
+    Ok(listing(document, index)?.0)
+}
+
 /// What `operation` on `relative` gives as `args` say: an annotate case's annotations, or a redact case's read.
 ///
 /// # Errors
@@ -610,7 +619,7 @@ fn is_string(token: &str) -> bool {
 }
 
 /// `values` rounded and comma-separated.
-fn joined(values: &[f64]) -> String {
+pub(crate) fn joined(values: &[f64]) -> String {
     values
         .iter()
         .map(|&value| round(value))

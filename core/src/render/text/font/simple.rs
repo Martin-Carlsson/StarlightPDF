@@ -348,6 +348,14 @@ fn is_symbolic(job: &Job<'_>, descriptor: &Object, usable: bool) -> Result<bool,
     Ok(set & 0x24 == 4)
 }
 
+/// The bundled face, as CFF, of `name`, one of the twelve standard Latin fonts and no alias
+/// (9.6.2.2).
+pub(crate) fn latin(name: &[u8]) -> Option<&'static [u8]> {
+    let found = Standard::of(name)?;
+    let own = ALIASES.iter().all(|alias| alias.0 != name);
+    (own && matches!(found.built_in, Base::Standard)).then(|| found.face.bytes())
+}
+
 /// The fallback face of the font `name` of `descriptor` with `flags`, not a standard one, by what
 /// these say of its style (9.8).
 ///

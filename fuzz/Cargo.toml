@@ -14,6 +14,11 @@ libfuzzer-sys = "=0.4.13" # libFuzzer runtime: the standard coverage-guided fuzz
 starlightpdf = { path = "../core", features = ["work-count"] }
 
 [[bin]]
+name = "draw"
+path = "fuzz_targets/draw.rs"
+test = false
+
+[[bin]]
 name = "encrypted-open"
 path = "fuzz_targets/encrypted_open.rs"
 test = false

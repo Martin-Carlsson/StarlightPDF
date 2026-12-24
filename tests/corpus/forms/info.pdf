@@ -1,0 +1,61 @@
+%PDF-2.0
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R /AcroForm 5 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [8 0 R 10 0 R 11 0 R 12 0 R] >>
+endobj
+4 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Rotate 90 /Annots [7 0 R] >>
+endobj
+5 0 obj
+<< /Fields [7 0 R 8 0 R 9 0 R 11 0 R 12 0 R] >>
+endobj
+6 0 obj
+<< /Length 18 >>
+stream
+event.value = "x";
+endstream
+endobj
+7 0 obj
+<< /Type /Annot /Subtype /Widget /Rect [20 30 120 50] /F 4 /FT /Tx /T (Name) /TU (Your name) /V (Ada Lovelace) /Ff 3 /AA << /C << /S /JavaScript /JS (event.value = 1;) >> /F << /S /JavaScript /JS 6 0 R >> /V << /S /JavaScript /JS <FEFF006500760065006E0074002E007200630020003D00200074007200750065003B> >> >> >>
+endobj
+8 0 obj
+<< /Type /Annot /Subtype /Widget /Rect [10 10 110 60] /F 4 /FT /Ch /T (Pick) /Ff 2 /Opt [(One) [(2) (Two)]] /V (2) >>
+endobj
+9 0 obj
+<< /FT /Tx /T (Group) /V (Shared) /Ff 1 /Kids [10 0 R] >>
+endobj
+10 0 obj
+<< /Type /Annot /Subtype /Widget /Rect [10 100 60 120] /F 4 /Parent 9 0 R /T (one) >>
+endobj
+11 0 obj
+<< /Type /Annot /Subtype /Widget /Rect [110 100 190 180] /F 4 /FT /Ch /Ff 2097152 /T (Many) /Opt [(One) (Two) (Three)] /V [(One) (Three)] >>
+endobj
+12 0 obj
+<< /Type /Annot /Subtype /Widget /Rect [110 10 150 50] /F 4 /FT /Btn /T (Agree) /V /Yes /AS /Yes >>
+endobj
+xref
+0 13
+0000000000 65535 f 
+0000000015 00000 n 
+0000000080 00000 n 
+0000000143 00000 n 
+0000000251 00000 n 
+0000000349 00000 n 
+0000000412 00000 n 
+0000000480 00000 n 
+0000000805 00000 n 
+0000000938 00000 n 
+0000001011 00000 n 
+0000001113 00000 n 
+0000001270 00000 n 
+trailer
+<< /Size 13 /Root 1 0 R >>
+startxref
+1386
+%%EOF

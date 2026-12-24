@@ -1997,6 +1997,15 @@ fn ansi(code: u32) -> Option<u32> {
     }
 }
 
+/// The code of `character` in `WinAnsiEncoding` (Table D.2).
+pub(crate) fn ansi_code(character: char) -> Option<u8> {
+    let value = u32::from(character);
+    if (32..=126).contains(&value) {
+        return u8::try_from(value).ok();
+    }
+    (128..=u8::MAX).find(|code| ansi(u32::from(*code)) == Some(value))
+}
+
 /// The name of an ASCII `code` in `WinAnsiEncoding` and `MacRomanEncoding`.
 fn ascii(code: u8) -> Option<&'static str> {
     match code {

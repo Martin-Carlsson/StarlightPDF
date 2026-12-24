@@ -6,7 +6,7 @@ use core::cell::{Cell, RefCell};
 use core::ops::ControlFlow;
 
 use crate::PdfError;
-use crate::extract::Block;
+use crate::extract::{Block, BlockUnit};
 use crate::overlay::{Object, Reading};
 use crate::page::display::{self, SCALE};
 use crate::page::tree;
@@ -14,6 +14,7 @@ use crate::pull::Pull;
 use crate::render::data::{self, Category, Scope};
 use crate::render::fixed::{Fixed, quotient};
 use crate::render::geometry::Area;
+use crate::render::grouping::{self, Glyph};
 use crate::render::interpret::state::{self, State};
 use crate::render::interpret::{
     self, Caches, Run, Taken, content, inline, name_operand, numbers, taken,
@@ -36,19 +37,38 @@ const OPERATION: &str = "Page::blocks";
 struct Found<'held> {
     /// The blocks.
     blocks: Vec<Block>,
+    /// The characters to group, where grouped.
+    glyphs: Vec<Glyph>,
     /// What they take.
     held: &'held mut Held,
+    /// The unit to group in and what its blocks take; `None` for characters.
+    into: Option<(BlockUnit, &'held mut Held)>,
 }
 
 impl Found<'_> {
-    /// Adds `block`.
+    /// Adds `glyph`, as a block unless grouped.
     ///
     /// # Errors
     ///
     /// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) where it does not fit.
-    fn add(&mut self, block: Block) -> Result<(), PdfError> {
+    fn add(&mut self, glyph: Glyph) -> Result<(), PdfError> {
+        let text = u64::try_from(glyph.text.capacity()).unwrap_or(u64::MAX);
+        if self.into.is_some() {
+            self.held.reserve(&mut self.glyphs, 1, OPERATION)?;
+            self.held.take(text, OPERATION)?;
+            self.glyphs.push(glyph);
+            return Ok(());
+        }
+        let [left, top, right, bottom] = glyph.extent;
+        let block = Block {
+            heading: 0,
+            height: real(bottom.minus(top)),
+            text: glyph.text,
+            width: real(right.minus(left)),
+            x: real(left),
+            y: real(top),
+        };
         self.held.reserve(&mut self.blocks, 1, OPERATION)?;
-        let text = u64::try_from(block.text.capacity()).unwrap_or(u64::MAX);
         self.held.take(text, OPERATION)?;
         self.blocks.push(block);
         Ok(())
@@ -144,14 +164,12 @@ fn codes(
             .then(&text.matrix())
             .then(&run.state.matrix);
         let wide = code.advance.over(divisor).unwrap_or_default();
-        let [left, top, right, bottom] = shape.extent([Fixed::default(), descent, wide, ascent]);
-        found.add(Block {
-            heading: 0,
-            height: real(bottom.minus(top)),
+        let corners = [Fixed::default(), descent, wide, ascent];
+        found.add(Glyph {
+            corners,
+            extent: shape.extent(corners),
+            shape,
             text: texts.text(rest.get(..code.length).unwrap_or_default()),
-            width: real(right.minus(left)),
-            x: real(left),
-            y: real(top),
         })?;
         let mut spacing = settings.character;
         if code.spaced {
@@ -209,20 +227,34 @@ fn form(run: &mut Run<'_, '_>, found: &mut Found<'_>, key: &[u8]) -> Result<(), 
     })
 }
 
-/// The characters of the page `target`, in content order, their bytes in `held`.
+/// The blocks in `unit` of the page `target`, characters in content order, others in reading
+/// order, their bytes in `held`.
 ///
 /// # Errors
 ///
 /// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for a Type 3 font's code without a width and for text in a font that writes downwards, under strict also where `render` fails on text and for text in a font it cannot read; [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged page or, under strict, a deviation, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or the work, [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
-pub(crate) fn list(target: &Subject<'_>, held: &mut Held) -> Result<Vec<Block>, PdfError> {
+pub(crate) fn list(
+    target: &Subject<'_>,
+    unit: BlockUnit,
+    held: &mut Held,
+) -> Result<Vec<Block>, PdfError> {
     let bounds = Bounds::default();
     let unbounded = target.store.objects(OPERATION);
     let start = work_limit(unbounded, 0);
     let pace = Pace::new(&bounds, target.overlay, None, (start, OPERATION));
     let objects = unbounded.within(&bounds).paced(&pace);
+    // Holds the characters while they are grouped.
+    let mut scratch = None;
+    let (kept, into) = if unit == BlockUnit::Character {
+        (held, None)
+    } else {
+        (scratch.insert(held.hold(0, OPERATION)?), Some((unit, held)))
+    };
     let mut found = Found {
         blocks: Vec::new(),
-        held,
+        glyphs: Vec::new(),
+        held: kept,
+        into,
     };
     let listed = page(target, objects, &pace, &mut found);
     // Its page found once, within the work left, for a walk that kept a deviation.
@@ -235,7 +267,8 @@ pub(crate) fn list(target: &Subject<'_>, held: &mut Held) -> Result<Vec<Block>, 
     listed.map(|()| found.blocks)
 }
 
-/// Walks the page `target`, read through `objects` at `pace`, into `found` (7.8.2).
+/// Walks the page `target`, read through `objects` at `pace`, into `found`, grouped where it asks
+/// (7.8.2).
 ///
 /// # Errors
 ///
@@ -306,11 +339,16 @@ fn page(
     };
     let listed = data::made(&job, Object::Array(contents.unwrap_or_default()), None)?;
     let joined = content::Joined::new(&job, listed);
-    walk(&mut run, found, Box::new(joined))
+    walk(&mut run, found, Box::new(joined))?;
+    if let Some((unit, ref mut held)) = found.into {
+        let holding = (&mut *found.held, &mut **held);
+        found.blocks = grouping::blocks(&job, &found.glyphs, unit, holding)?;
+    }
+    Ok(())
 }
 
 /// The value of `number`, through its decimal as other numbers leave the library.
-fn real(number: Fixed) -> f64 {
+pub(crate) fn real(number: Fixed) -> f64 {
     let units = i128::from(number.bits())
         .checked_mul(SCALE)
         .and_then(|scaled| quotient(scaled, 1_i128 << 32_u32))

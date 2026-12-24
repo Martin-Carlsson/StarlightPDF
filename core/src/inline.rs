@@ -12,6 +12,9 @@ const PASS_WORK: u64 = 16;
 /// The bytes after an inline image's `EI` that must look like content.
 const PLAUSIBLE: usize = 64;
 
+/// The deviation of an inline image whose data the content ends in.
+pub(crate) const UNCLOSED: &str = "an inline image has no EI";
+
 /// The bytes looked ahead.
 pub(crate) const WINDOW: usize = 256;
 
@@ -64,7 +67,7 @@ impl<'reader, 'data> Data<'reader, 'data> {
             let _end: usize = self.reader.take(&mut [0; 2])?;
             return Ok(());
         }
-        (self.warn)("an inline image has no EI")
+        (self.warn)(UNCLOSED)
     }
 
     /// Passes over the data left.

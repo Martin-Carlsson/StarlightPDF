@@ -1,0 +1,18 @@
+# operation	path	argument…	expected
+# fields_bytes, fields_file: the steps, reads and results fields.tsv describes.
+# ISO 32000-2:2020, 12.7.3: 200 fields
+fields_bytes	tests/corpus/redact/widgets-many.pdf	count	200
+fields_file	tests/corpus/redact/widgets-many.pdf	count	200
+# 12.7.4.1: a tree whose kid is its ancestor, and Fields naming a field twice, list each field once; strict fails
+fields_bytes	tests/corpus/forms/loop.pdf	a.b | d
+fields_file	tests/corpus/forms/loop.pdf	a.b | d
+fields_bytes	tests/corpus/forms/loop.pdf	strict	Malformed
+fields_file	tests/corpus/forms/loop.pdf	strict	Malformed
+# 12.7.4.1: fields nested 40 deep list within the default depth limit and fail past a limit of 16, which a tree 3
+#   deep is within
+fields_bytes	tests/corpus/forms/deep.pdf	l0.l1.l2.l3.l4.l5.l6.l7.l8.l9.l10.l11.l12.l13.l14.l15.l16.l17.l18.l19.l20.l21.l22.l23.l24.l25.l26.l27.l28.l29.l30.l31.l32.l33.l34.l35.l36.l37.l38.l39
+fields_file	tests/corpus/forms/deep.pdf	l0.l1.l2.l3.l4.l5.l6.l7.l8.l9.l10.l11.l12.l13.l14.l15.l16.l17.l18.l19.l20.l21.l22.l23.l24.l25.l26.l27.l28.l29.l30.l31.l32.l33.l34.l35.l36.l37.l38.l39
+fields_bytes	tests/corpus/forms/deep.pdf	depth_limit=16	LimitExceeded
+fields_file	tests/corpus/forms/deep.pdf	depth_limit=16	LimitExceeded
+fields_bytes	tests/corpus/forms/tree.pdf	depth_limit=16	person.first | person.last | person.address.street | person.address.Malmö | person.phone | Total
+fields_file	tests/corpus/forms/tree.pdf	depth_limit=16	person.first | person.last | person.address.street | person.address.Malmö | person.phone | Total

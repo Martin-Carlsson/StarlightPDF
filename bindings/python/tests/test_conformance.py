@@ -26,7 +26,6 @@ from conformance import (
     boxes,
     combine,
     created,
-    drawn,
     header_version,
     imposed,
     inserted,
@@ -44,6 +43,8 @@ from conformance import (
     twice,
 )
 from conformance.bookmarks import bookmarks
+from conformance.draw import draw, drawn
+from conformance.forms import fields
 from conformance.insert import insert_pages
 from conformance.optimize import layout, size
 from conformance.redact import annotate, redact
@@ -146,7 +147,6 @@ OPERATIONS: dict[str, Callable[[list[str]], str]] = {
     "header_version": lambda args: header_version(*args),
     "insert_blank_page": inserted,
     "create": created,
-    "draw_image": drawn,
     **{
         f"annotate_{kind}": functools.partial(annotate, kind)
         for kind in ("bytes", "file")
@@ -176,6 +176,14 @@ RENDERS = {"render_bytes": "bytes", "render_file": "file"}
 SAVES = {"save_bytes": "bytes", "save_file": "file"}
 # So does a redaction, whose read=render looks at pixels too.
 REDACTIONS = {"redact_bytes": "bytes", "redact_file": "file"}
+# So do the fields cases, whose render= looks at pixels too.
+FIELDS = {"fields_bytes": "bytes", "fields_file": "file"}
+# So does a draw: its read=render, and an error leaving the document unchanged.
+DRAWS: dict[str, Callable[[list[str], str], str]] = {
+    "draw_image": drawn,
+    "draw_path": functools.partial(draw, "draw_path"),
+    "draw_text": functools.partial(draw, "draw_text"),
+}
 
 
 class SuiteError(Exception):
@@ -194,13 +202,24 @@ def failed(error: starlightpdf.PdfError, expected: str) -> str:
 
 def check(operation: str, args: list[str], expected: str) -> str | None:
     """Return why `operation` on `args` does not give `expected`, or None."""
-    if not {operation} & (OPERATIONS.keys() | RENDERS.keys() | REDACTIONS.keys()):
+    known = (
+        OPERATIONS.keys()
+        | RENDERS.keys()
+        | REDACTIONS.keys()
+        | FIELDS.keys()
+        | DRAWS.keys()
+    )
+    if operation not in known:
         return f"unknown operation {operation!r}"
     try:
         if operation in RENDERS:
             actual = render(RENDERS[operation], args, expected)
         elif operation in REDACTIONS:
             actual = redact(REDACTIONS[operation], args, expected)
+        elif operation in FIELDS:
+            actual = fields(FIELDS[operation], args, expected)
+        elif operation in DRAWS:
+            actual = DRAWS[operation](args, expected)
         elif operation in SAVES:
             actual = perform("save", SAVES[operation], args, expected)
         else:

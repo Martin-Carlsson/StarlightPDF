@@ -27,6 +27,9 @@ __all__ = [
     "Document",
     "Documents",
     "Encryption",
+    "Field",
+    "FieldInfo",
+    "Fields",
     "InfoDictionary",
     "Matrix",
     "ObjectId",
@@ -48,6 +51,7 @@ __all__ = [
 ]
 
 # The core's names of each kind, in its order.
+_Align: TypeAlias = Literal["Center", "End", "Justify", "Start"]
 _AnnotationKind: TypeAlias = Literal[
     "Ellipse",
     "FileAttachment",
@@ -70,6 +74,24 @@ _AnnotationKind: TypeAlias = Literal[
     "Strikeout",
     "Underline",
     "Widget",
+]
+_BlendMode: TypeAlias = Literal[
+    "Color",
+    "ColorBurn",
+    "ColorDodge",
+    "Darken",
+    "Difference",
+    "Exclusion",
+    "HardLight",
+    "Hue",
+    "Lighten",
+    "Luminosity",
+    "Multiply",
+    "Normal",
+    "Overlay",
+    "Saturation",
+    "Screen",
+    "SoftLight",
 ]
 _BlockUnit: TypeAlias = Literal["Character", "Column", "Line", "Paragraph", "Word"]
 _Boundary: TypeAlias = Literal["Art", "Bleed", "Crop", "Media", "Trim"]
@@ -100,6 +122,10 @@ _ErrorCode: TypeAlias = Literal[
     "StaleHandle",
     "Unsupported",
 ]
+_FieldKind: TypeAlias = Literal[
+    "Button", "Checkbox", "Dropdown", "List", "Radio", "Signature", "Text"
+]
+_FillRule: TypeAlias = Literal["EvenOdd", "NonZero"]
 _ImageFormat: TypeAlias = Literal[
     "Arw",
     "Avif",
@@ -188,6 +214,7 @@ _Standard: TypeAlias = Literal[
     "PdfX4",
     "PdfX6",
 ]
+_TextDirection: TypeAlias = Literal["Auto", "LeftToRight", "RightToLeft", "Vertical"]
 
 class PdfError(Exception):
     code: _ErrorCode
@@ -355,6 +382,53 @@ class Bookmarks:
     def __next__(self) -> Bookmark: ...
 
 @final
+class FieldInfo:
+    @override
+    def __eq__(self, other: object, /) -> bool: ...
+    @property
+    def calculation_script(self) -> str: ...
+    @property
+    def choices(self) -> list[str]: ...
+    @property
+    def format_script(self) -> str: ...
+    @property
+    def height(self) -> float: ...
+    @property
+    def kind(self) -> _FieldKind: ...
+    @property
+    def name(self) -> str: ...
+    @property
+    def page(self) -> int | None: ...
+    @property
+    def read_only(self) -> bool: ...
+    @property
+    def required(self) -> bool: ...
+    @property
+    def tooltip(self) -> str: ...
+    @property
+    def validation_script(self) -> str: ...
+    @property
+    def value(self) -> str: ...
+    @property
+    def width(self) -> float: ...
+    @property
+    def x(self) -> float: ...
+    @property
+    def y(self) -> float: ...
+
+@final
+class Field:
+    def delete(self) -> None: ...
+    @property
+    def info(self) -> FieldInfo: ...
+    def set_value(self, *, value: str) -> None: ...
+
+@final
+class Fields:
+    def __iter__(self) -> Self: ...
+    def __next__(self) -> Field: ...
+
+@final
 class Page:
     def add_annotation(
         self,
@@ -385,6 +459,39 @@ class Page:
         ignore_orientation: bool = False,
         format: _ImageFormat | None = None,  # noqa: A002 runtime keyword name
         frame: int = 0,
+        opacity: float | None = None,
+    ) -> None: ...
+    def draw_path(
+        self,
+        layer: None = None,
+        *,
+        path: str = "",
+        fill: str = "",
+        fill_rule: _FillRule = "NonZero",
+        stroke: str = "",
+        stroke_width: float | None = None,
+        dash: list[float] = ...,
+        clip: str = "",
+        pattern: str = "",
+        pattern_size: float | None = None,
+        opacity: float | None = None,
+        blend_mode: _BlendMode = "Normal",
+    ) -> None: ...
+    def draw_text(
+        self,
+        layer: None = None,
+        *,
+        text: str = "",
+        x: float = 0.0,
+        y: float = 0.0,
+        width: float | None = None,
+        font: str = "",
+        fallback: list[str] = ...,
+        font_size: float | None = None,
+        line_height: float | None = None,
+        align: _Align = "Start",
+        direction: _TextDirection = "Auto",
+        color: str = "",
         opacity: float | None = None,
     ) -> None: ...
     @property
@@ -597,6 +704,8 @@ class Document:
     ) -> Bookmark: ...
     @property
     def bookmarks(self) -> Bookmarks: ...
+    @property
+    def fields(self) -> Fields: ...
     @property
     def version(self) -> tuple[int, int]: ...
     @property

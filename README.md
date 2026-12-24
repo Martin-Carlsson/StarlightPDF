@@ -88,9 +88,9 @@ Design decisions are recorded in [`.architecture-decisions/`](.architecture-deci
 
 ### Creating content
 
-- 💤 **Text:** fonts, sizes, colors, alignment, wrapping, right-to-left and vertical scripts, CJK
-- 💤 **Fonts:** standard fonts, TrueType and OpenType embedding, subsetting, fallback
-- 💤 **Graphics:** lines, shapes, paths, curves, fills, gradients, patterns, transparency, blend modes, clipping
+- 👨‍💻 **Text:** fonts, sizes, colors, alignment, wrapping, right-to-left and vertical scripts, CJK
+- 👨‍💻 **Fonts:** standard fonts, TrueType and OpenType embedding, subsetting, fallback
+- 👨‍💻 **Graphics:** lines, shapes, paths, curves, fills, gradients, patterns, transparency, blend modes, clipping
 - 👨‍💻 **Images:** masks and transparency, and these formats:
   - 👨‍💻 Common raster: JPEG, PNG, GIF, BMP, TIFF
   - 💤 Modern raster: WebP, HEIC/HEIF, AVIF, JPEG XL, JPEG 2000

@@ -50,8 +50,8 @@ const RENDER = [
   "resolution",
   "usage",
 ];
-/** An expected render: its size, then each pixel named and its colour. */
-export const PIXELS = /^\d+x\d+(?: \d+,\d+=(?:[0-9a-f]{2}|[0-9a-f]{6})(?:~\d+)?)+$/u;
+/** An expected render: its size, then each pixel named and its colour, or with `!` any colour but that. */
+export const PIXELS = /^\d+x\d+(?: \d+,\d+=!?(?:[0-9a-f]{2}|[0-9a-f]{6})(?:~\d+)?)+$/u;
 
 /**
  * The clause and message of each warning `document` holds.
@@ -88,10 +88,11 @@ export async function withinRender(api, document, fresh, given, expected) {
   return missing.length > 0 ? `not in a render: ${missing.join(";")}` : WITHIN;
 }
 
-/** `token` where `image` has its colour within its tolerance, else the colour it has. @type {(image: import("./decode.mjs").Image, token: string) => string} */
+/** `token` where `image` has its colour within its tolerance, or with `!` one outside it, else the colour it has. @type {(image: import("./decode.mjs").Image, token: string) => string} */
 export function matched(image, token) {
-  const [place = "", value = ""] = token.split("=");
-  const [colour = "", allowed = "0"] = value.split("~");
+  const [place = "", given = ""] = token.split("=");
+  const differs = given.startsWith("!");
+  const [colour = "", allowed = "0"] = given.slice(differs ? 1 : 0).split("~");
   const [column, row] = place.split(",");
   const found = pixel(image, integer(column), integer(row));
   if (found === undefined) {
@@ -101,7 +102,7 @@ export function matched(image, token) {
   const tolerance = integer(allowed, U8);
   const close =
     found.length === wanted.length && found.every((have, at) => Math.abs(have - (wanted[at] ?? Infinity)) <= tolerance);
-  return close ? token : `${place}=${hex(found)}`;
+  return close === differs ? `${place}=${hex(found)}` : token;
 }
 
 /**
@@ -223,8 +224,33 @@ export async function rendered(api, environment, file, args, expected) {
     }
     return warnings.read(api, document, given, async () => {});
   }
-  const tokens = code ? [] : expected.split(" ").slice(1);
+  return seen(image, code ? "" : expected);
+}
+
+/** The size of `image` and, of the pixels `expected` names, each one's token or true colour. @type {(image: import("./decode.mjs").Image, expected: string) => string} */
+function seen(image, expected) {
+  const tokens = expected.split(" ").slice(1);
   return [`${image.width}x${image.height}`, ...tokens.map((token) => matched(image, token))].join(" ");
+}
+
+/**
+ * Page `index` of `document` rendered, `fit` pixels on its longer side when given, as `seen` gives it; without rendering
+ * passes on `CapabilityMissing`.
+ * @type {(api: Api, document: Document, index: number, fit: number | undefined, expected: string) => Promise<string>}
+ */
+export async function shownAt(api, document, index, fit, expected) {
+  if (!PIXELS.test(expected)) {
+    throw new Error(`bad expected value '${expected}'`);
+  }
+  const capable = (await api.capabilities()).includes("Rendering");
+  const sink = await api.Sink.inMemory();
+  const page = await document.page({ index });
+  const drawing = page.render(sink, null, fit === undefined ? {} : { fit });
+  if (!capable) {
+    return missing(api, drawing, expected);
+  }
+  await drawing;
+  return seen(await decode(await sink.takeBytes()), expected);
 }
 
 /** `expected` when `attempt`, which needs rendering, fails `CapabilityMissing` in a module without it. @type {(api: Api, attempt: Promise<unknown>, expected: string) => Promise<string>} */

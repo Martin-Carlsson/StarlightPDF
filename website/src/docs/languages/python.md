@@ -29,18 +29,19 @@ with Document.open(Source.from_file("input.pdf")) as document:
     sys.stdout.write(f"{pages} pages, {page.rotation} degrees, {width} wide\n")
 ```
 
-| Object       | Properties                                                                                                                      |
-| ------------ | ------------------------------------------------------------------------------------------------------------------------------- |
-| `Document`   | `page_count`, `version`, `has_changes`, `encryption`, `info_dictionary`, `catalog`, `bookmarks`, `warnings`, `dropped_warnings` |
-| `Page`       | `id`, `rotation`, `annotations`                                                                                                 |
-| `Bookmark`   | `children`, `info`                                                                                                              |
-| `Annotation` | `info`                                                                                                                          |
+| Object       | Properties                                                                                                                                |
+| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `Document`   | `page_count`, `version`, `has_changes`, `encryption`, `info_dictionary`, `catalog`, `bookmarks`, `fields`, `warnings`, `dropped_warnings` |
+| `Page`       | `id`, `rotation`, `annotations`                                                                                                           |
+| `Bookmark`   | `children`, `info`                                                                                                                        |
+| `Annotation` | `info`                                                                                                                                    |
+| `Field`      | `info`                                                                                                                                    |
 
 Records such as `Rect`, `InfoDictionary` and `SaveReport` expose their fields as read-only properties and compare by value.
 
 ## Keyword-only options
 
-Options are keyword-only arguments with the documented defaults. Positional are the inputs: sources, sinks, progress callbacks, a bookmark's parent, an `ObjectId`, the document `insert_pages` takes from, the `image`, `mask` and `layer` of `draw_image` and the `data` of `add_annotation`.
+Options are keyword-only arguments with the documented defaults. Positional are the inputs: sources, sinks, progress callbacks, a bookmark's parent, an `ObjectId`, the document `insert_pages` takes from, the `image` and `mask` of `draw_image`, the `layer` of `draw_image`, `draw_path` and `draw_text`, and the `data` of `add_annotation`.
 
 | Call             | Spelling                                                           |
 | ---------------- | ------------------------------------------------------------------ |

@@ -1,0 +1,240 @@
+# Shapes and text
+
+Draw lines, shapes and text in the standard fonts on a page.
+
+```rust
+use starlightpdf::document::{Document, OpenOptions, PageOptions, SaveOptions};
+use starlightpdf::drawing::DrawPathOptions;
+use starlightpdf::input::{FileSourceOptions, Source};
+use starlightpdf::output::{FileSinkOptions, Sink};
+
+let mut file = FileSourceOptions::default();
+file.file = "input.pdf".into();
+let document = Document::open(&Source::from_file(&file)?, None, &OpenOptions::default())?;
+let page = document.page(&PageOptions::default())?;
+
+let mut square = DrawPathOptions::default();
+square.path = "M 72 72 H 172 V 172 H 72 Z".into();
+square.fill = "#ffeeaa".into();
+square.stroke = "#000".into();
+square.stroke_width = Some(2.0_f64);
+page.draw_path(None, &square)?;
+
+let mut out = FileSinkOptions::default();
+out.file = "output.pdf".into();
+drop(document.save(&Sink::from_file(&out)?, None, &SaveOptions::default())?);
+```
+```ts
+import { readFile, writeFile } from "node:fs/promises";
+import { Document, Sink, Source } from "starlightpdf";
+
+await using document = await Document.open(await Source.fromBytes(await readFile("input.pdf")));
+const page = await document.page({ index: 0 });
+
+await page.drawPath(null, { path: "M 72 72 H 172 V 172 H 72 Z", fill: "#ffeeaa", stroke: "#000", strokeWidth: 2 });
+
+const out = await Sink.inMemory();
+await document.save(out);
+await writeFile("output.pdf", await out.takeBytes());
+```
+```python
+from starlightpdf import Document, Sink, Source
+
+document = Document.open(Source.from_file("input.pdf"))
+page = document.page(index=0)
+
+page.draw_path(
+    path="M 72 72 H 172 V 172 H 72 Z", fill="#ffeeaa", stroke="#000", stroke_width=2
+)
+
+document.save(Sink.from_file("output.pdf"))
+```
+
+Coordinates and lengths are points from the top-left of the page as displayed, y down; see
+[Coordinates and units](/docs/concepts/coordinates). Each drawing goes over the page's content. A failed call leaves the
+page unchanged.
+
+A color is `#rgb`, `#rrggbb` or `device-cmyk()` with four numbers from 0 to 1 or percentages, such as
+`device-cmyk(0 1 1 0)`, which is written as DeviceCMYK.
+
+## Usage
+
+Each example below continues the first one on this page; save afterwards.
+
+### Draw text
+
+```rust
+use starlightpdf::drawing::DrawTextOptions;
+
+let mut caption = DrawTextOptions::default();
+caption.text = "Figure 1: a square".into();
+caption.x = 72.0_f64;
+caption.y = 180.0_f64;
+caption.font = "Times-Italic".into();
+caption.font_size = Some(10.0_f64);
+page.draw_text(None, &caption)?;
+```
+```ts
+await page.drawText(null, { text: "Figure 1: a square", x: 72, y: 180, font: "Times-Italic", fontSize: 10 });
+```
+```python
+page.draw_text(
+    text="Figure 1: a square", x=72, y=180, font="Times-Italic", font_size=10
+)
+```
+
+### Draw a dashed line
+
+```rust
+let mut line = DrawPathOptions::default();
+line.path = "M 72 700 H 272".into();
+line.stroke = "#000".into();
+line.dash = vec![4.0_f64, 2.0_f64];
+page.draw_path(None, &line)?;
+```
+```ts
+await page.drawPath(null, { path: "M 72 700 H 272", stroke: "#000", dash: [4, 2] });
+```
+```python
+page.draw_path(path="M 72 700 H 272", stroke="#000", dash=[4, 2])
+```
+
+## API reference
+
+### `Page.draw_path`
+
+Draws lines, shapes and curves on the page: the fill, then the stroke over it.
+
+```rust
+pub fn draw_path(
+    &self,
+    layer: Option<&Layer>,
+    options: &DrawPathOptions,
+) -> Result<(), PdfError>
+```
+```ts
+drawPath(_layer?: null, options?: DrawPathOptions): Promise<void>
+```
+```python
+def draw_path(
+    self,
+    layer: None = None,
+    *,
+    path: str = "",
+    fill: str = "",
+    fill_rule: FillRule = "NonZero",
+    stroke: str = "",
+    stroke_width: float | None = None,
+    dash: list[float] = [],
+    clip: str = "",
+    pattern: str = "",
+    pattern_size: float | None = None,
+    opacity: float | None = None,
+    blend_mode: BlendMode = "Normal",
+) -> None
+```
+
+| Option         | Type                                           | Default   | Description                                                                |
+| -------------- | ---------------------------------------------- | --------- | -------------------------------------------------------------------------- |
+| `layer`        | layer                                          | none      | Must be none.                                                              |
+| `path`         | string                                         | required  | SVG path data: `M L H V C S Q T A Z`, absolute or relative (SVG 2, 9.3).   |
+| `fill`         | string                                         | none      | Color of the inside. Give `fill`, `stroke` or both.                        |
+| `fill_rule`    | [`FillRule`](/docs/reference/types#fillrule)   | `NonZero` | Which areas `fill` paints.                                                 |
+| `stroke`       | string                                         | none      | Color of the outline.                                                      |
+| `stroke_width` | number                                         | 1         | Points; 0 or more.                                                         |
+| `dash`         | list of numbers                                | solid     | Lengths of dashes and gaps in turn, 0 or more, at most 64; all 0 is solid. |
+| `clip`         | string                                         | none      | Path data; only what is inside it, by the nonzero rule, is drawn.          |
+| `pattern`      | string                                         | none      | Must be empty.                                                             |
+| `pattern_size` | number                                         | 10        | No effect without `pattern`.                                               |
+| `opacity`      | number                                         | 1         | 0 to 1.                                                                    |
+| `blend_mode`   | [`BlendMode`](/docs/reference/types#blendmode) | `Normal`  | How the drawing mixes with what is under it.                               |
+
+Fails with:
+
+- `InvalidArgument` for an empty `path`, path data that does not parse, neither `fill` nor `stroke`, a color in another
+  form, or a number that is not finite, beyond ±1,000,000 or outside the range above.
+- `NotImplemented` for a gradient, a `pattern` or a `layer`.
+- `Malformed` for a damaged page, or one whose content ends inside a string, array, dictionary or inline image.
+
+### `Page.draw_text`
+
+Draws text on the page.
+
+```rust
+pub fn draw_text(
+    &self,
+    layer: Option<&Layer>,
+    options: &DrawTextOptions,
+) -> Result<(), PdfError>
+```
+```ts
+drawText(_layer?: null, options?: DrawTextOptions): Promise<void>
+```
+```python
+def draw_text(
+    self,
+    layer: None = None,
+    *,
+    text: str = "",
+    x: float = 0.0,
+    y: float = 0.0,
+    width: float | None = None,
+    font: str = "",
+    fallback: list[str] = [],
+    font_size: float | None = None,
+    line_height: float | None = None,
+    align: Align = "Start",
+    direction: TextDirection = "Auto",
+    color: str = "",
+    opacity: float | None = None,
+) -> None
+```
+
+| Option        | Type                                                   | Default           | Description                                                                        |
+| ------------- | ------------------------------------------------------ | ----------------- | ---------------------------------------------------------------------------------- |
+| `layer`       | layer                                                  | none              | Must be none.                                                                      |
+| `text`        | string                                                 | empty             | Characters of WinAnsiEncoding (ISO 32000-2:2020, Annex D) and line feeds.          |
+| `x`           | number                                                 | 0                 | Left edge.                                                                         |
+| `y`           | number                                                 | 0                 | Top of the first line; the baseline is lower, by 0.945 × `font_size` in Helvetica. |
+| `width`       | number                                                 | no wrapping       | Wrap within this many points; 0 or more.                                           |
+| `font`        | string                                                 | `Helvetica`       | A [standard font](#fonts).                                                         |
+| `fallback`    | list of strings                                        | empty             | Must be empty.                                                                     |
+| `font_size`   | number                                                 | 12                | Points; 0 or more.                                                                 |
+| `line_height` | number                                                 | 1.2 × `font_size` | Points from one line to the next; 0 or more.                                       |
+| `align`       | [`Align`](/docs/reference/types#align)                 | `Start`           | Where lines go in `width`.                                                         |
+| `direction`   | [`TextDirection`](/docs/reference/types#textdirection) | `Auto`            | `Auto` or `LeftToRight`.                                                           |
+| `color`       | string                                                 | black             | Color of the text.                                                                 |
+| `opacity`     | number                                                 | 1                 | 0 to 1.                                                                            |
+
+A line breaks at each line feed and, with `width`, at the last space that fits, which is dropped. A word wider than
+`width` stays whole on its own line.
+
+`Center` and `End` place each line in `width`, or in the widest line without it; a line wider than `width` starts at
+`x`. `Justify` widens the spaces of each wrapped line to fill `width`, but not of a paragraph's last line; without
+`width` it is `Start`.
+
+Fails with:
+
+- `InvalidArgument` for a color in another form, a number that is not finite, beyond ±1,000,000 or outside the range
+  above, or a line that would start beyond ±1,000,000.
+- `NotImplemented` for another font, a `fallback`, a gradient, `direction` `RightToLeft` or `Vertical`, a right-to-left
+  character under `Auto`, or a `layer`.
+- `Unsupported` for a character WinAnsiEncoding lacks, a tab included.
+- `CapabilityMissing` without the [rendering capability](/docs/installation#rendering).
+- `Malformed` for a damaged page, or one whose content ends inside a string, array, dictionary or inline image.
+
+### Fonts
+
+The font is not embedded; the viewer supplies it. Names are exact:
+
+| Family    | Names                                                                       |
+| --------- | --------------------------------------------------------------------------- |
+| Courier   | `Courier`, `Courier-Bold`, `Courier-Oblique`, `Courier-BoldOblique`         |
+| Helvetica | `Helvetica`, `Helvetica-Bold`, `Helvetica-Oblique`, `Helvetica-BoldOblique` |
+| Times     | `Times-Roman`, `Times-Bold`, `Times-Italic`, `Times-BoldItalic`             |
+
+## Limits
+
+- Gradients, `pattern`, `fallback`, `layer`, other fonts, and right-to-left and vertical text fail `NotImplemented`.
+- `Page.draw_barcode`, `Page.draw_chart` and `Document.add_font` exist in Rust only and fail `NotImplemented`. See
+  [Not yet implemented](/docs/reference/unimplemented).

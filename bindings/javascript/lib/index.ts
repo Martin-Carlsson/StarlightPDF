@@ -92,9 +92,14 @@ function unloaded<K extends Name>(name: K, arg: Signatures[K][0], why: string): 
     close: "Document.close",
     create: "Document.create",
     deleteAnnotation: "Annotation.delete",
+    deleteField: "Field.delete",
     drawImage: "Page.drawImage",
+    drawPath: "Page.drawPath",
+    drawText: "Page.drawText",
     droppedWarnings: "Document.droppedWarnings",
     encryption: "Document.encryption",
+    fieldInfo: "Field.info",
+    fields: "Document.fields",
     free: "free",
     hasChanges: "Document.hasChanges",
     headerVersion: "headerVersion",
@@ -106,6 +111,7 @@ function unloaded<K extends Name>(name: K, arg: Signatures[K][0], why: string): 
     nextAnnotation: "Annotations.next",
     nextBlock: "Blocks.next",
     nextBookmark: "Bookmarks.next",
+    nextField: "Fields.next",
     nextPart: "Documents.next",
     nextSignature: "Signatures.next",
     nextWarning: "Deviations.next",
@@ -123,6 +129,7 @@ function unloaded<K extends Name>(name: K, arg: Signatures[K][0], why: string): 
     setBoundary: "Page.setBoundary",
     setInfoDictionary: "Document.setInfoDictionary",
     setRotation: "Page.setRotation",
+    setValue: "Field.setValue",
     signatureInfo: "Signature.info",
     signatures: "Document.signatures",
     sink: "Sink.inMemory",
@@ -484,6 +491,9 @@ export type BlockUnit = "Character" | "Column" | "Line" | "Paragraph" | "Word";
 /** A page boundary (ISO 32000-2:2020, 14.11.2). */
 export type Boundary = "Art" | "Bleed" | "Crop" | "Media" | "Trim";
 
+/** Horizontal text alignment. */
+export type Align = "Center" | "End" | "Justify" | "Start";
+
 /** An annotation's kind (ISO 32000-2:2020, 12.5.6.1). */
 export type AnnotationKind =
   | "Ellipse"
@@ -508,11 +518,33 @@ export type AnnotationKind =
   | "Underline"
   | "Widget";
 
+/** A blend mode (ISO 32000-2:2020, 11.3.5). */
+export type BlendMode =
+  | "Color"
+  | "ColorBurn"
+  | "ColorDodge"
+  | "Darken"
+  | "Difference"
+  | "Exclusion"
+  | "HardLight"
+  | "Hue"
+  | "Lighten"
+  | "Luminosity"
+  | "Multiply"
+  | "Normal"
+  | "Overlay"
+  | "Saturation"
+  | "Screen"
+  | "SoftLight";
+
 /** A part a module may include. */
 export type Capability = "Conversion" | "Ocr" | "Printing" | "Rendering" | "Signing";
 
 /** What changed after signing. */
 export type ChangeStatus = "Allowed" | "Disallowed" | "Unchanged";
+
+/** A form field's kind (ISO 32000-2:2020, 12.7.4.1). */
+export type FieldKind = "Button" | "Checkbox" | "Dropdown" | "List" | "Radio" | "Signature" | "Text";
 
 /** An encryption algorithm. */
 export type Cipher = "Aes128" | "Aes256" | "Rc4" | "Unencrypted";
@@ -522,6 +554,9 @@ export type ColorSpace = "Cmyk" | "Gray" | "Rgb";
 
 /** A digest algorithm; `Sha1` is only read. */
 export type Digest = "Sha1" | "Sha256" | "Sha384" | "Sha512";
+
+/** Which areas a fill paints (ISO 32000-2:2020, 8.5.3.3). */
+export type FillRule = "EvenOdd" | "NonZero";
 
 /** An image file format. */
 export type ImageFormat =
@@ -614,6 +649,9 @@ export type Standard =
   | "PdfX3"
   | "PdfX4"
   | "PdfX6";
+
+/** Writing direction; `Auto`: from the text. */
+export type TextDirection = "Auto" | "LeftToRight" | "RightToLeft" | "Vertical";
 
 /** How a document is protected. */
 export interface Encryption {
@@ -744,6 +782,57 @@ export interface DrawImageOptions {
   readonly y?: number;
 }
 
+/** Options for `Page.drawPath`; points from the top-left of the displayed page, path data as in SVG 2, 9.3. */
+export interface DrawPathOptions {
+  /** Unset: `Normal`. */
+  readonly blendMode?: BlendMode;
+  /** Path data clipping the drawing; unset or empty none. */
+  readonly clip?: string;
+  /** Dash pattern lengths; unset or empty: solid. */
+  readonly dash?: readonly number[];
+  /** `#rgb`, `#rrggbb` or `device-cmyk()`; unset or empty none. */
+  readonly fill?: string;
+  /** Unset: `NonZero`. */
+  readonly fillRule?: FillRule;
+  /** Unset: 1. */
+  readonly opacity?: number;
+  readonly path?: string;
+  /** Must be empty: not implemented. */
+  readonly pattern?: string;
+  /** Tile size of `pattern`; unset: 10. */
+  readonly patternSize?: number;
+  /** As `fill`. */
+  readonly stroke?: string;
+  /** Unset: 1. */
+  readonly strokeWidth?: number;
+}
+
+/** Options for `Page.drawText`; points from the top-left of the displayed page. */
+export interface DrawTextOptions {
+  /** Unset: `Start`. */
+  readonly align?: Align;
+  /** `#rgb`, `#rrggbb` or `device-cmyk()`; unset or empty black. */
+  readonly color?: string;
+  /** Unset: `Auto`. `RightToLeft` and `Vertical` fail with `NotImplemented`. */
+  readonly direction?: TextDirection;
+  /** Must be empty: not implemented. */
+  readonly fallback?: readonly string[];
+  /** A standard Latin font (ISO 32000-2:2020, 9.6.2.2); unset or empty Helvetica. */
+  readonly font?: string;
+  /** Unset: 12. */
+  readonly fontSize?: number;
+  /** Unset: 1.2 × `fontSize`. */
+  readonly lineHeight?: number;
+  /** Unset: 1. */
+  readonly opacity?: number;
+  readonly text?: string;
+  /** Wrap within this width; unset: no wrapping. */
+  readonly width?: number;
+  readonly x?: number;
+  /** The top of the first line. */
+  readonly y?: number;
+}
+
 /** Options for `Page.setBoundary`, in default user space. */
 export interface SetBoundaryOptions {
   readonly height?: number;
@@ -841,6 +930,59 @@ export class Annotation {
   /** Its kind, place, colour and quadrilaterals. */
   async info(): Promise<AnnotationInfo> {
     return call("annotationInfo", handles.get(this) ?? 0);
+  }
+}
+
+/** A form field's properties; its first widget's place in points from the top-left of the displayed page. */
+export interface FieldInfo {
+  /** JavaScript that computes the value, never run. */
+  readonly calculationScript: string;
+  /** A dropdown's or list's export values. */
+  readonly choices: readonly string[];
+  /** JavaScript that formats the value, never run. */
+  readonly formatScript: string;
+  readonly height: number;
+  readonly kind: FieldKind;
+  /** Fully qualified. */
+  readonly name: string;
+  /** The first widget's page; `null` for no widget. */
+  readonly page: number | null;
+  readonly readOnly: boolean;
+  readonly required: boolean;
+  readonly tooltip: string;
+  /** JavaScript that checks a new value, never run. */
+  readonly validationScript: string;
+  /** Several selected choices separated by line feeds. */
+  readonly value: string;
+  readonly width: number;
+  readonly x: number;
+  readonly y: number;
+}
+
+/** A form field holding `handle`; set by `Field`, whose constructor is private. */
+let newField: (handle: number) => Field;
+
+/** A terminal form field; fails `StaleHandle` once the form no longer holds it. */
+export class Field {
+  static {
+    newField = (handle) => hold(new Field(), handle);
+  }
+
+  private constructor() {}
+
+  /** Removes the field, its widgets from their pages and it from the form's calculation order. */
+  async delete(): Promise<void> {
+    return call("deleteField", handles.get(this) ?? 0);
+  }
+
+  /** Its kind, value, choices, flags, tooltip and scripts, and its first widget's page and place. */
+  async info(): Promise<FieldInfo> {
+    return call("fieldInfo", handles.get(this) ?? 0);
+  }
+
+  /** Fills the field with `value` and redraws its widgets; runs no script. */
+  async setValue(options: { readonly value: string }): Promise<void> {
+    return call("setValue", { field: handles.get(this) ?? 0, options });
   }
 }
 
@@ -994,7 +1136,10 @@ export class Page {
     );
   }
 
-  /** The blocks in `unit`, unset `Paragraph`, as the page shows them now; only `Character` is implemented. */
+  /**
+   * The blocks in `unit`, unset `Paragraph`, as the page shows them now: characters in content order, the others in
+   * reading order.
+   */
   blocks(options: { readonly unit?: BlockUnit } = {}): AsyncIterable<Block> {
     return cursor(
       this,
@@ -1022,6 +1167,16 @@ export class Page {
       options,
       page: handles.get(this) ?? 0,
     });
+  }
+
+  /** Draws lines, shapes and curves in `layer`; no layer can exist yet. */
+  async drawPath(_layer: null = null, options: DrawPathOptions = {}): Promise<void> {
+    return call("drawPath", { options, page: handles.get(this) ?? 0 });
+  }
+
+  /** Draws text in `layer`; no layer can exist yet. Without rendering fails `CapabilityMissing`. */
+  async drawText(_layer: null = null, options: DrawTextOptions = {}): Promise<void> {
+    return call("drawText", { options, page: handles.get(this) ?? 0 });
   }
 
   /** The page's object. */
@@ -1162,6 +1317,16 @@ export class Document {
   /** How the document is protected. */
   async encryption(): Promise<Encryption> {
     return call("encryption", handles.get(this) ?? 0);
+  }
+
+  /** The terminal form fields, in field tree order, as the form lists them now. */
+  fields(): AsyncIterable<Field> {
+    return cursor(
+      this,
+      async () => call("fields", handles.get(this) ?? 0),
+      async (handle) => call("nextField", handle),
+      newField,
+    );
   }
 
   /** Whether the document differs from its source: an edit, or made by `create` or a split. */

@@ -1,0 +1,23 @@
+# operation	path	argument…	expected
+# fields_bytes, fields_file: the steps, reads and results fields.tsv describes.
+# Without rendering, set= on a Text, Dropdown or List field must fail CapabilityMissing, and so must render=; the case
+#   then gives its expected value.
+# ISO 32000-2:2020, 12.7.5.2.3: a state that is not a checkbox's on state, Agreed, or Off
+fields_bytes	tests/corpus/forms/buttons.pdf	set=Agree=Yes	InvalidArgument
+fields_file	tests/corpus/forms/buttons.pdf	set=Agree=Yes	InvalidArgument
+# 12.7.5.2.4: a state no radio button has
+fields_bytes	tests/corpus/forms/buttons.pdf	set=Size=XL	InvalidArgument
+fields_file	tests/corpus/forms/buttons.pdf	set=Size=XL	InvalidArgument
+# 12.7.5.4: text not among the choices of a dropdown not editable, or of a list; several values for a list not
+#   multi-select
+fields_bytes	tests/corpus/forms/choices.pdf	set=Color=Teal	InvalidArgument
+fields_file	tests/corpus/forms/choices.pdf	set=Color=Teal	InvalidArgument
+fields_bytes	tests/corpus/forms/choices.pdf	set=Fruits=Apple\nKiwi	InvalidArgument
+fields_file	tests/corpus/forms/choices.pdf	set=Fruits=Apple\nKiwi	InvalidArgument
+fields_bytes	tests/corpus/forms/choices.pdf	set=Single=Apple\nCherry	InvalidArgument
+fields_file	tests/corpus/forms/choices.pdf	set=Single=Apple\nCherry	InvalidArgument
+# 12.7.5.2.2, 12.7.5.5: a push button or signature field takes no value
+fields_bytes	tests/corpus/forms/kinds.pdf	set=push=x	InvalidArgument
+fields_file	tests/corpus/forms/kinds.pdf	set=push=x	InvalidArgument
+fields_bytes	tests/corpus/forms/kinds.pdf	set=sig=x	InvalidArgument
+fields_file	tests/corpus/forms/kinds.pdf	set=sig=x	InvalidArgument

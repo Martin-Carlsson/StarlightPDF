@@ -16,7 +16,9 @@ CORE_NAMES = re.compile(r"names!\s*[({]\s*\w+\s*\{[^}]*\}")
 STUB_NAMES = re.compile(r"^_\w+: TypeAlias = Literal\[[^\]]*\]", re.MULTILINE)
 # The core's name lists the binding takes or gives.
 TYPED = {
+    "Align",
     "AnnotationKind",
+    "BlendMode",
     "BlockUnit",
     "Boundary",
     "Capability",
@@ -25,6 +27,8 @@ TYPED = {
     "ColorSpace",
     "Digest",
     "ErrorCode",
+    "FieldKind",
+    "FillRule",
     "ImageFormat",
     "Imposition",
     "Optimization",
@@ -36,6 +40,7 @@ TYPED = {
     "SignatureKind",
     "SplitBy",
     "Standard",
+    "TextDirection",
 }
 
 

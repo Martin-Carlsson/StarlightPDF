@@ -47,9 +47,10 @@ use starlightpdf::arrange::{
     ImposeOptions, InsertBlankPageOptions, InsertPagesOptions, SplitOptions,
 };
 use starlightpdf::document::{CloseOptions, CreateOptions, OpenOptions, PageOptions, SaveOptions};
-use starlightpdf::drawing::DrawImageOptions;
+use starlightpdf::drawing::{DrawImageOptions, DrawPathOptions, DrawTextOptions};
 use starlightpdf::edit::ApplyRedactionsOptions;
 use starlightpdf::extract::BlocksOptions;
+use starlightpdf::forms::{DeleteFieldOptions, SetValueOptions};
 use starlightpdf::input::{ReadAt, ReadAtSourceOptions};
 use starlightpdf::limits::ResourcePolicyOptions;
 use starlightpdf::metadata::SetInfoDictionaryOptions;
@@ -63,8 +64,8 @@ use starlightpdf::progress::Progress;
 use starlightpdf::rendering::RenderOptions;
 use starlightpdf::signatures::VerifyOptions;
 use starlightpdf::{
-    ErrorCode, Version, annotations, compliance, document, extract, input, limits, navigation,
-    output, page, signatures,
+    ErrorCode, Version, annotations, compliance, document, extract, forms, input, limits,
+    navigation, output, page, signatures,
 };
 use wasm_bindgen::JsCast as _;
 use wasm_bindgen::convert::TryFromJsValue as _;
@@ -474,6 +475,15 @@ impl Document {
         ])
     }
 
+    /// The terminal form fields, in field tree order.
+    ///
+    /// # Errors
+    ///
+    /// The core's, as details.
+    pub fn fields(&self) -> Result<Fields, JsValue> {
+        self.0.fields().map(Fields).map_err(|error| to_js(&error))
+    }
+
     /// Whether the document differs from its source.
     ///
     /// # Errors
@@ -795,6 +805,88 @@ impl Documents {
     }
 }
 
+/// A terminal form field.
+#[wasm_bindgen]
+#[derive(Debug)]
+pub struct Field(forms::Field);
+
+#[wasm_bindgen]
+impl Field {
+    /// Removes the field, its widgets from their pages and it from the form's calculation order.
+    ///
+    /// # Errors
+    ///
+    /// The core's, as details.
+    pub fn delete(&self) -> Result<(), JsValue> {
+        self.0
+            .delete(&DeleteFieldOptions::default())
+            .map_err(|error| to_js(&error))
+    }
+
+    /// Its properties and value; the page and place, in points from the top-left, of its first widget.
+    ///
+    /// # Errors
+    ///
+    /// The core's, as details.
+    #[wasm_bindgen(
+        unchecked_return_type = "{ calculationScript: string; choices: string[]; formatScript: string; height: number; kind: import(\"../index.js\").FieldKind; name: string; page: number | null; readOnly: boolean; required: boolean; tooltip: string; validationScript: string; value: string; width: number; x: number; y: number }"
+    )]
+    pub fn info(&self) -> Result<JsValue, JsValue> {
+        let found = self.0.info().map_err(|error| to_js(&error))?;
+        let choices: Array = found.choices.into_iter().map(JsValue::from).collect();
+        record([
+            ("calculationScript", found.calculation_script.into()),
+            ("choices", choices.into()),
+            ("formatScript", found.format_script.into()),
+            ("height", found.height.into()),
+            ("kind", found.kind.name().into()),
+            ("name", found.name.into()),
+            ("page", found.page.map_or(JsValue::NULL, JsValue::from)),
+            ("readOnly", found.read_only.into()),
+            ("required", found.required.into()),
+            ("tooltip", found.tooltip.into()),
+            ("validationScript", found.validation_script.into()),
+            ("value", found.value.into()),
+            ("width", found.width.into()),
+            ("x", found.x.into()),
+            ("y", found.y.into()),
+        ])
+    }
+
+    /// Fills the field with `value`.
+    ///
+    /// # Errors
+    ///
+    /// The core's, as details; a `TypeError` for a wrong option.
+    #[wasm_bindgen(js_name = setValue)]
+    pub fn set_value(&self, options: &JsValue) -> Result<(), JsValue> {
+        let made = options!(|key| SetValueOptions {
+            value: text(options, key)?.ok_or_else(|| wrong(key, "a string"))?,
+        });
+        self.0.set_value(&made).map_err(|error| to_js(&error))
+    }
+}
+
+/// A cursor over a document's terminal form fields.
+#[wasm_bindgen]
+#[derive(Debug)]
+pub struct Fields(forms::Fields);
+
+#[wasm_bindgen]
+impl Fields {
+    /// The next field; `undefined` after the last.
+    ///
+    /// # Errors
+    ///
+    /// The core's, as details.
+    pub fn next(&self) -> Result<Option<Field>, JsValue> {
+        self.0
+            .next()
+            .map(|found| found.map(Field))
+            .map_err(|error| to_js(&error))
+    }
+}
+
 /// A `Uint8Array` or `Blob` in the JavaScript table, by id; a `JsValue` is not thread-safe.
 struct Input {
     /// Its id.
@@ -881,14 +973,7 @@ impl Page {
             color: text(options, key)?.unwrap_or_default(),
             height: real(options, key)?.unwrap_or_default(),
             kind: choice(options, key)?.unwrap_or_default(),
-            quads: list(options, key)?
-                .iter()
-                .map(|value| {
-                    value
-                        .as_f64()
-                        .ok_or_else(|| wrong(key, "an array of numbers"))
-                })
-                .collect::<Result<_, _>>()?,
+            quads: reals(options, key)?,
             width: real(options, key)?.unwrap_or_default(),
             x: real(options, key)?.unwrap_or_default(),
             y: real(options, key)?.unwrap_or_default(),
@@ -975,6 +1060,53 @@ impl Page {
         self.0
             .draw_image(&image.0, core_mask.as_ref(), None, &made)
             .map_err(|error| to_js(&error))
+    }
+
+    /// Draws a path in no layer, with the `DrawPathOptions` fields of `options`.
+    ///
+    /// # Errors
+    ///
+    /// The core's, as details; a `TypeError` for a wrong option.
+    #[wasm_bindgen(js_name = drawPath)]
+    pub fn draw_path(&self, options: &JsValue) -> Result<(), JsValue> {
+        let made = options!(|key| DrawPathOptions {
+            blend_mode: choice(options, key)?.unwrap_or_default(),
+            clip: text(options, key)?.unwrap_or_default(),
+            dash: reals(options, key)?,
+            fill: text(options, key)?.unwrap_or_default(),
+            fill_rule: choice(options, key)?.unwrap_or_default(),
+            opacity: real(options, key)?,
+            path: text(options, key)?.unwrap_or_default(),
+            pattern: text(options, key)?.unwrap_or_default(),
+            pattern_size: real(options, key)?,
+            stroke: text(options, key)?.unwrap_or_default(),
+            stroke_width: real(options, key)?,
+        });
+        self.0.draw_path(None, &made).map_err(|error| to_js(&error))
+    }
+
+    /// Draws text in no layer, with the `DrawTextOptions` fields of `options`.
+    ///
+    /// # Errors
+    ///
+    /// The core's, as details; a `TypeError` for a wrong option.
+    #[wasm_bindgen(js_name = drawText)]
+    pub fn draw_text(&self, options: &JsValue) -> Result<(), JsValue> {
+        let made = options!(|key| DrawTextOptions {
+            align: choice(options, key)?.unwrap_or_default(),
+            color: text(options, key)?.unwrap_or_default(),
+            direction: choice(options, key)?.unwrap_or_default(),
+            fallback: strings(options, key)?,
+            font: text(options, key)?.unwrap_or_default(),
+            font_size: real(options, key)?,
+            line_height: real(options, key)?,
+            opacity: real(options, key)?,
+            text: text(options, key)?.unwrap_or_default(),
+            width: real(options, key)?,
+            x: real(options, key)?.unwrap_or_default(),
+            y: real(options, key)?.unwrap_or_default(),
+        });
+        self.0.draw_text(None, &made).map_err(|error| to_js(&error))
     }
 
     /// The page's object.
@@ -1639,6 +1771,21 @@ fn real(options: &JsValue, key: &str) -> Result<Option<f64>, JsValue> {
     field(options, key)?
         .map(|value| value.as_f64().ok_or_else(|| wrong(key, "a number")))
         .transpose()
+}
+
+/// The numbers of array `key` of `options`.
+///
+/// # Errors
+///
+/// As [`list`]; a `TypeError` for an item that is not a number.
+fn reals(options: &JsValue, key: &str) -> Result<Vec<f64>, JsValue> {
+    list(options, key)?
+        .iter()
+        .map(|item| {
+            item.as_f64()
+                .ok_or_else(|| wrong(key, "an array of numbers"))
+        })
+        .collect()
 }
 
 /// A plain object of `fields`.
