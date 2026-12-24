@@ -68,8 +68,8 @@
 //!
 //! ## Annotations
 //!
-//! - **Markup:** [`page::Page::add_annotation`], [`annotations::AnnotationKind`].
-//! - **Notes and shapes:** [`page::Page::add_annotation`], [`annotations::AnnotationKind`], [`annotations::LineEnding`].
+//! - **Markup:** [`page::Page::add_annotation`], [`annotations::AnnotationKind`], [`annotations::Annotation::set_info`].
+//! - **Notes and shapes:** [`page::Page::add_annotation`], [`annotations::AnnotationKind`], [`annotations::LineEnding`], [`annotations::Annotation::set_info`].
 //! - **Other types:** [`page::Page::add_annotation`], [`annotations::AnnotationKind`].
 //! - **Management:** [`page::Page::annotations`], [`annotations::Annotation`], [`document::Document::flatten`], [`document::Document::export_data`], [`document::Document::import_data`], [`document::Document::generate_appearances`], [`annotations::Annotation::write_to`].
 //!

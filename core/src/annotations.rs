@@ -43,30 +43,33 @@ const SET: &str = "Annotation::set_info";
 pub struct AddAnnotationOptions {
     /// The author.
     pub author: String,
-    /// A [color](crate::drawing#colors); a redaction mark's interior colour: `#rgb`, `#rrggbb` or
-    /// `device-cmyk()`, empty for none.
+    /// A [color](crate::drawing#colors), a redaction mark's interior colour: `#rgb`, `#rrggbb` or
+    /// `device-cmyk()`; empty for yellow on a highlight or note, none on a link or redaction mark,
+    /// else red.
     pub color: String,
     /// The note or text.
     pub contents: String,
     /// The height.
     pub height: f64,
-    /// Note icon or rubber stamp name, such as `Approved`.
+    /// A note's icon: `Comment`, `Help`, `Insert`, `Key`, `NewParagraph`, `Note` (empty) or
+    /// `Paragraph` (ISO 32000-2:2020, 12.5.6.4).
     pub icon: String,
     /// The kind.
     pub kind: AnnotationKind,
-    /// At a line's end point.
+    /// At a line's or polyline's end point.
     pub line_ending: LineEnding,
     /// File name of attached data.
     pub name: String,
-    /// The opacity; `None`: 1.
+    /// The opacity, 0 to 1; `None`: 1.
     pub opacity: Option<f64>,
-    /// SVG path data for lines, ink, polygons and polylines.
+    /// SVG path data of straight segments, `M`, `L`, `H`, `V` and `Z`, for a line (one segment),
+    /// polyline, polygon or ink.
     pub path: String,
-    /// Add a popup.
+    /// Add a note's popup.
     pub popup: bool,
-    /// Markup: eight numbers per quadrilateral (ISO 32000-2:2020, 12.5.6.10), in [page coordinates](crate::page#coordinates).
+    /// Markup and redaction marks: eight numbers per quadrilateral (ISO 32000-2:2020, 12.5.6.10), in [page coordinates](crate::page#coordinates); empty for the rectangle.
     pub quads: Vec<f64>,
-    /// For a link, a [target](crate::navigation#targets).
+    /// A link's [target](crate::navigation#targets).
     pub target: String,
     /// The width.
     pub width: f64,
@@ -388,11 +391,11 @@ pub struct AnnotationInfo {
     pub contents: String,
     /// The height.
     pub height: f64,
-    /// Note icon or rubber stamp name, such as `Approved`.
+    /// A note's icon.
     pub icon: String,
     /// The kind.
     pub kind: AnnotationKind,
-    /// At a line's end point.
+    /// At a line's or polyline's end point.
     pub line_ending: LineEnding,
     /// When it last changed, a [date](crate#dates).
     pub modified: String,
@@ -400,7 +403,8 @@ pub struct AnnotationInfo {
     pub name: String,
     /// The opacity.
     pub opacity: f64,
-    /// SVG path data for lines, ink, polygons and polylines.
+    /// A line's, polyline's, polygon's or ink's SVG path data: `M x y L x y`, a polygon's closed by
+    /// `Z`.
     pub path: String,
     /// Has a popup.
     pub popup: bool,
@@ -622,17 +626,17 @@ type Outlined = ([i128; 4], Vec<i128>, Vec<Vec<i128>>);
 #[derive(Clone, Debug, Default)]
 #[non_exhaustive]
 pub struct SetAnnotationInfoOptions {
-    /// The author.
+    /// The author; empty removes it.
     pub author: Option<String>,
-    /// A [color](crate::drawing#colors).
+    /// A [color](crate::drawing#colors); empty for the kind's default.
     pub color: Option<String>,
-    /// The note or text.
+    /// The note or text; empty removes it.
     pub contents: Option<String>,
     /// The height.
     pub height: Option<f64>,
-    /// The opacity.
+    /// The opacity, 0 to 1.
     pub opacity: Option<f64>,
-    /// For a link, a [target](crate::navigation#targets).
+    /// A link's [target](crate::navigation#targets).
     pub target: Option<String>,
     /// The width.
     pub width: Option<f64>,

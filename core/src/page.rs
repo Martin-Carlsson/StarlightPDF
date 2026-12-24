@@ -365,13 +365,18 @@ pub struct Page {
 }
 
 impl Page {
-    /// Adds an annotation; `data` is the file, media, 3D model or rubber stamp image. Only a
-    /// redaction mark is implemented: over `quads`, else the rectangle, `data` `None`
-    /// (ISO 32000-2:2020, 12.5.6.23).
+    /// Adds an annotation, with a normal appearance unless a link or redaction mark; `data` is the
+    /// file, media, 3D model or rubber stamp image, which no kind added yet takes.
+    ///
+    /// Markup and redaction marks take `quads`, else the rectangle; a note its top-left corner,
+    /// 20 by 20, `icon` and `popup`; a rectangle, ellipse or link the rectangle, a link a `target`;
+    /// a line, polyline, polygon or ink `path`, a line or polyline `line_ending`. Each takes
+    /// `author`, `contents`, `color` and `opacity`; any other property is
+    /// [`ErrorCode::InvalidArgument`] (ISO 32000-2:2020, 12.5).
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::NotImplemented`] for other kinds, [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
+    /// [`ErrorCode::NotImplemented`] for free text, stamps, file attachments, media, 3D models and `javascript:` targets, [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     pub fn add_annotation(
         &self,
         data: Option<&Source>,
