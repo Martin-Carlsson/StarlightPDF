@@ -41,9 +41,15 @@ function firstPage(mode: Mode): string | undefined {
 
 /**
  * Opens the editor on the page `id`, with the places `found` on it pointed out, in points from its top-left as it shows;
- * or on the first of what is selected or there, for "forms" on its first field. Asks for the password of a locked file.
+ * or on the first of what is selected or there, for "forms" on its first field. The row of the annotation `note`, by its
+ * number on the page, gets the focus. Asks for the password of a locked file.
  */
-export async function openEditor(mode: Mode, id?: string, found: readonly Edit["box"][] = []): Promise<void> {
+export async function openEditor(
+  mode: Mode,
+  id?: string,
+  found: readonly Edit["box"][] = [],
+  note: number | null = null,
+): Promise<void> {
   const from = document.activeElement;
   const page = id ?? firstPage(mode);
   const file = desk.files.find(({ pages }) => pages.some((one) => one.id === page));
@@ -52,7 +58,7 @@ export async function openEditor(mode: Mode, id?: string, found: readonly Edit["
   }
   if (page !== undefined && desk.pages.some((one) => one.id === page)) {
     opener = from instanceof HTMLElement ? from : undefined;
-    editor.open({ payload: new Session(page, mode, { found, seeks: mode === "forms" && id === undefined }) });
+    editor.open({ payload: new Session(page, mode, { found, note, seeks: mode === "forms" && id === undefined }) });
   }
 }
 

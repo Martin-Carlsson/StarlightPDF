@@ -3,7 +3,7 @@ import type { Deviation, Document, Optimization, Page, SignatureInfo } from "sta
 import { whyNever } from "../editor/fillable.ts";
 import { Cancelled } from "../job.svelte.ts";
 import { failedWith, loadLibrary, type Size } from "../library.ts";
-import { catalogOf, dictionaryOf, entryOf, has, orElse } from "../objects.ts";
+import { catalogOf, dictionaryOf, entryOf, has, Objects, orElse } from "../objects.ts";
 import { askPassword } from "../password.ts";
 import { type Bookmark, readOutline } from "./outline.ts";
 
@@ -184,8 +184,9 @@ async function lossesOf(pdf: Document, encrypted: boolean): Promise<string[]> {
 }
 
 async function namedLosses(pdf: Document, encrypted: boolean): Promise<string[]> {
-  const catalog = await catalogOf(pdf);
-  const trees = has(catalog, "Names") ? [await dictionaryOf(pdf, catalog.entries.get("Names"))] : [];
+  const objects = new Objects(pdf);
+  const catalog = await catalogOf(objects);
+  const trees = has(catalog, "Names") ? [await dictionaryOf(objects, catalog.entries.get("Names"))] : [];
   const found = LOST.filter(([keys]) => [catalog, ...trees].some((its) => keys.some((key) => has(its, key)))).map(
     ([, name]) => name,
   );
@@ -308,7 +309,12 @@ export async function recall(source: PdfSource, password: string): Promise<void>
 
 /** Points per unit of the page's user space (7.7.3.3), 1 if it gives none that is valid. */
 async function userUnit(pdf: Document, page: Page): Promise<number> {
-  const unit = await entryOf(pdf, await dictionaryOf(pdf, { ...(await page.id()), kind: "reference" }), "UserUnit");
+  const objects = new Objects(pdf);
+  const unit = await entryOf(
+    objects,
+    await dictionaryOf(objects, { ...(await page.id()), kind: "reference" }),
+    "UserUnit",
+  );
   return unit?.kind === "number" && unit.value > 0 ? unit.value : 1;
 }
 

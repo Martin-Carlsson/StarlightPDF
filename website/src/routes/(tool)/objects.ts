@@ -1,11 +1,14 @@
 // The objects of a PDF, for what the library does not tell: read by syntax.ts, and `Unreadable` wherever that is not
 // certain.
 import type { Document, ObjectId } from "starlightpdf";
+import type { Job } from "./job.svelte.ts";
 import { failedWith, loadLibrary } from "./library.ts";
 import { type Dictionary, parsed, type Reference, Unreadable, type Value } from "./syntax.ts";
 
 /** How many references lead on at most. */
 const STEPS = 64;
+/** How long all objects read are together at most: more takes long. */
+const LONGEST = 16_777_216;
 /** The end of a file, where its last cross-reference section starts (7.5.5), and how much of the file has that. */
 const END = /startxref\s+(?<start>\d+)\s+%%EOF\s*$/u;
 const LAST = 64;
@@ -17,23 +20,57 @@ const LATIN = new TextDecoder("latin1");
 /** `unknown` always takes the safe way, and the user is told. */
 export type Answer = "no" | "unknown" | "yes";
 
-/** The object `id` of `pdf` as it is written; `null` for one that is missing. */
-export async function writtenAs(pdf: Document, id: ObjectId): Promise<string> {
-  try {
-    return await pdf.object({ id });
-  } catch (error) {
-    throw new Unreadable("", { cause: error });
+/** The objects of a PDF, until it is changed: each is read once. */
+export class Objects {
+  /** Once cancelled, nothing more is read. */
+  readonly job: Pick<Job, "goOn" | "signal"> | null;
+  readonly pdf: Document;
+  #left = LONGEST;
+  readonly #read = new Map<string, Value>();
+
+  constructor(pdf: Document, job: Pick<Job, "goOn" | "signal"> | null = null) {
+    this.job = job;
+    this.pdf = pdf;
+  }
+
+  /** The object `id`; null for one that is missing. */
+  async at({ generation, number }: ObjectId): Promise<Value> {
+    const key = `${number} ${generation}`;
+    const known = this.#read.get(key);
+    if (known) {
+      return known;
+    }
+    this.job?.goOn();
+    if (this.#left < 0) {
+      throw new Unreadable();
+    }
+    const text = await this.#text({ generation, number });
+    this.#left -= text.length;
+    if (this.#left < 0) {
+      throw new Unreadable();
+    }
+    const value = parsed(text);
+    this.#read.set(key, value);
+    return value;
+  }
+
+  async #text(id: ObjectId): Promise<string> {
+    try {
+      return await this.pdf.object({ id });
+    } catch (error) {
+      throw new Unreadable("", { cause: error });
+    }
   }
 }
 
 /** What `reference` leads to: the last object on the way, and what that is; `null` for one that is missing. */
 export async function followed(
-  pdf: Document,
+  objects: Objects,
   reference: Reference,
 ): Promise<{ readonly at: Reference; readonly value: Value }> {
   let at = reference;
   for (let steps = 0; steps < STEPS; steps += 1) {
-    const value = parsed(await writtenAs(pdf, at));
+    const value = await objects.at(at);
     if (value.kind !== "reference") {
       return { at, value };
     }
@@ -43,11 +80,11 @@ export async function followed(
 }
 
 /** `value`, or what it refers to, which must be there. */
-export async function resolved(pdf: Document, value: Value): Promise<Value> {
+export async function resolved(objects: Objects, value: Value): Promise<Value> {
   if (value.kind !== "reference") {
     return value;
   }
-  const { value: found } = await followed(pdf, value);
+  const { value: found } = await followed(objects, value);
   if (found.kind === "null") {
     throw new Unreadable();
   }
@@ -72,13 +109,13 @@ async function isStream(pdf: Document, id: ObjectId, { entries }: Dictionary): P
 }
 
 /** The dictionary that `value` is or refers to, and not that of a stream. */
-export async function dictionaryOf(pdf: Document, value: Value | undefined): Promise<Dictionary> {
+export async function dictionaryOf(objects: Objects, value: Value | undefined): Promise<Dictionary> {
   if (value?.kind === "dictionary") {
     return value;
   }
   if (value?.kind === "reference") {
-    const found = await followed(pdf, value);
-    if (found.value.kind === "dictionary" && !(await isStream(pdf, found.at, found.value))) {
+    const found = await followed(objects, value);
+    if (found.value.kind === "dictionary" && !(await isStream(objects.pdf, found.at, found.value))) {
       return found.value;
     }
   }
@@ -86,14 +123,14 @@ export async function dictionaryOf(pdf: Document, value: Value | undefined): Pro
 }
 
 /** What the entry `key` of `dictionary` is; undefined without one, which null is too (7.3.7). */
-export async function entryOf(pdf: Document, { entries }: Dictionary, key: string): Promise<Value | undefined> {
+export async function entryOf(objects: Objects, { entries }: Dictionary, key: string): Promise<Value | undefined> {
   const value = entries.get(key);
-  return value === undefined || value.kind === "null" ? undefined : await resolved(pdf, value);
+  return value === undefined || value.kind === "null" ? undefined : await resolved(objects, value);
 }
 
 /** The items of the array that the entry `key` of `dictionary` is; none without one. */
-export async function itemsOf(pdf: Document, dictionary: Dictionary, key: string): Promise<readonly Value[]> {
-  const value = await entryOf(pdf, dictionary, key);
+export async function itemsOf(objects: Objects, dictionary: Dictionary, key: string): Promise<readonly Value[]> {
+  const value = await entryOf(objects, dictionary, key);
   if (value === undefined) {
     return [];
   }
@@ -108,18 +145,19 @@ export function has({ entries }: Dictionary, key: string): boolean {
   return (entries.get(key)?.kind ?? "null") !== "null";
 }
 
-/** The catalog of `pdf` (7.7.2). */
-export async function catalogOf(pdf: Document): Promise<Dictionary> {
-  return await dictionaryOf(pdf, { ...(await pdf.catalog()), kind: "reference" });
+/** The catalog (7.7.2). */
+export async function catalogOf(objects: Objects): Promise<Dictionary> {
+  return await dictionaryOf(objects, { ...(await objects.pdf.catalog()), kind: "reference" });
 }
 
-/** The trailer of `pdf` (7.5.5), read from the update that a save would add (7.5.6): the library does not give it. */
-export async function trailerOf(pdf: Document): Promise<Dictionary> {
+/** The trailer (7.5.5), read from the update that a save would add (7.5.6): the library does not give it. */
+export async function trailerOf({ job, pdf }: Objects): Promise<Dictionary> {
   const { Sink } = await loadLibrary();
   const sink = await Sink.inMemory();
   try {
-    await pdf.save(sink, null, { breakSignatures: true, mode: "Incremental" });
+    await pdf.save(sink, job && (() => !job.signal.aborted), { breakSignatures: true, mode: "Incremental" });
   } catch (error) {
+    job?.goOn();
     // Such as for a file whose table was made anew.
     throw new Unreadable("", { cause: error });
   }

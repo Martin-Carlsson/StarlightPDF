@@ -26,7 +26,15 @@ const HUNDRED = 100;
 const [MARGIN, SMALLEST, LARGEST] = [10 * MM, 4, 1000];
 /** Without its transparency, which has a field of its own. */
 const HEX = "#rrggbb".length;
-const COLORS = ["#000000", "#808080", "#c62828", "#1565c0", "#2e7d32", "#ef6c00"];
+/** By code. */
+const COLORS = Object.entries({
+  "#000000": "Black",
+  "#808080": "Grey",
+  "#c62828": "Red",
+  "#1565c0": "Blue",
+  "#2e7d32": "Green",
+  "#ef6c00": "Orange",
+});
 
 const { close }: PanelProps = $props();
 
@@ -141,8 +149,8 @@ async function apply(): Promise<void> {
     >
       <div class="colors">
         <ColorPickerSwatches aria-label="Colours">
-          {#each COLORS as color (color)}
-            <ColorPickerSwatchItem value={color} />
+          {#each COLORS as [color, name] (color)}
+            <ColorPickerSwatchItem value={color} aria-label={name} />
           {/each}
         </ColorPickerSwatches>
         <ColorPickerInput aria-label="Colour code" />

@@ -11,6 +11,7 @@ import { desk } from "./desk.svelte.ts";
 import type { Drop } from "./drop.ts";
 import { isEmpty } from "./empty.ts";
 import { keepFocus, reveal } from "./focus.ts";
+import { keeper } from "./keep.svelte.ts";
 import RemoveAll from "./RemoveAll.svelte";
 import { makeSample } from "./sample.ts";
 import { type Drag, Strips, StripsLasso } from "./strips.ts";
@@ -101,6 +102,16 @@ async function trySample(): Promise<void> {
           >Try a sample</Button
         >
       </div>
+      <!-- There also without text, so that nothing moves. -->
+      <p class="keeping">
+        {#if keeper.refusal !== null}
+          {keeper.refusal}
+        {:else if keeper.wanted && keeper.state === "on"}
+          Files you add are kept in this browser until you remove them. The pin
+          <Icon name="pin" />
+          at the top switches that off.
+        {/if}
+      </p>
     </div>
   {:else}
     <Button class="new-file w-full" onclick={() => pickFiles()}>

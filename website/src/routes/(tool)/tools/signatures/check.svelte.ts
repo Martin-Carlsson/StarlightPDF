@@ -5,7 +5,7 @@ import { failedWith, plainly } from "../../library.ts";
 import { asSigned, holdsDigest } from "./signed.ts";
 
 /** What became of what was signed. */
-export type State = "allowed" | "broken" | "changed" | "damaged" | "disallowed" | "unchanged" | "unknown";
+export type State = "broken" | "changed" | "damaged" | "disallowed" | "unchanged" | "unknown";
 
 export interface Checked {
   /** Null if it cannot be read. */
@@ -14,11 +14,10 @@ export interface Checked {
 }
 
 export const STATES: Readonly<Record<State, string>> = {
-  allowed: "Changed after signing, only as its certification allows",
   broken: "What was signed has changed",
   changed: "Changed after signing",
   damaged: "The signature itself is damaged",
-  disallowed: "Changed after signing, not as allowed",
+  disallowed: "Changed after signing, which was not permitted",
   unchanged: "Unchanged since signing",
   unknown: "Cannot be checked: it uses something that is not supported yet",
 };
@@ -48,14 +47,14 @@ async function stateOf(source: PdfSource, signature: Signature): Promise<Checked
   if (changes === "Unchanged") {
     return { info, state: "unchanged" };
   }
-  // A change may have made it a certification, which then allows nothing.
+  // A change may have made it a certification.
   const signed = isCertification(info) ? await asSigned(source, info) : null;
   const certified = signed?.intact === true && isCertification(signed.info);
-  const as: SignatureInfo = isCertification(info) && !certified ? { ...info, kind: "Approval" } : info;
-  if (changes === "Disallowed") {
-    return { info: as, state: "disallowed" };
-  }
-  return { info: as, state: certified ? "allowed" : "changed" };
+  // The library does not read all that a signature permits (12.8.2.4, FieldMDP): what it finds no fault with only changed.
+  return {
+    info: isCertification(info) && !certified ? { ...info, kind: "Approval" } : info,
+    state: changes === "Disallowed" ? "disallowed" : "changed",
+  };
 }
 
 /** What `signature` of `source` is as far as it can be read. */

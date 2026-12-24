@@ -315,7 +315,7 @@ export async function applied(
   }
   try {
     // First, as a field that is deleted takes its annotations along, by whose numbers these go.
-    if (notes.length > 0 && (await inFile(name, async () => amend(pdf, notes)))) {
+    if (notes.length > 0 && (await inFile(name, async () => amend(pdf, notes, job)))) {
       onTraced?.();
     }
     if (fields.size > 0) {

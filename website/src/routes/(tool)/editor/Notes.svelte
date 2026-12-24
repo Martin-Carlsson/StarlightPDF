@@ -3,9 +3,10 @@ import { Button } from "@ui-sdk/svelte/button";
 import { Field, FieldDescription, FieldError, FieldLabel } from "@ui-sdk/svelte/field";
 import { Textarea } from "@ui-sdk/svelte/textarea";
 import { counted } from "../desk/names.ts";
+import { lowered } from "../parts/annotations.ts";
 import { steady } from "../parts/steady.svelte.ts";
 import { asking } from "./asking.ts";
-import type { HeldNote, Session } from "./session.svelte.ts";
+import { type HeldNote, rowOf, type Session } from "./session.svelte.ts";
 import Told from "./Told.svelte";
 
 // The annotations that the page shown has already.
@@ -47,6 +48,7 @@ const invalid = steady(() => (chosen?.problem ?? null) !== null);
             class="edit-row"
             aria-current={session.selected === one.id ? "true" : undefined}
             onclick={() => onAsk(one)}
+            {@attach asking(session, rowOf(one.id))}
           >
             <span>{one.name}</span>
             <span class="hint">{saying(one, text)}</span>
@@ -54,7 +56,7 @@ const invalid = steady(() => (chosen?.problem ?? null) !== null);
           <Told
             blocked={busy}
             icon="delete"
-            label={`Delete ${one.name.toLowerCase()} ${number}`}
+            label={`Delete ${lowered(one.name)} ${number}`}
             onclick={() => session.amend(one, null)}
             tip="Delete"
           />
@@ -63,7 +65,7 @@ const invalid = steady(() => (chosen?.problem ?? null) !== null);
           {const fixed = $derived(one.note.fixed)}
           <li>
             <Field invalid={invalid()}>
-              <FieldLabel>{one.note.kind === "Link" ? "Leads to" : `Text of ${one.name.toLowerCase()}`}</FieldLabel>
+              <FieldLabel>{one.note.kind === "Link" ? "Leads to" : `Text of ${lowered(one.name)}`}</FieldLabel>
               <Textarea
                 autoResize
                 disabled={fixed !== null}

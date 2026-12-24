@@ -1,12 +1,19 @@
 // Annotations and those that belong to them, which go together.
 import type { Annotation, Document } from "starlightpdf";
+import type { Job } from "../../job.svelte.ts";
 import { loadLibrary } from "../../library.ts";
-import { catalogOf, orElse, trailerOf, writtenAs } from "../../objects.ts";
-import { type Dictionary, parsed, Unreadable, type Value, within } from "../../syntax.ts";
+import { catalogOf, Objects, orElse, trailerOf } from "../../objects.ts";
+import { type Dictionary, Unreadable, type Value, within } from "../../syntax.ts";
 import { isTagged, repliedTo, type Written } from "./written.ts";
 
-/** How many objects are searched for traces at most, and how long they are together. */
-const [MOST, LONGEST] = [20_000, 16_777_216];
+/** How many objects are searched for traces at most. */
+const MOST = 20_000;
+/** The entries of an annotation that have text (ISO 32000-2:2020, 12.5.2, 12.5.6.2). */
+const TEXTS = ["AP", "Contents", "RC", "Subj", "T"];
+/** The entries of an appearance that have none, though others may use them too (7.8.3, 11.6.6). */
+const TEXTLESS: ReadonlySet<string> = new Set(
+  "ColorSpace ExtGState Font Group OC Pattern ProcSet Properties Shading".split(" "),
+);
 
 export interface Threaded {
   readonly annotation: Annotation;
@@ -61,25 +68,39 @@ export function surelyAll(pages: readonly (readonly Written[] | null)[]): (one: 
   return (one) => one !== null && (one.number === null || !across.has(one.number));
 }
 
+/** The numbers of the objects that have an annotation, or its text. */
+async function keepersOf(objects: Objects, written: Written | null): Promise<ReadonlySet<number>> {
+  if (written === null) {
+    throw new Unreadable();
+  }
+  const { entries } = written.dictionary;
+  const found = new Set(written.number === null ? [] : [written.number]);
+  const left = TEXTS.flatMap((key) => entries.get(key) ?? []);
+  for (let next = left.pop(); next; next = left.pop()) {
+    if (next.kind === "reference" && !found.has(next.number)) {
+      found.add(next.number);
+      left.push(await objects.at(next));
+    } else if (next.kind === "array" || next.kind === "dictionary") {
+      for (const [key, value] of next.kind === "array" ? next.items.entries() : next.entries) {
+        if (typeof key === "number" || !TEXTLESS.has(key)) {
+          left.push(value);
+        }
+      }
+    }
+  }
+  return found;
+}
+
 /** Whether something that `top` leads to refers to one of the objects `numbers`; throws `Unreadable` if it may. */
-async function refersTo(pdf: Document, top: Dictionary, numbers: ReadonlySet<number>): Promise<boolean> {
+async function refersTo(objects: Objects, top: Dictionary, numbers: ReadonlySet<number>): Promise<boolean> {
   const found = new Set<number>();
   const left: Value[] = [top];
-  let length = 0;
   for (let next = left.pop(); next; next = left.pop()) {
-    let value = next;
-    if (value.kind === "reference") {
-      const text = await writtenAs(pdf, value);
-      length += text.length;
-      if (length > LONGEST) {
-        throw new Unreadable();
-      }
-      value = parsed(text);
-    }
+    const value = next.kind === "reference" ? await objects.at(next) : next;
     for (const part of within(value)) {
       if (part.kind === "dictionary") {
         // One that cannot be told may be a reply to what is gone.
-        await repliedTo(pdf, part);
+        await repliedTo(objects, part);
       } else if (part.kind === "reference" && !found.has(part.number)) {
         found.add(part.number);
         left.push(part);
@@ -95,35 +116,45 @@ async function refersTo(pdf: Document, top: Dictionary, numbers: ReadonlySet<num
   return false;
 }
 
-/** Whether what `pdf` is saved with may refer to one of the objects `numbers`, or be a reply to them. */
-async function mayStay(pdf: Document, numbers: ReadonlySet<number>, isNew: boolean): Promise<boolean> {
+/** Whether what the PDF is saved with may refer to one of the objects `numbers`, or be a reply to them. */
+async function mayStay(objects: Objects, numbers: ReadonlySet<number>, isNew: boolean): Promise<boolean> {
   async function search(): Promise<boolean> {
-    return await refersTo(pdf, await (isNew ? catalogOf(pdf) : trailerOf(pdf)), numbers);
+    return await refersTo(objects, await (isNew ? catalogOf(objects) : trailerOf(objects)), numbers);
   }
   return await orElse(search(), true);
 }
 
 /** Deletes `gone`, of any page of `pdf`; one that `isNew`, so not opened, has no trailer, but only text beside its catalog. */
-export async function removeAll(pdf: Document, gone: ReadonlySet<Threaded>, isNew = false): Promise<Removed> {
-  const isPlain = (await isTagged(pdf)) === "no";
+export async function removeAll(pdf: Document, gone: ReadonlySet<Threaded>, job: Job, isNew = false): Promise<Removed> {
+  const before = new Objects(pdf, job);
+  const isPlain = (await isTagged(before)) === "no";
+  const keepers = new Map<Threaded, ReadonlySet<number> | null>();
+  for (const one of gone) {
+    keepers.set(one, await orElse(keepersOf(before, one.written), null));
+  }
   let kept = 0;
-  const removed: (Written | null)[] = [];
-  for (const { annotation, written } of gone) {
+  for (const one of gone) {
+    const { annotation } = one;
     try {
       if (!isPlain) {
         // The tags may keep it: then without its text, if the library can.
         await annotation.setInfo({ author: "", contents: "" }).catch(() => undefined);
       }
       await annotation.delete();
-      removed.push(written);
     } catch (error) {
       if (!(error instanceof (await loadLibrary()).PdfError)) {
         throw error;
       }
       kept += 1;
+      keepers.delete(one);
     }
   }
-  const numbers = new Set(removed.flatMap((written) => written?.number ?? []));
-  const traced = removed.includes(null) || (await mayStay(pdf, numbers, isNew));
-  return { count: removed.length, kept, traced };
+  const numbers = new Set<number>();
+  for (const its of keepers.values()) {
+    for (const number of its ?? []) {
+      numbers.add(number);
+    }
+  }
+  const traced = [...keepers.values()].includes(null) || (await mayStay(new Objects(pdf, job), numbers, isNew));
+  return { count: keepers.size, kept, traced };
 }

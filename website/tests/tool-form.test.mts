@@ -101,6 +101,7 @@ it("goes to a field pressed on the page, and deletes one", { timeout: LIMIT }, a
     await page.sweep(`${BOARD}.querySelector("[aria-label=Right]")`, middle, middle);
     assert.equal(await page.settled(FOCUSED, "Right"), "Right");
     await page.click("Delete field Right");
+    assert.equal(await page.settled(`${BOARD}.querySelectorAll(".going").length`, 1), 1);
     await page.fill("Left", "Ada");
     await apply(page);
     const values = (await page.read("text.pdf", VALUES)) as Record<string, string>;
@@ -112,19 +113,54 @@ it("goes to a field pressed on the page, and deletes one", { timeout: LIMIT }, a
   });
 });
 
-it("shows fields that cannot be filled, and why", { timeout: LIMIT }, async () => {
-  await onTool(async (page) => {
-    await open(page, corpus("forms", "buttons.pdf"), "buttons.pdf");
-    const fields = `[...document.querySelectorAll("[role=dialog] .fields li")].map((field) => {
-  const input = field.querySelector("input");
-  return [nameOf(input), input.value, input.disabled, field.querySelector("[data-slot=field-description]").textContent];
+/** Page expression: of each field its label, its controls with their states, and why it cannot be filled. */
+const FIXED = `[...document.querySelectorAll("[role=dialog] .fields > li")].map((field) => {
+  const controls = [...field.querySelectorAll("[data-slot=field] :is([role=checkbox], [role=radio], [role=combobox], input:not([aria-hidden=true]), textarea:not([tabindex='-1']), button)")];
+  const why = field.querySelector("[data-slot=field-description]");
+  return [
+    field.querySelector("[data-slot=field-label]").textContent.trim(),
+    controls.map((control) => [
+      control.getAttribute("role") ?? control.localName,
+      control.ariaChecked ?? control.value ?? "",
+      control.matches(":disabled, [aria-disabled=true]"),
+    ].join()).join(),
+    why.textContent,
+    why.getBoundingClientRect().height > 2,
+  ];
 })`;
+const TICKS = "Ticking boxes is not implemented yet";
+const CHOOSES = "Choosing one of these is not implemented yet";
+const OTHER = "Filling this kind of field is not implemented yet";
+
+it("shows fields that cannot be filled as what they are, and why", { timeout: LIMIT }, async () => {
+  await onTool(async (page) => {
+    // What each is: tests/corpus-generators/forms.py.
+    await open(page, corpus("forms", "buttons.pdf"), "buttons.pdf");
     const expected = [
-      ["Agree", "Off", true, "Not implemented yet"],
-      ["Size", "M", true, "Not implemented yet"],
-      ["Done", "Yes", true, "Not implemented yet"],
+      ["Agree", "checkbox,false,true", TICKS, true],
+      ["Size", "radio,true,true", CHOOSES, true],
+      ["Done", "checkbox,true,true", TICKS, true],
     ];
-    assert.deepEqual(await page.settled(fields, expected), expected);
+    assert.deepEqual(await page.settled(FIXED, expected), expected);
+  });
+  await onTool(async (page) => {
+    await open(page, corpus("forms", "kinds.pdf"), "kinds.pdf");
+    const kinds = [
+      ["text", "input,,true", OTHER, true],
+      ["check", "checkbox,false,true", TICKS, true],
+      ["radio", "radio,false,true", CHOOSES, true],
+      ["push", "button,,true", "A button has nothing to fill", true],
+      ["combo", "combobox,,true", "It has no choices", true],
+      // Not said twice in a row, but to a screen reader.
+      ["list", "combobox,,true", "It has no choices", false],
+      ["sig", "input,,true", "Signing is not implemented yet", true],
+      ["group.a", "radio,false,true", CHOOSES, true],
+      ["group.b", "checkbox,false,true", TICKS, true],
+      ["chosen.c", "combobox,,true", "It has no choices", true],
+      ["indirect", "combobox,,true", "It has no choices", false],
+    ];
+    assert.deepEqual(await page.settled(FIXED, kinds), kinds);
+    assert.equal(await page.run('return document.querySelectorAll("[role=dialog] .signature").length;'), 1);
   });
 });
 

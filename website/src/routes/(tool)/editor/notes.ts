@@ -3,7 +3,9 @@ import type { ResizeBox } from "@ui-sdk/core";
 import type { Annotation, AnnotationInfo, AnnotationKind, Document, Page } from "starlightpdf";
 import { counted } from "../desk/names.ts";
 import { openSource, type PdfSource } from "../desk/source.ts";
-import { has } from "../objects.ts";
+import type { Job } from "../job.svelte.ts";
+import { has, Objects } from "../objects.ts";
+import { annotationName } from "../parts/annotations.ts";
 import { removeAll, repliesOf, surelyAll, type Threaded, threadOf } from "../tools/comments/threads.ts";
 import { type Written, writtenOn } from "../tools/comments/written.ts";
 
@@ -17,6 +19,7 @@ export interface SourceNote {
   /** The page's index. */
   readonly index: number;
   readonly kind: AnnotationKind;
+  readonly name: string;
   /** The numbers of those that go with it: its replies and theirs. */
   readonly replies: readonly number[];
   /** Whether those are surely all. */
@@ -25,30 +28,12 @@ export interface SourceNote {
   readonly text: string;
 }
 
-/** What each kind is called; those without a name are not shown. */
-const NAMES: Partial<Readonly<Record<AnnotationKind, string>>> = {
-  Ellipse: "Ellipse",
-  FileAttachment: "Attached file",
-  FreeText: "Text box",
-  Highlight: "Highlight",
-  Ink: "Pen line",
-  Line: "Line",
-  Link: "Link",
-  Media: "Media",
-  Model3d: "3D model",
-  Note: "Note",
-  Other: "Annotation",
-  Polygon: "Polygon",
-  Polyline: "Line",
-  Rectangle: "Rectangle",
-  RubberStamp: "Stamp",
-  Squiggly: "Wavy underline",
-  Strikeout: "Strike out",
-  Underline: "Underline",
-};
+/** What is on a page for another reason: part of another annotation, for `readMarks` or for `readFields`. */
+const HIDDEN: ReadonlySet<AnnotationKind> = new Set(["Popup", "Redact", "Widget"]);
 
-export function noteName(kind: AnnotationKind): string {
-  return NAMES[kind] ?? "Annotation";
+function subtypeOf(written: Written | null): string {
+  const subtype = written?.dictionary.entries.get("Subtype");
+  return subtype?.kind === "name" ? subtype.text : "";
 }
 
 /** Why the text of one cannot change; null if it can. */
@@ -74,8 +59,8 @@ export interface SourceNotes {
 }
 
 /** `annotations`, all those of `page`, each as it is written, unless which is which is not known. */
-async function threadedOn(pdf: Document, page: Page, annotations: readonly Annotation[]): Promise<Threaded[]> {
-  const written = await writtenOn(pdf, page, annotations.length);
+async function threadedOn(objects: Objects, page: Page, annotations: readonly Annotation[]): Promise<Threaded[]> {
+  const written = await writtenOn(objects, page, annotations.length);
   return annotations.map((annotation, at) => ({ annotation, written: written?.[at] ?? null }));
 }
 
@@ -92,11 +77,11 @@ interface PageNotes {
   readonly written: readonly Written[] | null;
 }
 
-/** The annotations of the page `index` of `pdf`. */
-async function notesOn(pdf: Document, index: number): Promise<PageNotes> {
+/** The annotations of the page `index`. */
+async function notesOn(objects: Objects, index: number): Promise<PageNotes> {
   const annotations: Annotation[] = [];
   let whole = true;
-  const page = await pdf.page({ index });
+  const page = await objects.pdf.page({ index });
   try {
     for await (const annotation of page.annotations()) {
       annotations.push(annotation);
@@ -104,7 +89,7 @@ async function notesOn(pdf: Document, index: number): Promise<PageNotes> {
   } catch {
     whole = false;
   }
-  const written = whole ? await writtenOn(pdf, page, annotations.length) : null;
+  const written = whole ? await writtenOn(objects, page, annotations.length) : null;
   const all = annotations.map((annotation, at) => ({ annotation, written: written?.[at] ?? null }));
   const replies = repliesOf(all);
   const found: Note[] = [];
@@ -127,14 +112,15 @@ export async function readNotes(source: PdfSource): Promise<SourceNotes> {
     let whole = true;
     const count = await pdf.pageCount();
     const pages: PageNotes[] = [];
+    const objects = new Objects(pdf);
     for (let index = 0; index < count; index += 1) {
-      pages.push(await notesOn(pdf, index));
+      pages.push(await notesOn(objects, index));
     }
     const hasAll = surelyAll(pages.map(({ written }) => written));
     for (const [index, page] of pages.entries()) {
       for (const [at, { info, replies, written }] of page.notes.entries()) {
         whole &&= info !== null;
-        if (info && info.kind in NAMES) {
+        if (info && !HIDDEN.has(info.kind)) {
           const { author, contents, height, kind, target, width, x, y } = info;
           const text = kind === "Link" ? target : contents;
           const fixed = fixedBy(kind, written);
@@ -145,6 +131,7 @@ export async function readNotes(source: PdfSource): Promise<SourceNotes> {
             fixed,
             index,
             kind,
+            name: annotationName(kind, subtypeOf(written)),
             replies,
             repliesAll: hasAll(written),
             text,
@@ -167,11 +154,12 @@ export interface NoteChange extends Pick<SourceNote, "at" | "index" | "kind"> {
  * Changes annotations of `pdf`, whose numbers are as it was opened, and deletes others with their replies. Gives
  * whether something in it may still keep the text of those, or be a reply to them.
  */
-export async function amend(pdf: Document, changes: readonly NoteChange[]): Promise<boolean> {
+export async function amend(pdf: Document, changes: readonly NoteChange[], job: Job): Promise<boolean> {
+  const objects = new Objects(pdf, job);
   let gone: ReadonlySet<Threaded> = new Set();
   for (const [index, its] of Map.groupBy(changes, (change) => change.index)) {
     const page = await pdf.page({ index });
-    const all = await threadedOn(pdf, page, await Array.fromAsync(page.annotations()));
+    const all = await threadedOn(objects, page, await Array.fromAsync(page.annotations()));
     // First, as a deletion takes those that belong to it along.
     for (const { at, change, kind } of its) {
       if (change !== null) {
@@ -192,7 +180,7 @@ export async function amend(pdf: Document, changes: readonly NoteChange[]): Prom
   if (gone.size === 0) {
     return false;
   }
-  const { kept, traced } = await removeAll(pdf, gone);
+  const { kept, traced } = await removeAll(pdf, gone, job);
   if (kept > 0) {
     throw new Error(`${counted(kept, "annotation")} cannot be deleted`);
   }

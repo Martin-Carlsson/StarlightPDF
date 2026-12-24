@@ -5,7 +5,9 @@ import { type DeskFile, pristine } from "../desk/file.ts";
 import { FORM, openSource, type PdfSource } from "../desk/source.ts";
 import { loadLibrary, plainly } from "../library.ts";
 import { named, refusedOf } from "../tools/characters.ts";
-import { whyNever } from "./fillable.ts";
+import { UNFIT, whyNever } from "./fillable.ts";
+
+const UNFILLED: ReadonlySet<PdfError["code"]> = new Set(["CapabilityMissing", "NotImplemented", "Unsupported"]);
 
 export interface SourceField {
   /** Its number among the fields, from 0. */
@@ -52,7 +54,7 @@ async function tried(
     return null;
   } catch (error) {
     if (error instanceof library.PdfError) {
-      return { code: error.code, why: plainly(error) };
+      return { code: error.code, why: UNFILLED.has(error.code) ? UNFIT : plainly(error) };
     }
     throw error;
   }

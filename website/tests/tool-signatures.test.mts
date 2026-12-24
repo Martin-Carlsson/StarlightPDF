@@ -14,7 +14,7 @@ const USABLE = `[...document.querySelectorAll("button")].find((key) => nameOf(ke
   ?.matches(":not(:disabled, [aria-disabled=true])") ?? null`;
 /** Page expression: what became of each signature shown. */
 const STATES = `[...document.querySelectorAll("[role=dialog] [data-state]")].flatMap(({ dataset }) =>
-  ["allowed", "broken", "changed", "damaged", "disallowed", "unchanged", "unknown"].filter((state) => state === dataset.state))`;
+  ["broken", "changed", "damaged", "disallowed", "unchanged", "unknown"].filter((state) => state === dataset.state))`;
 
 /** What follows a signature in the space for it. */
 const FILL = /(?:00)+>/u;
@@ -46,17 +46,18 @@ function updated(file: string, objects: ReadonlyMap<number, string>): string {
   return `${text}${table}${trailer}\nstartxref\n${text.length}\n%%EOF\n`;
 }
 
-// How tests/corpus-generators/signatures.py makes each: signed, then changed or not. Only a certification says what may
-// change (ISO 32000-2:2020, 12.8.2.2): the page of approval-changed is drawn anew under a signature that is none.
+// How tests/corpus-generators/signatures.py makes each: signed, then the page is drawn anew (approval-changed) or a
+// field is filled (p1-changed, p2-filled) in an update, or a signed byte is another. P 1 permits no change, P 2 filling
+// (ISO 32000-2:2020, 12.8.2.2); others may be denied elsewhere (12.8.2.4), so none is said to be permitted.
 for (const [path, state] of [
   [APPROVAL, "unchanged"],
   [corpus("signatures", "approval-changed.pdf"), "changed"],
-  [corpus("signatures", "p2-filled.pdf"), "allowed"],
+  [corpus("signatures", "p2-filled.pdf"), "changed"],
   [corpus("signatures", "p1-changed.pdf"), "disallowed"],
   [corpus("signatures", "byte-changed.pdf"), "broken"],
   [corpus("signatures", "curve-p521.pdf"), "unknown"],
 ] as const) {
-  it(`a signature shows as ${state}`, { timeout: LIMIT }, async () => {
+  it(`the signature of ${path.split("/").at(-1)} shows as ${state}`, { timeout: LIMIT }, async () => {
     await onTool(async (page) => {
       await page.choose(path);
       await page.click("Signatures");
@@ -65,7 +66,7 @@ for (const [path, state] of [
   });
 }
 
-it("a signature made a certification by a later change allows nothing", { timeout: LIMIT }, async () => {
+it("a signature made a certification by a later change is shown as what it was", { timeout: LIMIT }, async () => {
   const file = await textOf(APPROVAL);
   const start = file.lastIndexOf("\n6 0 obj\n") + "\n6 0 obj\n".length;
   const signature = file.slice(start, file.indexOf("\nendobj", start));
@@ -82,6 +83,15 @@ it("a signature made a certification by a later change allows nothing", { timeou
     await open(page, "forged.pdf", forged);
     await page.click("Signatures");
     assert.deepEqual(await page.settled(STATES, ["changed"]), ["changed"]);
+    const kind = 'document.querySelector("[role=dialog] dd:not(:has(time))")?.textContent ?? null';
+    const now = await page.run(`return ${kind};`);
+    await page.click("Close");
+    await page.choose(APPROVAL);
+    await page.run(`await until("both trays", () => document.querySelectorAll(".tray").length === 2);`);
+    await page.pick("approval.pdf", 1);
+    await page.click("Signatures");
+    assert.deepEqual(await page.settled(STATES, ["unchanged"]), ["unchanged"]);
+    assert.equal(await page.run(`return ${kind};`), now);
   });
 });
 
@@ -125,7 +135,7 @@ it("the key is off without signatures, and a change here shows in them", { timeo
     await page.choose(APPROVAL, corpus("signatures", "p2-signed.pdf"));
     await page.run(`await until("the trays", () => document.querySelectorAll(".tray").length === 3);`);
     await page.click("Signatures");
-    const all = ["unchanged", "allowed", "unchanged"];
+    const all = ["unchanged", "changed", "unchanged"];
     assert.deepEqual(await page.settled(STATES, all), all);
     await page.pick("target.pdf", 1);
     assert.equal(await page.settled(USABLE, false), false);

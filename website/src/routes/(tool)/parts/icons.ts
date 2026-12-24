@@ -45,6 +45,8 @@ import magnifyingGlassMinus from "@phosphor-icons/core/regular/magnifying-glass-
 import magnifyingGlassPlus from "@phosphor-icons/core/regular/magnifying-glass-plus.svg?raw";
 import minus from "@phosphor-icons/core/regular/minus.svg?raw";
 import plus from "@phosphor-icons/core/regular/plus.svg?raw";
+import pushPin from "@phosphor-icons/core/regular/push-pin.svg?raw";
+import pushPinSlash from "@phosphor-icons/core/regular/push-pin-slash.svg?raw";
 import resize from "@phosphor-icons/core/regular/resize.svg?raw";
 import scan from "@phosphor-icons/core/regular/scan.svg?raw";
 import scissors from "@phosphor-icons/core/regular/scissors.svg?raw";
@@ -103,6 +105,7 @@ export const ICONS = {
   move: folderSimplePlus,
   "page-numbers": hash,
   paste: clipboard,
+  pin: pushPin,
   planned: hourglass,
   previous: arrowLeft,
   redact: eraser,
@@ -120,6 +123,7 @@ export const ICONS = {
   unlock: lockOpen,
   undo: arrowUUpLeft,
   redo: arrowUUpRight,
+  unpin: pushPinSlash,
   up: arrowUp,
   warning,
   watermark: stamp,

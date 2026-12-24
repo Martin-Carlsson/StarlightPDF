@@ -142,7 +142,9 @@ def threads() -> dict[str, bytes]:
     `page`, comes after the empty name (7.3.5) in `name`, has the key twice (7.3.7) in
     `repeated`. In `hide` a link hides it (12.6.4.11). In `rich` it has rich text, after
     the empty name. In `string` it says what it is to by a string. Only the file's
-    information (14.3.3) keeps the note in `info`, and is a reply in `info-reply`.
+    information (14.3.3) keeps the note in `info`, and is a reply in `info-reply`. In
+    `text` and `look` the two are no thread, but have their text, or appearance, in
+    object 7.
     """
     asked = f"{NOTE} /Contents (Asked)"
     reply = f"{NOTE} /Contents (Answered)"
@@ -158,6 +160,12 @@ def threads() -> dict[str, bytes]:
             f"<< /Type /Annot /Subtype /Link /Rect [20 20 80 40] /P 3 0 R {hide} >>",
         ],
         "rich": [f"{asked} / 0 {RICH} >>", f"{reply} >>"],
+        "text": [f"{NOTE} /Contents 7 0 R >>", f"{NOTE} /Contents 7 0 R >>", "(Asked)"],
+        "look": [
+            f"{asked} /AP << /N 7 0 R >> >>",
+            f"{reply} /AP << /N 7 0 R >> >>",
+            stream("<< /Type /XObject /Subtype /Form /BBox [0 0 20 20] ", b""),
+        ],
         "string": [f"{asked} >>", f"{reply} /IRT (5) >>"],
         "repeated": [f"{asked} >>", f"{reply} /IRT 5 0 R /IRT null >>"],
     }
@@ -168,7 +176,19 @@ def threads() -> dict[str, bytes]:
     }
     # Without a table: its trailer is the dictionary of a stream (7.5.8).
     out = bytearray(V20)
-    chain = [*head, f"{asked} >>", f"{reply} /IRT 7 0 R >>", "5 0 R"]
+    # What the appearance shares with the page is no text.
+    fonts = "/Resources << /Font << /F 9 0 R >> >> "
+    chain = [
+        CATALOG,
+        TREE,
+        page("5 0 R 6 0 R").replace("/Resources << >> ", fonts),
+        stream("<< ", b""),
+        f"{asked} /AP << /N 8 0 R >> >>",
+        f"{reply} /IRT 7 0 R >>",
+        "5 0 R",
+        stream(f"<< /Type /XObject /Subtype /Form /BBox [0 0 20 20] {fonts}", b""),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ]
     found["chain"] = ending(
         out, FREE + b"".join(used(offset) for offset in objects(out, chain))
     )

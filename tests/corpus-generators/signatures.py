@@ -1175,7 +1175,6 @@ def files() -> dict[str, bytes]:
     first = Signing(pkcs1(pki.key, SHA256, plain=True), pki.signer, SHA256, chain[::-1])
     approval, cms = seal(single(signature(APPROVAL)), first.cms)
     wide = single(signature(" /Reason (Outside the signed bytes)" + SIGNED_AT))
-    blank = seal(write(form()), rsa.cms)[0]
     fonts = "/Resources << /Font << /Helv 8 0 R >> >>"
     words = {
         3: PAGE.format("5 0 R 6 0 R 7 0 R").replace("/Resources << >>", fonts),
@@ -1195,7 +1194,10 @@ def files() -> dict[str, bytes]:
         "signatures/byte-changed.pdf": approval.replace(b"180 180 l", b"180 181 l"),
         "signatures/wide-gap.pdf": seal(wide, rsa.cms, b"signed bytes)")[0],
         "signatures/approval-encrypted.pdf": seal(encrypted_page(), rsa.cms)[0],
-        "signatures/approval-form.pdf": blank,
+        # Name shows text without a value (12.7.4.3).
+        "signatures/approval-form-shown.pdf": seal(
+            replaced({9: appearance("Ada Lovelace")}), rsa.cms
+        )[0],
         "signatures/approval-form-locked.pdf": seal(locked(), rsa.cms)[0],
         "signatures/approval-form-unsealed.pdf": seal(unsealed(), rsa.cms)[0],
         "signatures/approval-twice.pdf": seal(

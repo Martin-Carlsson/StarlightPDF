@@ -4,7 +4,8 @@ import { onMount, tick } from "svelte";
 import { desk } from "../../desk/desk.svelte.ts";
 import type { DeskFile, PageRef } from "../../desk/file.ts";
 import { counted } from "../../desk/names.ts";
-import { lookAt } from "../../editor/open.ts";
+import { turnedBox } from "../../editor/geometry.ts";
+import { openEditor } from "../../editor/open.ts";
 import LossNote from "../../parts/LossNote.svelte";
 import { namesOf, noted } from "../../parts/text.ts";
 import type { PanelProps } from "../../tools.ts";
@@ -106,6 +107,12 @@ async function take(gone: readonly Entry[]): Promise<void> {
   );
 }
 
+/** Opens the editor at the comment. */
+async function show({ comment: { at, box }, page }: Entry): Promise<void> {
+  const size = page.source.sizes[page.index];
+  await openEditor("hand", page.id, box && size ? [turnedBox(box, size, page.turns)] : [], at);
+}
+
 /** Removes `entry`, the one at `index`; the focus goes to what takes its place, or to what is left. */
 async function takeOne(entry: Entry, index: number): Promise<void> {
   const form = list?.closest("form");
@@ -146,7 +153,7 @@ async function takeOne(entry: Entry, index: number): Promise<void> {
                 aria-label={`Show ${nameOf(entry)}`}
                 onclick={async () => {
                   close();
-                  await lookAt(entry.page.id);
+                  await show(entry);
                 }}
                 >Show</Button
               >

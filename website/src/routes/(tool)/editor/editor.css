@@ -407,7 +407,7 @@
       }
     }
 
-    & :is(.picture, .face, .still, .cropped, .pointed) {
+    & :is(.picture, .face, .still, .cropped, .pointed, .going) {
       pointer-events: none;
     }
 
@@ -419,6 +419,14 @@
     & .pointed {
       fill: rgb(255 212 0 / 0.35);
       stroke: #b3400f;
+      stroke-width: 2;
+      vector-effect: non-scaling-stroke;
+    }
+
+    /* What the file has that is to be deleted. */
+    & .going {
+      fill: none;
+      stroke: var(--ui-destructive);
       stroke-width: 2;
       vector-effect: non-scaling-stroke;
     }

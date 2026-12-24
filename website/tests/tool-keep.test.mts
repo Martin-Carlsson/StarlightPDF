@@ -132,6 +132,33 @@ it("on a first visit files are remembered without asking", { timeout: LIMIT }, a
   });
 });
 
+it("without files the page says that those added are kept, or why not, and nothing moves for it", {
+  timeout: LIMIT,
+}, async () => {
+  const line = `document.querySelector(".empty-desk .keeping")?.innerText.replace(/\\s+/gu, " ").trim() ?? null`;
+  const on = "Files you add are kept in this browser until you remove them. The pin at the top switches that off.";
+  const places = `[".empty-desk", ".empty-desk h2", ".empty-desk .actions"].map((name) => {
+  const { height, y } = document.querySelector(name).getBoundingClientRect();
+  return [y, height].map(Math.round);
+})`;
+  for (const width of [1360, 390]) {
+    await onTool(async (page) => {
+      await page.resize(width, 844);
+      assert.equal(await page.settled(line, on), on);
+      const before = await page.run(`return ${places};`);
+      await page.click(REMEMBER);
+      assert.equal(await page.settled(line, ""), "");
+      assert.deepEqual(await page.run(`return ${places};`), before);
+      await page.click(REMEMBER);
+      assert.equal(await page.settled(line, on), on);
+      await page.reload("delete FileSystemFileHandle.prototype.createWritable;");
+      const why = "This browser cannot remember files: download them before you close this page.";
+      assert.equal(await page.settled(line, why), why);
+      assert.deepEqual(await page.run(`return ${places};`), before);
+    });
+  }
+});
+
 it("a reload brings back the files, their order, names, turns, rows and details", { timeout: LIMIT }, async () => {
   await onTool(async (page) => {
     await page.choose(TARGET, FORM);

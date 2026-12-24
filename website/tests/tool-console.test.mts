@@ -124,6 +124,8 @@ it("what a tool acts on is on its key, on its panel and, once done, on the displ
     assert.equal(await page.settled(TITLE, "Compress 2 files"), "Compress 2 files");
     await page.click("Images");
     assert.equal(await page.settled(TITLE, "Images of 2 pages in 2 files"), "Images of 2 pages in 2 files");
+    await page.click("Comments");
+    assert.equal(await page.settled(TITLE, "Comments on 2 pages of 2 files"), "Comments on 2 pages of 2 files");
     await page.click("Close");
     await page.click("Clear selection");
     assert.deepEqual(...(await page.display("All 3 files", "Nothing selected: acting on all")));
@@ -475,8 +477,11 @@ const parts = new DOMParser().parseFromString(html, "text/html");
 return [parts.querySelector(".display").textContent.includes("Loading"),
   [...parts.querySelectorAll("button")].filter((key) => ["Add files", "Try a sample"].includes(nameOf(key))).map((key) => key.ariaDisabled)];`;
       assert.deepEqual(await page.run(early), [true, ["true", "true", "true"]]);
-      // As when its worker does not load.
-      await page.reload("globalThis.Worker = class { constructor() { throw new Error(); } };", false);
+      // As when its worker does not load, without a copy of the site to drop, which loads the page again (static/heal.js).
+      await page.reload(
+        "delete Navigator.prototype.serviceWorker; globalThis.Worker = class { constructor() { throw new Error(); } };",
+        false,
+      );
       const failed = "The PDF tools could not be loaded. Check your connection.";
       assert.equal(await page.settled(`${text}.includes(${JSON.stringify(failed)})`, true), true);
       const header = 'nameOf(document.querySelector("h1"))';

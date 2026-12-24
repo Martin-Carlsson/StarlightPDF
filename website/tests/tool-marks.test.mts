@@ -343,7 +343,7 @@ it("changes and deletes the annotations that a file has already, in one step", {
     await page.click("Note Ada: Old");
     await page.fill("Text of note", "New");
     await page.click("Delete highlight 2");
-    const rows = ["Note Ada: New", "Page 1, Note New", "Page 1, Highlight Deleted"];
+    const rows = ["Note Ada: New", "Page 1, note New", "Page 1, highlight Deleted"];
     assert.deepEqual(await page.settled(ROWS, rows), rows);
     await use(page, "Link");
     await page.click("Link https://example.org/");
@@ -735,7 +735,7 @@ it("deletes a note with its replies, says so, and leaves none of their text", { 
     await page.click("Note Agreed");
     await page.fill("Text of note", "Agreed again");
     await page.click("Delete note 1");
-    const rows = ["Note Apart", "Page 1, Note Deleted with its 2 replies"];
+    const rows = ["Note Apart", "Page 1, note Deleted with its 2 replies"];
     assert.deepEqual(await page.settled(ROWS, rows), rows);
     await apply(page);
     assert.deepEqual(await page.read("letter.pdf", KEPT), ["Apart"]);
@@ -800,7 +800,7 @@ globalThis.starlightpdf.Document.prototype.object = async () => {
     const unsure = [[true, "Cannot tell whether it has formatted text"]];
     assert.deepEqual(await page.settled(fixed, unsure), unsure);
     await page.click("Delete note 2");
-    const rows = ["Note Asked · Maybe replies", "Page 1, Note Deleted. Replies to it, if any, stay"];
+    const rows = ["Note Asked · Maybe replies", "Page 1, note Deleted. Replies to it, if any, stay"];
     assert.deepEqual(await page.settled(ROWS, rows), rows);
   });
 });
@@ -828,6 +828,9 @@ const THREADS: readonly (readonly [path: string, row: string, fate: string, told
       ["Asked", "Answered"],
     ],
     // Only the information of the file keeps them (ISO 32000-2:2020, 14.3.3).
+    // Another note has the same text, or the same appearance.
+    [corpus("annotate", "thread-text.pdf"), "", "", true, ["Asked"]],
+    [corpus("annotate", "thread-look.pdf"), "", "", true, ["Answered"]],
     [corpus("annotate", "thread-info.pdf"), " · 1 reply", " with its reply", true, ["Asked"]],
     [corpus("annotate", "thread-info-reply.pdf"), "", "", true, ["Asked", "Answered"]],
     [corpus("annotate", "thread-string.pdf"), " · Maybe replies", ". Replies to it, if any, stay", true, ["Answered"]],
@@ -854,7 +857,7 @@ for (const [path, row, fate, told, left] of THREADS) {
       await openFile(page, path);
       assert.equal(await page.settled(`${ROWS}[0]`, `Note Asked${row}`), `Note Asked${row}`);
       await page.click("Delete note 1");
-      const last = `Page 1, Note Deleted${fate}`;
+      const last = `Page 1, note Deleted${fate}`;
       assert.equal(await page.settled(`${ROWS}.at(-1)`, last), last);
       await page.click("Apply");
       await page.run(`await until("the end", () => ${SAID}.startsWith("Applied."));`);
@@ -1018,5 +1021,72 @@ it("moves and resizes each kind by keyboard, a note only moves", { timeout: LIMI
       [90, 167],
     ] as const;
     assert.deepEqual(await page.colours("letter.pdf", places), [RED, WHITE, RED, WHITE, RED, RED, WHITE]);
+  });
+});
+
+/** Page expression: the places on the page of what is to go, in whole points, in the order drawn. */
+const GOING = `[...${BOARD}.querySelectorAll(".going")].map((mark) => {
+  const { height, width, x, y } = mark.getBBox();
+  return [x, y, width, height].map(Math.round).join(" ");
+})`;
+
+it("strikes out on the page what is to be deleted, whatever it is and whichever tool is in hand", {
+  timeout: LIMIT,
+}, async () => {
+  await onTool(async (page) => {
+    await open(page, NOTED);
+    assert.deepEqual(await page.settled(`${ROWS}.length`, 2), 2);
+    await page.click("Delete note 1");
+    await page.click("Delete highlight 2");
+    await use(page, "Link");
+    await page.click("Delete link 1");
+    // Where NOTED has them.
+    const all = ["20 20 20 20", "50 50 100 20", "50 90 100 20"];
+    assert.deepEqual(await page.settled(GOING, all), all);
+    await use(page, "Text");
+    assert.deepEqual(await page.settled(GOING, all), all);
+    await page.click("Put back highlight on page 1");
+    const left = [all[0], all[2]];
+    assert.deepEqual(await page.settled(GOING, left), left);
+    await page.click("Apply");
+    await page.run(`await until("the end", () => ${SAID}.startsWith("Applied."));`);
+    assert.deepEqual(await page.settled(GOING, []), []);
+  });
+});
+
+it("strikes out the replies that go with a note too", { timeout: LIMIT }, async () => {
+  await onTool(async (page) => {
+    await open(page, annotated("/Subtype /Text /Contents (Asked)", "/Subtype /Text /Contents (Answered) /IRT 4 0 R"));
+    await page.click("Delete note 1");
+    assert.equal(await page.settled(`${GOING}.length`, 2), 2);
+  });
+});
+
+it("says on a small screen what each tool does on the page, until it did", { timeout: LIMIT }, async () => {
+  const hint = 'document.querySelector(".editor-hint")?.textContent ?? null';
+  await onTool(async (page) => {
+    await page.touchOnly();
+    await open(page, WORDS);
+    assert.equal(await page.settled(hint, null), null);
+    for (const [tool, said] of [
+      ["Text", "Tap the page to place text"],
+      ["Draw", "Drag on the page to draw"],
+      ["Highlight", "Drag over text to mark it"],
+      ["Note", "Tap the page to place a note"],
+      ["Link", "Drag a box where the link goes"],
+    ] as const) {
+      await use(page, tool);
+      assert.equal(await page.settled(hint, said), said);
+    }
+    await page.touch(BOARD, [
+      { x: 0.2, y: 0.5 },
+      { x: 0.6, y: 0.6 },
+    ]);
+    assert.equal(await page.settled(FOCUSED, "Address"), "Address");
+    assert.equal(await page.settled(hint, null), null);
+    // Of another tool it still shows.
+    await page.touchOnly();
+    await use(page, "Note");
+    assert.equal(await page.settled(hint, "Tap the page to place a note"), "Tap the page to place a note");
   });
 });

@@ -26,16 +26,17 @@ interface Props {
 const { attach, blocked = null, children, icon, label, onclick, primary = false, tip }: Props = $props();
 const told = $derived(blocked ?? tip);
 const idle = steady(() => told === undefined);
-const name = $derived(label === undefined ? {} : { "aria-label": label });
+const off = steady(() => blocked !== null);
+const name = steady(() => (label === undefined ? {} : { "aria-label": label }));
 </script>
 
 <Tooltip disabled={idle()} type="description">
-  <TooltipTrigger {...name}>
+  <TooltipTrigger {...name()}>
     {#snippet render({ props })}
       <Button
         {...props}
         data-variant={primary ? "solid" : undefined}
-        disabled={blocked !== null}
+        disabled={off()}
         focusableWhenDisabled
         {onclick}
         {@attach attach}

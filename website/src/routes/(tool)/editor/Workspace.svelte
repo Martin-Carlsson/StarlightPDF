@@ -36,7 +36,7 @@ import { boundsOf, type Point } from "./geometry.ts";
 import Leave from "./Leave.svelte";
 import { applied, readStamp } from "./pdf.ts";
 import Repeat from "./Repeat.svelte";
-import type { Listed, Mark, Session } from "./session.svelte.ts";
+import { type Edit, type Listed, type Mark, PUTS, type Session } from "./session.svelte.ts";
 import { LATER, TOOLS } from "./tools.ts";
 import ZoomField from "./Zoom.svelte";
 
@@ -72,11 +72,23 @@ const TURNS: Readonly<Record<string, (at: number, count: number) => number>> = {
   PageUp: (at) => at - 1,
 };
 
+/** What the tools do on a page, for when their help is in the sheet. */
+const HINTS: Partial<Readonly<Record<Session["mode"], string>>> = {
+  draw: "Drag on the page to draw",
+  highlight: "Drag over text to mark it",
+  link: "Drag a box where the link goes",
+  note: "Press the page to place a note",
+  redact: "Drag over what is to be removed",
+  text: "Press the page to place text",
+};
+const PUT: Partial<Readonly<Record<Session["mode"], Edit["kind"]>>> = PUTS;
+
 const { close, session }: Props = $props();
 const hint = $props.id();
 const board = createBoardController();
 const stamps = createFileInputController();
 const sheet = createDrawerController();
+const coarse = new MediaQuery("pointer: coarse", false);
 const [narrow, low] = [new MediaQuery("width < 48rem", false), new MediaQuery("height < 30rem", false)];
 /** Room for the edits beside the page; else they are in a sheet. */
 const wide = $derived(!(narrow.current || low.current));
@@ -98,6 +110,18 @@ const edited = $derived(new Set([...session.edits, ...session.amended].flatMap((
 /** Whether the file shown has comments, whichever page they are on: the page is to keep its size. */
 const commented = $derived(session.notes.some(({ file, note }) => file === session.file && note.kind !== "Link"));
 const listing = $derived(session.mode !== "hand" || session.count > 0 || commented || session.unnoted);
+/** What to do with the tool in hand, until that was done once. */
+const guide = $derived.by(() => {
+  const { mode, placed, wordsHere } = session;
+  const [next, kind] = [HINTS[mode], PUT[mode]];
+  if (wide || next === undefined || kind === undefined || placed.has(kind)) {
+    return null;
+  }
+  if (mode === "highlight" && wordsHere?.why) {
+    return wordsHere.why;
+  }
+  return coarse.current ? next.replace("Press", "Tap") : next;
+});
 const busy = $derived(desk.job ? `Busy: ${desk.job.label}` : null);
 /** Why Apply cannot run. */
 const blocked = $derived.by(() => {
@@ -130,8 +154,8 @@ $effect(() => {
 });
 
 $effect(() => {
-  // What is asked for is typed in the sheet, if that is where it is.
-  if (session.asked !== null && !wide) {
+  // What is asked for is typed in the sheet, if that is where it is; a row can wait, as the sheet hides the page.
+  if (session.asked !== null && !session.asksRow && !wide) {
     untrack(() => sheet.open());
   }
 });
@@ -669,7 +693,9 @@ async function settled(): Promise<boolean> {
   {/if}
   <div class="editor-line">
     <output class="editor-said">{session.said}</output>
-    {#if blurred && session.said === ""}
+    {#if guide !== null && session.said === ""}
+      <p class="editor-hint">{guide}</p>
+    {:else if blurred && session.said === ""}
       <p>The preview gets no sharper than this. The file may be sharper.</p>
     {/if}
   </div>

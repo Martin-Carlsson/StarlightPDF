@@ -2,7 +2,7 @@
 import type { AnnotationKind } from "starlightpdf";
 import { openSource, type PdfSource } from "../desk/source.ts";
 import { failedWith, plainly } from "../library.ts";
-import { catalogOf, dictionaryOf, has, orElse } from "../objects.ts";
+import { catalogOf, dictionaryOf, has, Objects, orElse } from "../objects.ts";
 import type { Dictionary } from "../syntax.ts";
 
 export const LINKS = "links";
@@ -30,7 +30,7 @@ async function read(source: PdfSource): Promise<Found> {
   try {
     for (const index of source.sizes.keys()) {
       const page = await pdf.page({ index });
-      const written = dictionaryOf(pdf, { ...(await page.id()), kind: "reference" });
+      const written = dictionaryOf(new Objects(pdf), { ...(await page.id()), kind: "reference" });
       // Its own (ISO 32000-2:2020, 12.6.3).
       const names = new Set((await mayHave(written, "AA")) ? ["actions"] : []);
       for await (const annotation of page.annotations()) {
@@ -49,7 +49,7 @@ async function read(source: PdfSource): Promise<Found> {
         },
         async (error: unknown) => failedWith(error, "LossRefused"),
       );
-    const labelled = await mayHave(catalogOf(pdf), "PageLabels");
+    const labelled = await mayHave(catalogOf(new Objects(pdf)), "PageLabels");
     return { labelled, pages, refused };
   } finally {
     await pdf.close();

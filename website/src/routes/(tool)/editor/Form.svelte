@@ -6,10 +6,12 @@ import {
   AutocompleteItem,
   AutocompleteList,
 } from "@ui-sdk/svelte/autocomplete";
+import { Button } from "@ui-sdk/svelte/button";
 import { Checkbox, CheckboxGroup, CheckboxIndicator } from "@ui-sdk/svelte/checkbox";
-import { Field, FieldDescription, FieldError, FieldLabel } from "@ui-sdk/svelte/field";
+import { Field, FieldControl, FieldDescription, FieldError, FieldLabel } from "@ui-sdk/svelte/field";
 import { Input } from "@ui-sdk/svelte/input";
 import { Label } from "@ui-sdk/svelte/label";
+import { Radio, RadioGroup, RadioIndicator } from "@ui-sdk/svelte/radio";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@ui-sdk/svelte/select";
 import { Textarea } from "@ui-sdk/svelte/textarea";
 import Icon from "../parts/Icon.svelte";
@@ -44,6 +46,11 @@ function choicesOf({ change, field: { choices, value } }: HeldField): readonly s
   return choices.includes(now) || now === "" ? choices : [now, ...choices];
 }
 
+/** Whether a checkbox or a radio group with `value` has one on (ISO 32000-2:2020, 12.7.5.2.3). */
+function isOn(value: string): boolean {
+  return value !== "" && value !== "Off";
+}
+
 /** Points out the field that has the focus. */
 function point({ id, page }: HeldField): void {
   session.selected = page === null ? null : id;
@@ -54,7 +61,27 @@ function point({ id, page }: HeldField): void {
   {const { free, kind, many, why } = $derived(one.field)}
   {const value = $derived(one.change ?? one.field.value)}
   {const disabled = $derived((why ?? busy) !== null)}
-  {#if kind === "Text" || (disabled && !(kind === "Dropdown" || kind === "List"))}
+  {#if kind === "Checkbox"}
+    <Checkbox checked={isOn(value)} {disabled} onfocus={() => point(one)}><CheckboxIndicator /></Checkbox>
+  {:else if kind === "Radio"}
+    <RadioGroup {disabled} value={isOn(value) ? value : null}>
+      {#each choicesOf(one).filter(isOn) as choice (choice)}
+        <Label
+          ><Radio value={choice}><RadioIndicator /></Radio>{choice}</Label
+        >
+      {:else}
+        <Radio aria-label={one.name} value=""><RadioIndicator /></Radio>
+      {/each}
+    </RadioGroup>
+  {:else if kind === "Button"}
+    <FieldControl {disabled}>
+      {#snippet render({ props })}
+        <Button {...props}>{one.name}</Button>
+      {/snippet}
+    </FieldControl>
+  {:else if kind === "Signature"}
+    <Input class="signature" {disabled} {value} />
+  {:else if kind === "Text" || (disabled && !(kind === "Dropdown" || kind === "List"))}
     {#if many || value.includes("\n")}
       <Textarea
         autoResize
@@ -127,14 +154,15 @@ function point({ id, page }: HeldField): void {
   <p class="empty">{session.unformed ?? (others ? "No fields on this page." : "The file has no form fields.")}</p>
 {:else}
   <ul class="fields">
-    {#each fields as one (one.id)}
+    {#each fields as one, index (one.id)}
       {const about = $derived(what(one))}
+      {const before = $derived(fields[index - 1])}
       <li data-current={session.selected === one.id ? "" : undefined}>
         <Field invalid={one.problem !== null}>
           <FieldLabel>{one.name}</FieldLabel>
           {@render control(one)}
           {#if about !== ""}
-            <FieldDescription>{about}</FieldDescription>
+            <FieldDescription class={before && what(before) === about ? "again" : undefined}>{about}</FieldDescription>
           {/if}
           <FieldError>{one.problem}</FieldError>
         </Field>
@@ -161,6 +189,7 @@ function point({ id, page }: HeldField): void {
 }
 
 li {
+  position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 0.375rem;
@@ -177,7 +206,23 @@ li :global(:is([data-slot="field"], [data-slot="select-trigger"], input:not([typ
   width: 100%;
 }
 
-li :global([data-slot="checkbox-group"]) {
+/* Said once in a row, but always to a screen reader. */
+li :global(.again) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+li :global(input.signature[data-slot="input"]:disabled) {
+  background: none;
+  border-color: transparent transparent currentcolor;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+li :global(:is([data-slot="checkbox-group"], [data-slot="radio-group"])) {
   display: grid;
   gap: 0.375rem;
 }

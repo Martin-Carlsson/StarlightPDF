@@ -63,7 +63,7 @@ function factsOf({ info }: Checked): (readonly [label: string, text: string])[] 
   const { organization } = namesIn(info?.signer ?? "");
   const facts = [
     ["Kind", info ? KINDS[info.kind] : ""],
-    ["Organization", organization],
+    ["Organisation", organization],
     ["Reason", info?.reason ?? ""],
     ["Location", info?.location ?? ""],
     ["Contact", info?.contact ?? ""],

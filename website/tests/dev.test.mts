@@ -284,8 +284,8 @@ input.dispatchEvent(new Event("change", { bubbles: true }));`);
 /** Puts text, drawings, a highlight, a note and a link on a page, changes them, and fills in a form. */
 async function write(page: ToolPage): Promise<void> {
   const board = 'document.querySelector("svg[role=group]")';
-  await page.choose(corpus("forms", "text.pdf"), corpus("blocks", "order.pdf"));
-  await page.run(`await until("the files", () => ${pageOf("order.pdf", 1)});`);
+  await page.choose(corpus("forms", "text.pdf"), corpus("blocks", "order.pdf"), corpus("forms", "kinds.pdf"));
+  await page.run(`await until("the files", () => ${pageOf("kinds.pdf", 1)});`);
   await tapOn(page, pageOf("order.pdf", 1));
   await tap(page, "View");
   await page.shown();
@@ -297,6 +297,14 @@ async function write(page: ToolPage): Promise<void> {
   await tap(page, "Centre", "radio");
   await page.select("Font", "Times");
   await page.fill("Size, points", "20");
+  // Pressed by script, which leaves the focus in what goes.
+  await page.run(`const [draw, text] = ["Draw", "Text"].map((name) => document.querySelector(\`.editor button[aria-label="\${name}"]\`));
+if (!document.activeElement.matches("input")) {
+  throw new Error("nothing is typed in");
+}
+draw.click();
+await until("the shapes", () => document.querySelector(".editor-side [role=radio]"));
+text.click();`);
   await inEditor(page, "Rotate right");
   await inEditor(page, "Draw");
   await tap(page, "Fill", "checkbox");
@@ -332,6 +340,12 @@ async function write(page: ToolPage): Promise<void> {
   await tap(page, "Put back Right on page 1");
   await tap(page, "Apply");
   await page.run(applied);
+  await inEditor(page, "Close");
+  await page.pick("kinds.pdf", 1);
+  await tap(page, "View");
+  await page.shown();
+  await inEditor(page, "Fill form");
+  await page.run('await until("the fields", () => document.querySelectorAll(".fields > li").length > 1);');
   await inEditor(page, "Close");
 }
 

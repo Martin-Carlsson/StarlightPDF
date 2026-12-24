@@ -31,15 +31,15 @@ import RemoveAll from "./RemoveAll.svelte";
         <p>Your browser does all the work, on this device. Your PDFs are never sent to us or to anyone else.</p>
         <p>
           {#if keeper.state === "none" && keeper.holds}
-            What it remembered cannot be read, and may still be in this browser's own storage, also on this device. To
+            What it remembered cannot be read, and may still be in this browser’s own storage, also on this device. To
             delete it from there, remove all files.
           {:else if keeper.state === "none"}
             This browser cannot remember files: they are gone once you close this page.
           {:else if keeper.state === "off" || (keeper.state === "elsewhere" && !keeper.wanted)}
             It remembers no files now. If you switch on “Remember my files in this browser”, they are kept in this
-            browser's own storage, also on this device.
+            browser’s own storage, also on this device.
           {:else}
-            The files it remembers are kept in this browser's own storage, also on this device. To delete them from
+            The files it remembers are kept in this browser’s own storage, also on this device. To delete them from
             there, switch off “Remember my files in this browser”
             {#if keeper.state === "elsewhere"}
               here or in the other tab. They belong to that tab: “Remove all files” here removes files from this page

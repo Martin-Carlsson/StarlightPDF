@@ -76,7 +76,7 @@ it("only comments of the pages selected are listed and removed", { timeout: LIMI
     await page.pick("notes.pdf", 1);
     await page.pick("markup.pdf", 1, "ctrlKey");
     await page.click("Comments");
-    const all = ["note", "note", "line", "lines", "polygon", "drawing", "line"].map(
+    const all = ["note", "note", "line", "connected lines", "polygon", "drawing", "line"].map(
       (kind) => `Remove ${kind} on page 1`,
     );
     assert.deepEqual(await page.settled(LISTED, all), all);
@@ -170,6 +170,65 @@ it("comments of a file made of pages are removed without a doubt", { timeout: LI
   });
 });
 
+it("a comment is removed at once where all replies are to one object that takes long to read", {
+  timeout: LIMIT,
+}, async () => {
+  const replies = 250;
+  await onTool(async (page) => {
+    const mark = "/Type /Annot /Subtype /PrinterMark /Rect [0 0 9 9] /IRT 5 0 R";
+    await page.give(
+      "long.pdf",
+      raw(
+        `<< /Type /Catalog /Pages 2 0 R /Replies [${"<< /IRT 5 0 R >> ".repeat(replies)}] >>`,
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        `<< ${PAGE} /Annots [4 0 R ${`<< ${mark} >> `.repeat(replies)}] >>`,
+        `<< ${PLACE} /Subtype /Text /Contents (Asked) >>`,
+        `<< /Long [${"0 ".repeat(500_000)}] >>`,
+      ),
+    );
+    await page.click("Comments");
+    assert.equal(await page.settled(`${LISTED}.length`, 1), 1);
+    await page.click("Remove all");
+    // Waits for 10 seconds at most.
+    assert.deepEqual(await page.settled(LISTED, []), []);
+    assert.equal(
+      await page.run('return document.querySelector("[role=dialog]").innerText.includes("may still");'),
+      false,
+    );
+  });
+});
+
+it("Cancel stops the search for what may still keep a comment", { timeout: LIMIT }, async () => {
+  await onTool(async (page) => {
+    await page.choose(corpus("annotate", "thread-name.pdf"));
+    await page.click("Comments");
+    const count = `${LISTED}.length`;
+    assert.equal(await page.settled(count, 2), 2);
+    // Holds the first object that is read once the comments are deleted.
+    await page.run(`const { Annotation, Document } = globalThis.starlightpdf;
+const { delete: gone } = Annotation.prototype;
+const { object } = Document.prototype;
+const gate = Promise.withResolvers();
+globalThis.go = gate.resolve;
+globalThis.reads = 0;
+Annotation.prototype.delete = async function (...given) {
+  await gone.apply(this, given);
+  Document.prototype.object = async function (...asked) {
+    globalThis.reads += 1;
+    await gate.promise;
+    return await object.apply(this, asked);
+  };
+};`);
+    await page.click("Remove all");
+    assert.equal(await page.settled("globalThis.reads", 1), 1);
+    await page.click("Cancel");
+    await page.run("globalThis.go();");
+    const says = 'document.querySelector("[role=dialog]")?.innerText ?? ""';
+    assert.equal(await page.settled(`(${says}).includes("Cancelled. Nothing was changed")`, true), true);
+    assert.deepEqual(await page.run(`return [globalThis.reads, ${count}];`), [1, 2]);
+  });
+});
+
 it("all comments are listed, also one that cannot be read, and marks for redaction stay", {
   timeout: LIMIT,
 }, async () => {
@@ -190,7 +249,7 @@ it("all comments are listed, also one that cannot be read, and marks for redacti
       ),
     );
     await page.click("Comments");
-    const all = ["inserted text", "sound", "comment"].map((kind) => `Remove ${kind} on page 1`);
+    const all = ["inserted text", "sound", "annotation"].map((kind) => `Remove ${kind} on page 1`);
     assert.deepEqual(await page.settled(LISTED, all), all);
     await page.click("Remove all");
     assert.deepEqual(await page.settled(LISTED, []), []);
@@ -219,5 +278,43 @@ Annotation.prototype.delete = async function () {
     const left = ["Remove note on page 1"];
     assert.deepEqual(await page.settled(LISTED, left), left);
     assert.deepEqual(await annotations(page, "notes.pdf"), [["Note", "Popup", "Link"], []]);
+  });
+});
+
+it("a comment is shown outlined on its page, with the focus on its row", { timeout: LIMIT }, async () => {
+  await onTool(async (page) => {
+    await page.give(
+      "notes.pdf",
+      `const pdf = await Document.create();
+const one = await pdf.insertBlankPage({ height: 300, width: 200 });
+await one.addAnnotation(null, { contents: "First", kind: "Note", x: 10, y: 10 });
+await one.addAnnotation(null, { contents: "Second", height: 30, kind: "Rectangle", width: 40, x: 100, y: 120 });
+await one.addAnnotation(null, { contents: "Third", height: 30, kind: "Rectangle", width: 40, x: 20, y: 200 });`,
+    );
+    await page.pick("notes.pdf", 1);
+    await page.click("Rotate right");
+    await page.click("Comments");
+    assert.equal(await page.settled(`${LISTED}.length`, 3), 3);
+    await page.run(
+      '[...document.querySelectorAll("[role=dialog] li button")].filter((key) => nameOf(key).startsWith("Show "))[1].click();',
+    );
+    // What is 120 points from the top and 30 high is, turned right, that far from the right of 300 and 30 wide.
+    const outlined = `[...document.querySelectorAll("rect.pointed")].map((place) =>
+  ["x", "y", "width", "height"].map((side) => Math.round(Number(place.getAttribute(side)))))`;
+    assert.deepEqual(await page.settled(outlined, [[150, 100, 30, 40]]), [[150, 100, 30, 40]]);
+    const row = `(({ activeElement }) => activeElement?.ariaCurrent === "true" && activeElement.textContent.includes("Second"))(document)`;
+    assert.equal(await page.settled(row, true), true);
+    await page.press("escape");
+    // Where the list is in a sheet, that would hide the page.
+    await page.resize(390, 844);
+    await page.click("More");
+    await page.click("Comments");
+    await page.click("Show note on page 1");
+    const shown =
+      '[document.querySelectorAll("rect.pointed").length, document.querySelectorAll("rect[data-slot=board-box]").length]';
+    assert.deepEqual(await page.settled(shown, [1, 3]), [1, 3]);
+    await page.run("await new Promise((done) => setTimeout(done, 300));");
+    // The panel may still be closing.
+    assert.equal(await page.settled('document.querySelectorAll("[role=dialog]").length', 1), 1);
   });
 });

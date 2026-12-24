@@ -11,7 +11,6 @@ function addedTo(name: string): string {
 }
 
 const APPROVAL = corpus("signatures", "approval.pdf");
-const FORM = corpus("signatures", "approval-form.pdf");
 const EDITOR = 'document.querySelector("[role=dialog]")';
 /** Page expression: what is said of the signatures before Apply. */
 const TOLD = '[...document.querySelectorAll("[role=dialog] .signature-note")].map((note) => note.textContent.trim())';
@@ -155,8 +154,28 @@ it("a watermark on a signed file breaks its signature, and says so before", { ti
   });
 });
 
-// Of the second, the library gives the value as empty: it is not encrypted, but the file is (7.6.3.1).
-for (const [path, password] of [[FORM], [corpus("signatures", "approval-form-unsealed.pdf"), "user"]] as const) {
+/** Page script: whether any object or stream of `pdf` has the text that starts with Ada. */
+const ADA = `let all = "";
+for (let number = 1; number < 60; number += 1) {
+  const id = { generation: 0, number };
+  all += await pdf.object({ id });
+  const sink = await Sink.inMemory();
+  await pdf.streamData(sink, { decode: true, id }).catch(() => null);
+  all += new TextDecoder().decode((await sink.takeBytes()).slice());
+}
+return all.includes("(Ada");`;
+
+/** Whether the file `name` has that text as the library reads it, and as it is written. */
+async function hasAda(page: ToolPage, name: string, password?: string): Promise<unknown[]> {
+  return [await page.read(name, ADA, password), await holds(await page.download(`Download ${name}`), "(Ada")];
+}
+
+// The library gives both values as empty. The first is shown all the same; the second is not encrypted, but the file is
+// (7.6.3.1), so that only its bytes show it.
+for (const [path, password, had] of [
+  [corpus("signatures", "approval-form-shown.pdf"), undefined, [true, true]],
+  [corpus("signatures", "approval-form-unsealed.pdf"), "user", [false, true]],
+] as const) {
   const name = fileName(path);
   it(`a form that is filled is saved anew, which breaks its signature and leaves no old value: ${name}`, {
     timeout: LIMIT,
@@ -168,14 +187,15 @@ for (const [path, password] of [[FORM], [corpus("signatures", "approval-form-uns
         await page.fill("Password", password);
         await page.press("enter");
       }
+      await page.run(`await until("the page", () => ${pageOf(name, 1)});`);
+      assert.deepEqual(await hasAda(page, name, password), had);
       await open(page, name, "Fill form");
       await page.fill("Name", "Eve");
       assert.deepEqual(await page.settled(TOLD, breaks), breaks);
       await apply(page);
       await close(page);
       assert.deepEqual(await added(page, name, path, password), [false, ["Broken"]]);
-      const after = await page.download(`Download ${name}`);
-      assert.deepEqual([await holds(after, "Ada Lovelace"), await holds(after, "BT(Ada)Tj")], [false, false]);
+      assert.deepEqual(await hasAda(page, name, password), [false, false]);
     });
   });
 }
@@ -323,30 +343,36 @@ for (const [path, isAdded, left] of TABLE) {
   });
 }
 
-it("if a signature turns out not to permit it, nothing changes until the user applies it all the same", {
-  timeout: LIMIT,
-}, async () => {
-  await onTool(async (page) => {
-    await page.choose(APPROVAL);
-    await open(page, "approval.pdf", "Note");
-    await note(page, "Seen");
-    const adds = [addedTo("approval.pdf")];
-    assert.deepEqual(await page.settled(TOLD, adds), adds);
-    await page.run(`const { prototype } = globalThis.starlightpdf.Signature;
+// No file can cause the second, as what was signed is not written again.
+for (const [what, found, why] of [
+  ["permit it", '{ changes: "Disallowed" }', "Its signatures do not permit this"],
+  ["stay intact", "{ intact: false }", "Its signatures would not stay intact"],
+] as const) {
+  it(`if a signature turns out not to ${what}, nothing changes until the user applies it all the same`, {
+    timeout: LIMIT,
+  }, async () => {
+    await onTool(async (page) => {
+      await page.choose(APPROVAL);
+      await open(page, "approval.pdf", "Note");
+      await note(page, "Seen");
+      const adds = [addedTo("approval.pdf")];
+      assert.deepEqual(await page.settled(TOLD, adds), adds);
+      await page.run(`const { prototype } = globalThis.starlightpdf.Signature;
 globalThis.verify = prototype.verify;
 prototype.verify = async function (...given) {
-  return { ...(await globalThis.verify.apply(this, given)), changes: "Disallowed" };
+  return { ...(await globalThis.verify.apply(this, given)), ...${found} };
 };`);
-    await page.click("Apply");
-    const why = `[...document.querySelectorAll("[data-slot=toast]")].some(({ innerText }) =>
-  innerText.includes("Its signatures do not permit this. Nothing was changed. Apply again to save it anyway"))`;
-    assert.equal(await page.settled(why, true), true);
-    await page.run("globalThis.starlightpdf.Signature.prototype.verify = globalThis.verify;");
-    const breaks = ["Breaks the signatures of approval.pdf."];
-    assert.deepEqual(await page.settled(TOLD, breaks), breaks);
-    assert.deepEqual(await page.settled(MARKS, ["Signed"]), ["Signed"]);
-    await apply(page);
-    await close(page);
-    assert.deepEqual(await page.settled(MARKS, ["Signature broken"]), ["Signature broken"]);
+      await page.click("Apply");
+      const said = `[...document.querySelectorAll("[data-slot=toast]")].some(({ innerText }) =>
+  innerText.includes("${why}. Nothing was changed. Apply again to save it anyway, which breaks them"))`;
+      assert.equal(await page.settled(said, true), true);
+      await page.run("globalThis.starlightpdf.Signature.prototype.verify = globalThis.verify;");
+      const breaks = ["Breaks the signatures of approval.pdf."];
+      assert.deepEqual(await page.settled(TOLD, breaks), breaks);
+      assert.deepEqual(await page.settled(MARKS, ["Signed"]), ["Signed"]);
+      await apply(page);
+      await close(page);
+      assert.deepEqual(await page.settled(MARKS, ["Signature broken"]), ["Signature broken"]);
+    });
   });
-});
+}

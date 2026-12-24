@@ -1161,6 +1161,19 @@
       font-size: 0.9375rem;
     }
 
+    /* As high with any text, or none. */
+    & .keeping {
+      min-height: 1.5rem;
+      color: var(--ui-muted-foreground);
+      font-size: 0.8125rem;
+      line-height: 1.5rem;
+
+      @media (width < 48rem) {
+        max-width: 16rem;
+        min-height: 4.5rem;
+      }
+    }
+
     & .actions {
       justify-content: center;
       margin-top: 0.75rem;
@@ -1173,6 +1186,13 @@
       padding-inline: 1.125rem;
       font-size: 0.9375rem;
     }
+  }
+
+  & .keeping > svg {
+    display: inline-block;
+    width: 1rem;
+    height: 1rem;
+    vertical-align: -0.1875rem;
   }
 
   & .opening {

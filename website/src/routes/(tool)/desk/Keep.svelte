@@ -1,6 +1,4 @@
 <script lang="ts">
-import pushPin from "@phosphor-icons/core/regular/push-pin.svg?raw";
-import pushPinSlash from "@phosphor-icons/core/regular/push-pin-slash.svg?raw";
 import {
   AlertDialog,
   AlertDialogBackdrop,
@@ -12,8 +10,8 @@ import {
 import { Toggle } from "@ui-sdk/svelte/toggle";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@ui-sdk/svelte/tooltip";
 import { onMount, tick } from "svelte";
-import { icon } from "../../../icon.ts";
 import { editor } from "../editor/open.ts";
+import Icon from "../parts/Icon.svelte";
 import { keptReports } from "../tools/repair/reports.svelte.ts";
 import { desk } from "./desk.svelte.ts";
 import { keeper } from "./keep.svelte.ts";
@@ -69,7 +67,7 @@ async function removeAll(): Promise<void> {
         pressed={remembers}
         onPressedChange={turn}
       >
-        {@html icon(remembers && keeper.refusal === null ? pushPin : pushPinSlash)}
+        <Icon name={remembers && keeper.refusal === null ? "pin" : "unpin"} />
       </Toggle>
     {/snippet}
   </TooltipTrigger>

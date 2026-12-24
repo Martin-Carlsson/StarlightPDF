@@ -118,6 +118,11 @@ function outline(area: readonly Point[]): string {
   return `M${area.map(({ x, y }) => `${x} ${y}`).join("L")}Z`;
 }
 
+/** The outline of `box` and its diagonals. */
+function struck({ height, width, x, y }: ResizeBox): string {
+  return `M${x} ${y}h${width}v${height}h${-width}ZL${x + width} ${y + height}M${x + width} ${y}L${x} ${y + height}`;
+}
+
 function nameOf(id: string): string {
   return session.mode === "crop" ? "Crop" : (edits.get(id)?.name ?? held.get(id)?.name ?? "New box");
 }
@@ -282,6 +287,11 @@ function restarted(_page: PageRef, _whole: Size | null): () => void {
           {/snippet}
         </BoardBox>
       {/each}
+      <g transform={`translate(${origin.x} ${origin.y})`}>
+        {#each session.going as { box, id, name } (id)}
+          <path class="going" d={struck(box)}><title>{name}, to be deleted</title></path>
+        {/each}
+      </g>
       {#each session.pointed as place, index (index)}
         <rect class="pointed" x={place.x} y={place.y} width={place.width} height={place.height} />
       {/each}

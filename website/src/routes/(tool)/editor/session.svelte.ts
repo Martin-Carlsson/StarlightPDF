@@ -5,6 +5,7 @@ import { type DeskFile, type PageRef, pdfsOf, pristine, sizeOf } from "../desk/f
 import { counted } from "../desk/names.ts";
 import type { PdfSource } from "../desk/source.ts";
 import { plainly, type Size } from "../library.ts";
+import { lowered } from "../parts/annotations.ts";
 import { named } from "../tools/characters.ts";
 import type { Boxes } from "./board.ts";
 import {
@@ -37,7 +38,7 @@ import {
   widened,
 } from "./geometry.ts";
 import { addressOf, movedTarget, targetOf } from "./links.ts";
-import { type NoteChange, noteName, readNotes, type SourceNote, type SourceNotes } from "./notes.ts";
+import { type NoteChange, readNotes, type SourceNote, type SourceNotes } from "./notes.ts";
 import { type PageWork, readMarks, readSheets, type SourceMarks } from "./pdf.ts";
 import { Shelf } from "./shelf.svelte.ts";
 import { type Layout, lackingIn, layOut } from "./typeset.ts";
@@ -75,6 +76,8 @@ interface Held {
 
 /** An annotation a file already has. */
 export interface HeldNote extends Held {
+  /** Whether it goes with another that is to go. */
+  readonly along: boolean;
   readonly note: SourceNote;
   /** What it says or leads to now; null for a page that is not in the file. */
   readonly text: string | null;
@@ -232,6 +235,11 @@ function layoutKey({ align, bold, box, family, italic, size, text, turns }: Edit
   return JSON.stringify([align, bold, family, italic, size, text, turns % 2 === 0 ? box.width : box.height]);
 }
 
+/** What asks for the row of what `id` says, not for its text. */
+export function rowOf(id: string): string {
+  return `${id} row`;
+}
+
 function noteId({ id, source }: PageRef, { at }: SourceNote): string {
   return `${id} ${source.id} note ${at}`;
 }
@@ -275,6 +283,8 @@ export class Session {
   asked: string | null = $state(null);
   /** Whether the edits are being applied. */
   applying = $state(false);
+  /** What was put on a page since it opened. */
+  placed: ReadonlySet<Edit["kind"]> = $state.raw(new Set());
   /** What just happened, for all to see. */
   said = $state("");
   /** The `id` of the page it opened on. */
@@ -296,6 +306,8 @@ export class Session {
   #trying = false;
   /** Whether the first field that can be filled is to be shown. */
   #seeking: boolean;
+  /** The number of the annotation of the page it opened on that is to be shown, until it is. */
+  #noted: number | null;
   /** Places to point out on the page it opened on, while that is what it was. */
   readonly #pointed: { readonly boxes: readonly Edit["box"][]; readonly ref: PageRef } | null;
   #moment: Moment;
@@ -303,6 +315,8 @@ export class Session {
   /** Counts the changes of `#stack`, which is not reactive. */
   #steps = $state(0);
 
+  /** Whether `asked` is the row of what is selected. */
+  readonly asksRow: boolean = $derived(this.selected !== null && this.asked === rowOf(this.selected));
   readonly file: DeskFile | undefined = $derived(desk.fileWith(this.page));
   readonly index: number = $derived(this.file?.pages.findIndex(({ id }) => id === this.page) ?? 0);
   readonly ref: PageRef | undefined = $derived(this.file?.pages[this.index]);
@@ -339,8 +353,9 @@ export class Session {
   readonly chosen: Listed | undefined = $derived(
     this.mode === "crop" ? this.crop : this.shown.find(({ id }) => id === this.selected),
   );
-  /** The annotations the files have, as far as they are read. */
-  readonly notes: readonly HeldNote[] = $derived(desk.files.flatMap((file) => this.#notesIn(file)));
+  readonly #allNotes: readonly HeldNote[] = $derived(desk.files.flatMap((file) => this.#notesIn(file)));
+  /** The annotations the files have, as far as they are read, but for those that go with another. */
+  readonly notes: readonly HeldNote[] = $derived(this.#allNotes.filter(({ along }) => !along));
   /** Those of the page shown that the tool in hand shows. */
   readonly notesHere: readonly HeldNote[] = $derived(
     NOTING.has(this.mode)
@@ -378,6 +393,11 @@ export class Session {
   readonly held: readonly Held[] = $derived(
     [...this.notesHere, ...(this.fieldsHere ?? [])].filter(({ change, page }) => page !== null && change !== null),
   );
+  /** What the page shown has that is to go. */
+  readonly going: readonly (HeldField | HeldNote)[] = $derived([
+    ...this.#allNotes.filter(({ along, change, page }) => page === this.page && (along || change === null)),
+    ...this.fields.filter(({ change, page }) => page === this.page && change === null),
+  ]);
   /** What the files have already that is to change or go. */
   readonly amended: readonly (HeldField | HeldNote)[] = $derived(
     [...this.notes, ...this.fields].filter(({ change }) => change !== undefined),
@@ -461,16 +481,24 @@ export class Session {
     ),
   );
 
-  /** With `found`, places on `page` as it shows, it points them out; with `seeks`, it goes to the first field to fill. */
+  /**
+   * With `found`, places on `page` as it shows, it points them out; with `note`, it goes to the annotation of that number
+   * on it; with `seeks`, to the first field to fill.
+   */
   constructor(
     page: string,
     mode: Mode,
-    { found = [], seeks = false }: { found?: readonly Edit["box"][]; seeks?: boolean } = {},
+    {
+      found = [],
+      note = null,
+      seeks = false,
+    }: { found?: readonly Edit["box"][]; note?: number | null; seeks?: boolean } = {},
   ) {
     this.page = page;
     this.start = page;
     this.mode = mode;
     this.#seeking = seeks;
+    this.#noted = note;
     this.#pointed = this.ref && found.length > 0 ? { boxes: found, ref: this.ref } : null;
     this.#moment = {
       at: page,
@@ -529,8 +557,14 @@ export class Session {
     }
   }
 
-  /** Shows the first field that can be filled, once the fields are known. */
+  /** Shows the annotation asked for, or the first field that can be filled, once they are known. */
   #seek(): void {
+    const noted = this.#noted === null ? undefined : this.notesHere.find(({ note }) => note.at === this.#noted);
+    if (noted && this.page === this.start) {
+      this.#noted = null;
+      this.selected = noted.id;
+      this.asked = rowOf(noted.id);
+    }
     if (this.#seeking && this.fieldsHere !== null) {
       this.#seeking = false;
       const first = this.fields.find(({ field, page }) => field.why === null && page !== null);
@@ -599,30 +633,25 @@ export class Session {
       const here = found.filter((note) => note.index === from);
       // The replies go with what they are to.
       const along = new Set(here.flatMap((note) => (this.changes.get(noteId(ref, note)) === null ? note.replies : [])));
-      return here
-        .filter(({ at }) => !along.has(at))
-        .map((note) => {
-          const id = noteId(ref, note);
-          const change = this.changes.get(id);
-          const target = note.kind === "Link" && change ? targetOf(change, file.pages.length) : null;
-          return {
-            box: turnedBox(note.box, size, turns),
-            change,
-            file,
-            id,
-            index,
-            name: noteName(note.kind),
-            note,
-            page,
-            text: note.kind === "Link" ? leadsNow(note.text, file, source) : note.text,
-            problem:
-              target && "why" in target
-                ? target.why
-                : note.kind === "Link" && change === ""
-                  ? "Enter an address"
-                  : null,
-          };
-        });
+      return here.map((note) => {
+        const id = noteId(ref, note);
+        const change = this.changes.get(id);
+        const target = note.kind === "Link" && change ? targetOf(change, file.pages.length) : null;
+        return {
+          along: along.has(note.at),
+          box: turnedBox(note.box, size, turns),
+          change,
+          file,
+          id,
+          index,
+          name: note.name,
+          note,
+          page,
+          text: note.kind === "Link" ? leadsNow(note.text, file, source) : note.text,
+          problem:
+            target && "why" in target ? target.why : note.kind === "Link" && change === "" ? "Enter an address" : null,
+        };
+      });
     });
   }
 
@@ -1162,7 +1191,8 @@ export class Session {
 
   /** Has what a file has already say `text`, or go for null, or stay as it was for undefined. */
   amend(held: HeldField | HeldNote, text: string | null | undefined): void {
-    const { change, id, name, page } = held;
+    const { change, id, page } = held;
+    const name = "note" in held ? lowered(held.name) : held.name;
     const was = plain("note" in held ? (held.text ?? "") : held.field.value);
     const next = text === was ? undefined : text;
     if (next !== change) {
@@ -1171,7 +1201,7 @@ export class Session {
         ...(next === undefined ? [] : [[id, next] as const]),
       ]);
       const what = next === undefined ? "as it was" : next === null ? "deleted" : "changed";
-      this.#record(`${name.toLowerCase()} ${what}`, {
+      this.#record(`${name} ${what}`, {
         at: page ?? this.page,
         ...(typeof text === "string" && { group: id }),
       });
@@ -1209,6 +1239,7 @@ export class Session {
   /** Puts `content` on the page `ref`, to be typed in or focused if that is shown. */
   #put(content: Content, { box, id, turns = 0 }: Pick<Edit, "box" | "id"> & { turns?: number }, ref: PageRef): void {
     const blank = isBlank(content);
+    this.placed = new Set([...this.placed, content.kind]);
     this.edits = [
       // One left empty is taken for a slip.
       ...this.edits.filter((edit) => !(blank && edit.kind === content.kind && isBlank(edit))),

@@ -5,6 +5,7 @@ import { desk } from "../desk/desk.svelte.ts";
 import { type DeskFile, sizeOf } from "../desk/file.ts";
 import { keeper } from "../desk/keep.svelte.ts";
 import { lostOf } from "../desk/outline.ts";
+import { lowered } from "../parts/annotations.ts";
 import Icon from "../parts/Icon.svelte";
 import { sizeText } from "../parts/papers.ts";
 import SignatureNote from "../parts/SignatureNote.svelte";
@@ -224,6 +225,7 @@ function putBack(held: HeldField | HeldNote, key: HTMLElement): void {
       </li>
     {/each}
     {#each session.amended as held (held.id)}
+      {const name = $derived("note" in held ? lowered(held.name) : held.name)}
       {const place = $derived(held.index === null ? "" : ` on page ${held.index + 1}`)}
       <li>
         <Button
@@ -231,13 +233,13 @@ function putBack(held: HeldField | HeldNote, key: HTMLElement): void {
           aria-current={session.selected === held.id ? "true" : undefined}
           onclick={() => onAsk(held)}
         >
-          <span>{held.index === null ? "" : `Page ${held.index + 1}, `}{held.name}</span>
+          <span>{held.index === null ? "" : `Page ${held.index + 1}, `}{name}</span>
           <span class="hint">{fate(held)}</span>
         </Button>
         <Told
           blocked={busy}
           icon="undo"
-          label={`Put back ${held.name}${place}${other(held.file, " of ")}`}
+          label={`Put back ${name}${place}${other(held.file, " of ")}`}
           onclick={(event) => putBack(held, event.currentTarget as HTMLElement)}
           tip="Put back as it was"
         />
