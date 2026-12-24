@@ -12,6 +12,7 @@ pub(crate) mod fill;
 pub(crate) mod fixed;
 mod function;
 mod geometry;
+mod grouping;
 mod image;
 mod interpret;
 mod job;

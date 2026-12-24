@@ -624,8 +624,8 @@ fn redact(
 }
 
 /// The content streams `items`, ending at `ends` as walked, with `found`'s edits made: each
-/// an edit reaches copied, the rest as they are, or one copy of all where damaged; and those
-/// replaced.
+/// an edit reaches copied, the rest as they are, or one copy of all where damaged; and the
+/// streams of those replaced.
 ///
 /// # Errors
 ///
@@ -644,7 +644,7 @@ fn rewrite(
         let listing = data::made(job, Object::Array(items.to_vec()), None)?;
         let all = Box::new(Joined::new(job, listing));
         let bytes = walk::emit(job, all, (found, 0, u64::MAX), (0, 0), stage.room(job))?;
-        return Ok((Some(vec![add(stage, bytes)?]), items.to_vec()));
+        return Ok((Some(vec![add(stage, bytes)?]), streams(job, items)?));
     }
     let (mut made, mut replaced) = (Vec::new(), Vec::new());
     let (mut next, mut reach, mut from) = (0, 0, 0);
@@ -671,6 +671,31 @@ fn rewrite(
         from = to;
     }
     Ok((Some(made), replaced))
+}
+
+/// The references of `items` but those to an object that reads as no stream, such as a page: no
+/// content stream (7.7.3.3, 7.8.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
+fn streams(job: &Job<'_>, items: &[Object]) -> Result<Vec<Object>, PdfError> {
+    let mut found = Vec::new();
+    for item in items {
+        let Object::Reference(id) = *item else {
+            continue;
+        };
+        // What cannot be read may be a stream.
+        let other = match data::resolved(job, Object::Reference(id)) {
+            Ok(read) => !matches!(*read.value(), Object::Stream(..)),
+            Err(error) if error.code() == ErrorCode::Malformed => false,
+            Err(error) => return Err(error),
+        };
+        if !other {
+            found.push(Object::Reference(id));
+        }
+    }
+    Ok(found)
 }
 
 /// The annotation `item`, `value` read from object `id` where one, without its `IRT` and `Popup`

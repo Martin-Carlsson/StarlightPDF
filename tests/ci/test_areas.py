@@ -28,6 +28,7 @@ FUZZ = {
     "fuzz-save-3",
     "fuzz-save-4",
     "fuzz-shading",
+    "fuzz-signatures",
     "fuzz-structure",
     "fuzz-structure-2",
 }

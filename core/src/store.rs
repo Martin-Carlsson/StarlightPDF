@@ -2596,6 +2596,12 @@ impl<'store> Objects<'store> {
         }
     }
 
+    /// The offset of the newest cross-reference section.
+    #[cfg(feature = "signing")]
+    pub(crate) const fn newest(self) -> u64 {
+        self.store.newest
+    }
+
     /// Object `id` in canonical syntax, a stream's dictionary for a stream; `null` when free or
     /// missing (ISO 32000-2:2020, 7.3.10).
     ///

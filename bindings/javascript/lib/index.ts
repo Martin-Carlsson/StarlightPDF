@@ -113,6 +113,7 @@ function unloaded<K extends Name>(name: K, arg: Signatures[K][0], why: string): 
     nextBookmark: "Bookmarks.next",
     nextField: "Fields.next",
     nextPart: "Documents.next",
+    nextSignature: "Signatures.next",
     nextWarning: "Deviations.next",
     object: "Document.object",
     open: "Document.open",
@@ -130,6 +131,8 @@ function unloaded<K extends Name>(name: K, arg: Signatures[K][0], why: string): 
     setInfoDictionary: "Document.setInfoDictionary",
     setRotation: "Page.setRotation",
     setValue: "Field.setValue",
+    signatureInfo: "Signature.info",
+    signatures: "Document.signatures",
     sink: "Sink.inMemory",
     source: arg instanceof Blob ? "Source.fromBlob" : "Source.fromBytes",
     split: "Document.split",
@@ -137,6 +140,7 @@ function unloaded<K extends Name>(name: K, arg: Signatures[K][0], why: string): 
     takeBytes: "Sink.takeBytes",
     unsupported: typeof arg === "object" && "operation" in arg ? arg.operation : "",
     userSpaceMatrix: "Page.userSpaceMatrix",
+    verify: "Signature.verify",
     version: "Document.version",
     warnings: "Document.warnings",
   };
@@ -540,6 +544,9 @@ export type BlendMode =
 /** A part a module may include. */
 export type Capability = "Conversion" | "Ocr" | "Printing" | "Rendering" | "Signing";
 
+/** What changed after signing. */
+export type ChangeStatus = "Allowed" | "Disallowed" | "Unchanged";
+
 /** A form field's kind (ISO 32000-2:2020, 12.7.4.1). */
 export type FieldKind = "Button" | "Checkbox" | "Dropdown" | "List" | "Radio" | "Signature" | "Text";
 
@@ -548,6 +555,9 @@ export type Cipher = "Aes128" | "Aes256" | "Rc4" | "Unencrypted";
 
 /** A colour space. */
 export type ColorSpace = "Cmyk" | "Gray" | "Rgb";
+
+/** A digest algorithm; `Sha1` is only read. */
+export type Digest = "Sha1" | "Sha256" | "Sha384" | "Sha512";
 
 /** Which areas a fill paints (ISO 32000-2:2020, 8.5.3.3). */
 export type FillRule = "EvenOdd" | "NonZero";
@@ -607,8 +617,15 @@ export type RasterFormat = "Heif" | "Jpeg" | "Png" | "Tiff";
 /** What a render is for. */
 export type RenderUsage = "Display" | "Print";
 
+/** A certificate's revocation status. */
+export type Revocation = "Good" | "Revoked" | "Unknown";
+
 /** How a save writes. */
 export type SaveMode = "InPlace" | "Incremental" | "Rewrite";
+
+/** A signature's kind (ISO 32000-2:2020, 12.8.2.2, 12.8.5). */
+export type SignatureKind =
+  "Approval" | "Certification" | "CertificationAnnotations" | "CertificationForms" | "DocumentTimestamp";
 
 /** Where split parts start. */
 export type SplitBy = "Bookmarks" | "Pages" | "Ranges" | "Size";
@@ -1081,6 +1098,74 @@ export class Bookmark {
   }
 }
 
+/**
+ * A signature's field, signer and properties (ISO 32000-2:2020, 12.8.1); an absent entry empty, dates ISO 8601.
+ * Certificates are DER, concatenated.
+ */
+export interface SignatureInfo {
+  /** The signer's certificate chain, signer first. */
+  readonly certificates: Uint8Array;
+  readonly contact: string;
+  readonly digest: Digest;
+  /** The signature field's full name. */
+  readonly field: string;
+  readonly kind: SignatureKind;
+  readonly location: string;
+  readonly reason: string;
+  /** The signer certificate's subject (RFC 4514). */
+  readonly signer: string;
+  readonly signingTime: string;
+  /** The timestamp token's date; empty for none. */
+  readonly timestampTime: string;
+}
+
+/** What `Signature.verify` found. */
+export interface Verification {
+  readonly changes: ChangeStatus;
+  /** The signed bytes are unchanged. */
+  readonly intact: boolean;
+  readonly revocation: Revocation;
+  /** The chain reaches one of `VerifyOptions.roots`. */
+  readonly trusted: boolean;
+}
+
+/** Options for `Signature.verify`; certificates, revocation lists and OCSP responses DER, concatenated. */
+export interface VerifyOptions {
+  /** Certificate revocation lists beyond the file's. */
+  readonly crls?: Uint8Array;
+  /** OCSP responses beyond the file's. */
+  readonly ocsp?: Uint8Array;
+  /** Trusted root certificates; unset none. */
+  readonly roots?: Uint8Array;
+  /** The validation date, ISO 8601; unset or empty now. */
+  readonly time?: string;
+}
+
+/** A signature holding `handle`; set by `Signature`, whose constructor is private. */
+let newSignature: (handle: number) => Signature;
+
+/** A signature in the document; fails `StaleHandle` once its field is no longer signed. */
+export class Signature {
+  static {
+    newSignature = (handle) => hold(new Signature(), handle);
+  }
+
+  private constructor() {}
+
+  /** Its field, signer and properties. */
+  async info(): Promise<SignatureInfo> {
+    return call("signatureInfo", handles.get(this) ?? 0);
+  }
+
+  /** Whether the signed bytes are intact, the signer trusted, and what changed after signing; `Signing` needed. */
+  async verify(options: VerifyOptions = {}): Promise<Verification> {
+    // WebAssembly has no clock: the core takes no empty time here.
+    const time =
+      options.time === undefined || options.time === "" ? `${new Date().toISOString().slice(0, 19)}Z` : options.time;
+    return call("verify", { options: { ...options, time }, signature: handles.get(this) ?? 0 });
+  }
+}
+
 /** A page holding `handle`; set by `Page`, whose constructor is private. */
 let newPage: (handle: number) => Page;
 
@@ -1108,7 +1193,10 @@ export class Page {
     );
   }
 
-  /** The blocks in `unit`, unset `Paragraph`, as the page shows them now; only `Character` is implemented. */
+  /**
+   * The blocks in `unit`, unset `Paragraph`, as the page shows them now: characters in content order, the others in
+   * reading order.
+   */
   blocks(options: { readonly unit?: BlockUnit } = {}): AsyncIterable<Block> {
     return cursor(
       this,
@@ -1366,6 +1454,16 @@ export class Document {
     return call("setInfoDictionary", { document: handles.get(this) ?? 0, options });
   }
 
+  /** The signatures of the signed signature fields, in field tree order, as listed now. */
+  signatures(): AsyncIterable<Signature> {
+    return cursor(
+      this,
+      async () => call("signatures", handles.get(this) ?? 0),
+      async (handle) => call("nextSignature", handle),
+      newSignature,
+    );
+  }
+
   /** The parts, in order, one at a time; after this document's next edit, they and the iteration fail `StaleHandle`. */
   split(options: SplitOptions): AsyncIterable<Document> {
     return cursor(
@@ -1402,7 +1500,7 @@ export class Document {
   }
 }
 
-/** The parts this module includes; `starlightpdf/without-rendering` has no `Rendering`. */
+/** The parts this module includes; `starlightpdf/without-rendering` has no `Rendering` or `Signing`. */
 export async function capabilities(): Promise<Capability[]> {
   return call("capabilities", undefined);
 }

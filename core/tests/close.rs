@@ -70,6 +70,7 @@ fn closed_document_fails_every_call() -> Result<(), Box<dyn Error>> {
         code(document.page_count()),
         code(document.save(&sink, None, &SaveOptions::default())),
         code(document.set_info_dictionary(&SetInfoDictionaryOptions::default())),
+        code(document.signatures()),
         code(document.split(&split)),
         code(document.stream_data(&sink, &stream)),
         code(document.version()),
@@ -89,7 +90,7 @@ fn closed_document_fails_every_call() -> Result<(), Box<dyn Error>> {
         code(warnings.next()),
         code(parts.next()),
     ];
-    if count == 2 && codes == [Some(ErrorCode::DocumentClosed); 32] {
+    if count == 2 && codes == [Some(ErrorCode::DocumentClosed); 33] {
         Ok(())
     } else {
         Err(format!("{count} pages, {codes:?}").into())

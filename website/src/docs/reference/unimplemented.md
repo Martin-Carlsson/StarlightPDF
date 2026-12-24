@@ -86,7 +86,6 @@ To move or delete pages today, build a new document with `Document.insert_pages`
 | ----------------------------------------------------------------------- | ------------------------- |
 | `Document.sanitize`                                                     | Removing hidden data      |
 | `Document.prepare_signature` and `PendingSignature.to_sign`, `finalize` | Signing                   |
-| `Document.signatures` and `Signature.info`, `verify`                    | Verifying signatures      |
 | `Document.add_verification_data`, `Document.verification_data`          | Long-term validation data |
 
 ### Compliance
@@ -124,7 +123,6 @@ These operations work, but the listed values fail `NotImplemented`. Columns JS a
 | `Page.render`         | `format` `Tiff` or `Heif`                                                                     | Yes    | Yes    |
 |                       | `color_space` `Cmyk`                                                                          | Yes    | Yes    |
 |                       | `hidden_layers` not empty                                                                     | Yes    | Yes    |
-| `Page.blocks`         | `unit` other than `Character`, including the default `Paragraph`                              | Yes    | Yes    |
 | `Page.add_annotation` | `kind` `FreeText`, `RubberStamp`, `FileAttachment`, `Media` or `Model3d`                      | Yes    | Yes    |
 |                       | `kind` `Popup`, `Widget` or `Other`; a `javascript:` `target`                                 | Yes    | Yes    |
 | `Annotation.set_info` | a `javascript:` `target`                                                                      | Yes    | Yes    |

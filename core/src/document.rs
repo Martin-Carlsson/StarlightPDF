@@ -52,7 +52,7 @@ use crate::render;
 use crate::rendering::{ColorSpace, PrintOptions};
 use crate::security::{Cipher, Encryption, Permission, SanitizeOptions};
 use crate::signatures::{
-    AddVerificationDataOptions, PendingSignature, PrepareSignatureOptions, Signatures,
+    self, AddVerificationDataOptions, PendingSignature, PrepareSignatureOptions, Signatures,
     VerificationItems,
 };
 #[cfg(feature = "rendering")]
@@ -1626,18 +1626,15 @@ impl Document {
         ))
     }
 
-    /// The signatures.
-    ///
-    /// Not implemented: fails with [`ErrorCode::NotImplemented`].
+    /// The signatures: the signed signature fields in field tree order (ISO 32000-2:2020,
+    /// 12.7.5.5).
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::NotImplemented`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`].
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     pub fn signatures(&self) -> Result<Signatures, PdfError> {
-        Err(PdfError::new(
-            ErrorCode::NotImplemented,
-            "Document::signatures",
-        ))
+        self.overlay.ensure_open("Document::signatures")?;
+        signatures::list(&self.store, &self.overlay)
     }
 
     /// Splits the pages into parts of `count` pages, or from each of `starts` to the next, the

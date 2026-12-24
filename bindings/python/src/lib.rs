@@ -69,9 +69,10 @@ use starlightpdf::page::{
 };
 use starlightpdf::progress::Progress;
 use starlightpdf::rendering::RenderOptions;
+use starlightpdf::signatures::VerifyOptions;
 use starlightpdf::{
     Capability, ErrorCode, Version, annotations, compliance, document, extract, forms, input,
-    limits, navigation, objects, output, page,
+    limits, navigation, objects, output, page, signatures,
 };
 
 create_exception!(
@@ -91,6 +92,23 @@ const DEVIATION: &[&str] = &["clause", "message", "object_number", "offset", "pa
 const INFO: &[&str] = &[
     "title", "author", "subject", "keywords", "creator", "producer", "created", "modified",
 ];
+
+/// A [`SignatureInfo`]'s fields.
+const SIGNATURE_INFO: &[&str] = &[
+    "field",
+    "signer",
+    "kind",
+    "digest",
+    "reason",
+    "location",
+    "contact",
+    "signing_time",
+    "timestamp_time",
+    "certificates",
+];
+
+/// A [`Verification`]'s fields.
+const VERIFICATION: &[&str] = &["intact", "trusted", "changes", "revocation"];
 
 /// Bytes a [`Reader`] asks for at least and keeps at once, so the core's many small reads seldom call into Python.
 const WINDOW: usize = 0x4000;
@@ -1135,6 +1153,19 @@ impl Document {
             .into_py_result()
     }
 
+    /// The signatures: the signed signature fields in field tree order.
+    ///
+    /// # Errors
+    ///
+    /// A `PdfError` from [`document::Document::signatures`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
+    #[getter]
+    fn signatures(slf: &Bound<'_, Self>, py: Python<'_>) -> PyResult<Signatures> {
+        let document = &slf.get().inner;
+        py.detach(|| document.signatures())
+            .map(|found| Signatures(found, slf.clone().unbind()))
+            .into_py_result()
+    }
+
     /// The parts: `by` `"Pages"`, `count` each, or `"Ranges"`, one from each of `starts`; after
     /// this document's next edit, they and the iterator fail `StaleHandle`.
     ///
@@ -1735,11 +1766,11 @@ impl Page {
             .into_py_result()
     }
 
-    /// The blocks of `unit`: `"Character"`, `"Column"`, `"Line"`, `"Paragraph"` or `"Word"`.
+    /// The blocks of `unit`: `"Character"`, `"Column"`, `"Line"`, `"Paragraph"` or `"Word"`; characters in content order, the others in reading order.
     ///
     /// # Errors
     ///
-    /// A `ValueError` for an unknown `unit`; else a `PdfError` from [`page::Page::blocks`]: [`ErrorCode::NotImplemented`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
+    /// A `ValueError` for an unknown `unit`; else a `PdfError` from [`page::Page::blocks`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     #[pyo3(signature = (*, unit = "Paragraph"))]
     fn blocks(&self, py: Python<'_>, unit: &str) -> PyResult<Blocks> {
         let options = record!(BlocksOptions { unit: value(unit)? });
@@ -2243,6 +2274,160 @@ impl SaveReport {
     }
 }
 
+/// A signature in the document.
+#[pyclass(frozen, module = "starlightpdf")]
+struct Signature {
+    /// Its document, kept.
+    _document: Py<Document>,
+    /// The signature.
+    signature: signatures::Signature,
+}
+
+#[pymethods]
+impl Signature {
+    /// Its field, signer, kind, digest, reason, location, contact, dates and certificates.
+    ///
+    /// # Errors
+    ///
+    /// A `PdfError` from [`signatures::Signature::info`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`] for a digest algorithm it does not name or an unknown filter.
+    #[getter]
+    fn info(&self, py: Python<'_>) -> PyResult<SignatureInfo> {
+        let found = py.detach(|| self.signature.info()).into_py_result()?;
+        Ok(SignatureInfo {
+            certificates: found.certificates,
+            contact: found.contact,
+            digest: found.digest.name(),
+            field: found.field,
+            kind: found.kind.name(),
+            location: found.location,
+            reason: found.reason,
+            signer: found.signer,
+            signing_time: found.signing_time,
+            timestamp_time: found.timestamp_time,
+        })
+    }
+
+    /// Checks the signature against the trusted `roots` at `time`, ISO 8601, empty for now;
+    /// certificates, CRLs and OCSP responses are DER, concatenated.
+    ///
+    /// # Errors
+    ///
+    /// A `TypeError` for an unknown keyword or a value of the wrong type; else a `PdfError` from [`signatures::Signature::verify`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::CapabilityMissing`] without signing built in, [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`] for a `time` it cannot read, [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`] for a `SubFilter`, digest, signature algorithm, key type, curve or key size it cannot check.
+    #[pyo3(signature = (**keywords))]
+    fn verify(
+        &self,
+        py: Python<'_>,
+        keywords: Option<Bound<'_, PyDict>>,
+    ) -> PyResult<Verification> {
+        let options = keywords!(keywords, |given, key| VerifyOptions {
+            crls: given.get(key, Vec::new())?,
+            ocsp: given.get(key, Vec::new())?,
+            roots: given.get(key, Vec::new())?,
+            time: given.get(key, String::new())?,
+        });
+        let found = py
+            .detach(|| self.signature.verify(&options))
+            .into_py_result()?;
+        Ok(Verification {
+            changes: found.changes.name(),
+            intact: found.intact,
+            revocation: found.revocation.name(),
+            trusted: found.trusted,
+        })
+    }
+}
+
+/// A signature's field, signer, kind, digest, reason, location, contact, dates and certificates;
+/// an absent text is empty.
+#[pyclass(eq, frozen, module = "starlightpdf")]
+#[derive(Eq, PartialEq)]
+struct SignatureInfo {
+    /// The signer's certificate chain, signer first, DER, concatenated.
+    certificates: Vec<u8>,
+    /// The signer's contact information.
+    #[pyo3(get)]
+    contact: String,
+    /// The digest algorithm, such as `"Sha256"`.
+    #[pyo3(get)]
+    digest: &'static str,
+    /// The signature field's full name.
+    #[pyo3(get)]
+    field: String,
+    /// The kind, such as `"Approval"`.
+    #[pyo3(get)]
+    kind: &'static str,
+    /// Where it was signed.
+    #[pyo3(get)]
+    location: String,
+    /// Why it was signed.
+    #[pyo3(get)]
+    reason: String,
+    /// The signer certificate's subject.
+    #[pyo3(get)]
+    signer: String,
+    /// When it was signed, ISO 8601.
+    #[pyo3(get)]
+    signing_time: String,
+    /// The timestamp token's date, ISO 8601.
+    #[pyo3(get)]
+    timestamp_time: String,
+}
+
+#[pymethods]
+impl SignatureInfo {
+    /// The hash of its fields.
+    ///
+    /// # Errors
+    ///
+    /// When getting or hashing a field raises.
+    fn __hash__(slf: &Bound<'_, Self>) -> PyResult<isize> {
+        hashed(slf, SIGNATURE_INFO)
+    }
+
+    /// `SignatureInfo(field=..., ...)`.
+    ///
+    /// # Errors
+    ///
+    /// When getting or showing a field raises.
+    fn __repr__(slf: &Bound<'_, Self>) -> PyResult<String> {
+        shown(slf, "SignatureInfo", SIGNATURE_INFO)
+    }
+
+    /// The signer's certificate chain, signer first, DER, concatenated.
+    #[getter]
+    fn certificates<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
+        PyBytes::new(py, &self.certificates)
+    }
+}
+
+/// A document's signatures, iterated, and their document.
+#[pyclass(frozen, module = "starlightpdf")]
+struct Signatures(signatures::Signatures, Py<Document>);
+
+#[pymethods]
+impl Signatures {
+    /// Itself.
+    const fn __iter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
+        slf
+    }
+
+    /// The next signature.
+    ///
+    /// # Errors
+    ///
+    /// A `PdfError` from [`signatures::Signatures::next`]: [`ErrorCode::DocumentClosed`].
+    fn __next__(&self, py: Python<'_>) -> PyResult<Option<Signature>> {
+        py.detach(|| self.0.next())
+            .map(|found| {
+                found.map(|each| Signature {
+                    _document: self.1.clone_ref(py),
+                    signature: each,
+                })
+            })
+            .into_py_result()
+    }
+}
+
 /// Output that only appends.
 #[pyclass(frozen, module = "starlightpdf")]
 struct Sink(Sinking);
@@ -2397,6 +2582,45 @@ impl Source {
     }
 }
 
+/// A signature check.
+#[pyclass(eq, frozen, module = "starlightpdf")]
+#[derive(Eq, PartialEq)]
+struct Verification {
+    /// Changes after signing: `"Allowed"`, `"Disallowed"` or `"Unchanged"`.
+    #[pyo3(get)]
+    changes: &'static str,
+    /// The signed bytes are unchanged.
+    #[pyo3(get)]
+    intact: bool,
+    /// The signer certificate's revocation status, such as `"Unknown"`.
+    #[pyo3(get)]
+    revocation: &'static str,
+    /// The chain reaches a trusted root.
+    #[pyo3(get)]
+    trusted: bool,
+}
+
+#[pymethods]
+impl Verification {
+    /// The hash of its fields.
+    ///
+    /// # Errors
+    ///
+    /// When getting or hashing a field raises.
+    fn __hash__(slf: &Bound<'_, Self>) -> PyResult<isize> {
+        hashed(slf, VERIFICATION)
+    }
+
+    /// `Verification(intact=..., ...)`.
+    ///
+    /// # Errors
+    ///
+    /// When getting or showing a field raises.
+    fn __repr__(slf: &Bound<'_, Self>) -> PyResult<String> {
+        shown(slf, "Verification", VERIFICATION)
+    }
+}
+
 /// A sink over `callable`, and the callback keeping what it raises.
 ///
 /// # Errors
@@ -2500,8 +2724,12 @@ fn init(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<Rect>()?;
     module.add_class::<ResourcePolicy>()?;
     module.add_class::<SaveReport>()?;
+    module.add_class::<Signature>()?;
+    module.add_class::<SignatureInfo>()?;
+    module.add_class::<Signatures>()?;
     module.add_class::<Sink>()?;
     module.add_class::<Source>()?;
+    module.add_class::<Verification>()?;
     module.add_function(wrap_pyfunction!(capabilities, module)?)?;
     module.add_function(wrap_pyfunction!(header_version, module)?)?;
     module.add_function(wrap_pyfunction!(library_version, module)?)
