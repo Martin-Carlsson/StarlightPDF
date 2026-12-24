@@ -1,0 +1,112 @@
+# operation	path	argument…	expected
+# sign: Document::prepare_signature on the file at path, then PendingSignature::finalize of the runner's signature over
+#   PendingSignature::to_sign (ISO 32000-2:2020, 12.8). Arguments, in order:
+#   password=<text>: the password to open with, and to open the file written;
+#   memory: prepares to a sink in memory; else to a file sink over a file of the runner's that already holds bytes;
+#   prepare options: certificates=<corpus path>, of concatenated DER, or empty for none, by default
+#     tests/corpus/signatures/signer-chain.der (the RSA signer, then its CA); digest=<Digest>; field=<name>;
+#     kind=<SignatureKind>; reason=, location=, contact=<text>;
+#   steps, in order:
+#   finalize: finalize with signature the runner's RSASSA-PKCS1-v1_5 (RFC 8017, 8.2.1) of to_sign under digest=, by the
+#     key in tests/corpus/signatures/signer-key.bin (n, then d, 256 bytes each, big-endian);
+#   finalize=timestamp: so, with timestamp tests/corpus/signatures/token.tst, an RFC 3161 TimeStampToken;
+#   finalize=oversized: so, with a timestamp of 1,048,576 zero bytes;
+#   finalize=bare: with neither signature nor private key;
+#   finalize=key: with private key the bytes of the key file and no signature;
+#   then at most one read of the file written, opened again, else the signed fields:
+#   (none), or index=N read=KEY with time= and roots= for a verify read: what signatures.tsv gives for that file;
+#   object=<path>: what the path reaches from the catalog, as fields.tsv shows it;
+#   gap=<path>: of the signature dictionary the path reaches: bad-range unless its ByteRange is [0 a b c], 0 < a < b,
+#     b + c the file's length; else not-a-string unless bytes a to b are one hexadecimal string, as Contents is
+#     (7.3.4.3); else zeros if all its digits are 0, signed-data if its bytes begin a DER ContentInfo of SignedData
+#     (RFC 5652, 3, 5.1), else other;
+#   prefix: true if the file written begins with the bytes of the file at path, else false.
+# A library error is its code, followed by ' changed' when the file the sink is over differs from before the failed call.
+# Without signing prepare_signature must fail CapabilityMissing; JavaScript has no file sink, so there it must fail
+#   NotSeekable. The case then gives its expected value.
+# 12.7.5.5, 12.8.1: a new signature field, invisible, of SubFilter ETSI.CAdES.detached (12.8.3.4)
+sign_bytes	tests/corpus/page-count/one-page.pdf	finalize	Signature1
+sign_file	tests/corpus/page-count/one-page.pdf	finalize	Signature1
+sign_bytes	tests/corpus/page-count/one-page.pdf	finalize	object=AcroForm/Fields/0/FT	/Sig
+sign_file	tests/corpus/page-count/one-page.pdf	finalize	object=AcroForm/Fields/0/FT	/Sig
+sign_bytes	tests/corpus/page-count/one-page.pdf	finalize	object=AcroForm/Fields/0/Rect	[0 0 0 0]
+sign_file	tests/corpus/page-count/one-page.pdf	finalize	object=AcroForm/Fields/0/Rect	[0 0 0 0]
+sign_bytes	tests/corpus/page-count/one-page.pdf	finalize	object=AcroForm/Fields/0/V/SubFilter	/ETSI.CAdES.detached
+sign_file	tests/corpus/page-count/one-page.pdf	finalize	object=AcroForm/Fields/0/V/SubFilter	/ETSI.CAdES.detached
+# 12.8.1: the ByteRange leaves out only Contents, a CMS SignedData once finalized (RFC 5652, 5.1)
+sign_bytes	tests/corpus/page-count/one-page.pdf	finalize	gap=AcroForm/Fields/0/V	signed-data
+sign_file	tests/corpus/page-count/one-page.pdf	finalize	gap=AcroForm/Fields/0/V	signed-data
+# 12.7.5.5: the unsigned field Witness signed, no field added
+sign_bytes	tests/corpus/save/signed.pdf	field=Witness	finalize	Author,Approvals.Manager,Witness
+sign_file	tests/corpus/save/signed.pdf	field=Witness	finalize	Author,Approvals.Manager,Witness
+sign_bytes	tests/corpus/save/signed.pdf	field=Witness	finalize	object=AcroForm/Fields/2/V/SubFilter	/ETSI.CAdES.detached
+sign_file	tests/corpus/save/signed.pdf	field=Witness	finalize	object=AcroForm/Fields/2/V/SubFilter	/ETSI.CAdES.detached
+sign_bytes	tests/corpus/save/signed.pdf	field=Witness	finalize	object=AcroForm/Fields/3	null
+sign_file	tests/corpus/save/signed.pdf	field=Witness	finalize	object=AcroForm/Fields/3	null
+sign_bytes	tests/corpus/save/signed.pdf	field=Witness	finalize	gap=AcroForm/Fields/2/V	signed-data
+sign_file	tests/corpus/save/signed.pdf	field=Witness	finalize	gap=AcroForm/Fields/2/V	signed-data
+# RFC 5652, 5.4, 5.6: the signature is intact, trusted with the chain's root (RFC 5280, 6.1), not with another
+sign_bytes	tests/corpus/page-count/one-page.pdf	finalize	index=0	read=intact	time=2026-06-01T00:00:00Z	true
+sign_file	tests/corpus/page-count/one-page.pdf	finalize	index=0	read=intact	time=2026-06-01T00:00:00Z	true
+sign_bytes	tests/corpus/page-count/one-page.pdf	finalize	index=0	read=trusted	time=2026-06-01T00:00:00Z	roots=tests/corpus/signatures/root.der	true
+sign_file	tests/corpus/page-count/one-page.pdf	finalize	index=0	read=trusted	time=2026-06-01T00:00:00Z	roots=tests/corpus/signatures/root.der	true
+sign_bytes	tests/corpus/page-count/one-page.pdf	finalize	index=0	read=trusted	time=2026-06-01T00:00:00Z	roots=tests/corpus/signatures/other-root.der	false
+sign_file	tests/corpus/page-count/one-page.pdf	finalize	index=0	read=trusted	time=2026-06-01T00:00:00Z	roots=tests/corpus/signatures/other-root.der	false
+# RFC 5652, 5.1: certificates holds the chain given, signer first
+sign_bytes	tests/corpus/page-count/one-page.pdf	finalize	index=0	read=certificates	708801ec2f576585bea53c5e57ef3bf6ce6c92f90fd1e24edf91036fac7505f6
+sign_file	tests/corpus/page-count/one-page.pdf	finalize	index=0	read=certificates	708801ec2f576585bea53c5e57ef3bf6ce6c92f90fd1e24edf91036fac7505f6
+sign_bytes	tests/corpus/page-count/one-page.pdf	finalize	index=0	read=signer	CN=Ada Signer,OU=Approvals,O=Example Signers\, Ltd.,L=Stockholm,C=SE
+sign_file	tests/corpus/page-count/one-page.pdf	finalize	index=0	read=signer	CN=Ada Signer,OU=Approvals,O=Example Signers\, Ltd.,L=Stockholm,C=SE
+sign_bytes	tests/corpus/page-count/one-page.pdf	finalize	index=0	read=kind	Approval
+sign_file	tests/corpus/page-count/one-page.pdf	finalize	index=0	read=kind	Approval
+# RFC 5754, 3.2: RSA with PKCS #1 v1.5 under each digest
+sign_bytes	tests/corpus/page-count/one-page.pdf	finalize	index=0	read=digest	Sha256
+sign_file	tests/corpus/page-count/one-page.pdf	finalize	index=0	read=digest	Sha256
+sign_bytes	tests/corpus/page-count/one-page.pdf	digest=Sha384	finalize	index=0	read=digest	Sha384
+sign_file	tests/corpus/page-count/one-page.pdf	digest=Sha384	finalize	index=0	read=digest	Sha384
+sign_bytes	tests/corpus/page-count/one-page.pdf	digest=Sha384	finalize	index=0	read=intact	time=2026-06-01T00:00:00Z	true
+sign_file	tests/corpus/page-count/one-page.pdf	digest=Sha384	finalize	index=0	read=intact	time=2026-06-01T00:00:00Z	true
+sign_bytes	tests/corpus/page-count/one-page.pdf	digest=Sha512	finalize	index=0	read=digest	Sha512
+sign_file	tests/corpus/page-count/one-page.pdf	digest=Sha512	finalize	index=0	read=digest	Sha512
+sign_bytes	tests/corpus/page-count/one-page.pdf	digest=Sha512	finalize	index=0	read=intact	time=2026-06-01T00:00:00Z	true
+sign_file	tests/corpus/page-count/one-page.pdf	digest=Sha512	finalize	index=0	read=intact	time=2026-06-01T00:00:00Z	true
+# RFC 3161, Appendix A: a timestamp, unsigned, leaves the signature intact
+sign_bytes	tests/corpus/page-count/one-page.pdf	finalize=timestamp	index=0	read=intact	time=2026-06-01T00:00:00Z	true
+sign_file	tests/corpus/page-count/one-page.pdf	finalize=timestamp	index=0	read=intact	time=2026-06-01T00:00:00Z	true
+# 12.8.1, Table 255: Reason, Location, ContactInfo, read back; none when not given
+sign_bytes	tests/corpus/page-count/one-page.pdf	reason=I agree	location=Malmö	contact=ada@example.com	finalize	index=0	read=reason	I agree
+sign_file	tests/corpus/page-count/one-page.pdf	reason=I agree	location=Malmö	contact=ada@example.com	finalize	index=0	read=reason	I agree
+sign_bytes	tests/corpus/page-count/one-page.pdf	reason=I agree	location=Malmö	contact=ada@example.com	finalize	index=0	read=location	Malmö
+sign_file	tests/corpus/page-count/one-page.pdf	reason=I agree	location=Malmö	contact=ada@example.com	finalize	index=0	read=location	Malmö
+sign_bytes	tests/corpus/page-count/one-page.pdf	reason=I agree	location=Malmö	contact=ada@example.com	finalize	index=0	read=contact	ada@example.com
+sign_file	tests/corpus/page-count/one-page.pdf	reason=I agree	location=Malmö	contact=ada@example.com	finalize	index=0	read=contact	ada@example.com
+sign_bytes	tests/corpus/page-count/one-page.pdf	finalize	index=0	read=reason	none
+sign_file	tests/corpus/page-count/one-page.pdf	finalize	index=0	read=reason	none
+# 12.8.1, 7.5.6: earlier signatures keep every byte of their ByteRanges
+sign_bytes	tests/corpus/save/signed.pdf	field=Witness	finalize	prefix	true
+sign_file	tests/corpus/save/signed.pdf	field=Witness	finalize	prefix	true
+sign_bytes	tests/corpus/signatures/approval.pdf	finalize	Signature,Signature1
+sign_file	tests/corpus/signatures/approval.pdf	finalize	Signature,Signature1
+sign_bytes	tests/corpus/signatures/approval.pdf	finalize	index=0	read=intact	time=2026-06-01T00:00:00Z	true
+sign_file	tests/corpus/signatures/approval.pdf	finalize	index=0	read=intact	time=2026-06-01T00:00:00Z	true
+sign_bytes	tests/corpus/signatures/approval.pdf	finalize	index=1	read=intact	time=2026-06-01T00:00:00Z	true
+sign_file	tests/corpus/signatures/approval.pdf	finalize	index=1	read=intact	time=2026-06-01T00:00:00Z	true
+# 12.7.3: SigFlags 3, SignaturesExist and AppendOnly, with no form before or one without SigFlags
+sign_bytes	tests/corpus/page-count/one-page.pdf	finalize	object=AcroForm/SigFlags	3
+sign_file	tests/corpus/page-count/one-page.pdf	finalize	object=AcroForm/SigFlags	3
+sign_bytes	tests/corpus/split/form-fields.pdf	finalize	object=AcroForm/SigFlags	3
+sign_file	tests/corpus/split/form-fields.pdf	finalize	object=AcroForm/SigFlags	3
+# 7.6.2: an encrypted file's Contents is not encrypted
+sign_bytes	tests/corpus/encryption/r4-aes-128.pdf	password=user	reason=Encrypted	finalize	gap=AcroForm/Fields/0/V	signed-data
+sign_file	tests/corpus/encryption/r4-aes-128.pdf	password=user	reason=Encrypted	finalize	gap=AcroForm/Fields/0/V	signed-data
+sign_bytes	tests/corpus/encryption/r4-aes-128.pdf	password=user	reason=Encrypted	finalize	index=0	read=intact	time=2026-06-01T00:00:00Z	true
+sign_file	tests/corpus/encryption/r4-aes-128.pdf	password=user	reason=Encrypted	finalize	index=0	read=intact	time=2026-06-01T00:00:00Z	true
+sign_bytes	tests/corpus/encryption/r4-aes-128.pdf	password=user	reason=Encrypted	finalize	index=0	read=reason	Encrypted
+sign_file	tests/corpus/encryption/r4-aes-128.pdf	password=user	reason=Encrypted	finalize	index=0	read=reason	Encrypted
+# 12.8.1: a prepared file never finalized opens; Contents all zeros, its signature not intact
+sign_bytes	tests/corpus/page-count/one-page.pdf	Signature1
+sign_file	tests/corpus/page-count/one-page.pdf	Signature1
+sign_bytes	tests/corpus/page-count/one-page.pdf	gap=AcroForm/Fields/0/V	zeros
+sign_file	tests/corpus/page-count/one-page.pdf	gap=AcroForm/Fields/0/V	zeros
+sign_bytes	tests/corpus/page-count/one-page.pdf	index=0	read=intact	time=2026-06-01T00:00:00Z	false
+sign_file	tests/corpus/page-count/one-page.pdf	index=0	read=intact	time=2026-06-01T00:00:00Z	false

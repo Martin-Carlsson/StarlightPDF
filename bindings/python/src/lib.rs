@@ -69,7 +69,7 @@ use starlightpdf::page::{
 };
 use starlightpdf::progress::Progress;
 use starlightpdf::rendering::RenderOptions;
-use starlightpdf::signatures::VerifyOptions;
+use starlightpdf::signatures::{FinalizeSignatureOptions, PrepareSignatureOptions, VerifyOptions};
 use starlightpdf::{
     Capability, ErrorCode, Version, annotations, compliance, document, extract, forms, input,
     limits, navigation, objects, output, page, signatures,
@@ -1065,6 +1065,44 @@ impl Document {
     #[getter]
     fn pages(slf: &Bound<'_, Self>) -> Pages {
         Pages(AtomicU32::new(0), slf.clone().unbind())
+    }
+
+    /// Saves incrementally to `sink`, a file, with room for a signature, for the caller to sign;
+    /// `progress(done, total)` returns `True` to go on; anything else cancels.
+    ///
+    /// # Errors
+    ///
+    /// The exception `progress` or `sink`'s callable raised; a `TypeError` for an unknown keyword or a value of the wrong type; a `ValueError` for an unknown name; else a `PdfError` from [`document::Document::prepare_signature`]: [`ErrorCode::NotSeekable`] for a sink that is no file, [`ErrorCode::NotImplemented`] for `kind` `"DocumentTimestamp"`, [`ErrorCode::InvalidArgument`] for `digest` `"Sha1"`, `certificates` empty or not DER certificates, a `field` not an unsigned terminal signature field or certifying a document with a signature, [`ErrorCode::Unsupported`] for a signer key not RSA or ECDSA on P-256 or P-384, [`ErrorCode::Cancelled`] when `progress` returns other than `True`, [`ErrorCode::CapabilityMissing`] without signing built in, [`ErrorCode::BudgetExceeded`], [`ErrorCode::Busy`] while the sink is in use, [`ErrorCode::DocumentClosed`], [`ErrorCode::IncrementalRefused`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
+    #[pyo3(signature = (sink, progress = None, **keywords))]
+    fn prepare_signature(
+        &self,
+        py: Python<'_>,
+        sink: &Sink,
+        progress: Option<Py<PyAny>>,
+        keywords: Option<Bound<'_, PyDict>>,
+    ) -> PyResult<PendingSignature> {
+        /// The operation.
+        const PREPARE: &str = "Document.prepare_signature";
+        let options = keywords!(keywords, |given, key| PrepareSignatureOptions {
+            certificates: given.get(key, Vec::new())?,
+            contact: given.get(key, String::new())?,
+            digest: value(&given.get(key, String::from("Sha256"))?)?,
+            field: given.get(key, String::new())?,
+            kind: value(&given.get(key, String::from("Approval"))?)?,
+            location: given.get(key, String::new())?,
+            reason: given.get(key, String::new())?,
+        });
+        let callback = progress.map(Callback::new);
+        let _in_use = taken(sink, PREPARE)?;
+        let (target, raising) = target(py, sink)?;
+        let result = py.detach(|| {
+            self.inner.prepare_signature(
+                &target,
+                callback.as_ref().map::<&dyn Progress, _>(|each| each),
+                &options,
+            )
+        });
+        checked(result, &[callback.as_ref(), raising.as_deref()]).map(PendingSignature)
     }
 
     /// Writes the document to `sink`; `progress(done, total)` returns `True` to go on; anything
@@ -2082,6 +2120,40 @@ impl Pages {
     }
 }
 
+/// A prepared signature waiting for the signer.
+#[pyclass(frozen, module = "starlightpdf")]
+struct PendingSignature(signatures::PendingSignature);
+
+#[pymethods]
+impl PendingSignature {
+    /// Writes into the prepared file's `Contents` a CMS `SignedData` of the certificates,
+    /// `signature` over `to_sign()` and `timestamp`, an RFC 3161 token.
+    ///
+    /// # Errors
+    ///
+    /// A `TypeError` for an unknown keyword or a value of the wrong type; else a `PdfError` from [`signatures::PendingSignature::finalize`]: [`ErrorCode::CapabilityMissing`] without signing built in, [`ErrorCode::InvalidArgument`] for a second call, neither `signature` nor `private_key`, or a CMS larger than `Contents`, [`ErrorCode::Io`], [`ErrorCode::NotImplemented`] for `private_key` without `signature`.
+    #[pyo3(signature = (**keywords))]
+    fn finalize(&self, py: Python<'_>, keywords: Option<Bound<'_, PyDict>>) -> PyResult<()> {
+        let options = keywords!(keywords, |given, key| FinalizeSignatureOptions {
+            private_key: given.get(key, Vec::new())?,
+            signature: given.get(key, Vec::new())?,
+            timestamp: given.get(key, Vec::new())?,
+        });
+        py.detach(|| self.0.finalize(&options)).into_py_result()
+    }
+
+    /// The bytes the signer signs: the DER signed attributes.
+    ///
+    /// # Errors
+    ///
+    /// A `PdfError` from [`signatures::PendingSignature::to_sign`]: [`ErrorCode::CapabilityMissing`] without signing built in.
+    fn to_sign<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
+        py.detach(|| self.0.to_sign())
+            .map(|bytes| PyBytes::new(py, &bytes))
+            .into_py_result()
+    }
+}
+
 /// A caller's binary file object.
 struct Reader {
     /// The file object.
@@ -2721,6 +2793,7 @@ fn init(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<ObjectId>()?;
     module.add_class::<Page>()?;
     module.add_class::<Pages>()?;
+    module.add_class::<PendingSignature>()?;
     module.add_class::<Rect>()?;
     module.add_class::<ResourcePolicy>()?;
     module.add_class::<SaveReport>()?;

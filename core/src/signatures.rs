@@ -8,6 +8,11 @@
 mod changes;
 #[cfg(feature = "signing")]
 mod intact;
+#[cfg(feature = "signing")]
+mod sign;
+
+#[cfg(feature = "signing")]
+pub(crate) use sign::{PREPARE, prepare};
 
 use alloc::collections::BTreeSet;
 use alloc::sync::Arc;
@@ -93,9 +98,9 @@ names!(Digest {
 #[derive(Clone, Default)]
 #[non_exhaustive]
 pub struct FinalizeSignatureOptions {
-    /// The signer's private key (PKCS #8, DER), used when `signature` is empty.
+    /// The signer's private key (PKCS #8, DER), used when `signature` is empty; not implemented.
     pub private_key: Vec<u8>,
-    /// The signer's signature over [`PendingSignature::to_sign`], or a timestamp token for `DocumentTimestamp`.
+    /// The signer's signature over [`PendingSignature::to_sign`].
     pub signature: Vec<u8>,
     /// An RFC 3161 token over the signature; empty: none.
     pub timestamp: Vec<u8>,
@@ -119,41 +124,75 @@ struct Listing {
     kept: Option<(u64, bool)>,
 }
 
+/// A prepared signature's state.
+#[cfg(feature = "signing")]
+type Pending = sign::Pending;
+
+/// None: without signing, nothing is prepared.
+#[cfg(not(feature = "signing"))]
+type Pending = ();
+
 /// A prepared signature waiting for the signer.
 #[derive(Clone, Debug)]
 pub struct PendingSignature {
-    /// Reference to the shared state.
-    _shared: Arc<()>,
+    /// The state, shared by clones.
+    shared: Arc<Mutex<Pending>>,
 }
 
 impl PendingSignature {
-    /// Writes the signature into the prepared output.
+    /// Writes into the prepared file's `Contents` a CMS `SignedData` of the certificates,
+    /// `signature` by the signer key's algorithm, RSA PKCS #1 v1.5 or ECDSA (DER), and `timestamp`
+    /// as given, as the unsigned attribute signatureTimeStampToken (RFC 5652, 5; RFC 5754, 3.2,
+    /// 3.3; RFC 3161, Appendix A).
     ///
-    /// Not implemented: fails with [`ErrorCode::NotImplemented`].
+    /// A second call, neither `signature` nor `private_key`, a CMS larger than `Contents` and a
+    /// file no longer the prepared one fail with [`ErrorCode::InvalidArgument`]; `private_key`
+    /// without `signature` with [`ErrorCode::NotImplemented`]. A failure leaves the file as it was.
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::NotImplemented`], [`ErrorCode::CapabilityMissing`], [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::NotSeekable`].
+    /// [`ErrorCode::CapabilityMissing`] without signing built in, [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::NotImplemented`].
     pub fn finalize(&self, options: &FinalizeSignatureOptions) -> Result<(), PdfError> {
-        let _: &FinalizeSignatureOptions = options;
-        Err(PdfError::new(
-            ErrorCode::NotImplemented,
-            "PendingSignature::finalize",
-        ))
+        #[cfg(feature = "signing")]
+        {
+            self.shared
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .finalize(options)
+        }
+        #[cfg(not(feature = "signing"))]
+        {
+            let _: (&Arc<Mutex<Pending>>, &FinalizeSignatureOptions) = (&self.shared, options);
+            Err(PdfError::new(
+                ErrorCode::CapabilityMissing,
+                "PendingSignature::finalize",
+            ))
+        }
     }
 
-    /// The bytes the signer signs (a smart card, HSM or remote service).
-    ///
-    /// Not implemented: fails with [`ErrorCode::NotImplemented`].
+    /// The bytes the signer signs, a smart card, HSM or remote service: the DER signed attributes,
+    /// content type, message digest and signing certificate (RFC 5652, 5.4; RFC 5035, 3).
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::NotImplemented`], [`ErrorCode::DocumentClosed`].
+    /// [`ErrorCode::CapabilityMissing`] without signing built in.
     pub fn to_sign(&self) -> Result<Vec<u8>, PdfError> {
-        Err(PdfError::new(
-            ErrorCode::NotImplemented,
-            "PendingSignature::to_sign",
-        ))
+        #[cfg(feature = "signing")]
+        {
+            Ok(self
+                .shared
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .attributes())
+        }
+        #[cfg(not(feature = "signing"))]
+        {
+            let _: &Arc<Mutex<Pending>> = &self.shared;
+            Err(PdfError::new(
+                ErrorCode::CapabilityMissing,
+                "PendingSignature::to_sign",
+            ))
+        }
     }
 }
 
@@ -167,8 +206,7 @@ pub struct PrepareSignatureOptions {
     pub contact: String,
     /// The digest algorithm.
     pub digest: Digest,
-    /// A signature field made with [`Page::add_field`](crate::page::Page::add_field) and
-    /// [`FieldKind::Signature`](crate::forms::FieldKind::Signature); empty: a new invisible one.
+    /// The fully qualified name of an unsigned signature field; empty: a new invisible one.
     pub field: String,
     /// The kind.
     pub kind: SignatureKind,
@@ -523,6 +561,27 @@ fn byte_range(
     Ok(Some(range))
 }
 
+/// Whether `key` is RSA, where the library checks signatures by it; `None` for another.
+///
+/// It checks RSA of at most 4096 bits and an exponent of at most 256 bits (FIPS 186-4, B.3.1),
+/// and uncompressed points on P-256 and P-384.
+#[cfg(feature = "signing")]
+fn checkable(key: &PublicKey<'_>) -> Option<bool> {
+    match *key {
+        PublicKey::Ec { curve, point } => {
+            let size = match curve {
+                Curve::P256 => 65,
+                Curve::P384 => 97,
+            };
+            (point.len() == size && point.first() == Some(&4)).then_some(false)
+        }
+        PublicKey::Other => None,
+        PublicKey::Rsa { exponent, modulus } => {
+            (bit_length(modulus) <= 4_096 && bit_length(exponent) <= 256).then_some(true)
+        }
+    }
+}
+
 /// The [`Digest`] of `hash`, when it names one.
 const fn digest(hash: Hash) -> Option<Digest> {
     match hash {
@@ -661,23 +720,23 @@ pub(crate) fn list(store: &Arc<Store>, overlay: &Arc<Overlay>) -> Result<Signatu
 #[cfg(feature = "signing")]
 fn moment(time: &str) -> Result<i64, PdfError> {
     if time.is_empty() {
-        now()
+        now(VERIFY)
     } else {
         seconds(time).ok_or_else(|| PdfError::new(ErrorCode::InvalidArgument, VERIFY))
     }
 }
 
-/// Seconds since 1970-01-01T00:00:00Z now.
+/// Seconds since 1970-01-01T00:00:00Z now, for `operation`.
 ///
 /// # Errors
 ///
 /// [`ErrorCode::InvalidArgument`] here, where there is no clock.
 #[cfg(all(feature = "signing", target_arch = "wasm32", target_os = "unknown"))]
-fn now() -> Result<i64, PdfError> {
-    Err(PdfError::new(ErrorCode::InvalidArgument, VERIFY))
+fn now(operation: &'static str) -> Result<i64, PdfError> {
+    Err(PdfError::new(ErrorCode::InvalidArgument, operation))
 }
 
-/// Seconds since 1970-01-01T00:00:00Z now.
+/// Seconds since 1970-01-01T00:00:00Z now, for `operation`.
 ///
 /// # Errors
 ///
@@ -686,12 +745,12 @@ fn now() -> Result<i64, PdfError> {
     feature = "signing",
     not(all(target_arch = "wasm32", target_os = "unknown"))
 ))]
-fn now() -> Result<i64, PdfError> {
+fn now(operation: &'static str) -> Result<i64, PdfError> {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .ok()
         .and_then(|elapsed| i64::try_from(elapsed.as_secs()).ok())
-        .ok_or_else(|| PdfError::new(ErrorCode::InvalidArgument, VERIFY))
+        .ok_or_else(|| PdfError::new(ErrorCode::InvalidArgument, operation))
 }
 
 /// The `P` of the `DocMDP` transform among the signature references of the signature dictionary
@@ -822,10 +881,7 @@ pub(crate) fn signed(
 }
 
 /// Fails for a digest, signature algorithm, key type, curve or key size of the signer `signer` of
-/// `cms` the library cannot check.
-///
-/// RSA keys past 4096 bits or with an exponent past 256 bits (FIPS 186-4, B.3.1) are among them,
-/// as are elliptic curve points not uncompressed.
+/// `cms` the library cannot check: one not [`checkable`] among them.
 ///
 /// # Errors
 ///
@@ -848,20 +904,9 @@ fn supported(cms: &Cms<'_>, signer: Option<&Certificate<'_>>) -> Result<(), PdfE
             Some(Scheme::Pkcs1(None)) | None => true,
             Some(Scheme::Other) => false,
         };
-    let key = match signer.and_then(|found| x509::public_key(found.key)) {
-        Some(PublicKey::Ec { curve, point }) => {
-            let size = match curve {
-                Curve::P256 => 65,
-                Curve::P384 => 97,
-            };
-            point.len() == size && point.first() == Some(&4)
-        }
-        Some(PublicKey::Other) => false,
-        Some(PublicKey::Rsa { exponent, modulus }) => {
-            bit_length(modulus) <= 4_096 && bit_length(exponent) <= 256
-        }
-        None => true,
-    };
+    let key = signer
+        .and_then(|found| x509::public_key(found.key))
+        .is_none_or(|found| checkable(&found).is_some());
     if algorithms && key {
         Ok(())
     } else {

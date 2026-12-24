@@ -62,11 +62,12 @@ if TYPE_CHECKING:
 
 ANNOTATE = {"closed", "color", "delete", "height", "index", "kind", "quads", "saved"}
 ANNOTATE |= {"mode", "read", "width", "x", "y"}
-REDACT = {"bytes", "cancel", "cipher", "closed", "do", "except", "index", "marks"}
-REDACT |= {"mode", "pages", "read"}
+REDACT = {"bytes", "cancel", "cipher", "closed", "do", "drawn", "except", "index"}
+REDACT |= {"marks", "mode", "pages", "read"}
 # Each read= of redact, and whether it takes index=.
 REDACT_READS = {
     "annotations": True,
+    "content": True,
     "image_raw": False,
     "image_samples": False,
     "mask_samples": False,
@@ -76,7 +77,9 @@ REDACT_READS = {
     "points": True,
     "render": True,
     "text": False,
+    "text_objects": True,
     "thumb": True,
+    "words": True,
 }
 IMAGE_SAMPLES = {"image_raw", "image_samples", "mask_samples"}
 DEPTH = 16  # Deepest nesting of forms whose points are counted.
@@ -345,6 +348,29 @@ def shown_text(content: bytes) -> bytes:
         elif STRING.fullmatch(word):
             strings.append(word)
     return bytes(joined)
+
+
+def page_tokens(document: starlightpdf.Document, index: int, *, whole: bool) -> str:
+    """Return the tokens of page `index`'s content, or of its text objects.
+
+    Strings are hexadecimal, numbers rounded (7.8.2, 9.4.1).
+    """
+    found: list[str] = []
+    inside = False
+    for word in content_tokens(
+        contents(document, entry(kid(document, index), "Contents"))
+    ):
+        inside = inside or word == "BT"
+        if not inside and not whole:
+            continue
+        inside = inside and word != "ET"
+        if STRING.fullmatch(word):
+            found.append(f"<{string_bytes(word).hex()}>")
+        elif NUMBER.fullmatch(word):
+            found.append(rounded(float(word)))
+        else:
+            found.append(word)
+    return " ".join(found) or "none"
 
 
 def is_operator(word: str) -> bool:
@@ -627,8 +653,11 @@ def redact_read(applied: Applied, given: dict[str, str], expected: str) -> str:
     reads: dict[str, Callable[[], str]] = {
         "ok": lambda: "ok",
         "text": lambda: found_text(applied.saved, bytes.fromhex(given["bytes"])),
+        "content": lambda: page_tokens(document, index, whole=True),
+        "text_objects": lambda: page_tokens(document, index, whole=False),
         "annotations": lambda: listing(document, index)[0],
         "thumb": thumb,
+        "words": lambda: words(document, index),
         "painted": counted,
         "points": lambda: points(document, index, applied.marks),
         "pixels": lambda: same(applied, index, [*applied.marks, *excluded]),
@@ -646,6 +675,12 @@ def redact(kind: str, args: list[str], expected: str) -> str:
     given, allowed = redact_given(options, expected)
     document = open_document(source(kind, path), given)
     turned(document, options)
+    index = integer(given.get("index", "0"))
+    if "drawn" in given:
+        x_at, y_at, drawn = given["drawn"].split(",", 2)
+        document.page(index=index).draw_text(
+            text=drawn, x=real_number(x_at), y=real_number(y_at)
+        )
     marks = [mark(item) for item in pieces(given.get("marks", ""), ";", empty=True)]
     for page_index, (x, y, width, height), colour in marks:
         marking: MarkOptions = {"x": x, "y": y, "width": width, "height": height}
@@ -653,7 +688,6 @@ def redact(kind: str, args: list[str], expected: str) -> str:
             marking["color"] = colour
         document.page(index=page_index).add_annotation(None, kind="Redact", **marking)
     listed, areas = survey(document)
-    index = integer(given.get("index", "0"))
     before = snapshot(document, given)
     shown = rendered(document, index) if given["read"] == "pixels" else None
     progress = bounded(allowed) if "cancel" in given else None
@@ -674,3 +708,9 @@ def redact(kind: str, args: list[str], expected: str) -> str:
     page_marks = areas[index] if index < len(areas) else []
     applied = Applied(reopen(saved, given), saved, page_marks, shown)
     return redact_read(applied, given, expected)
+
+
+def words(document: starlightpdf.Document, index: int) -> str:
+    """Return the text of each word of page `index`, ;-separated, or none."""
+    found = document.page(index=index).blocks(unit="Word")
+    return ";".join(block.text for block in found) or "none"

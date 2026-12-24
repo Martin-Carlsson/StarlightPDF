@@ -4,10 +4,8 @@
 use super::VERIFY;
 use crate::cms::Cms;
 use crate::crypto::ecdsa::{self, Curve};
-use crate::crypto::hash::Hash;
+use crate::crypto::hash::{Hash, Hasher};
 use crate::crypto::rsa;
-use crate::crypto::sha1::Sha1;
-use crate::crypto::sha2::{Sha256, Sha384, Sha512};
 use crate::der::{INTEGER, Reader, SEQUENCE};
 use crate::store::Objects;
 use crate::syntax::is_white_space;
@@ -28,50 +26,6 @@ const SIGNATURE_CHECKS: u32 = 16;
 
 /// The `keyUsage` bits `digitalSignature` and `nonRepudiation`.
 const SIGNING: u16 = 0b11;
-
-/// A digest being computed.
-enum Hasher {
-    /// SHA-1.
-    Sha1(Sha1),
-    /// SHA-256.
-    Sha256(Sha256),
-    /// SHA-384.
-    Sha384(Sha384),
-    /// SHA-512.
-    Sha512(Sha512),
-}
-
-impl Hasher {
-    /// The digest of the bytes given.
-    fn finish(self) -> Vec<u8> {
-        match self {
-            Self::Sha1(state) => state.finish().to_vec(),
-            Self::Sha256(state) => state.finish().to_vec(),
-            Self::Sha384(state) => state.finish().to_vec(),
-            Self::Sha512(state) => state.finish().to_vec(),
-        }
-    }
-
-    /// A digest of `hash` over nothing yet.
-    fn new(hash: Hash) -> Self {
-        match hash {
-            Hash::Sha1 => Self::Sha1(Sha1::default()),
-            Hash::Sha256 => Self::Sha256(Sha256::default()),
-            Hash::Sha384 => Self::Sha384(Sha384::default()),
-            Hash::Sha512 => Self::Sha512(Sha512::default()),
-        }
-    }
-
-    /// Hashes more bytes.
-    fn update(&mut self, data: &[u8]) {
-        match *self {
-            Self::Sha1(ref mut state) => state.update(data),
-            Self::Sha256(ref mut state) => state.update(data),
-            Self::Sha384(ref mut state) => state.update(data),
-            Self::Sha512(ref mut state) => state.update(data),
-        }
-    }
-}
 
 /// A search for a path to a root (RFC 5280, 6.1).
 struct Search<'list, 'der> {

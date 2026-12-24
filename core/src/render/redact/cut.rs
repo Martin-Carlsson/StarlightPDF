@@ -791,7 +791,8 @@ pub(super) fn nowhere(out: &mut String, matrix: &Matrix) {
 }
 
 /// What paints `outline` as `name` does, cut where the areas of `marks` that meet `shape`, where
-/// it paints, are and clipped out of them, then clips as it did (8.5.3, 8.5.4).
+/// it paints, are and clipped out of them, then clips as it did, and whether it paints (8.5.3,
+/// 8.5.4).
 ///
 /// # Errors
 ///
@@ -801,7 +802,7 @@ pub(super) fn path(
     (marks, shape): (&Marks, &[Point]),
     outline: Outline,
     name: &[u8],
-) -> Result<String, PdfError> {
+) -> Result<(String, bool), PdfError> {
     let job = run.job;
     if outline.over {
         return Err(job.limit());
@@ -830,7 +831,7 @@ pub(super) fn path(
     {
         last.closed = true;
     }
-    let mut out = String::new();
+    let (mut out, mut paints) = (String::new(), false);
     if name != b"n" {
         out.push('q');
         excluded(&mut out, &areas, &inverse);
@@ -840,13 +841,23 @@ pub(super) fn path(
             _ => None,
         };
         if let Some(filling) = rule {
+            let before = out.len();
             chorded(job, &mut out, &areas, &subpaths)?;
-            out.push_str(filling);
+            if out.len() > before {
+                out.push_str(filling);
+                paints = true;
+            }
         }
         if matches!(name, b"B" | b"B*" | b"b" | b"b*" | b"S" | b"s") {
+            let before = out.len();
             stroked(job, &mut out, &areas, (&subpaths, &run.state.style))?;
+            paints |= out.len() > before;
         }
-        out.push_str(" Q");
+        if paints {
+            out.push_str(" Q");
+        } else {
+            out.clear();
+        }
     }
     if let Some(even) = outline.clip {
         let before = out.len();
@@ -857,7 +868,7 @@ pub(super) fn path(
         }
         out.push_str(if even { " W* n" } else { " W n" });
     }
-    Ok(out)
+    Ok((out, paints))
 }
 
 /// The pieces of a stroke's subpath that `items`, met walking it, leave; `dashed`, a closed one

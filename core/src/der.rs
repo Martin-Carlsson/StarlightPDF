@@ -170,6 +170,32 @@ fn digits(pair: &[u8]) -> Option<u8> {
     }
 }
 
+/// The element of tag `tag` whose contents are `parts`, one after another, its length in the
+/// fewest octets (X.690, 8.1, 10.1).
+#[cfg(feature = "signing")]
+pub(crate) fn encoded(tag: u8, parts: &[&[u8]]) -> Vec<u8> {
+    let length = parts
+        .iter()
+        .fold(0_usize, |sum, part| sum.saturating_add(part.len()));
+    let mut out = vec![tag];
+    match u8::try_from(length) {
+        Ok(short) if short < 0x80 => out.push(short),
+        Ok(_) | Err(_) => {
+            let count = usize::BITS
+                .saturating_sub(length.leading_zeros())
+                .div_ceil(8);
+            out.push(0x80 | u8::try_from(count).unwrap_or_default());
+            out.extend((0..count).rev().map(|at| {
+                u8::try_from(length.wrapping_shr(at.wrapping_mul(8)) & 0xFF).unwrap_or_default()
+            }));
+        }
+    }
+    for part in parts {
+        out.extend_from_slice(part);
+    }
+    out
+}
+
 /// The days of `month` in `year`.
 const fn month_days(year: i64, month: u8) -> u8 {
     match month {
@@ -185,6 +211,13 @@ const fn month_days(year: i64, month: u8) -> u8 {
         4 | 6 | 9 | 11 => 30,
         _ => 31,
     }
+}
+
+/// The `SET OF` the elements `items`, in DER's order (X.690, 11.6).
+#[cfg(feature = "signing")]
+pub(crate) fn set_of(mut items: Vec<Vec<u8>>) -> Vec<u8> {
+    items.sort_unstable();
+    encoded(SET, &items.iter().map(Vec::as_slice).collect::<Vec<_>>())
 }
 
 /// The value of non-negative `INTEGER` contents `contents` when it fits (X.690, 8.3).

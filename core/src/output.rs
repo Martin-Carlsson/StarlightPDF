@@ -101,7 +101,12 @@ impl FileTarget {
         let mut attempt = 0_u32;
         loop {
             let path = self.target.with_file_name(format!(".{name}.{attempt}.tmp"));
-            match OpenOptions::new().write(true).create_new(true).open(&path) {
+            match OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .open(&path)
+            {
                 Ok(file) => return Ok((file, path)),
                 Err(error) if error.kind() == ErrorKind::AlreadyExists && attempt < 1000 => {
                     attempt = attempt.saturating_add(1);
@@ -248,6 +253,34 @@ impl Sink {
             file: None,
             memory: Some(memory),
         })
+    }
+
+    /// The target of a file sink; `None` for another sink.
+    #[cfg(feature = "signing")]
+    pub(crate) fn path(&self) -> Option<&Path> {
+        self.file.as_ref().map(|file| file.target.as_path())
+    }
+
+    /// `edit` of the file a file sink's operation under way has written, before it replaces the
+    /// target.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotSeekable`] for another sink or before a write; `edit`'s error.
+    #[cfg(feature = "signing")]
+    pub(crate) fn pending<T, F>(&self, operation: &'static str, edit: F) -> Result<T, PdfError>
+    where
+        F: FnOnce(&mut File) -> Result<T, PdfError>,
+    {
+        let unwritten = || PdfError::new(ErrorCode::NotSeekable, operation);
+        let file = self.file.as_ref().ok_or_else(unwritten)?;
+        let mut pending = file.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        let edited = match pending.as_mut() {
+            Some(&mut (ref mut written, _)) => edit(written),
+            None => Err(unwritten()),
+        };
+        drop(pending);
+        edited
     }
 
     /// Takes the sink for one operation, until the guard drops.

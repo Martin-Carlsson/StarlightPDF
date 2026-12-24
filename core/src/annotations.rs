@@ -789,7 +789,7 @@ pub(crate) fn add(
 /// # Errors
 ///
 /// [`ErrorCode::Malformed`] for a damaged object or `Annots` not an array, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::StaleHandle`] once a part's source changed.
-fn annots(
+pub(crate) fn annots(
     objects: Objects<'_>,
     overlay: &Overlay,
     dictionary: &Object,
