@@ -201,10 +201,9 @@ def changes(applied: Applied, index: int, areas: list[Area], others: list[Area])
     outside = same(applied, index, [*areas, *others])
     earlier, later = applied.before, rendered(applied.document, index)
     inside = earlier is not None and any(
-        earlier.pixel(column, row) != later.pixel(column, row)
-        for row in range(later.height)
-        for column in range(later.width)
-        if any(found.overlaps(column, row) for found in areas)
+        found.overlaps(column, row)
+        for column, row in earlier.differing(later)
+        for found in areas
     )
     return f"inside={'changed' if inside else 'unchanged'} outside={outside}"
 

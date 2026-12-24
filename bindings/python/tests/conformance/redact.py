@@ -589,10 +589,8 @@ def same(applied: Applied, index: int, excluded: list[Area]) -> str:
         msg = "no render before, or one of another size"
         raise ValueError(msg)
     differ = sum(
-        earlier.pixel(column, row) != later.pixel(column, row)
-        for row in range(later.height)
-        for column in range(later.width)
-        if not any(found.overlaps(column, row) for found in excluded)
+        not any(found.overlaps(column, row) for found in excluded)
+        for column, row in earlier.differing(later)
     )
     return "same" if differ == 0 else f"{differ} differ"
 
