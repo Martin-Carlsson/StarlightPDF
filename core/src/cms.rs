@@ -3,6 +3,8 @@
 use core::ptr;
 
 use crate::der::{self, INTEGER, OCTET_STRING, OID, Reader, SEQUENCE, SET};
+#[cfg(feature = "signing")]
+use crate::der::{NULL, encoded, set_of};
 use crate::x509::{Algorithm, Certificate, algorithm};
 
 /// `id-contentType` (RFC 5652, 11.1).
@@ -17,6 +19,18 @@ const MESSAGE_DIGEST: &[u8] = &[0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x09, 
 
 /// `id-signedData` (RFC 5652, 5.1).
 const SIGNED_DATA: &[u8] = &[0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x07, 0x02];
+
+/// `id-aa-signingCertificateV2` (RFC 5035, 3).
+#[cfg(feature = "signing")]
+const SIGNING_CERTIFICATE_V2: &[u8] = &[
+    0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x09, 0x10, 0x02, 0x2F,
+];
+
+/// `id-aa-signatureTimeStampToken` (RFC 3161, Appendix A).
+#[cfg(feature = "signing")]
+const TIME_STAMP_TOKEN: &[u8] = &[
+    0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x09, 0x10, 0x02, 0x0E,
+];
 
 /// Signed attributes (RFC 5652, 5.3).
 #[cfg(feature = "signing")]
@@ -210,6 +224,31 @@ impl<'der> Signer<'der> {
     }
 }
 
+/// An `Attribute` of type `kind` and the one value `value` (RFC 5652, 5.3).
+#[cfg(feature = "signing")]
+fn attribute(kind: &[u8], value: &[u8]) -> Vec<u8> {
+    encoded(SEQUENCE, &[&encoded(OID, &[kind]), &encoded(SET, &[value])])
+}
+
+/// The signed attributes, a DER `SET OF` (RFC 5652, 5.3).
+///
+/// Content type `id-data`, message digest `digest` and signing-certificate-v2 of one
+/// `ESSCertIDv2` without `issuerSerial`, of the signer certificate's digest `certificate` by the
+/// digest algorithm `algorithm`, left out for SHA-256, its default (11.1, 11.2; RFC 5035, 3).
+#[cfg(feature = "signing")]
+pub(crate) fn attributes(digest: &[u8], certificate: &[u8], algorithm: Option<&[u8]>) -> Vec<u8> {
+    let named = algorithm.map_or_else(Vec::new, |oid| encoded(SEQUENCE, &[&encoded(OID, &[oid])]));
+    let identifier = encoded(SEQUENCE, &[&named, &encoded(OCTET_STRING, &[certificate])]);
+    set_of(vec![
+        attribute(CONTENT_TYPE, &encoded(OID, &[DATA])),
+        attribute(MESSAGE_DIGEST, &encoded(OCTET_STRING, &[digest])),
+        attribute(
+            SIGNING_CERTIFICATE_V2,
+            &encoded(SEQUENCE, &[&encoded(SEQUENCE, &[&identifier])]),
+        ),
+    ])
+}
+
 /// The message digest of signed attributes `contents`, when they hold one content type, equal to
 /// `content_type`, and one message digest (RFC 5652, 5.3, 11.1, 11.2).
 fn signed<'der>(contents: &'der [u8], content_type: &[u8]) -> Option<&'der [u8]> {
@@ -236,4 +275,60 @@ fn signed<'der>(contents: &'der [u8], content_type: &[u8]) -> Option<&'der [u8]>
         }
     }
     digest.filter(|_found| typed)
+}
+
+/// A `ContentInfo` of `SignedData` without content (RFC 5652, 3, 5.1).
+///
+/// Of digest algorithm `digest`, the certificates `certificates` as given, and one `SignerInfo`
+/// naming `signer` by issuer and serial number, of the signed attributes `attributes`, a DER
+/// `SET OF`, and `signature` by the signature algorithm `scheme`, its parameters `NULL` for RSA
+/// (RFC 5754, 3.2, 3.3), and, unless empty, the unsigned attribute signatureTimeStampToken
+/// `timestamp` (5.3; RFC 3161, Appendix A). Object identifiers are contents octets.
+#[cfg(feature = "signing")]
+pub(crate) fn signed_data(
+    (signer, certificates): (&Certificate<'_>, &[u8]),
+    (digest, scheme, rsa): (&[u8], &[u8], bool),
+    (attributes, signature, timestamp): (&[u8], &[u8], &[u8]),
+) -> Vec<u8> {
+    let version = encoded(INTEGER, &[&[1]]);
+    let digest_algorithm = encoded(SEQUENCE, &[&encoded(OID, &[digest])]);
+    let null: &[u8] = if rsa { &[NULL, 0] } else { &[] };
+    let signature_algorithm = encoded(SEQUENCE, &[&encoded(OID, &[scheme]), null]);
+    // `[0] IMPLICIT` (5.3).
+    let implicit = attributes.get(1..).unwrap_or_default();
+    let unsigned = if timestamp.is_empty() {
+        Vec::new()
+    } else {
+        encoded(0xA1, &[&attribute(TIME_STAMP_TOKEN, timestamp)])
+    };
+    let info = encoded(
+        SEQUENCE,
+        &[
+            &version,
+            &encoded(
+                SEQUENCE,
+                &[signer.issuer, &encoded(INTEGER, &[signer.serial])],
+            ),
+            &digest_algorithm,
+            &[0xA0],
+            implicit,
+            &signature_algorithm,
+            &encoded(OCTET_STRING, &[signature]),
+            &unsigned,
+        ],
+    );
+    let data = encoded(
+        SEQUENCE,
+        &[
+            &version,
+            &encoded(SET, &[&digest_algorithm]),
+            &encoded(SEQUENCE, &[&encoded(OID, &[DATA])]),
+            &encoded(0xA0, &[certificates]),
+            &encoded(SET, &[&info]),
+        ],
+    );
+    encoded(
+        SEQUENCE,
+        &[&encoded(OID, &[SIGNED_DATA]), &encoded(0xA0, &[&data])],
+    )
 }
