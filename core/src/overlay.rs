@@ -15,6 +15,7 @@ use crate::object_stream::Sequences;
 use crate::objects::{ObjectId, XrefKind};
 use crate::page::tree::Cursor;
 use crate::page::{Ladders, Stop};
+use crate::part::Pages;
 use crate::pull::Pull;
 use crate::store::{Held, Objects, Store};
 #[cfg(feature = "rendering")]
@@ -747,6 +748,12 @@ impl Overlay {
         });
     }
 
+    /// Keeps the page index `pages`, read from after `changes` changes with the store's rebuilt
+    /// state `rebuilt`, for [`Self::page_index`].
+    pub(crate) fn keep_page_index(&self, (changes, rebuilt): (u64, bool), pages: Arc<Pages>) {
+        self.walk(|walked| walked.pages = Some((changes, rebuilt, pages)));
+    }
+
     /// Drops what [`Self::keep_wrong`] kept up to `changes` changes with the store's rebuilt state
     /// `rebuilt`, as a walk of the whole tree begun then found every `Count` right.
     pub(crate) fn keep_right(&self, (changes, rebuilt): (u64, bool)) {
@@ -899,6 +906,21 @@ impl Overlay {
     /// One more than the highest object number in use, the source's included.
     pub(crate) fn next(&self) -> u32 {
         self.edits().next
+    }
+
+    /// The page index [`Self::keep_page_index`] kept while the overlay and the store's rebuilt
+    /// state are as `key` gives them.
+    pub(crate) fn page_index(&self, (changes, rebuilt): (u64, bool)) -> Option<Arc<Pages>> {
+        if !self.walking.load(Ordering::Acquire) {
+            return None;
+        }
+        self.walked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .and_then(|walked| walked.pages.as_ref())
+            .filter(|kept| kept.0 == changes && kept.1 == rebuilt)
+            .map(|kept| Arc::clone(&kept.2))
     }
 
     /// Whether content was redacted, so that the source's bytes must not be kept.
@@ -1438,6 +1460,8 @@ struct Walked {
     /// The values of a key and `Parent` of page tree nodes read from the source, the last read
     /// first, and whether the store was rebuilt when they were read.
     nodes: (bool, VecDeque<Node>),
+    /// The page index, with the changes and whether the store was rebuilt when its read began.
+    pages: Option<(u64, bool, Arc<Pages>)>,
     /// The first node a walk found a wrong `Count` at, by number, 0 for a root written in the
     /// catalog, or kid it skipped, with the changes and whether the store was rebuilt when it
     /// began, and the deviation's message.

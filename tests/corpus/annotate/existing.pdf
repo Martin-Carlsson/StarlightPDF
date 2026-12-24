@@ -1,0 +1,55 @@
+%PDF-2.0
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> /Contents 4 0 R /Annots [5 0 R 6 0 R 7 0 R << /Type /Annot /Subtype /Square /Rect [120 20 180 60] /P 3 0 R >>] >>
+endobj
+4 0 obj
+<< /Length 0 >>
+stream
+
+endstream
+endobj
+5 0 obj
+<< /Type /Annot /Subtype /FreeText /Rect [20 140 100 180] /DA (0 g) /AP << /N 8 0 R >> /P 3 0 R >>
+endobj
+6 0 obj
+<< /Type /Annot /Subtype /Stamp /Rect [120 140 180 180] /Name /Approved /P 3 0 R >>
+endobj
+7 0 obj
+<< /Type /Annot /Subtype /Square /Rect [20 20 100 80] /C [1 0 0] /AP << /N 9 0 R >> /P 3 0 R >>
+endobj
+8 0 obj
+<< /Type /XObject /Subtype /Form /BBox [0 0 80 40] /Resources << >> /Length 23 >>
+stream
+0 0 1 rg 0 0 80 40 re f
+endstream
+endobj
+9 0 obj
+<< /Type /XObject /Subtype /Form /BBox [0 0 80 60] /Resources << >> /Length 23 >>
+stream
+0 1 0 rg 0 0 80 60 re f
+endstream
+endobj
+xref
+0 10
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000121 00000 n 
+0000000320 00000 n 
+0000000369 00000 n 
+0000000483 00000 n 
+0000000582 00000 n 
+0000000693 00000 n 
+0000000831 00000 n 
+trailer
+<< /Size 10 /Root 1 0 R >>
+startxref
+969
+%%EOF

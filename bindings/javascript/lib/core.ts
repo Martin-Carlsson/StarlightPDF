@@ -27,6 +27,7 @@ import type {
   ResourcePolicyOptions,
   SaveOptions,
   SaveReport,
+  SetAnnotationInfoOptions,
   SetBoundaryOptions,
   SignatureInfo,
   SplitOptions,
@@ -118,6 +119,7 @@ export interface Signatures {
     SaveReport,
   ];
   scaleBy: [{ options: { readonly scale: number }; page: number }, undefined];
+  setAnnotationInfo: [{ annotation: number; options: SetAnnotationInfoOptions }, undefined];
   setBoundary: [{ options: SetBoundaryOptions; page: number }, undefined];
   setInfoDictionary: [{ document: number; options: { readonly [K in keyof InfoDictionary]?: string } }, undefined];
   setRotation: [{ options: { readonly degrees: number }; page: number }, undefined];
@@ -385,6 +387,9 @@ const operations: { [K in Name]: (arg: Signatures[K][0]) => Signatures[K][1] } =
   },
   scaleBy({ options, page }) {
     get(pages, page).scaleBy(options);
+  },
+  setAnnotationInfo({ annotation, options }) {
+    get(annotations, annotation).setInfo(options);
   },
   setBoundary({ options, page }) {
     get(pages, page).setBoundary(options);

@@ -126,6 +126,7 @@ function unloaded<K extends Name>(name: K, arg: Signatures[K][0], why: string): 
     rotation: "Page.rotation",
     save: "Document.save",
     scaleBy: "Page.scaleBy",
+    setAnnotationInfo: "Annotation.setInfo",
     setBoundary: "Page.setBoundary",
     setInfoDictionary: "Document.setInfoDictionary",
     setRotation: "Page.setRotation",
@@ -518,6 +519,9 @@ export type AnnotationKind =
   | "Underline"
   | "Widget";
 
+/** How a line ends at its last point (ISO 32000-2:2020, 12.5.6.7). */
+export type LineEnding = "ClosedArrow" | "OpenArrow" | "Plain";
+
 /** A blend mode (ISO 32000-2:2020, 11.3.5). */
 export type BlendMode =
   | "Color"
@@ -873,14 +877,32 @@ export interface Deviation {
   readonly page: number | null;
 }
 
-/** An annotation's kind, place in points from the top-left of the displayed page, colour and quadrilaterals. */
+/** An annotation's properties; places in points from the top-left of the displayed page; empty for none. */
 export interface AnnotationInfo {
-  /** A redaction mark's interior colour, else the colour; empty for none. */
+  /** Of every kind but `Widget` and `Media`. */
+  readonly author: string;
+  /** A redaction mark's interior colour, else the colour. */
   readonly color: string;
+  readonly contents: string;
   readonly height: number;
+  /** A note's icon. */
+  readonly icon: string;
   readonly kind: AnnotationKind;
+  /** Of a line or polyline. */
+  readonly lineEnding: LineEnding;
+  /** ISO date. */
+  readonly modified: string;
+  /** File name of attached data. */
+  readonly name: string;
+  readonly opacity: number;
+  /** SVG path data of a line, polygon, polyline or ink. */
+  readonly path: string;
+  /** Has a popup. */
+  readonly popup: boolean;
   /** Eight numbers per quadrilateral. */
   readonly quads: readonly number[];
+  /** A link's target, as `BookmarkInfo.target`. */
+  readonly target: string;
   readonly width: number;
   readonly x: number;
   readonly y: number;
@@ -899,13 +921,43 @@ export interface Block {
 
 /** Options for `Page.addAnnotation`; points from the top-left of the displayed page. */
 export interface AddAnnotationOptions {
-  /** For `Redact`, its interior colour: `#rgb`, `#rrggbb` or `device-cmyk()`; unset or empty none. */
+  readonly author?: string;
+  /** `#rgb`, `#rrggbb` or `device-cmyk()`, for `Redact` its interior colour; unset or empty the kind's default. */
   readonly color?: string;
+  readonly contents?: string;
   readonly height?: number;
-  /** Only `Redact` is implemented. Unset: `Note`. */
+  /** A `Note`'s icon; unset or empty `Note`. */
+  readonly icon?: string;
+  /** Unset: `Note`. */
   readonly kind?: AnnotationKind;
+  /** At a line's or polyline's last point; unset: `Plain`. */
+  readonly lineEnding?: LineEnding;
+  /** File name of attached data. */
+  readonly name?: string;
+  /** Unset: 1. */
+  readonly opacity?: number;
+  /** SVG path data of straight segments for `Line`, `Polygon`, `Polyline` and `Ink`. */
+  readonly path?: string;
+  /** Adds a `Note`'s popup. */
+  readonly popup?: boolean;
   /** Eight numbers per quadrilateral; unset or empty: the rectangle. */
   readonly quads?: readonly number[];
+  /** A `Link`'s target, as `BookmarkInfo.target`. */
+  readonly target?: string;
+  readonly width?: number;
+  readonly x?: number;
+  readonly y?: number;
+}
+
+/** Options for `Annotation.setInfo`, as `AddAnnotationOptions`; unset changes nothing, an empty string removes. */
+export interface SetAnnotationInfoOptions {
+  readonly author?: string;
+  /** Empty: the kind's default. */
+  readonly color?: string;
+  readonly contents?: string;
+  readonly height?: number;
+  readonly opacity?: number;
+  readonly target?: string;
   readonly width?: number;
   readonly x?: number;
   readonly y?: number;
@@ -927,9 +979,14 @@ export class Annotation {
     return call("deleteAnnotation", handles.get(this) ?? 0);
   }
 
-  /** Its kind, place, colour and quadrilaterals. */
+  /** Its properties. */
   async info(): Promise<AnnotationInfo> {
     return call("annotationInfo", handles.get(this) ?? 0);
+  }
+
+  /** Sets the properties `options` gives. */
+  async setInfo(options: SetAnnotationInfoOptions): Promise<void> {
+    return call("setAnnotationInfo", { annotation: handles.get(this) ?? 0, options });
   }
 }
 
@@ -1120,7 +1177,7 @@ export class Page {
 
   private constructor() {}
 
-  /** Adds an annotation with `data`, which must be `null` for `Redact`, the only kind implemented. */
+  /** Adds an annotation with `data`, which must be `null` for the kinds implemented. */
   async addAnnotation(data: Source | null, options: AddAnnotationOptions): Promise<Annotation> {
     const arg = { data: data === null ? null : (handles.get(data) ?? 0), options, page: handles.get(this) ?? 0 };
     return newAnnotation(await call("addAnnotation", arg));

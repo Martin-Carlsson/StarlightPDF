@@ -1,0 +1,33 @@
+# annotation_bytes|annotation_file <path> [index=N] [open keys] [add=<Kind> <property>=...] [at=K] [set_<property>=...] [saved] read=<read> [except=x,y,w,h;...]
+#   add=<Kind> adds an annotation to page index= (default 0) with x= y= width= height= quads=<8k numbers> path=<SVG path data> icon= popup line_ending= target=
+#   author= contents= color= opacity= name=; at=K picks instead the page's Kth annotation, counted after the add. set_author= set_color= set_contents= set_height=
+#   set_opacity= set_target= set_width= set_x= set_y= then set those properties of it, an empty string given as such. saved saves twice (the same bytes), opens the save
+#   strict and picks the annotation where the page first listed one of the same info. A failed add or set gives its code, then ' changed' unless a save after gives
+#   the same bytes as one before. read=info: 'Kind x,y,w,h' then '|key=value' for author, color, contents, icon, line_ending, modified, name, opacity, path,
+#   popup (true or false), quads, target, numbers to 4 fraction digits; read=list: the page's annotations as annotate in redact.tsv; read=warnings: the clauses of the
+#   document's warnings after reading every annotation of the page and rendering it, ';'-joined, or none; read=render: WxH x,y=rrggbb[~T] as in render.tsv;
+#   read=changes: 'inside=changed' when a pixel touching the annotation's rectangle (before a set, and after) differs between renders before the add or set and after,
+#   else 'inside=unchanged', then ' outside=same' or ' outside=N differ' for the pixels touching neither nor except=. Without rendering, render and changes give
+#   what is expected. Clauses are ISO 32000-2:2020. Positions are points on the page as displayed, from its top left; renders are at 72 per inch, a point a pixel.
+# 12.5.6.5, 12.6.4.8: a link's target is its URI action's URI
+annotation_bytes	tests/corpus/redact/annotations.pdf	at=0	read=info	Link 60,70,30,20|author=|color=|contents=|icon=|line_ending=Plain|modified=|name=|opacity=1|path=|popup=false|quads=|target=http://example.invalid/LINKURIGONE
+annotation_file	tests/corpus/redact/annotations.pdf	at=0	read=info	Link 60,70,30,20|author=|color=|contents=|icon=|line_ending=Plain|modified=|name=|opacity=1|path=|popup=false|quads=|target=http://example.invalid/LINKURIGONE
+# 12.5.2, 12.5.6.2, 12.5.6.4: a note's Contents and Popup; without Name its icon is Note
+annotation_bytes	tests/corpus/redact/annotations.pdf	at=1	read=info	Note 120,20,20,20|author=|color=|contents=NOTEMEETSGONE|icon=Note|line_ending=Plain|modified=|name=|opacity=1|path=|popup=true|quads=|target=
+# 12.7.4.1: a widget's T is its field's name, no author
+annotation_bytes	tests/corpus/redact/annotations.pdf	at=3	read=info	Widget 100,90,40,20|author=|color=|contents=|icon=|line_ending=Plain|modified=|name=|opacity=1|path=|popup=false|quads=|target=
+# 12.5.6.2, 12.5.6.4, 7.9.2.2, 7.9.4: a markup annotation's T in UTF-16BE, its M with a time zone, a note's Name
+annotation_bytes	tests/corpus/annotate/markup.pdf	at=0	read=info	Note 20,20,20,20|author=Zoë|color=|contents=|icon=Key|line_ending=Plain|modified=2026-12-24T12:00:00+01:00|name=|opacity=1|path=|popup=false|quads=|target=
+annotation_file	tests/corpus/annotate/markup.pdf	at=0	read=info	Note 20,20,20,20|author=Zoë|color=|contents=|icon=Key|line_ending=Plain|modified=2026-12-24T12:00:00+01:00|name=|opacity=1|path=|popup=false|quads=|target=
+# 12.5.6.7: a line's L as path; its ending at the last point, LE's second name
+annotation_bytes	tests/corpus/annotate/markup.pdf	at=1	read=info	Line 15,15,110,60|author=Ada|color=|contents=|icon=|line_ending=ClosedArrow|modified=2026-01-02T03:04:05Z|name=|opacity=1|path=M 20 20 L 120 70|popup=false|quads=|target=
+# 12.5.6.9: a polyline's and a polygon's Vertices as path, a polygon closed by Z
+annotation_bytes	tests/corpus/annotate/markup.pdf	at=2	read=info	Polyline 15,95,90,50|author=|color=|contents=|icon=|line_ending=OpenArrow|modified=|name=|opacity=1|path=M 20 100 L 60 140 L 100 100|popup=false|quads=|target=
+annotation_bytes	tests/corpus/annotate/markup.pdf	at=3	read=info	Polygon 115,95,70,50|author=|color=|contents=|icon=|line_ending=Plain|modified=|name=|opacity=1|path=M 120 100 L 180 100 L 150 140 Z|popup=false|quads=|target=
+# 12.5.6.13: each InkList run starts with M
+annotation_bytes	tests/corpus/annotate/markup.pdf	at=4	read=info	Ink 15,155,70,30|author=|color=|contents=|icon=|line_ending=Plain|modified=|name=|opacity=1|path=M 20 160 L 40 180 M 60 160 L 80 160 L 80 180|popup=false|quads=|target=
+# An ending the API does not name reads as Plain; an M that is no date (7.9.4) as none
+annotation_bytes	tests/corpus/annotate/markup.pdf	at=5	read=info	Line 115,155,70,30|author=|color=|contents=|icon=|line_ending=Plain|modified=|name=|opacity=1|path=M 120 160 L 180 180|popup=false|quads=|target=
+# 7.3.10: an L that is a reference to itself reads as no path, a deviation strict rejects
+annotation_bytes	tests/corpus/annotate/foreign.pdf	at=0	read=info	Line 15,15,110,60|author=|color=|contents=|icon=|line_ending=Plain|modified=|name=|opacity=1|path=|popup=false|quads=|target=
+annotation_bytes	tests/corpus/annotate/foreign.pdf	strict	at=0	read=info	Malformed

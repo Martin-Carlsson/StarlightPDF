@@ -1,7 +1,7 @@
 //! Drawing SVG path data on a page (SVG 2, 9; ISO 32000-2:2020, 8.4.3, 8.5).
 
 mod arc;
-mod data;
+pub(crate) mod data;
 
 use super::Page;
 use super::append::{append, opacity};
@@ -25,7 +25,7 @@ const LEAST_DASH: i128 = 1_000_000;
 
 /// The operators that set the colour `paint`, by its components `names`, RGB and CMYK; none for
 /// an empty one (ISO 32000-2:2020, 8.6.8).
-pub(super) fn coloured(paint: &str, names: [&str; 2]) -> Option<String> {
+pub(crate) fn coloured(paint: &str, names: [&str; 2]) -> Option<String> {
     let mut out = String::new();
     if paint.is_empty() {
         return Some(out);

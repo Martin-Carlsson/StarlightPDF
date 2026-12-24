@@ -51,7 +51,6 @@ To move or delete pages today, build a new document with `Document.insert_pages`
 
 | Method                                         | Planned for                  |
 | ---------------------------------------------- | ---------------------------- |
-| `Annotation.set_info`                          | Changing an annotation       |
 | `Annotation.write_to`                          | Writing an annotation's data |
 | `Document.generate_appearances`                | Appearance streams           |
 | `Document.export_data`, `Document.import_data` | FDF, XFDF, JSON, XML         |
@@ -124,7 +123,9 @@ These operations work, but the listed values fail `NotImplemented`. Columns JS a
 | `Page.render`         | `format` `Tiff` or `Heif`                                                                     | Yes    | Yes    |
 |                       | `color_space` `Cmyk`                                                                          | Yes    | Yes    |
 |                       | `hidden_layers` not empty                                                                     | Yes    | Yes    |
-| `Page.add_annotation` | `kind` other than `Redact`, including the default `Note`                                      | Yes    | Yes    |
+| `Page.add_annotation` | `kind` `FreeText`, `RubberStamp`, `FileAttachment`, `Media` or `Model3d`                      | Yes    | Yes    |
+|                       | `kind` `Popup`, `Widget` or `Other`; a `javascript:` `target`                                 | Yes    | Yes    |
+| `Annotation.set_info` | a `javascript:` `target`                                                                      | Yes    | Yes    |
 | `Page.draw_image`     | `mask` or `layer` set                                                                         | `mask` | `mask` |
 | `Page.draw_path`      | `fill` or `stroke` a gradient; `pattern` set                                                  | Yes    | Yes    |
 |                       | `layer` set                                                                                   | No     | No     |
@@ -141,9 +142,8 @@ No layer can be made yet, so the bindings type `hidden_layers` as empty and `lay
 
 Rust only; the bindings do not expose these fields.
 
-| Options                | Ignored fields                                                                            |
-| ---------------------- | ----------------------------------------------------------------------------------------- |
-| `OpenOptions`          | `private_key`: certificate decryption is not used yet                                     |
-| `AddAnnotationOptions` | `author`, `contents`, `icon`, `line_ending`, `name`, `opacity`, `path`, `popup`, `target` |
+| Options       | Ignored fields                                        |
+| ------------- | ----------------------------------------------------- |
+| `OpenOptions` | `private_key`: certificate decryption is not used yet |
 
 See each feature page's Limits section for partial behaviour that does not fail, and [Error codes](/docs/reference/error-codes) for `NotImplemented` (14).

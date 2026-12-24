@@ -2,6 +2,8 @@
 
 extern crate alloc;
 
+#[path = "conformance/annotation.rs"]
+mod annotation;
 #[path = "conformance/blocks.rs"]
 mod blocks;
 #[path = "conformance/bookmarks.rs"]
@@ -607,6 +609,7 @@ fn call(operation: &str, args: &[&str], expected: &str) -> Result<String, String
         found
     };
     let family_call: Option<Delegate> = match family {
+        "annotation" => Some(annotation::call),
         "render" => Some(render::call),
         "blocks" => Some(blocks::call),
         "bookmarks" => Some(bookmarks::call),
