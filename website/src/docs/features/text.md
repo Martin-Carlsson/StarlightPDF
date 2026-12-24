@@ -99,7 +99,7 @@ import { Sink } from "starlightpdf";
 
 const markdown = await Sink.inMemory();
 await document.convertTo(markdown, null, { format: "Markdown" });
-process.stdout.write(await markdown.takeBytes()); // AB
+console.log(new TextDecoder().decode(await markdown.takeBytes())); // AB
 ```
 ```python
 from starlightpdf import Sink
