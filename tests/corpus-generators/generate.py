@@ -35,6 +35,7 @@ import reduce
 import repair
 import salvage
 import save
+import search
 import security
 import seeds
 import signatures
@@ -79,6 +80,7 @@ def main() -> None:
         repair.files(),
         salvage.files(),
         save.files(),
+        search.files(),
         security.files(),
         seeds.files(),
         signatures.files(),

@@ -22,6 +22,8 @@ mod optimize;
 mod redact;
 #[path = "conformance/render.rs"]
 mod render;
+#[path = "conformance/search.rs"]
+mod search;
 #[path = "conformance/sfnt.rs"]
 mod sfnt;
 #[path = "conformance/signatures.rs"]
@@ -611,6 +613,7 @@ fn call(operation: &str, args: &[&str], expected: &str) -> Result<String, String
         "blocks" => Some(blocks::call),
         "bookmarks" => Some(bookmarks::call),
         "fields" => Some(forms::call),
+        "search" => Some(search::call),
         "signatures" => Some(signatures::call),
         "insert_pages" => Some(insert::call),
         _ => None,

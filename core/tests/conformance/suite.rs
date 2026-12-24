@@ -61,6 +61,7 @@ suites!(
     rotation_tsv,
     save_tsv,
     scale_by_tsv,
+    search_tsv,
     set_boundary_tsv,
     set_value_checkbox_tsv,
     set_value_choice_tsv,
