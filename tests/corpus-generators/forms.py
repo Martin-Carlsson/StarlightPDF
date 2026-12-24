@@ -34,6 +34,7 @@ MULTILINE = 1 << 12
 RADIO, PUSHBUTTON = 1 << 15, 1 << 16
 COMBO, EDIT, MULTI_SELECT = 1 << 17, 1 << 18, 1 << 21
 COMB, RICH_TEXT = 1 << 24, 1 << 25
+UNISON = 1 << 25
 XDP = b'<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"/>'
 
 
@@ -307,6 +308,55 @@ def buttons() -> bytes:
         ),
     )
     return doc.finish(f"/Fields [{refs([agree, size, done])}]", [box(200, 200)])
+
+
+def on_states() -> bytes:
+    """Return button fields, off, 200 by 200, each widget 40 square (12.7.5.2).
+
+    Plan, radio buttons in unison of on states 1, 0 and 1, their Opt Plus, Basic and
+    Plus, at 100 150, 100 100 and 100 50. Checkboxes at x 20: Escaped, on state
+    Café (#) in UTF-8, at y 150; Latin, on state Jä in ISO Latin-1, at y 100; Bare,
+    with only Off, at y 50; Loop, its AP a reference to itself (7.3.10), at y 0.
+    """
+    objects = Objects()
+    doc = Form(objects, 1)
+    (page,) = doc.pages
+    green = painted(objects, "0 1 0 rg 0 0 40 40 re f", 40, 40)
+    red = painted(objects, "1 0 0 rg 0 0 40 40 re f", 40, 40)
+    plan = objects.new()
+    kids = [
+        doc.on(
+            page,
+            widget(
+                f"100 {y} 140 {y + 40}",
+                f"/Parent {plan} 0 R /AS /Off {states(on, green, red)}",
+            ),
+        )
+        for on, y in (("1", 150), ("0", 100), ("1", 50))
+    ]
+    objects.put(
+        plan,
+        f"<< {BTN} /Ff {RADIO | UNISON} /T (Plan) /Opt [(Plus) (Basic) (Plus)] "
+        f"/V /Off /Kids [{refs(kids)}] >>",
+    )
+    itself = objects.new()
+    objects.put(itself, f"{itself} 0 R")
+    rest = [
+        ("Escaped", 150, states("Caf#C3#A9#20#28#23#29", green, red)),
+        ("Latin", 100, states("J#E4", green, red)),
+        ("Bare", 50, f"/AP << /N << /Off {red} 0 R >> >>"),
+        ("Loop", 0, f"/AP {itself} 0 R"),
+    ]
+    fields = [
+        doc.on(
+            page,
+            widget(
+                f"20 {y} 60 {y + 40}", f"{BTN} /T ({name}) /V /Off /AS /Off {shown}"
+            ),
+        )
+        for name, y, shown in rest
+    ]
+    return doc.finish(f"/Fields [{refs([plan, *fields])}]", [box(200, 200)])
 
 
 def choices() -> bytes:
@@ -692,6 +742,7 @@ def files() -> dict[str, bytes]:
         "forms/info.pdf": info(),
         "forms/kinds.pdf": kinds(),
         "forms/loop.pdf": loop(),
+        "forms/on-states.pdf": on_states(),
         "forms/stream-value.pdf": streamed(),
         "forms/text.pdf": text(),
         "forms/tree.pdf": tree(),

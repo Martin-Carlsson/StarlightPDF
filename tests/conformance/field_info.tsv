@@ -18,3 +18,11 @@ fields_file	tests/corpus/split/form-fields.pdf	show=kind,page,rect	Name kind=Tex
 # 7.9.3, 12.7.5.3: V as a text stream, Flate compressed in PDFDocEncoding, and in UTF-16BE
 fields_bytes	tests/corpus/forms/stream-value.pdf	show=value	Plain value=Ada Lovelace | Wide value=Malmö
 fields_file	tests/corpus/forms/stream-value.pdf	show=value	Plain value=Ada Lovelace | Wide value=Malmö
+# 12.5.5, 12.7.5.2.3, 12.7.5.2.4: as a checkbox's or radio group's choices the names its widgets' normal appearances
+#   have but Off, in widget order, each once
+fields_bytes	tests/corpus/forms/buttons.pdf	strict	show=choices	Agree choices=Agreed | Size choices=S;M;L | Done choices=Yes
+fields_file	tests/corpus/forms/buttons.pdf	strict	show=choices	Agree choices=Agreed | Size choices=S;M;L | Done choices=Yes
+# on-states.pdf: Plan by its on states 1, 0 and 1, not its Opt; Escaped by its name's UTF-8 (7.3.5); none for Latin,
+#   whose name is no UTF-8, Bare, which has only Off, and Loop, whose AP is a reference to itself (7.3.10)
+fields_bytes	tests/corpus/forms/on-states.pdf	show=value,choices	Plan value=Off choices=1;0 | Escaped value=Off choices=Café (#) | Latin value=Off choices= | Bare value=Off choices= | Loop value=Off choices=
+fields_file	tests/corpus/forms/on-states.pdf	show=value,choices	Plan value=Off choices=1;0 | Escaped value=Off choices=Café (#) | Latin value=Off choices= | Bare value=Off choices= | Loop value=Off choices=

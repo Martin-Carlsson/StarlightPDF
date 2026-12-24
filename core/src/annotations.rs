@@ -1821,7 +1821,11 @@ fn taken(options: &AddAnnotationOptions, data: bool) -> Result<(), PdfError> {
 /// # Errors
 ///
 /// [`ErrorCode::Malformed`] for such an entry under strict; `found`'s other errors.
-fn tolerated<T>(objects: Objects<'_>, found: Result<T, PdfError>, empty: T) -> Result<T, PdfError> {
+pub(crate) fn tolerated<T>(
+    objects: Objects<'_>,
+    found: Result<T, PdfError>,
+    empty: T,
+) -> Result<T, PdfError> {
     match found {
         Err(error) if error.code() == ErrorCode::Malformed && objects.strict() => Err(error),
         Err(error)

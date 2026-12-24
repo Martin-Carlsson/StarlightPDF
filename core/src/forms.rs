@@ -4,7 +4,7 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::sync::Arc;
 use std::sync::{Mutex, PoisonError};
 
-use crate::annotations::{kept, page_dictionary, placed, real};
+use crate::annotations::{kept, page_dictionary, placed, real, tolerated};
 use crate::limits::{Charge, mapped};
 use crate::metadata::{text, text_string};
 use crate::names::names;
@@ -334,9 +334,10 @@ impl Field {
     }
 
     /// The field's properties and value: the kind from `FT` and `Ff`, the value and flags
-    /// inherited, the export values of `Opt` as a dropdown's or list's choices, the JavaScript of
-    /// `AA`'s `C`, `F` and `V` actions as text, never run, and the page and displayed rectangle of
-    /// its first widget (ISO 32000-2:2020, 12.5.2, 12.6.3, 12.6.4.17, 12.7.4, 12.7.5).
+    /// inherited, the export values of `Opt` as a dropdown's or list's choices, the on states in
+    /// UTF-8 as a checkbox's or radio group's, none where an appearance cannot be read, the
+    /// JavaScript of `AA`'s `C`, `F` and `V` actions as text, never run, and the page and displayed
+    /// rectangle of its first widget (ISO 32000-2:2020, 12.5.2, 12.6.3, 12.6.4.17, 12.7.4, 12.7.5).
     ///
     /// # Errors
     ///
@@ -351,13 +352,15 @@ impl Field {
             let own = |key: &[u8]| overlay.entry(objects, field.dictionary(), key);
             let kind = field.kind(objects, overlay)?;
             let flags = field.flags(objects, overlay)?;
-            let choices = if matches!(kind, FieldKind::Dropdown | FieldKind::List) {
-                options(objects, overlay, own(b"Opt")?)?
+            let choices = match kind {
+                FieldKind::Checkbox | FieldKind::Radio => {
+                    tolerated(objects, on_states(objects, overlay, &field), Vec::new())?
+                }
+                FieldKind::Dropdown | FieldKind::List => options(objects, overlay, own(b"Opt")?)?
                     .into_iter()
                     .map(|option| option.0)
-                    .collect()
-            } else {
-                Vec::new()
+                    .collect(),
+                FieldKind::Button | FieldKind::Signature | FieldKind::Text => Vec::new(),
             };
             let tooltip = if let Object::String(bytes) = own(b"TU")? {
                 text(&bytes)
@@ -550,7 +553,7 @@ impl Field {
 pub struct FieldInfo {
     /// JavaScript that computes the value.
     pub calculation_script: String,
-    /// The choices of a dropdown or list.
+    /// The export values of a dropdown or list; what a checkbox or radio group takes but `Off`.
     pub choices: Vec<String>,
     /// JavaScript that formats the value.
     pub format_script: String,
@@ -853,7 +856,8 @@ pub struct SetFieldInfoOptions {
 #[derive(Clone, Debug, Default)]
 #[non_exhaustive]
 pub struct SetValueOptions {
-    /// A checkbox's export value or `Off`; a multi-select list's values separated by line feeds.
+    /// A checkbox's or radio group's on state or `Off`; a multi-select list's values separated by
+    /// line feeds.
     pub value: String,
 }
 
@@ -1184,6 +1188,42 @@ fn lists(
         .any(|item| matches!(*item, Object::Reference(found) if found == id)))
 }
 
+/// The states [`toggled`] sets the checkbox or radio group `field` to, but `Off`.
+///
+/// The names of its widgets' normal appearances, in widget order, each once, without those not in
+/// UTF-8, which text cannot give (ISO 32000-2:2020, 7.3.5, 12.7.5.2.3, 12.7.5.2.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::BudgetExceeded`] when memory runs out; as [`states`].
+fn on_states(
+    objects: Objects<'_>,
+    overlay: &Overlay,
+    field: &Resolved<'_>,
+) -> Result<Vec<String>, PdfError> {
+    let operation = objects.operation();
+    let (mut found, mut seen, mut charge) = (Vec::new(), BTreeSet::new(), objects.memory());
+    for widget in field.widgets(objects, overlay)? {
+        for (name, _) in states(objects, overlay, widget)? {
+            let Ok(state) = String::from_utf8(name) else {
+                continue;
+            };
+            if state.as_bytes() == OFF || seen.contains(&state) {
+                continue;
+            }
+            let size = u64::try_from(state.len()).unwrap_or(u64::MAX);
+            charge.take(
+                mapped::<String, ()>(1).saturating_add(size.saturating_mul(2)),
+                operation,
+            )?;
+            charge.reserve(&mut found, 1, operation)?;
+            let _new: bool = seen.insert(state.clone());
+            found.push(state);
+        }
+    }
+    Ok(found)
+}
+
 /// The choices `listed`, a choice field's `Opt`: each a text string, its export value and text, or
 /// an array of the export value and the text (ISO 32000-2:2020, 12.7.5.4).
 ///
@@ -1396,6 +1436,26 @@ fn script(
     }
 }
 
+/// The normal appearances of `widget` by state; none without a dictionary of them
+/// (ISO 32000-2:2020, 12.5.5).
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] out of work; as [`Overlay::direct`].
+fn states(
+    objects: Objects<'_>,
+    overlay: &Overlay,
+    widget: ObjectId,
+) -> Result<Dictionary, PdfError> {
+    let found = overlay.resolve(objects, widget)?;
+    let normal = overlay.entry(objects, &overlay.entry(objects, &found, b"AP")?, b"N")?;
+    let Object::Dictionary(states) = normal else {
+        return Ok(Dictionary::new());
+    };
+    spend(objects, u64::try_from(states.len()).unwrap_or(u64::MAX))?;
+    Ok(states)
+}
+
 /// The text of the text stream of `entries` and `data`, decoded (ISO 32000-2:2020, 7.9.2.2,
 /// 7.9.3).
 ///
@@ -1446,14 +1506,9 @@ fn toggled(
     let (mut has, mut known) = (Vec::new(), state == OFF);
     changes.charge.reserve(&mut has, widgets.len(), operation)?;
     for &widget in &widgets {
-        let found = overlay.resolve(objects, widget)?;
-        let normal = overlay.entry(objects, &overlay.entry(objects, &found, b"AP")?, b"N")?;
-        let holds = if let Object::Dictionary(states) = normal {
-            spend(objects, u64::try_from(states.len()).unwrap_or(u64::MAX))?;
-            states.iter().any(|entry| entry.0 == state)
-        } else {
-            false
-        };
+        let holds = states(objects, overlay, widget)?
+            .iter()
+            .any(|entry| entry.0 == state);
         known |= holds;
         has.push(holds);
     }
