@@ -626,6 +626,25 @@ fn reserve<T>(
     Ok(())
 }
 
+/// Calls `each` with the first object number and count of each subsection of the stream whose
+/// dictionary is at `dictionary` (ISO 32000-2:2020, 7.5.8.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged dictionary, a `Size` missing or negative, or an `Index` no array of pairs of non-negative integers, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed; as `each`.
+#[cfg(feature = "signing")]
+pub(crate) fn subsections(
+    objects: Objects<'_>,
+    dictionary: At,
+    each: &mut dyn FnMut(u64, u64) -> Result<(), PdfError>,
+) -> Result<(), PdfError> {
+    let mut subsections = Subsections::of(objects, dictionary)?;
+    while let Some((first, count)) = subsections.next()? {
+        each(first, count)?;
+    }
+    Ok(())
+}
+
 /// The byte widths of the entries' three fields, `W` (ISO 32000-2:2020, 7.5.8.2).
 ///
 /// # Errors

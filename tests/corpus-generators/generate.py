@@ -37,6 +37,7 @@ import salvage
 import save
 import security
 import seeds
+import signatures
 import split
 import xref
 
@@ -80,6 +81,7 @@ def main() -> None:
         save.files(),
         security.files(),
         seeds.files(),
+        signatures.files(),
         split.files(),
         xref.files(),
     ):

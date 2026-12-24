@@ -23,7 +23,6 @@ use crate::crypto::sha2::sha256;
 use crate::decryption::{Encryptor, Handler, Protected, embedded_files, stored, typed};
 use crate::document::Optimization;
 use crate::limits::{Charge, mapped, reserved};
-use crate::metadata::text;
 use crate::object_stream::Sequences;
 use crate::objects::ObjectId;
 use crate::output::{Append, AppendSinkOptions, Sink};
@@ -31,6 +30,7 @@ use crate::overlay::{Data, Dictionary, Object, Overlay, stored_generation};
 use crate::page;
 use crate::progress::Progress;
 use crate::pull::Pull as _;
+use crate::signatures;
 use crate::store::{Bounds, Meter, Objects, signature, without_crypt};
 use crate::stream;
 use crate::syntax::{Value, is_regular, write_real};
@@ -673,7 +673,10 @@ pub(crate) fn check(
     {
         return Err(PdfError::new(ErrorCode::InvalidArgument, OPERATION));
     }
-    let broken = signed(objects, overlay, &catalog)?;
+    let broken: Vec<String> = signatures::signed(objects, overlay, &catalog)?
+        .into_iter()
+        .map(|found| found.name)
+        .collect();
     if !broken.is_empty() && !allowed {
         return Err(PdfError::new(ErrorCode::SignaturesWouldBreak, OPERATION));
     }
@@ -1309,35 +1312,6 @@ fn seal_entries(strings: &Encryptor<'_>, entries: &mut Dictionary) -> Result<(),
     Ok(())
 }
 
-/// The fully qualified names of the signed signature fields under `catalog`'s form, in order: a
-/// field whose type, inherited, is `Sig` and that has a value (ISO 32000-2:2020, 12.7.4.1,
-/// 12.7.5.5, 12.8).
-///
-/// # Errors
-///
-/// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit or fields nested past the depth limit, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::StaleHandle`] once a part's source changed.
-fn signed(
-    objects: Objects<'_>,
-    overlay: &Overlay,
-    catalog: &Object,
-) -> Result<Vec<String>, PdfError> {
-    let form = overlay.entry(objects, catalog, b"AcroForm")?;
-    let mut found = Vec::new();
-    if let Object::Array(fields) = overlay.entry(objects, &form, b"Fields")? {
-        let (mut seen, mut charge) = (BTreeSet::new(), objects.memory());
-        for field in fields {
-            visit(
-                objects,
-                overlay,
-                (field, "", None),
-                objects.depth_limit(),
-                (&mut seen, &mut charge, &mut found),
-            )?;
-        }
-    }
-    Ok(found)
-}
-
 /// Whether `version` is PDF 1.`minor` or later.
 pub(crate) const fn since(version: Version, minor: u8) -> bool {
     version.major > 1 || version.minor >= minor
@@ -1637,74 +1611,6 @@ fn value(text: &mut Vec<u8>, object: Object, numbers: &mut dyn Numbering) -> Res
             } else {
                 hex(text, &bytes);
             }
-        }
-    }
-    Ok(())
-}
-
-/// Visits the field `node`, under its parent's fully qualified name and inherited type, and its
-/// kids, at most `depth` deep, adding the signed ones to `found`; one in `seen`, charged to
-/// `charge`, is skipped.
-///
-/// # Errors
-///
-/// [`ErrorCode::LimitExceeded`] past `depth` or a limit, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::StaleHandle`] once a part's source changed.
-fn visit(
-    objects: Objects<'_>,
-    overlay: &Overlay,
-    node: (Object, &str, Option<Vec<u8>>),
-    depth: u32,
-    (seen, charge, found): (&mut BTreeSet<u32>, &mut Charge<'_>, &mut Vec<String>),
-) -> Result<(), PdfError> {
-    let (item, parent, inherited) = node;
-    let below = depth
-        .checked_sub(1)
-        .ok_or_else(|| PdfError::new(ErrorCode::LimitExceeded, OPERATION))?;
-    if let Object::Reference(id) = item {
-        if seen.contains(&id.number) {
-            return Ok(());
-        }
-        charge.take(mapped::<u32, ()>(1), OPERATION)?;
-        let _new = seen.insert(id.number);
-    }
-    let field = overlay.direct(objects, item)?;
-    let partial = match overlay.entry(objects, &field, b"T")? {
-        Object::String(bytes) => text(&bytes),
-        Object::Array(_)
-        | Object::Boolean(_)
-        | Object::Dictionary(_)
-        | Object::Integer(_)
-        | Object::Name(_)
-        | Object::Null
-        | Object::Real(_)
-        | Object::Reference(_)
-        | Object::Stream(..) => String::new(),
-    };
-    let full = match (parent.is_empty(), partial.is_empty()) {
-        (true, _) => partial,
-        (false, true) => String::from(parent),
-        (false, false) => format!("{parent}.{partial}"),
-    };
-    let kind = match field.get(b"FT") {
-        Some(Object::Name(own)) => Some(own),
-        Some(_) | None => inherited,
-    };
-    if kind.as_deref() == Some(b"Sig".as_slice())
-        && field
-            .get(b"V")
-            .is_some_and(|signature| !matches!(signature, Object::Null))
-    {
-        found.push(full.clone());
-    }
-    if let Object::Array(kids) = overlay.entry(objects, &field, b"Kids")? {
-        for kid in kids {
-            visit(
-                objects,
-                overlay,
-                (kid, &full, kind.clone()),
-                below,
-                (&mut *seen, &mut *charge, &mut *found),
-            )?;
         }
     }
     Ok(())

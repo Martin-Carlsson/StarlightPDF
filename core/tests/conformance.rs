@@ -24,6 +24,8 @@ mod redact;
 mod render;
 #[path = "conformance/sfnt.rs"]
 mod sfnt;
+#[path = "conformance/signatures.rs"]
+mod signatures;
 #[path = "conformance/suite.rs"]
 mod suite;
 
@@ -488,6 +490,9 @@ struct Case {
     strict: bool,
 }
 
+/// A family's `call`: operation, whether from a file, path, arguments and expected outcome.
+type Delegate = fn(&str, bool, &str, &[&str], &str) -> Result<String, String>;
+
 /// Why a case gives no value: a library error, whose code is the value, or a fault of the case.
 #[derive(Debug)]
 enum Failure {
@@ -601,35 +606,20 @@ fn call(operation: &str, args: &[&str], expected: &str) -> Result<String, String
         }
         found
     };
-    if family == "render" && operation != family {
+    let family_call: Option<Delegate> = match family {
+        "render" => Some(render::call),
+        "blocks" => Some(blocks::call),
+        "bookmarks" => Some(bookmarks::call),
+        "fields" => Some(forms::call),
+        "signatures" => Some(signatures::call),
+        "insert_pages" => Some(insert::call),
+        _ => None,
+    };
+    if let Some(delegate) = family_call.filter(|_| operation != family) {
         let (&relative, rest) = args
             .split_first()
             .ok_or_else(|| format!("{operation} takes a path"))?;
-        return render::call(operation, file, relative, rest, expected);
-    }
-    if family == "blocks" && operation != family {
-        let (&relative, rest) = args
-            .split_first()
-            .ok_or_else(|| format!("{operation} takes a path"))?;
-        return blocks::call(operation, file, relative, rest, expected);
-    }
-    if family == "bookmarks" && operation != family {
-        let (&relative, rest) = args
-            .split_first()
-            .ok_or_else(|| format!("{operation} takes a path"))?;
-        return bookmarks::call(operation, file, relative, rest, expected);
-    }
-    if family == "fields" && operation != family {
-        let (&relative, rest) = args
-            .split_first()
-            .ok_or_else(|| format!("{operation} takes a path"))?;
-        return forms::call(operation, file, relative, rest, expected);
-    }
-    if family == "insert_pages" && operation != family {
-        let (&relative, rest) = args
-            .split_first()
-            .ok_or_else(|| format!("{operation} takes a path"))?;
-        return insert::call(operation, file, relative, rest, expected);
+        return delegate(operation, file, relative, rest, expected);
     }
     if matches!(family, "annotate" | "redact") && operation != family {
         let (&relative, rest) = args

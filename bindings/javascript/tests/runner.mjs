@@ -10,6 +10,7 @@ import { blocks } from "./conformance/blocks.mjs";
 import { bookmarks } from "./conformance/bookmarks.mjs";
 import { fields } from "./conformance/forms.mjs";
 import { attempt, draw, number, read as readDrawn } from "./conformance/draw.mjs";
+import { signatures } from "./conformance/signatures.mjs";
 
 /**
  * @import { Api, Boundary, Deviation, Document, DrawImageOptions, ImposeOptions, InfoDictionary, ObjectId, Page, PdfError, Progress, ResourcePolicy, SaveOptions, SaveReport, Sink, Source, SplitOptions } from "./api.mts"
@@ -1826,6 +1827,7 @@ async function check(api, environment, operation, args, expected) {
         "redact",
         "render",
         "save",
+        "signatures",
         "split",
       ].includes(name));
   if (
@@ -1846,6 +1848,8 @@ async function check(api, environment, operation, args, expected) {
       actual = await bookmarks(api, environment, kind === "file", args);
     } else if (known && name === "fields") {
       actual = await fields(api, environment, kind === "file", args, expected);
+    } else if (known && name === "signatures") {
+      actual = await signatures(api, environment, kind === "file", args, expected);
     } else if (known && name === "insert_pages") {
       actual = await insertPages(api, environment, kind === "file", args);
     } else if (known && name === "annotate") {
