@@ -448,6 +448,20 @@ def shared_xfa() -> bytes:
     return doc.finish(f"/Fields [{refs(fields)}] /XFA {xfa} 0 R", [box(200, 200)])
 
 
+def chained() -> bytes:
+    """Return Pick, a dropdown on no page, whose Opt ends in damage (7.3.10, 12.7.5.4).
+
+    Opt leads through 17 references, each an object, to a dictionary cut short.
+    """
+    objects = Objects()
+    doc = Form(objects, 1)
+    found = objects.add("<< /A")
+    for _ in range(17):
+        found = objects.add(f"{found} 0 R")
+    pick = objects.add(f"<< {CH} /Ff {COMBO} /T (Pick) /Opt {found} 0 R >>")
+    return doc.finish(f"/Fields [{pick} 0 R]", [box(200, 200)])
+
+
 def choices() -> bytes:
     """Return choice fields over old green appearances, 200 by 300, DA red at 20.
 
@@ -825,6 +839,7 @@ def files() -> dict[str, bytes]:
     return {
         "forms/buttons.pdf": buttons(),
         "forms/calculated.pdf": calculated(),
+        "forms/chained.pdf": chained(),
         "forms/choices.pdf": choices(),
         "forms/deep.pdf": deep(),
         "forms/delete.pdf": delete(),

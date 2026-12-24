@@ -39,3 +39,8 @@ fields_file	tests/corpus/forms/xfa-field.pdf	show=kind,choices	Name kind=Text ch
 # 12.5.5: Size's four widgets share an AP of S and an N of L and M, two each
 fields_bytes	tests/corpus/forms/shared-appearances.pdf	strict	show=choices	Size choices=S;L;M
 fields_file	tests/corpus/forms/shared-appearances.pdf	strict	show=choices	Size choices=S;L;M
+# 7.3.10: Pick's Opt leads through 17 references to a damaged object, read within a depth limit of 17, not of 16
+fields_bytes	tests/corpus/forms/chained.pdf	depth_limit=17	show=choices	Malformed
+fields_file	tests/corpus/forms/chained.pdf	depth_limit=17	show=choices	Malformed
+fields_bytes	tests/corpus/forms/chained.pdf	depth_limit=16	show=choices	LimitExceeded
+fields_file	tests/corpus/forms/chained.pdf	depth_limit=16	show=choices	LimitExceeded

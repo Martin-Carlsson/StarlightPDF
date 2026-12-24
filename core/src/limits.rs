@@ -37,6 +37,11 @@ pub(crate) struct Charge<'policy> {
 }
 
 impl Charge<'_> {
+    /// The memory budget it is charged to.
+    pub(crate) fn budget(&self) -> u64 {
+        self.policy.budget().0
+    }
+
     /// Stops giving back `bytes` of those taken, for their holder to give back; returns them.
     pub(crate) const fn keep(&mut self, bytes: u64) -> u64 {
         let left = self.bytes.saturating_sub(bytes);

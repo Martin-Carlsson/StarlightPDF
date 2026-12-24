@@ -467,11 +467,6 @@ pub(crate) struct Held {
 }
 
 impl Held {
-    /// The bytes held.
-    pub(crate) const fn bytes(&self) -> u64 {
-        self.bytes
-    }
-
     /// `bytes` held of the same document while the result lives.
     ///
     /// # Errors
@@ -679,7 +674,12 @@ pub(crate) struct Meter<'store> {
 impl Meter<'_> {
     /// Whether no work is left.
     pub(crate) const fn exhausted(self) -> bool {
-        self.left.get() == 0
+        self.left() == 0
+    }
+
+    /// The work left.
+    pub(crate) const fn left(self) -> u64 {
+        self.left.get()
     }
 
     /// Takes `units`, failing past the work left as `operation`, and reports progress when due.
