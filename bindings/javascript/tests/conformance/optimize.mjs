@@ -1,4 +1,4 @@
-// Reads a saved file's layout and size, for `read=layout` and `read=size`, and checks a save without rendering.
+// Reads a saved file, for `read=layout`, `read=size` and `read=update`, and checks a save without rendering.
 import { inflate } from "./decode.mjs";
 import { digest, entry, filters, find, latin1, names, parseObject, save, snapshot, tokens, white } from "../runner.mjs";
 
@@ -185,13 +185,11 @@ function members(top) {
 /** `table` or `stream`: what the cross-reference section `startxref` names is (ISO 32000-2:2020, 7.5.4, 7.5.5, 7.5.8). @type {(saved: Uint8Array) => string} */
 function crossReference(saved) {
   const bad = "no cross-reference section at startxref";
-  const text = new TextDecoder("latin1").decode(saved);
-  const digits = /^[\0\t\n\f\r ]*([0-9]+)/u.exec(text.slice(text.lastIndexOf("startxref") + "startxref".length));
-  if (!text.includes("startxref") || digits?.[1] === undefined || Number(digits[1]) > saved.length) {
+  const offset = startxref(saved);
+  if (offset === undefined || offset > saved.length) {
     throw new Error(bad);
   }
-  const offset = Number(digits[1]);
-  if (text.startsWith("xref", offset)) {
+  if (new TextDecoder("latin1").decode(saved.subarray(offset, offset + 4)) === "xref") {
     return "table";
   }
   const found = header(saved, offset);
@@ -222,4 +220,140 @@ export function layout(saved) {
     }
   }
   return `top=${objects.length} packed=${packed} xref=${crossReference(saved)}`;
+}
+
+/** The offset the last `startxref` of `bytes` gives (ISO 32000-2:2020, 7.5.5). @type {(bytes: Uint8Array) => number | undefined} */
+function startxref(bytes) {
+  const text = new TextDecoder("latin1").decode(bytes);
+  const at = text.lastIndexOf("startxref");
+  const digits = /^[\0\t\n\f\r ]*([0-9]+)/u.exec(text.slice(at + "startxref".length));
+  return at < 0 || digits?.[1] === undefined ? undefined : Number(digits[1]);
+}
+
+/** The numbers of the type 0 rows of the cross-reference stream `top`, by its `W` and `Index`, its data inflated by the runner (ISO 32000-2:2020, 7.5.8). @type {(top: { data: Uint8Array | undefined, value: Obj }) => number[]} */
+function streamFree(top) {
+  const kind = entry(top.value, "Type");
+  if (kind === undefined || !("name" in kind) || kind.name !== "XRef") {
+    throw new Error("a cross-reference stream not of Type XRef");
+  }
+  /** @type {(key: string) => number[] | undefined} */
+  const whole = (key) => {
+    const found = entry(top.value, key);
+    if (found === undefined || !("array" in found)) {
+      return undefined;
+    }
+    const items = found.array.map((item) => ("other" in item && /^\d+$/u.test(item.other) ? Number(item.other) : -1));
+    return items.includes(-1) ? undefined : items;
+  };
+  const widths = whole("W");
+  const size = entry(top.value, "Size");
+  const index =
+    entry(top.value, "Index") === undefined
+      ? size !== undefined && "other" in size && /^\d+$/u.test(size.other)
+        ? [0, Number(size.other)]
+        : undefined
+      : whole("Index");
+  if (widths?.length !== 3 || widths.every((width) => width === 0)) {
+    throw new Error("a cross-reference stream without a direct W of three integers");
+  }
+  if (index === undefined || index.length % 2 !== 0) {
+    throw new Error("a cross-reference stream without a direct Index or Size");
+  }
+  if (entry(top.value, "DecodeParms") !== undefined) {
+    throw new Error("a cross-reference stream with DecodeParms");
+  }
+  const filter = filters(entry(top.value, "Filter"));
+  if (filter !== "none" && filter !== "FlateDecode") {
+    throw new Error(`a cross-reference stream filtered by ${filter}`);
+  }
+  const stored = top.data ?? new Uint8Array();
+  const data = filter === "none" ? stored : inflate([stored]);
+  const stride = widths.reduce((sum, width) => sum + width, 0);
+  const type = widths[0] ?? 0;
+  /** @type {number[]} */
+  const free = [];
+  let row = 0;
+  for (let pair = 0; pair < index.length; pair += 2) {
+    const [first, count] = [index[pair] ?? 0, index[pair + 1] ?? 0];
+    for (let number = first; number < first + count; number += 1) {
+      if ((row + 1) * stride > data.length) {
+        throw new Error("a cross-reference stream shorter than its Index");
+      }
+      // Type 1 when W gives the type no bytes.
+      if (type > 0 && data.subarray(row * stride, row * stride + type).every((byte) => byte === 0)) {
+        free.push(number);
+      }
+      row += 1;
+    }
+  }
+  return free;
+}
+
+/** The trailer of the cross-reference table at `offset` of `saved` and the numbers of its `f` entries (ISO 32000-2:2020, 7.5.4, 7.5.5). @type {(saved: Uint8Array, offset: number) => [Obj, number[]]} */
+function tableFree(saved, offset) {
+  const bad = "the update's cross-reference section: a table the runner cannot read";
+  const at = find(saved, latin1("trailer"), offset + "xref".length);
+  if (at < 0) {
+    throw new Error(bad);
+  }
+  let rows = tokens(new TextDecoder("latin1").decode(saved.subarray(offset + "xref".length, at)));
+  /** @type {number[]} */
+  const free = [];
+  while (rows.length > 0) {
+    const [head, size] = rows;
+    if (head === undefined || size === undefined || !/^\d+$/u.test(head) || !/^\d+$/u.test(size)) {
+      throw new Error(bad);
+    }
+    const [first, count] = [Number(head), Number(size)];
+    const entries = rows.slice(2, 2 + 3 * count);
+    rows = rows.slice(2 + 3 * count);
+    const kinds = entries.filter((_word, nth) => nth % 3 === 2);
+    if (entries.length !== 3 * count || kinds.some((kind) => kind !== "f" && kind !== "n")) {
+      throw new Error(bad);
+    }
+    kinds.forEach((kind, nth) => {
+      if (kind === "f") {
+        free.push(first + nth);
+      }
+    });
+  }
+  const trailer = parseObject(tokens(new TextDecoder("latin1").decode(saved.subarray(at + "trailer".length))), 0)[0];
+  return [trailer, free];
+}
+
+/**
+ * `same` when `saved` is `source`; `rewritten` when it does not start with `source`; else
+ * `appended xref=table|stream prev=ok|wrong free=N+...|none`: the kind of the section the last `startxref` of `saved`
+ * names, whether its trailer's `Prev` is the last `startxref` of `source`, and the numbers but 0 of its free entries,
+ * ascending (ISO 32000-2:2020, 7.5.4, 7.5.6, 7.5.8).
+ * @type {(source: Uint8Array, saved: Uint8Array) => string}
+ */
+export function update(source, saved) {
+  if (saved.length === source.length && saved.every((byte, at) => byte === source[at])) {
+    return "same";
+  }
+  if (saved.length < source.length || source.some((byte, at) => byte !== saved[at])) {
+    return "rewritten";
+  }
+  const [before, offset] = [startxref(source), startxref(saved)];
+  if (before === undefined || offset === undefined) {
+    throw new Error("the update's cross-reference section: no startxref");
+  }
+  /** @type {[string, Obj, number[]]} */
+  let found;
+  if (new TextDecoder("latin1").decode(saved.subarray(offset, offset + 4)) === "xref") {
+    found = ["table", ...tableFree(saved, offset)];
+  } else {
+    const at = header(saved, offset);
+    if (at === undefined || at[0] !== offset) {
+      throw new Error("the update's cross-reference section: no object at startxref");
+    }
+    const top = topObject(saved, at[1])[1];
+    found = ["stream", top.value, streamFree(top)];
+  }
+  const [kind, trailer, free] = found;
+  const prev = entry(trailer, "Prev");
+  const good = prev !== undefined && "other" in prev && /^\d+$/u.test(prev.other) && Number(prev.other) === before;
+  const listed = [...new Set(free.filter((number) => number !== 0))].sort((left, right) => left - right).join("+");
+  return `appended xref=${kind} prev=${good ? "ok" : "wrong"} free=${listed || "none"}`;
 }

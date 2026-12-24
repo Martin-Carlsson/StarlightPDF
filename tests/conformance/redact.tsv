@@ -1,5 +1,5 @@
-# Redaction (ISO 32000-2:2020, 12.5.6.23). annotate: <path> index=N [kind=Redact x= y= width= height= | quads=8k numbers] [color=] [delete=K] [saved]: the page's
-# annotations, ';'-joined, each 'Kind x,y,w,h[ q=quads][ c=colour without #]' in page coordinates, 4 fraction digits; 'none' when there are none.
+# Redaction (ISO 32000-2:2020, 12.5.6.23). annotate: <path> index=N [kind=Redact x= y= width= height= | quads=8k numbers] [color=] [delete=K] [saved [mode=] [read=update]]: the page's
+# annotations, ';'-joined, each 'Kind x,y,w,h[ q=quads][ c=colour without #]' in page coordinates, 4 fraction digits; 'none' when there are none; with read=update, save.tsv's read=update.
 # redact: <path> [marks=page@x,y,w,h[@rrggbb];...] [pages=list] [cancel[=N]] [mode=] read=...: adds the marks, applies them, saves, reopens and reads; a failed apply gives its
 # code when the saves before and after give the same bytes and the marks stay, else '<code> changed'. cancel=N lets N progress calls through, and none reporting more done than
 # its total. Coordinates are page coordinates; renders are at 72 per inch.
@@ -679,6 +679,11 @@ redact_file	tests/corpus/redact/mark-rect.pdf	cancel	read=ok	Cancelled
 redact_bytes	tests/corpus/redact/pages.pdf	cancel=1	read=ok	Cancelled
 # An incremental save would keep the removed content in the old bytes (7.5.6).
 redact_bytes	tests/corpus/redact/mark-rect.pdf	mode=Incremental	read=ok	IncrementalRefused
+# An annotation deleted and saved incrementally, object 7, which nothing else reaches, is free in the update (7.5.4, 7.5.6).
+annotate_bytes	tests/corpus/redact/mark-rect.pdf	index=0	delete=0	saved	mode=Incremental	none
+annotate_file	tests/corpus/redact/mark-rect.pdf	index=0	delete=0	saved	mode=Incremental	none
+annotate_bytes	tests/corpus/redact/mark-rect.pdf	index=0	delete=0	saved	mode=Incremental	read=update	appended xref=table prev=ok free=7
+annotate_file	tests/corpus/redact/mark-rect.pdf	index=0	delete=0	saved	mode=Incremental	read=update	appended xref=table prev=ok free=7
 # 7.5.7: applying redactions to subset-progress.pdf, whose catalog, the first member of its object stream, lists 1,100
 #   objects, holds within decoded_limit=65536
 redact_bytes	tests/corpus/optimize/subset-progress.pdf	decoded_limit=65536	read=ok	ok

@@ -228,7 +228,7 @@ pub(crate) fn is_section(objects: Objects<'_>, offset: u64) -> Result<bool, PdfE
 /// # Errors
 ///
 /// [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] out of work, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
-fn is_table(objects: Objects<'_>, offset: u64) -> Result<bool, PdfError> {
+pub(crate) fn is_table(objects: Objects<'_>, offset: u64) -> Result<bool, PdfError> {
     let mut keyword = [0; XREF.len()];
     let read = objects
         .source()

@@ -4,9 +4,11 @@
 mod compress;
 mod dedup;
 mod objstm;
+mod update;
 mod xref_stream;
 
 pub(crate) use compress::RATIO;
+pub(crate) use update::append;
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::sync::Arc;
@@ -150,6 +152,34 @@ pub(crate) trait Make {
     fn write(&self, out: &mut dyn FnMut(&[u8]) -> Result<(), PdfError>) -> Result<(), PdfError>;
 }
 
+/// The numbers objects are written under: a rewrite's, or their own in an update.
+trait Numbering {
+    /// The objects written as others.
+    fn merged(&self) -> &Merged;
+
+    /// Stream `entries` as a new protection of `run` writes them (ISO 32000-2:2020, 7.6).
+    ///
+    /// # Errors
+    ///
+    /// As [`uncrypted`]: [`ErrorCode::LimitExceeded`] out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
+    fn protected(&mut self, run: &Rewrite<'_>, entries: Dictionary)
+    -> Result<Dictionary, PdfError>;
+
+    /// The reference `id` is written as; `None`: null (ISO 32000-2:2020, 7.3.10).
+    ///
+    /// # Errors
+    ///
+    /// As [`Numbers::number`]: [`ErrorCode::Malformed`] for a damaged object or one past the table, [`ErrorCode::LimitExceeded`] past a limit, the object numbers or the policy's objects, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
+    fn reference(&mut self, id: ObjectId) -> Result<Option<ObjectId>, PdfError>;
+
+    /// The number of `stream`, held in an object, written as an object of its own next (7.3.8).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past the object numbers or the policy's objects, or when the bookkeeping cannot grow, [`ErrorCode::BudgetExceeded`] past the memory budget.
+    fn stream(&mut self, stream: Object) -> Result<u32, PdfError>;
+}
+
 /// The new number of each source or overlay object reached, and, per new number, the old number
 /// until written, then its offset: 9 bytes per object, or for a small part per object reached.
 struct Numbers<'run> {
@@ -280,6 +310,43 @@ impl Numbers<'_> {
         {
             *found = pack(slot);
         }
+    }
+}
+
+impl Numbering for Numbers<'_> {
+    fn merged(&self) -> &Merged {
+        &self.merged
+    }
+
+    fn protected(
+        &mut self,
+        run: &Rewrite<'_>,
+        entries: Dictionary,
+    ) -> Result<Dictionary, PdfError> {
+        uncrypted(run, self, entries)
+    }
+
+    fn reference(&mut self, id: ObjectId) -> Result<Option<ObjectId>, PdfError> {
+        Ok(self.number(id)?.map(renumbered))
+    }
+
+    // A stream a change adds: the one written for it where an object holds it again.
+    fn stream(&mut self, stream: Object) -> Result<u32, PdfError> {
+        // Of one held in memory only.
+        let key = matches!(stream, Object::Stream(_, Data::Bytes(_))).then(|| digest(&stream));
+        let again = key
+            .and_then(|found| self.digests.get(&found))
+            .and_then(|&at| self.added.get(at))
+            .filter(|pair| same(&pair.1, &stream));
+        if let Some(&(found, _)) = again {
+            return Ok(found);
+        }
+        let number = self.reserve(DONE)?;
+        if let Some(found) = key {
+            let _before: Option<usize> = self.digests.insert(found, self.added.len());
+        }
+        self.added.push((number, stream));
+        Ok(number)
     }
 }
 
@@ -551,8 +618,7 @@ fn added(out: &mut Out<'_>, run: &Rewrite<'_>, numbers: &mut Numbers<'_>) -> Res
     numbers.digests.clear();
     while let Some((number, object)) = numbers.added.pop() {
         numbers.set(number, out.at()? | DONE);
-        let index = usize::try_from(number).unwrap_or_default();
-        write(out, run, numbers, (index, 0), object)?;
+        write(out, run, numbers, (renumbered(number), 0), object)?;
     }
     Ok(())
 }
@@ -1028,6 +1094,15 @@ fn produced<'run>(run: &Rewrite<'run>) -> Result<&'run Cell<u64>, PdfError> {
     Ok(run.bounds.produced.get_or_init(|| Cell::new(given)))
 }
 
+/// Object `number` of generation 0, as a rewrite numbers objects and an update those it adds
+/// (ISO 32000-2:2020, 7.3.10).
+const fn renumbered(number: u32) -> ObjectId {
+    ObjectId {
+        generation: 0,
+        number,
+    }
+}
+
 /// Tells `progress` of `done`, at most `total`, of `total`, which object streams, the
 /// cross-reference stream and what changes add pass.
 ///
@@ -1132,7 +1207,8 @@ pub(crate) fn rewrite(run: &Rewrite<'_>, sink: &Sink) -> Result<u64, PdfError> {
                 if let Some(held) = numbers.slots.get_mut(index.saturating_sub(1)) {
                     *held = pack(offset);
                 }
-                write(&mut out, run, &mut numbers, (index, old), object)?;
+                let new = renumbered(u32::try_from(index).unwrap_or_default());
+                write(&mut out, run, &mut numbers, (new, old), object)?;
             }
         }
         if index.is_multiple_of(STEP) {
@@ -1472,13 +1548,13 @@ fn unskipped(
     Ok(object)
 }
 
-/// Writes `object` in PDF syntax, references renumbered, a stream in it as a new object written
-/// next (ISO 32000-2:2020, 7.3).
+/// Writes `object` in PDF syntax, references as `numbers` gives them, a stream in it as a new
+/// object written next (ISO 32000-2:2020, 7.3).
 ///
 /// # Errors
 ///
-/// As [`Numbers::number`]: [`ErrorCode::Malformed`] for a damaged object or one past the table, [`ErrorCode::LimitExceeded`] past a limit, the object numbers or the policy's objects, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
-fn value(text: &mut Vec<u8>, object: Object, numbers: &mut Numbers<'_>) -> Result<(), PdfError> {
+/// As [`Numbering::reference`]: [`ErrorCode::Malformed`] for a damaged object or one past the table, [`ErrorCode::LimitExceeded`] past a limit, the object numbers or the policy's objects, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
+fn value(text: &mut Vec<u8>, object: Object, numbers: &mut dyn Numbering) -> Result<(), PdfError> {
     match object {
         Object::Array(items) => {
             text.push(b'[');
@@ -1507,25 +1583,9 @@ fn value(text: &mut Vec<u8>, object: Object, numbers: &mut Numbers<'_>) -> Resul
             name(text, &bytes);
         }
         Object::Null => text.extend_from_slice(b"null"),
-        // A stream a change adds where its reference goes: a new object, the one written for it
-        // where the object holds it again (7.3.8, 7.3.10).
+        // A new object where its reference goes (7.3.8, 7.3.10).
         stream @ Object::Stream(..) => {
-            // Of one held in memory only.
-            let key = matches!(stream, Object::Stream(_, Data::Bytes(_))).then(|| digest(&stream));
-            let again = key
-                .and_then(|found| numbers.digests.get(&found))
-                .and_then(|&at| numbers.added.get(at))
-                .filter(|pair| same(&pair.1, &stream));
-            let number = if let Some(&(found, _)) = again {
-                found
-            } else {
-                let number = numbers.reserve(DONE)?;
-                if let Some(found) = key {
-                    let _before: Option<usize> = numbers.digests.insert(found, numbers.added.len());
-                }
-                numbers.added.push((number, stream));
-                number
-            };
+            let number = numbers.stream(stream)?;
             text.extend_from_slice(format!("{number} 0 R").as_bytes());
         }
         Object::Real(number) => {
@@ -1533,8 +1593,9 @@ fn value(text: &mut Vec<u8>, object: Object, numbers: &mut Numbers<'_>) -> Resul
             write_real(&mut real, number);
             text.extend_from_slice(real.as_bytes());
         }
-        Object::Reference(id) => match numbers.number(id)? {
-            Some(number) => text.extend_from_slice(format!("{number} 0 R").as_bytes()),
+        Object::Reference(id) => match numbers.reference(id)? {
+            Some(found) => text
+                .extend_from_slice(format!("{} {} R", found.number, found.generation).as_bytes()),
             None => text.extend_from_slice(b"null"),
         },
         Object::String(bytes) => {
@@ -1609,8 +1670,8 @@ fn with_crypt(entries: &mut Dictionary, name: Vec<u8>) {
     entries.push((b"DecodeParms".to_vec(), Object::Array(parameters)));
 }
 
-/// Writes object `number`, `old` before, 0 for one a change adds: `object`, and a stream's data,
-/// as `run` transforms it, with its `Length` (ISO 32000-2:2020, 7.3.8, 7.3.10).
+/// Writes object `new`, `old` before, 0 for one a change adds: `object`, and a stream's data, as
+/// `run` transforms it, with its `Length` (ISO 32000-2:2020, 7.3.8, 7.3.10).
 ///
 /// Its strings and data are encrypted where `out` has a handler (7.6.3).
 ///
@@ -1620,12 +1681,11 @@ fn with_crypt(entries: &mut Dictionary, name: Vec<u8>) {
 fn write(
     out: &mut Out<'_>,
     run: &Rewrite<'_>,
-    numbers: &mut Numbers<'_>,
-    (number, old): (usize, u32),
+    numbers: &mut dyn Numbering,
+    (new, old): (ObjectId, u32),
     mut object: Object,
 ) -> Result<(), PdfError> {
-    let mut text = format!("{number} 0 obj\n").into_bytes();
-    let new = u32::try_from(number).unwrap_or_default();
+    let mut text = format!("{} {} obj\n", new.number, new.generation).into_bytes();
     // Not a cross-reference stream's (7.5.8.2).
     let strings = match out.handler {
         Some(handler)
@@ -1646,7 +1706,7 @@ fn write(
     };
     dictionary.retain(|entry| entry.0 != b"Length");
     let mut charge = run.objects.memory();
-    let olds = olds(&numbers.merged, old, &mut charge)?;
+    let olds = olds(numbers.merged(), old, &mut charge)?;
     let source = match data {
         Data::Stored(id) => Some(id),
         Data::Bytes(_) | Data::Produced(_) => None,
@@ -1673,7 +1733,7 @@ fn write(
         crypt = stream::crypt_filter(run.objects, id)?;
     }
     if run.protection.is_some() {
-        (crypt, entries) = (None, uncrypted(run, numbers, entries)?);
+        (crypt, entries) = (None, numbers.protected(run, entries)?);
     }
     let mut cipher = None;
     if let Some(handler) = out.handler {
