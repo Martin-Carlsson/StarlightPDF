@@ -21,7 +21,7 @@ export type Value =
   | { readonly kind: "null" }
   | { readonly kind: "number"; readonly value: number };
 
-export interface Token {
+interface Token {
   /** A mark is a bracket. */
   readonly kind: "keyword" | "mark" | "name" | "number" | "string";
   /** Without escapes. */
@@ -35,6 +35,7 @@ export class Unreadable extends Error {
 
 const SPACES: ReadonlySet<string | undefined> = new Set("\0\t\n\f\r ");
 const DELIMITERS: ReadonlySet<string | undefined> = new Set("()<>[]{}/%");
+const BLANKS = /[\0\t\n\f\r ]+/gu;
 const EOL = /[\n\r]/gu;
 const HEX = /^[\dA-Fa-f]*$/u;
 const NUMBER = /^[-+]?(?:\d+\.?\d*|\.\d+)$/u;
@@ -46,6 +47,8 @@ const PRINTABLE = /^[!-~]*$/u;
 /** What a character after a backslash stands for; any other is itself (7.3.4.2). */
 const ESCAPES: Readonly<Record<string, string>> = { "\n": "", b: "\b", f: "\f", n: "\n", r: "\r", t: "\t" };
 const [BASE_8, BASE_16, BYTE] = [8, 16, 256];
+/** How long an object is at most, so that reading one never takes long. */
+const LONGEST = 1_048_576;
 /** How deep objects are in each other at most. */
 const DEPTH = 64;
 
@@ -85,7 +88,7 @@ function literal(text: string, start: number): [string, number] {
 /** The string in angle brackets at `start` of `text`, and where it ends (7.3.4.3). */
 function hexadecimal(text: string, start: number): [string, number] {
   const end = text.indexOf(">", start);
-  const digits = [...text.slice(start + 1, end)].filter((digit) => !SPACES.has(digit)).join("");
+  const digits = text.slice(start + 1, end).replace(BLANKS, "");
   if (end < 0 || !HEX.test(digits)) {
     throw new Unreadable();
   }
@@ -107,8 +110,11 @@ function nameOf(written: string): string {
   });
 }
 
-/** The tokens of `text`, whose characters are bytes: of an object, or of a content stream (7.2, 7.8.2). */
-export function tokensOf(text: string): Token[] {
+/** The tokens of `text`, whose characters are bytes (7.2). */
+function tokensOf(text: string): Token[] {
+  if (text.length > LONGEST) {
+    throw new Unreadable();
+  }
   const tokens: Token[] = [];
   let at = 0;
   while (at < text.length) {
@@ -162,21 +168,6 @@ function referenceAt(tokens: readonly Token[], at: number): Reference | null {
   const isOne = [number, generation].every((token) => token?.kind === "number" && WHOLE.test(token.text));
   const found = { generation: Number(generation?.text), kind: "reference", number: Number(number?.text) } as const;
   return isOne && found.number > 0 ? found : null;
-}
-
-/** All that the object written as `text` refers to, at any depth. */
-export function referencesIn(text: string): Reference[] {
-  const tokens = tokensOf(text);
-  return tokens.flatMap((token, index) => {
-    if (!is(token, "keyword", "R")) {
-      return [];
-    }
-    const found = index < 2 ? null : referenceAt(tokens, index - 2);
-    if (found === null) {
-      throw new Unreadable();
-    }
-    return [found];
-  });
 }
 
 /** The value at `start` of `tokens`, and where it ends. */
@@ -235,4 +226,14 @@ export function parsed(text: string): Value {
     throw new Unreadable();
   }
   return value;
+}
+
+/** `value` and all that is in it, at any depth. */
+export function* within(value: Value): Generator<Value> {
+  yield value;
+  if (value.kind === "array" || value.kind === "dictionary") {
+    for (const part of value.kind === "array" ? value.items : value.entries.values()) {
+      yield* within(part);
+    }
+  }
 }

@@ -1,13 +1,13 @@
 // The reader of objects in PDF syntax (ISO 32000-2:2020, 7.2, 7.3): what it takes in, and that it refuses all else.
 import assert from "node:assert/strict";
 import { it } from "node:test";
-import { parsed, referencesIn, tokensOf, Unreadable, type Value } from "../src/routes/(tool)/syntax.ts";
+import { parsed, Unreadable, type Value, within } from "../src/routes/(tool)/syntax.ts";
 
 const LIMIT = 10_000;
 
-function isRefused(read: (text: string) => unknown, text: string): boolean {
+function isRefused(text: string): boolean {
   try {
-    read(text);
+    parsed(text);
     return false;
   } catch (error) {
     return error instanceof Unreadable;
@@ -111,30 +111,34 @@ const REFUSED = [
 
 it("refuses an object that it cannot tell all of", { timeout: LIMIT }, () => {
   for (const text of REFUSED) {
-    assert.equal(isRefused(parsed, text), true, text);
+    assert.equal(isRefused(text), true, text);
   }
   return Promise.resolve();
 });
 
-it("finds all references of an object, at any depth and also of keys given twice", { timeout: LIMIT }, () => {
-  const text = "<< /IRT 4 0 R /A << /S /Hide /T [5 0 R (6 0 R)] >> /A 7 1 R % 8 0 R\n>>";
-  const numbers = referencesIn(text).map(({ generation, number }) => [number, generation]);
-  assert.deepEqual(numbers, [
-    [4, 0],
-    [5, 0],
-    [7, 1],
-  ]);
-  assert.equal(isRefused(referencesIn, "[4 0 R (]"), true);
-  assert.equal(isRefused(referencesIn, "[/A 0 R]"), true);
+// All are valid, so they are refused for their length: one can take long to read.
+it("refuses an object of over 1 MiB, and reads one below", { timeout: LIMIT }, () => {
+  const mebibyte = 1_048_576;
+  for (const [start, middle, end] of [
+    ["<", "4", ">"],
+    ["<", " ", ">"],
+    ["(", "a", ")"],
+    ["(", "\\(", ")"],
+    ["[", "0 ", "]"],
+    ["[", "()", "]"],
+    ["[", "%\n", "]"],
+    ["/", "a", ""],
+  ] as const) {
+    assert.equal(isRefused(start + middle.repeat((8 * mebibyte) / middle.length) + end), true, middle);
+  }
+  assert.equal(isRefused(`<${"4".repeat(mebibyte - 2)}>`), false);
+  assert.equal(isRefused(`[${"0 ".repeat(mebibyte / 2 - 1)}]`), false);
   return Promise.resolve();
 });
 
-it("tells the text that a content stream shows from its names", { timeout: LIMIT }, () => {
-  // An operator, a name and an empty string (7.8.2, 9.4.3).
-  const texts = tokensOf("/Tx BMC BT /Helv 12 Tf [()<>] TJ (A) ' ET EMC").filter(({ kind }) => kind === "string");
-  assert.deepEqual(
-    texts.map(({ text }) => text),
-    ["", "", "A"],
-  );
+it("gives all that is in an object, at any depth", { timeout: LIMIT }, () => {
+  const value = parsed("<< /IRT 4 0 R /A << /S /Hide /T [5 0 R (6 0 R)] >> /A#20 7 1 R % 8 0 R\n>>");
+  const numbers = [...within(value)].flatMap((part) => (part.kind === "reference" ? part.number : []));
+  assert.deepEqual(numbers, [4, 5, 7]);
   return Promise.resolve();
 });

@@ -11,7 +11,8 @@ export interface Written {
   readonly to: number | "unknown" | null;
 }
 
-async function repliedTo(pdf: Document, { entries }: Dictionary): Promise<number | null> {
+/** The number of what the annotation replies to; null for none, throws `Unreadable` if it cannot be told. */
+export async function repliedTo(pdf: Document, { entries }: Dictionary): Promise<number | null> {
   const to = entries.get("IRT") ?? { kind: "null" };
   if (to.kind === "null") {
     return null;

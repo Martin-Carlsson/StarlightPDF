@@ -6,6 +6,13 @@ import { type Dictionary, parsed, type Reference, Unreadable, type Value } from 
 
 /** How many references lead on at most. */
 const STEPS = 64;
+/** The end of a file, where its last cross-reference section starts (7.5.5), and how much of the file has that. */
+const END = /startxref\s+(?<start>\d+)\s+%%EOF\s*$/u;
+const LAST = 64;
+/** The start of an indirect object (7.3.10). */
+const OPENED = /^\d+ \d+ obj\b/u;
+const TRAILER = "trailer";
+const LATIN = new TextDecoder("latin1");
 
 /** `unknown` always takes the safe way, and the user is told. */
 export type Answer = "no" | "unknown" | "yes";
@@ -104,6 +111,34 @@ export function has({ entries }: Dictionary, key: string): boolean {
 /** The catalog of `pdf` (7.7.2). */
 export async function catalogOf(pdf: Document): Promise<Dictionary> {
   return await dictionaryOf(pdf, { ...(await pdf.catalog()), kind: "reference" });
+}
+
+/** The trailer of `pdf` (7.5.5), read from the update that a save would add (7.5.6): the library does not give it. */
+export async function trailerOf(pdf: Document): Promise<Dictionary> {
+  const { Sink } = await loadLibrary();
+  const sink = await Sink.inMemory();
+  try {
+    await pdf.save(sink, null, { breakSignatures: true, mode: "Incremental" });
+  } catch (error) {
+    // Such as for a file whose table was made anew.
+    throw new Unreadable("", { cause: error });
+  }
+  const bytes = await sink.takeBytes();
+  const start = END.exec(LATIN.decode(bytes.slice(-LAST)))?.groups?.["start"];
+  if (start === undefined) {
+    throw new Unreadable();
+  }
+  const text = LATIN.decode(bytes.slice(Number(start)));
+  // After a table, or the dictionary of a stream (7.5.8).
+  const [head] = OPENED.exec(text) ?? [];
+  const [from, to] = head
+    ? [head.length, text.indexOf("stream")]
+    : [text.indexOf(TRAILER) + TRAILER.length, text.lastIndexOf("startxref")];
+  const trailer = parsed(text.slice(from, to));
+  if (trailer.kind !== "dictionary" || !has(trailer, "Root")) {
+    throw new Unreadable();
+  }
+  return trailer;
 }
 
 /** What `task` gives; `otherwise` if it cannot tell. */

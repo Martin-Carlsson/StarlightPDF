@@ -12,9 +12,8 @@ import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
-from pdf import V20, numbered, objects, packed, stream, write
+from pdf import numbered, stream, write
 from security import AESV2, IV, cbc, encrypted, object_key, sealed
-from xref import FREE, ending, member, used
 
 # DER tags and the longest length of one byte (X.690, 8.1.2, 8.1.3).
 BOOLEAN, INTEGER, BIT_STRING, OCTET_STRING, NULL_TAG, OID = 1, 2, 3, 4, 5, 6
@@ -976,82 +975,47 @@ def replaced(bodies: dict[int, str | bytes]) -> bytes:
     return write([filled[at] for at in sorted(filled)])
 
 
-# The signature reference that locks all fields (12.8.2.4).
-LOCK = (
-    "<< /Type /SigRef /TransformMethod /FieldMDP /TransformParams "
-    "<< /Type /TransformParams /Action /All /V /1.2 >> >>"
-)
-
-
-def disguised() -> dict[str, bytes]:
-    """Return form() by file, what tells that Name is not free to fill easily misread.
-
-    After the empty name (7.3.5) `name-lock` has LOCK, `name-value` a V that is no text,
-    `name-shown` an appearance that shows text. `chain-lock` and `chain-kids` have LOCK,
-    and a widget that shows text, in an array two references away (7.3.10); so has
-    `kids` a widget that is blank, as only its Name is free. `repeated` gives V twice
-    (7.3.7). `uneven` shows text over a V of only a byte order mark (7.9.2.2), beside a
-    field of a value and two kids of which one has no name. `inherited` has a V that is
-    no text from the field above (12.7.4.1). `nested` shows text by a form XObject
-    (8.10).
-    """
-    name, shown = text_field("", 9), appearance("Ada Lovelace")
-    chain = {11: "12 0 R", 12: "[13 0 R]"}
-    kids: dict[int, str | bytes] = {
-        **chain,
-        3: PAGE.format("5 0 R 13 0 R 7 0 R"),
-        6: "<< /FT /Tx /T (Name) /DA (/Helv 12 Tf 0 g) /Kids 11 0 R >>",
-        13: (
-            "<< /Parent 6 0 R /Type /Annot /Subtype /Widget /Rect [20 150 180 170] "
-            "/F 4 /P 3 0 R /AP << /N 9 0 R >> >>"
-        ),
-    }
-    bodies: dict[str, dict[int, str | bytes]] = {
-        "name-lock": {10: signature(f"{SIGNED_AT} / 0 /Reference [{LOCK}]")},
-        "name-value": {6: name.replace(" /DA", " / 0 /V 1815 /DA")},
-        "name-shown": {6: name.replace("/AP", "/ 0 /AP"), 9: shown},
-        "chain-lock": {
-            10: signature(f"{SIGNED_AT} /Reference 11 0 R"),
-            **chain,
-            13: LOCK,
-        },
-        "chain-kids": {**kids, 9: shown},
-        "repeated": {6: name.replace(" /DA", " /V 1815 /V () /DA")},
-        "uneven": {
-            1: str(form()[0]).replace("6 0 R", "6 0 R 11 0 R"),
-            6: name.replace(" /DA", " /V <FEFF> /DA"),
-            9: shown,
-            11: "<< /FT /Tx /T (Group) /V (abc) /Kids [12 0 R 13 0 R] >>",
-            12: "<< /Parent 11 0 R /T (One) /DA (/Helv 12 Tf 0 g) >>",
-            13: "<< /Parent 11 0 R /DA (/Helv 12 Tf 0 g) >>",
-        },
-        "inherited": {
-            1: str(form()[0]).replace("6 0 R", "11 0 R"),
-            6: name.replace("/T (Name)", "/T (Name) /TU (Name) /Parent 11 0 R"),
-            11: "<< /T (Group) /FT /Tx /V 1815 /Kids [6 0 R] >>",
-        },
-        "nested": {
-            9: stream(
-                "<< /Type /XObject /Subtype /Form /BBox [0 0 160 20] "
-                "/Resources << /XObject << /Fm 11 0 R >> >> ",
-                b"/Tx BMC /Fm Do EMC",
-            ),
-            11: shown,
-        },
-        "kids": kids,
-    }
-    return {kind: replaced(its) for kind, its in bodies.items()}
-
-
 def locked() -> bytes:
-    """Return form() whose signature locks all fields (12.8.2.4).
+    """Return form() whose signature locks all fields and permits no change.
 
-    Its reference, object 13, is in object stream 11 (7.5.7).
+    By its reference (FieldMDP, 12.8.2.4) and its field (Lock, 12.7.5.5).
     """
-    out = bytearray(V20)
-    bodies = [*form(" /Reference [13 0 R]"), packed([(13, LOCK)], " ", 9)]
-    rows = b"".join(used(offset) for offset in objects(out, bodies))
-    return ending(out, FREE + rows, member(11, 0))
+    lock = "/Lock << /Type /SigFieldLock /Action /All /P 1 >>"
+    reference = (
+        "<< /Type /SigRef /TransformMethod /FieldMDP /TransformParams "
+        "<< /Type /TransformParams /Action /All /V /1.2 >> >>"
+    )
+    return replaced(
+        {
+            5: f"<< /FT /Sig /T (Certifier) /V 10 0 R {lock} {WIDGET} >>",
+            10: signature(f"{SIGNED_AT} /Reference [{reference}]"),
+        }
+    )
+
+
+def unsealed() -> bytes:
+    """Return form() encrypted as encrypted_page(), but for what Name has.
+
+    Its value, and the appearance that shows text, are as in a file that is not
+    encrypted, and shorter than the initialization vector they lack (7.6.3.1).
+    """
+    bodies = form()
+    texts = {
+        1: b"/Helv 0 Tf 0 g",
+        5: b"Certifier",
+        6: b"/Helv 12 Tf 0 g",
+        7: b"Approver",
+    }
+    for at, text in texts.items():
+        plain = f"({text.decode()})"
+        bodies[at - 1] = str(bodies[at - 1]).replace(plain, sealed(at, text))
+    name = str(bodies[5]).replace("(Name)", f"{sealed(6, b'Name')} /V (Ada Lovelace)")
+    bodies[5] = name
+    bodies[3] = stream("<< ", cbc(object_key(4), IV, CONTENT))
+    keys = "<< /Type /XObject /Subtype /Form /BBox [0 0 160 20] /Resources << >> "
+    bodies[8] = stream(keys, b"BT(Ada)Tj ET")
+    bodies[9] = signature()
+    return encrypted(4, AESV2, bodies)
 
 
 def encrypted_page() -> bytes:
@@ -1233,13 +1197,7 @@ def files() -> dict[str, bytes]:
         "signatures/approval-encrypted.pdf": seal(encrypted_page(), rsa.cms)[0],
         "signatures/approval-form.pdf": blank,
         "signatures/approval-form-locked.pdf": seal(locked(), rsa.cms)[0],
-        # Name shows text without a value; has a value that is no text (12.7.5.3).
-        "signatures/approval-form-shown.pdf": seal(
-            replaced({9: appearance("Ada Lovelace")}), rsa.cms
-        )[0],
-        "signatures/approval-form-number.pdf": seal(
-            replaced({6: text_field("", 9).replace(" /DA", " /V 1815 /DA")}), rsa.cms
-        )[0],
+        "signatures/approval-form-unsealed.pdf": seal(unsealed(), rsa.cms)[0],
         "signatures/approval-twice.pdf": seal(
             update(worded, {**later, 11: approver}), rsa.cms
         )[0],
@@ -1305,10 +1263,6 @@ def files() -> dict[str, bytes]:
         "signatures/p3-page-changed.pdf": update(by_p["/P 3 "], REDRAW),
         "signatures/p1-docmdp-stripped.pdf": stripped(by_p["/P 1 "], "/P 1 "),
         "signatures/p2-docmdp-stripped.pdf": stripped(by_p["/P 2 "], "/P 2 "),
-    }
-    out |= {
-        f"signatures/approval-form-{kind}.pdf": seal(data, rsa.cms)[0]
-        for kind, data in disguised().items()
     }
     # The signed page draws object 12, which does not exist until a later update.
     resources = "/Resources << /XObject << /X 12 0 R >> >>"

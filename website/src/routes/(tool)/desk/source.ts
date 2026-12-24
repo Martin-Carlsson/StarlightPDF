@@ -5,7 +5,6 @@ import { Cancelled } from "../job.svelte.ts";
 import { failedWith, loadLibrary, type Size } from "../library.ts";
 import { catalogOf, dictionaryOf, entryOf, has, orElse } from "../objects.ts";
 import { askPassword } from "../password.ts";
-import { canFill } from "./form.ts";
 import { type Bookmark, readOutline } from "./outline.ts";
 
 const [QUARTER, HALF] = [90, 180];
@@ -47,19 +46,8 @@ const KNOWN: ReadonlySet<string> = new Set([
   "Version",
   "ViewerPreferences",
 ]);
-/**
- * What can be added to a signed PDF so that its signatures stay valid: notes, highlights and links; `all` is those, and
- * values for fields that are empty.
- */
-export type Keeps = "all" | "none" | "notes";
-
-/** What a certifying signature allows (ISO 32000-2:2020, 12.8.2.2); after another, all can be added. */
-const ALLOWED: Partial<Readonly<Record<SignatureInfo["kind"], Keeps>>> = {
-  Certification: "none",
-  CertificationAnnotations: "notes",
-  // Filling in is allowed too, but the library finds that its own is not.
-  CertificationForms: "none",
-};
+/** The certifying signatures that no annotation may follow (ISO 32000-2:2020, 12.8.2.2). */
+const CLOSED: ReadonlySet<SignatureInfo["kind"]> = new Set(["Certification", "CertificationForms"]);
 
 interface Origin {
   readonly id: string;
@@ -70,10 +58,10 @@ interface Origin {
 
 /** What is known of a PDF only once it is open. */
 interface Inside {
+  /** Whether it is signed, and annotations can be added after what was signed. */
+  addable: boolean;
   /** Whether it has a field of a kind that can be filled here. */
   fillable: boolean;
-  /** What can be added and leave its signatures valid; `none` too if that is not certain. */
-  keeps: Keeps;
   /** What a file rebuilt from its pages leaves out besides bookmarks and its password, by name. */
   loses: readonly string[];
   /** How many more problems there are than `problems` holds. */
@@ -260,23 +248,35 @@ async function isAppendable(pdf: Document): Promise<boolean> {
   }
 }
 
-/** What can be added to `pdf`, which is signed, and leave its signatures valid. */
-async function addableTo(pdf: Document): Promise<Keeps> {
+/** Whether annotations can be added to `pdf`, which is signed, after what was signed. */
+async function takesMore(pdf: Document): Promise<boolean> {
   try {
     if (!((await isAppendable(pdf)) && (await isIntact(pdf)))) {
-      return "none";
+      return false;
     }
-    const allowed = new Set<Keeps>();
+    const kinds: SignatureInfo["kind"][] = [];
     for await (const signature of pdf.signatures()) {
-      allowed.add(ALLOWED[(await signature.info()).kind] ?? "all");
+      kinds.push((await signature.info()).kind);
     }
-    if (allowed.size === 0 || allowed.has("none")) {
-      return "none";
-    }
-    return allowed.has("notes") || (await canFill(pdf)) !== "yes" ? "notes" : "all";
+    return kinds.length > 0 && !kinds.some((kind) => CLOSED.has(kind));
   } catch {
     // Such as a signature that the library cannot check.
-    return "none";
+    return false;
+  }
+}
+
+/** Whether a signature of `source` does not allow what came after it, as the library says. */
+export async function isAgainst(source: PdfSource): Promise<boolean> {
+  const pdf = await openSource(source);
+  try {
+    for await (const signature of pdf.signatures()) {
+      if ((await signature.verify()).changes === "Disallowed") {
+        return true;
+      }
+    }
+    return false;
+  } finally {
+    await pdf.close();
   }
 }
 
@@ -284,8 +284,8 @@ async function insideOf(pdf: Document, id: string, encrypted: boolean): Promise<
   const signed = await isSigned(pdf);
   const loses = await lossesOf(pdf, encrypted);
   return {
+    addable: signed && (await takesMore(pdf)),
     fillable: loses.includes(FORM) && (await isFillable(pdf)),
-    keeps: signed ? await addableTo(pdf) : "none",
     loses,
     moreProblems: await pdf.droppedWarnings(),
     outline: await readOutline(pdf, id),

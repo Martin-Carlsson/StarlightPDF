@@ -1,9 +1,14 @@
-// What the page editor adds to a signed file, whose signatures stay valid if it only adds. The files are described in
+// What the page editor adds to a signed file, after what was signed if it only adds. The files are described in
 // tests/corpus-generators/signatures.py; what their signatures allow is in ISO 32000-2:2020, 12.8.2.2.
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { it } from "node:test";
 import { corpus, fileName, LIMIT, onTool, pageOf, type ToolPage } from "./tool.mts";
+
+/** What is said before notes, highlights and links are added to the file `name`. */
+function addedTo(name: string): string {
+  return `Added after the signatures of ${name}, which stay as they are. A reader may report changes after signing.`;
+}
 
 const APPROVAL = corpus("signatures", "approval.pdf");
 const FORM = corpus("signatures", "approval-form.pdf");
@@ -93,15 +98,15 @@ async function added(page: ToolPage, name: string, path: string, password?: stri
   return [isAdded, await page.read(name, VERIFIED, password)];
 }
 
-it("a note on a signed file keeps its signature valid; a change of that note, or a drawing, does not, and says so", {
+it("a note is added after the signature of a file; a change of that note, or a drawing, breaks it, and says so", {
   timeout: LIMIT,
 }, async () => {
-  const [keeps, breaks] = [["Keeps the signatures of approval.pdf."], ["Breaks the signatures of approval.pdf."]];
+  const [adds, breaks] = [[addedTo("approval.pdf")], ["Breaks the signatures of approval.pdf."]];
   await onTool(async (page) => {
     await page.choose(APPROVAL);
     await open(page, "approval.pdf", "Note");
     await note(page, "Seen");
-    assert.deepEqual(await page.settled(TOLD, keeps), keeps);
+    assert.deepEqual(await page.settled(TOLD, adds), adds);
     await apply(page);
     assert.equal(await page.run(`return ${SAID}.includes("broken");`), false);
     await close(page);
@@ -112,12 +117,12 @@ it("a note on a signed file keeps its signature valid; a change of that note, or
     await page.reload();
     await open(page, "approval.pdf", "Note");
     await note(page, "Again");
-    assert.deepEqual(await page.settled(TOLD, keeps), keeps);
+    assert.deepEqual(await page.settled(TOLD, adds), adds);
     await page.click("Draw");
     await page.click("Add shape");
     assert.deepEqual(await page.settled(TOLD, breaks), breaks);
     await use(page, "Undo");
-    assert.deepEqual(await page.settled(TOLD, keeps), keeps);
+    assert.deepEqual(await page.settled(TOLD, adds), adds);
     await apply(page);
     await use(page, "Note");
     assert.ok(await holds(await page.download("Download approval.pdf"), "Seen"));
@@ -150,33 +155,34 @@ it("a watermark on a signed file breaks its signature, and says so before", { ti
   });
 });
 
-it("an empty field of a signed form that is filled keeps its signature valid; one that has a value does not", {
+// Of the second, the library gives the value as empty: it is not encrypted, but the file is (7.6.3.1).
+for (const [path, password] of [[FORM], [corpus("signatures", "approval-form-unsealed.pdf"), "user"]] as const) {
+  const name = fileName(path);
+  it(`a form that is filled is saved anew, which breaks its signature and leaves no old value: ${name}`, {
+    timeout: LIMIT,
+  }, async () => {
+    const breaks = [`Breaks the signatures of ${name}.`];
+    await onTool(async (page) => {
+      await page.choose(path);
+      if (password !== undefined) {
+        await page.fill("Password", password);
+        await page.press("enter");
+      }
+      await open(page, name, "Fill form");
+      await page.fill("Name", "Eve");
+      assert.deepEqual(await page.settled(TOLD, breaks), breaks);
+      await apply(page);
+      await close(page);
+      assert.deepEqual(await added(page, name, path, password), [false, ["Broken"]]);
+      const after = await page.download(`Download ${name}`);
+      assert.deepEqual([await holds(after, "Ada Lovelace"), await holds(after, "BT(Ada)Tj")], [false, false]);
+    });
+  });
+}
+
+it("a note, a highlight and a link together are added after each of several signatures", {
   timeout: LIMIT,
 }, async () => {
-  const [keeps, breaks] = [
-    ["Keeps the signatures of approval-form.pdf."],
-    ["Breaks the signatures of approval-form.pdf."],
-  ];
-  await onTool(async (page) => {
-    await page.choose(FORM);
-    await open(page, "approval-form.pdf", "Fill form");
-    await page.fill("Name", "Ada");
-    assert.deepEqual(await page.settled(TOLD, keeps), keeps);
-    await apply(page);
-    await close(page);
-    assert.deepEqual(await added(page, "approval-form.pdf", FORM), VALID);
-    await open(page, "approval-form.pdf", "Fill form");
-    for (const value of ["Eve", ""]) {
-      await page.fill("Name", value);
-      assert.deepEqual(await page.settled(TOLD, breaks), breaks, value);
-    }
-    await page.fill("Name", "Ada");
-    await page.click("Delete field Name");
-    assert.deepEqual(await page.settled(TOLD, breaks), breaks);
-  });
-});
-
-it("a note, a highlight and a link together keep each of several signatures valid", { timeout: LIMIT }, async () => {
   const name = "approval-twice.pdf";
   const path = corpus("signatures", "approval-twice.pdf");
   await onTool(async (page) => {
@@ -188,8 +194,8 @@ it("a note, a highlight and a link together keep each of several signatures vali
     await page.fill("Address", "https://example.com/");
     await use(page, "Note");
     await note(page, "Seen");
-    const keeps = [`Keeps the signatures of ${name}.`];
-    assert.deepEqual(await page.settled(TOLD, keeps), keeps);
+    const adds = [addedTo(name)];
+    assert.deepEqual(await page.settled(TOLD, adds), adds);
     await apply(page);
     await close(page);
     const both = [true, ["Allowed", "Allowed"]];
@@ -203,7 +209,7 @@ it("a signed file with a password keeps its signature and its password, also onc
 }, async () => {
   const name = "approval-encrypted.pdf";
   const path = corpus("signatures", "approval-encrypted.pdf");
-  const keeps = [`Keeps the signatures of ${name}.`];
+  const adds = [addedTo(name)];
   await onTool(async (page) => {
     await page.choose(path);
     await page.fill("Password", "user");
@@ -211,7 +217,7 @@ it("a signed file with a password keeps its signature and its password, also onc
     for (const text of ["Seen", "Again"]) {
       await open(page, name, "Note");
       await note(page, text);
-      assert.deepEqual(await page.settled(TOLD, keeps), keeps);
+      assert.deepEqual(await page.settled(TOLD, adds), adds);
       await apply(page);
       await close(page);
       assert.deepEqual(await added(page, name, path, "user"), VALID);
@@ -287,65 +293,45 @@ for (const [what, change] of Object.entries({
   });
 }
 
-/** What Apply does to a signature with a tool, what is left of it, and a text that is not to be. */
-type Row = readonly [path: string, tool: "Fill form" | "Note", word: "Breaks" | "Keeps", left: string, gone?: string];
-const TABLE: readonly Row[] = [
-  [corpus("signatures", "certification-p1.pdf"), "Note", "Breaks", "Broken"],
-  [corpus("signatures", "certification-p2.pdf"), "Note", "Breaks", "Broken"],
-  [corpus("signatures", "certification-p2.pdf"), "Fill form", "Breaks", "Broken"],
-  [corpus("signatures", "certification-p3.pdf"), "Note", "Keeps", "Allowed"],
-  [corpus("signatures", "certification-p3.pdf"), "Fill form", "Breaks", "Broken"],
+/** Whether a note is only added to a file, and what is left of its signature. */
+const TABLE: readonly (readonly [path: string, isAdded: boolean, left: string])[] = [
+  [corpus("signatures", "certification-p1.pdf"), false, "Broken"],
+  [corpus("signatures", "certification-p2.pdf"), false, "Broken"],
+  [corpus("signatures", "certification-p3.pdf"), true, "Allowed"],
   // One whose signature the library cannot check.
-  [corpus("signatures", "curve-p521.pdf"), "Note", "Breaks", "Unknown"],
-  // Its signature locks the fields (12.8.2.4), as an object in an object stream says.
-  [corpus("signatures", "approval-form-locked.pdf"), "Fill form", "Breaks", "Broken"],
-  [corpus("signatures", "approval-form-locked.pdf"), "Note", "Keeps", "Allowed"],
-  // The library gives both fields as empty (12.7.4.3, 12.7.5.3).
-  [corpus("signatures", "approval-form-shown.pdf"), "Fill form", "Breaks", "Broken", "Ada Lovelace"],
-  [corpus("signatures", "approval-form-number.pdf"), "Fill form", "Breaks", "Broken", "/V 1815"],
-  // Its widget is a kid, two references away, and blank (12.7.4.1).
-  [corpus("signatures", "approval-form-kids.pdf"), "Fill form", "Keeps", "Allowed"],
-  // What tells of a value, or a lock, is easily misread.
-  [corpus("signatures", "approval-form-chain-kids.pdf"), "Fill form", "Breaks", "Broken", "Ada Lovelace"],
-  [corpus("signatures", "approval-form-chain-lock.pdf"), "Fill form", "Breaks", "Broken"],
-  [corpus("signatures", "approval-form-inherited.pdf"), "Fill form", "Breaks", "Broken"],
-  [corpus("signatures", "approval-form-name-lock.pdf"), "Fill form", "Breaks", "Broken"],
-  [corpus("signatures", "approval-form-name-shown.pdf"), "Fill form", "Breaks", "Broken", "Ada Lovelace"],
-  [corpus("signatures", "approval-form-name-value.pdf"), "Fill form", "Breaks", "Broken", "/V 1815"],
-  [corpus("signatures", "approval-form-nested.pdf"), "Fill form", "Breaks", "Broken", "Ada Lovelace"],
-  [corpus("signatures", "approval-form-repeated.pdf"), "Fill form", "Breaks", "Broken", "/V 1815"],
-  [corpus("signatures", "approval-form-uneven.pdf"), "Fill form", "Breaks", "Broken", "Ada Lovelace"],
+  [corpus("signatures", "curve-p521.pdf"), false, "Unknown"],
+  // Its signature permits no change (12.7.5.5), which the library does not tell: so only what is true of any is said.
+  [corpus("signatures", "approval-form-locked.pdf"), true, "Allowed"],
 ];
-for (const [path, tool, word, left, gone] of TABLE) {
+for (const [path, isAdded, left] of TABLE) {
   const name = fileName(path);
-  it(`${tool} in ${name}: ${word.toLowerCase()} its signature, as it said`, { timeout: LIMIT }, async () => {
+  it(`a note ${isAdded ? "is added after" : "breaks"} the signature of ${name}, as it says`, {
+    timeout: LIMIT,
+  }, async () => {
     await onTool(async (page) => {
       await page.choose(path);
-      await open(page, name, tool);
-      await (tool === "Note" ? note(page, "Seen") : page.fill("Name", "Eve"));
-      const told = [`${word} the signatures of ${name}.`];
+      await open(page, name, "Note");
+      await note(page, "Seen");
+      const told = [isAdded ? addedTo(name) : `Breaks the signatures of ${name}.`];
       assert.deepEqual(await page.settled(TOLD, told), told);
       await apply(page);
       await close(page);
-      const mark = [word === "Keeps" ? "Signed" : "Signature broken"];
+      const mark = [isAdded ? "Signed" : "Signature broken"];
       assert.deepEqual(await page.settled(MARKS, mark), mark);
-      assert.deepEqual(await added(page, name, path), [word === "Keeps", [left]]);
-      const files = [await readFile(path), await page.download(`Download ${name}`)];
-      const there = await Promise.all(files.map(async (bytes) => gone !== undefined && holds(bytes, gone)));
-      assert.deepEqual(there, [gone !== undefined, false]);
+      assert.deepEqual(await added(page, name, path), [isAdded, [left]]);
     });
   });
 }
 
-it("if a signature turns out not to stay valid, nothing changes until the user applies it all the same", {
+it("if a signature turns out not to permit it, nothing changes until the user applies it all the same", {
   timeout: LIMIT,
 }, async () => {
   await onTool(async (page) => {
     await page.choose(APPROVAL);
     await open(page, "approval.pdf", "Note");
     await note(page, "Seen");
-    const keeps = ["Keeps the signatures of approval.pdf."];
-    assert.deepEqual(await page.settled(TOLD, keeps), keeps);
+    const adds = [addedTo("approval.pdf")];
+    assert.deepEqual(await page.settled(TOLD, adds), adds);
     await page.run(`const { prototype } = globalThis.starlightpdf.Signature;
 globalThis.verify = prototype.verify;
 prototype.verify = async function (...given) {
@@ -353,7 +339,7 @@ prototype.verify = async function (...given) {
 };`);
     await page.click("Apply");
     const why = `[...document.querySelectorAll("[data-slot=toast]")].some(({ innerText }) =>
-  innerText.includes("Apply again to save it anyway, which breaks them"))`;
+  innerText.includes("Its signatures do not permit this. Nothing was changed. Apply again to save it anyway"))`;
     assert.equal(await page.settled(why, true), true);
     await page.run("globalThis.starlightpdf.Signature.prototype.verify = globalThis.verify;");
     const breaks = ["Breaks the signatures of approval.pdf."];

@@ -1,12 +1,12 @@
 // Annotations and those that belong to them, which go together.
 import type { Annotation, Document } from "starlightpdf";
 import { loadLibrary } from "../../library.ts";
-import { type Answer, orElse, writtenAs } from "../../objects.ts";
-import { referencesIn } from "../../syntax.ts";
-import { isTagged, type Written } from "./written.ts";
+import { catalogOf, orElse, trailerOf, writtenAs } from "../../objects.ts";
+import { type Dictionary, parsed, Unreadable, type Value, within } from "../../syntax.ts";
+import { isTagged, repliedTo, type Written } from "./written.ts";
 
-/** How many objects are searched for traces at most. */
-const MOST = 20_000;
+/** How many objects are searched for traces at most, and how long they are together. */
+const [MOST, LONGEST] = [20_000, 16_777_216];
 
 export interface Threaded {
   readonly annotation: Annotation;
@@ -61,34 +61,50 @@ export function surelyAll(pages: readonly (readonly Written[] | null)[]): (one: 
   return (one) => one !== null && (one.number === null || !across.has(one.number));
 }
 
-async function search(pdf: Document, numbers: ReadonlySet<number>): Promise<Answer> {
-  const catalog = await pdf.catalog();
-  const found = new Set([catalog.number]);
-  const left = [catalog];
-  for (let id = left.pop(); id; id = left.pop()) {
-    for (const reference of referencesIn(await writtenAs(pdf, id))) {
-      if (numbers.has(reference.number)) {
-        return "yes";
+/** Whether something that `top` leads to refers to one of the objects `numbers`; throws `Unreadable` if it may. */
+async function refersTo(pdf: Document, top: Dictionary, numbers: ReadonlySet<number>): Promise<boolean> {
+  const found = new Set<number>();
+  const left: Value[] = [top];
+  let length = 0;
+  for (let next = left.pop(); next; next = left.pop()) {
+    let value = next;
+    if (value.kind === "reference") {
+      const text = await writtenAs(pdf, value);
+      length += text.length;
+      if (length > LONGEST) {
+        throw new Unreadable();
       }
-      if (!found.has(reference.number)) {
-        found.add(reference.number);
-        left.push(reference);
+      value = parsed(text);
+    }
+    for (const part of within(value)) {
+      if (part.kind === "dictionary") {
+        // One that cannot be told may be a reply to what is gone.
+        await repliedTo(pdf, part);
+      } else if (part.kind === "reference" && !found.has(part.number)) {
+        found.add(part.number);
+        left.push(part);
+        if (numbers.has(part.number)) {
+          return true;
+        }
       }
     }
     if (found.size > MOST) {
-      return "unknown";
+      throw new Unreadable();
     }
   }
-  return "no";
+  return false;
 }
 
-/** Whether anything that `pdf` is saved with refers to one of the objects `numbers`. */
-async function refersTo(pdf: Document, numbers: ReadonlySet<number>): Promise<Answer> {
-  return numbers.size === 0 ? "no" : await orElse(search(pdf, numbers), "unknown");
+/** Whether what `pdf` is saved with may refer to one of the objects `numbers`, or be a reply to them. */
+async function mayStay(pdf: Document, numbers: ReadonlySet<number>, isNew: boolean): Promise<boolean> {
+  async function search(): Promise<boolean> {
+    return await refersTo(pdf, await (isNew ? catalogOf(pdf) : trailerOf(pdf)), numbers);
+  }
+  return await orElse(search(), true);
 }
 
-/** Deletes `gone`, of any page of `pdf`. */
-export async function removeAll(pdf: Document, gone: ReadonlySet<Threaded>): Promise<Removed> {
+/** Deletes `gone`, of any page of `pdf`; one that `isNew`, so not opened, has no trailer, but only text beside its catalog. */
+export async function removeAll(pdf: Document, gone: ReadonlySet<Threaded>, isNew = false): Promise<Removed> {
   const isPlain = (await isTagged(pdf)) === "no";
   let kept = 0;
   const removed: (Written | null)[] = [];
@@ -108,6 +124,6 @@ export async function removeAll(pdf: Document, gone: ReadonlySet<Threaded>): Pro
     }
   }
   const numbers = new Set(removed.flatMap((written) => written?.number ?? []));
-  const traced = removed.includes(null) || (await refersTo(pdf, numbers)) !== "no";
+  const traced = removed.includes(null) || (await mayStay(pdf, numbers, isNew));
   return { count: removed.length, kept, traced };
 }

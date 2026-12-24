@@ -280,7 +280,7 @@ async function crop(pdf: Document, { box, index }: Listed): Promise<void> {
 
 /** What to do to a file. */
 interface Work {
-  /** Whether it only adds what leaves the signatures valid (adds.ts). */
+  /** Whether it only adds, after what was signed (adds.ts). */
   readonly adds?: boolean;
   readonly edits: readonly Listed[];
   /** What becomes of fields it has, by their numbers: their value, or null to delete them. */

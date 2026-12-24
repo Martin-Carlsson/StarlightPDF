@@ -153,6 +153,23 @@ it("a comment that may leave a reply says so, before it is removed and after", {
   });
 });
 
+it("comments of a file made of pages are removed without a doubt", { timeout: LIMIT }, async () => {
+  await onTool(async (page) => {
+    const name = "thread-name.pdf";
+    await page.choose(corpus("annotate", "thread-name.pdf"));
+    await page.pick(name, 1);
+    await page.click("Duplicate");
+    // Of both pages.
+    await page.press("escape");
+    await page.click("Comments");
+    await page.click("Remove all");
+    const says = 'document.querySelector("[role=dialog]")?.innerText ?? ""';
+    assert.equal(await page.settled(`(${says}).includes("Removed 4 comments")`, true), true);
+    assert.equal(await page.run(`return (${says}).includes("may still be in");`), false);
+    assert.deepEqual(await page.read(name, TEXTS), []);
+  });
+});
+
 it("all comments are listed, also one that cannot be read, and marks for redaction stay", {
   timeout: LIMIT,
 }, async () => {

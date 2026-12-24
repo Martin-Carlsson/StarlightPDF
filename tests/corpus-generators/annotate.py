@@ -4,7 +4,8 @@ Each page is 200 by 200, unrotated, so a point (x, y) shows at (x, 200 - y).
 ISO 32000-2:2020, 12.5.
 """
 
-from pdf import stream, write
+from pdf import V20, objects, stream, write
+from xref import FREE, ending, used
 
 CATALOG = "<< /Type /Catalog /Pages 2 0 R >>"
 TREE = "<< /Type /Pages /Kids [3 0 R] /Count 1 >>"
@@ -140,7 +141,8 @@ def threads() -> dict[str, bytes]:
     `stream`, refers to it through object 7 in `chain` (7.3.10), is on another page in
     `page`, comes after the empty name (7.3.5) in `name`, has the key twice (7.3.7) in
     `repeated`. In `hide` a link hides it (12.6.4.11). In `rich` it has rich text, after
-    the empty name.
+    the empty name. In `string` it says what it is to by a string. Only the file's
+    information (14.3.3) keeps the note in `info`, and is a reply in `info-reply`.
     """
     asked = f"{NOTE} /Contents (Asked)"
     reply = f"{NOTE} /Contents (Answered)"
@@ -150,19 +152,51 @@ def threads() -> dict[str, bytes]:
             f"{asked} >>",
             stream(f"{reply} /IRT 5 0 R ", b""),
         ],
-        "chain": [f"{asked} >>", f"{reply} /IRT 7 0 R >>", "5 0 R"],
         "name": [f"{asked} >>", f"{reply} / 0 /IRT 5 0 R >>"],
         "hide": [
             f"{asked} >>",
             f"<< /Type /Annot /Subtype /Link /Rect [20 20 80 40] /P 3 0 R {hide} >>",
         ],
         "rich": [f"{asked} / 0 {RICH} >>", f"{reply} >>"],
+        "string": [f"{asked} >>", f"{reply} /IRT (5) >>"],
         "repeated": [f"{asked} >>", f"{reply} /IRT 5 0 R /IRT null >>"],
     }
+    head = [CATALOG, TREE, page("5 0 R 6 0 R"), stream("<< ", b"")]
     found = {
-        kind: write([CATALOG, TREE, page("5 0 R 6 0 R"), stream("<< ", b""), *its])
+        kind: write([*head, *its])
         for kind, its in bodies.items()
     }
+    # Without a table: its trailer is the dictionary of a stream (7.5.8).
+    out = bytearray(V20)
+    chain = [*head, f"{asked} >>", f"{reply} /IRT 7 0 R >>", "5 0 R"]
+    found["chain"] = ending(
+        out, FREE + b"".join(used(offset) for offset in objects(out, chain))
+    )
+    informed = "<< /Size {size} /Root 1 0 R /Info 7 0 R >>"
+    found["info"] = write(
+        [
+            CATALOG,
+            TREE,
+            page("5 0 R 6 0 R"),
+            stream("<< ", b""),
+            f"{asked} >>",
+            f"{reply} /IRT 5 0 R >>",
+            "<< /Note 5 0 R >>",
+        ],
+        informed,
+    )
+    found["info-reply"] = write(
+        [
+            CATALOG,
+            TREE,
+            page("5 0 R"),
+            stream("<< ", b""),
+            f"{asked} >>",
+            "null",
+            "<< /Contents (Answered) /IRT 5 0 R >>",
+        ],
+        informed,
+    )
     two = page("6 0 R")
     found["page"] = write(
         [

@@ -92,12 +92,12 @@ const isSource = either(
     shape({
       ...ORIGIN,
       ...BYTES,
+      // Not in what an earlier version of the page kept.
+      addable: either(flag, missing),
       asks: flag,
       broken: flag,
       encrypted: flag,
-      // Not in what an earlier version of the page kept.
       fillable: either(flag, missing),
-      keeps: either(word("all", "none", "notes"), missing),
       kind: word("pdf"),
       loses: list(text),
       moreProblems: whole,
@@ -134,8 +134,8 @@ const isDesk = shape({ files: Array.isArray, sources: Array.isArray, version: wo
 
 /** What is said of a PDF that is not open. */
 const UNKNOWN = {
+  addable: false,
   fillable: false,
-  keeps: "none",
   loses: [],
   moreProblems: 0,
   outline: [],
@@ -162,14 +162,14 @@ function packSource(source: Source): StoredSource {
     return { id, kind: "image", name, size, sizes, type };
   }
   const { asks, broken, encrypted, optimizations, repaired, seal } = source;
-  const { fillable, keeps, loses, moreProblems, outline, problems, signed } = asks ? UNKNOWN : source;
+  const { addable, fillable, loses, moreProblems, outline, problems, signed } = asks ? UNKNOWN : source;
   return {
+    addable,
     asks,
     broken,
     encrypted,
     fillable,
     id,
-    keeps,
     kind: "pdf",
     loses,
     moreProblems,
@@ -279,9 +279,9 @@ async function revive(stored: StoredSource, get: (id: string) => Promise<Blob | 
   const copy = seal && (await get(seal.id));
   const revived = {
     ...pdf,
+    addable: pdf.addable ?? false,
     blob: bytes,
     fillable: pdf.fillable ?? pdf.loses.includes(FORM),
-    keeps: pdf.keeps ?? "none",
     password: undefined,
     // One that is gone is told of once it is to be opened.
     seal: seal && { blob: copy ?? new Blob(), id: seal.id, text: null },

@@ -827,6 +827,10 @@ const THREADS: readonly (readonly [path: string, row: string, fate: string, told
       true,
       ["Asked", "Answered"],
     ],
+    // Only the information of the file keeps them (ISO 32000-2:2020, 14.3.3).
+    [corpus("annotate", "thread-info.pdf"), " · 1 reply", " with its reply", true, ["Asked"]],
+    [corpus("annotate", "thread-info-reply.pdf"), "", "", true, ["Asked", "Answered"]],
+    [corpus("annotate", "thread-string.pdf"), " · Maybe replies", ". Replies to it, if any, stay", true, ["Answered"]],
     // The library takes the last of a repeated key, here null, so nothing keeps the note.
     [
       corpus("annotate", "thread-repeated.pdf"),

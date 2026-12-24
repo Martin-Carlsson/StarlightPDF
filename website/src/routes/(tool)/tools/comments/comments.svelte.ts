@@ -1,6 +1,6 @@
 // The comments on pages, read once a panel needs them.
 import type { AnnotationInfo, AnnotationKind, Document, Page } from "starlightpdf";
-import type { DeskFile, PageRef } from "../../desk/file.ts";
+import { type DeskFile, type PageRef, pristine } from "../../desk/file.ts";
 import { openSource, type PdfSource } from "../../desk/source.ts";
 import type { Job } from "../../job.svelte.ts";
 import { plainly } from "../../library.ts";
@@ -191,7 +191,7 @@ export async function remove(
           thread = thread.union(await goneFrom(pdf, at, found));
         }
       }
-      const its = await removeAll(pdf, thread);
+      const its = await removeAll(pdf, thread, pristine(file) === null);
       if (its.count === 0) {
         throw new Error("Its comments cannot be removed");
       }
