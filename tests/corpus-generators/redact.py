@@ -561,6 +561,340 @@ GRID = " ".join(
     for x in range(1, 320, 16)
 )
 
+
+def gap_glyph(width: int) -> bytes:
+    """Return a glyph procedure of advance `width`: a box within it."""
+    return content(b"%d 0 5 0 %d 80 d1 5 0 %d 80 re f" % (width, width - 5, width - 10))
+
+
+# Codes A to F of font F, 30, 50, 70, 90, 110 and 130 hundredths wide; F is a space.
+GAP_WIDTHS = range(30, 131, 20)
+# Each page's content streams. Font V is vertical, its glyphs 1000 long; X shows text.
+GAPS: list[list[bytes]] = [
+    [b"BT /F 10 Tf 20 100 Td (ABCDE) Tj ET"],
+    [b"BT /F 10 Tf 20 100 Td (C) Tj () Tj (D) Tj [] TJ (E) Tj ET"],
+    [b"BT /F 10 Tf 20 100 Td (ABCDEAB) Tj ET"],
+    [b"BT /F 10 Tf 20 100 Td (AB) Tj (C) Tj (D) Tj (EAB) Tj ET"],
+    [b"BT /F 10 Tf 20 100 Td (C) Tj /F 5 Tf 200 Tz (D) Tj [100 (E) -50 (AB)] TJ ET"],
+    [b"BT /F 10 Tf 20 100 Td [(AB) -100 (C) -200 (DE) -300 (A) -400 (B)] TJ ET"],
+    [b"BT /F 10 Tf 20 100 Td [(AB) -100 (C) -200 (DE) 2700] TJ [2900] TJ ET"],
+    [b"BT /F 10 Tf 12 TL 20 124 Td (C) ' 1 2 (DE) \" (AB) ' ET"],
+    [b'BT /F 10 Tf 12 TL 20 112 Td 1 2 (CAB) " ET'],
+    [
+        (
+            b"BT /F 10 Tf 12 TL 20 160 Td (C) Tj 0 -12 Td (C) Tj 0 -12 TD (C) Tj "
+            b"T* (C) Tj 1 0 0 1 20 100 Tm (AB) Tj ET"
+        )
+    ],
+    [b"BT /F 0 Tf 2 Tc 20 100 Td (CDE) Tj ET"],
+    [b"BT /F 0 Tf 2 Tc 20 100 Td (CD) Tj (E) Tj /F 10 Tf 0 Tc (AB) Tj ET"],
+    [b"BT /V 10 Tf 100 180 Td <00010002000300040005> Tj ET"],
+    [b"BT /V 10 Tf 100 180 Td <0001000200030004> Tj <0005> Tj ET"],
+    [b"BT /F 10 Tf 20 100 Td (C) Tj /V 10 Tf <0001> Tj /F 10 Tf (AB) Tj ET"],
+    [b"BT /V 10 Tf 100 180 Td <000100> Tj ET"],
+    [b"BT /F 10 Tf 20 100 Td (C) Tj", b"(AB) Tj ET"],
+    [b"/X Do"],
+    [b"BT /F 0 Tf 2 Tc 20 100 Td (ABCDE) Tj ET"],
+    [b"BT /F 0 Tf 2 Tc 20 100 Td (C) Tj /F 10 Tf (D) Tj (AB) Tj ET"],
+    [b"BT /F 10 Tf 20 100 Td (C) Tj /N 10 Tf [-500] TJ /F 10 Tf (AB) Tj ET"],
+    [
+        (
+            b"BT /F 10 Tf 20 100 Td (AB) Tj 8 0 Td (C) Tj 7 0 Td (D) Tj 9 0 Td (E) Tj "
+            b"11 0 Td (AB) Tj 0 -20 Td (A) Tj ET"
+        )
+    ],
+    [
+        (
+            b"BT /F 10 Tf 2 0 0 1 20 100 Tm (C) Tj 2 0 0 1 34 100 Tm (D) Tj 9 -20 Td "
+            b"(AB) Tj 5 -20 Td (B) Tj ET"
+        )
+    ],
+    [
+        (
+            b"BT /F 10 Tf 20 180 Td 0 -20 TD (C) Tj T* (C) Tj 0 -20 TD (AB) Tj "
+            b"T* (B) ' ET BT /F 10 Tf 60 100 Td T* (A) Tj ET"
+        )
+    ],
+    [b"BT /F 10 Tf 20 180 Td 0 -20 TD (C) Tj ET /Y Do"],
+    [
+        (
+            b"BT /F 10 Tf 20 100 Td (C) Tj (F) Tj 20 0 Td (D) Tj [(F) -90 (F)] TJ ET "
+            b"BT /F 10 Tf 20 60 Td (CFAB) Tj ET"
+        )
+    ],
+    [b"BT /V 10 Tf 100 180 Td <00010318> Tj ET"],
+    [b"BT /H 10 Tf 20 100 Td (A ) Tj ET"],
+    [b"BT /F 10 Tf 12 TL 20 124 Td (C) Tj (FAB) ' ET"],
+    [b"BT /F 10 Tf 12 TL 20 124 Td (C) Tj (F) ' (AB) Tj ET"],
+    [b"BT /F 10 Tf 20 180 Td 0 -20 TD q (CB) Tj Q T* (AB) Tj ET"],
+]
+
+
+# What else removed text leaves; page 19's glyph shows text by the leading.
+STATES: list[list[bytes]] = [
+    [
+        (
+            b"q 1 0 0 1 28 100 cm BT /F 10 Tf (CD) Tj ET Q q 1 0 0 1 44 100 cm BT /F "
+            b"10 Tf (E) Tj ET Q q 1 0 0 1 20 60 cm BT /F 10 Tf (AB) Tj ET Q"
+        )
+    ],
+    [b"BT /F 10 Tf 1 Tc 20 100 Td (C) Tj ET 0 1 0 rg BT 2 Tc 28 100 Td (D) Tj ET"],
+    [
+        (
+            b"BT /F 10 Tf 20 100 Td (C) Tj 1 0 0 rg /F 5 Tf 90 Tz 1 Tc (D) Tj 0 1 0 "
+            b"rg /F 8 Tf 110 Tz 2 Tc (E) Tj 0 0 1 rg /F 10 Tf 100 Tz 0 Tc (AB) Tj ET"
+        )
+    ],
+    [
+        (
+            b"BT /F 10 Tf 20 100 Td 1 g (C) Tj /DeviceRGB cs 1 0 0 sc (D) Tj 0 1 0 sc "
+            b"0.5 G (E) Tj /DeviceCMYK CS 0 0 0 1 SC 0 0 1 RG (AB) Tj ET"
+        )
+    ],
+    [
+        (
+            b"/P <</MCID 0>> BDC BT /F 10 Tf 20 100 Td (C) Tj ET EMC /Span BMC BT 27 "
+            b"100 Td (D) Tj ET EMC q /Span <</MCID 1>> BDC 1 0 0 1 36 100 cm BT (E) "
+            b"Tj ET EMC Q BT /F 10 Tf 20 60 Td (AB) Tj ET"
+        )
+    ],
+    [
+        (
+            b"/Artifact <</Type /Pagination /BBox [28 100 44.125 108]>> BDC BT /F 10 "
+            b"Tf 20 100 Td (ABCD) Tj ET EMC"
+        )
+    ],
+    [b"/Artifact /P BDC BT /F 10 Tf 20 100 Td (ABCD) Tj ET EMC"],
+    [
+        (
+            b"q 1 0 0 1 28 100 cm BT /F 10 Tf (CD) Tj ET 1 0 0 1 16 0 cm BT (E) Tj ET "
+            b"1 0 0 1 -24 -40 cm BT (AB) Tj ET Q"
+        )
+    ],
+    [b"BT /F 10 Tf 1 Tc 20 100 Td (C) Tj /G gs 2 Tc (D) Tj 3 Tc 0 Tc (AB) Tj ET"],
+    [b"BT /F 10 Tf 20 100 Td [(AB) -80] TJ (C) Tj ET"],
+    [b"BT /F 10 Tf 20 100 Td [(AB) -80] TJ (C) Tj (AB) Tj ET"],
+    [b"BT /F 10 Tf 20 100 Td (C) Tj 9 0 Td BT 9 0 Td (D) Tj 9 0 Td (AB) Tj ET"],
+    [
+        (
+            b"q 1 0 0 1 28 100 cm BT /F 10 Tf (C) Tj ET Q q 1 0 0 1 35 100 cm BT /F "
+            b"10 Tf (F) Tj ET Q BT /F 10 Tf 48 100 Td (AB) Tj ET"
+        )
+    ],
+    [b"BT /F 10 Tf 28 100 Td (C) Tj ET BT 35 100 Td (F) Tj ET BT 48 100 Td (AB) Tj ET"],
+    [b'BT /F 10 Tf 12 TL 20 112 Td 1 2 (C) " 3 4 (D) " 0 0 (AB) " ET'],
+    [
+        (
+            b"q 20 0 0 10 28 100 cm BI /W 1 /H 1 /BPC 8 /CS /G ID x EI Q q 1 0 0 1 28 "
+            b"100 cm 0 0 10 10 re f Q BT /F 10 Tf 20 60 Td (AB) Tj ET"
+        )
+    ],
+    [b"q 1 0 0 1 8 0 cm /X Do Q BT /F 10 Tf 20 60 Td (AB) Tj ET"],
+    [
+        (
+            b"q BT /F 10 Tf 20 100 Td (AB) Tj 1 Tc (C) Tj 2 Tc (D) Tj ET Q BT /F 10 "
+            b"Tf 20 60 Td (AB) Tj ET"
+        )
+    ],
+    [b"BT /F 10 Tf 3 Tc 20 100 Td (C) Tj ET BT 20 60 Td (AB) Tj ET"],
+    [b"BT /F 10 Tf 20 180 Td 0 -20 TD (C) Tj ET BT /T 10 Tf 20 60 Td (A) Tj ET"],
+    [
+        (
+            b"/Artifact /P BDC BT /F 10 Tf 20 100 Td (C) Tj ET EMC /Artifact /P "
+            b"BDC BT 30 100 Td (C) Tj ET EMC /Artifact /P BDC BT 40 100 Td (C) Tj "
+            b"ET EMC BT 20 60 Td (AB) Tj ET"
+        )
+    ],
+    [
+        (
+            b"q /M gs BT /F 10 Tf 20 100 Td (C) Tj ET Q q /M gs BT /F 10 Tf 30 100 "
+            b"Td (C) Tj ET Q /M gs BT /F 10 Tf 20 60 Td (AB) Tj ET"
+        )
+    ],
+    [b"BT /F 9.96 Tf 20 100 Td (AEAB) Tj ET"],
+    [
+        (
+            b"BT /F 10 Tf 20 100 Td (AB) Tj 14.1 0 Td (C) Tj 14.1 0 Td (C) Tj 12.8 "
+            b"0 Td (AB) Tj ET"
+        )
+    ],
+    [
+        (
+            b"BT /F 10 Tf 20 100 Td (AB) Tj ET 1 0 0 1 14.1 0 cm BT 20 100 Td (C) "
+            b"Tj ET 1 0 0 1 14.1 0 cm BT 20 100 Td (C) Tj ET 1 0 0 1 12.8 0 cm BT "
+            b"20 100 Td (AB) Tj ET"
+        )
+    ],
+    [
+        (
+            b"BT /F 10 Tf 20 100 Td (C) Tj (F) Tj ET BT 40 100 Td (C) Tj (F) Tj ET "
+            b"BT 60 100 Td (C) Tj (F) Tj ET"
+        )
+    ],
+    [
+        (
+            b"BT /F 10 Tf 20 100 Td (AB) Tj 100 0 Td (CF) Tj ET BT /F 10 Tf 28 100 "
+            b"Td (DE) Tj ET"
+        )
+    ],
+    [b"BT /F 10 Tf 20 100 Td (AFBCFA) Tj ET"],
+    [b"BT /F 10 Tf 20 100 Td (CFCFA) Tj ET"],
+    [
+        (
+            b"0 1 0 rg BT /F 10 Tf 20 100 Td (C) Tj ET q 1 0 0 rg BT 20 60 Td (AB) "
+            b"Tj ET Q BT 20 40 Td (AB) Tj ET"
+        )
+    ],
+    [
+        (
+            b"BT /F 10 Tf 20 100 Td (C) Tj ET 1 0 0 1 60 0 cm 0 50 20 20 re W n 1 "
+            b"0 0 1 -60 0 cm BT 60 60 Td (AB) Tj ET"
+        )
+    ],
+    [
+        (
+            b"q 1 0 0 1 20 100 cm (C) Tj Q q 1 0 0 1 20 100 cm (C) Zz Q BT /F 10 "
+            b"Tf 20 60 Td (AB) Tj ET"
+        )
+    ],
+    [
+        (
+            b"2 w 20 100 5 5 re f 3 w 0 J 30 100 5 5 re f 1 J [1] 0 d 1 w 0 j 2 M "
+            b"1 i /Perceptual ri 40 100 5 5 re f 4 w 2 M 20 60 20 20 re S"
+        )
+    ],
+    [
+        (
+            b"BT /V 10 Tf 100 180 Td <0001> Tj /F 10 Tf (C) Tj /F 0 Tf 2 Tc (A) Tj "
+            b"/F 10 Tf 0 Tc (AB) Tj ET"
+        )
+    ],
+]
+
+
+def wide(text: str) -> bytes:
+    """Return `text` as a string of two-byte codes."""
+    return b"<" + text.encode("utf-16-be").hex().encode() + b">"
+
+
+JANE, INVOICE = wide("Jane"), wide("Invoice")
+# As a scan's text: font O has no outlines and Unicode values for codes 32 to 126.
+INVISIBLE: list[list[bytes]] = [
+    [
+        b"BT 3 Tr /O 10 Tf 20 160 Td " + JANE + b" Tj ET BT /O 10 Tf 20 100 Td ",
+        INVOICE + b" Tj ET BT /H 10 Tf 0 Tr 20 40 Td (Page) Tj ET",
+    ],
+    [
+        b"BT 3 Tr /O 10 Tf 20 100 Td " + JANE + b" Tj <0020> Tj " + INVOICE,
+        b"Tj ET BT 20 60 Td " + JANE + b" Tj <0020> Tj ET",
+    ],
+    [
+        b"BT 3 Tr /H 10 Tf 20 100 Td (Jane) Tj ( ) Tj (Invoice) Tj ET ",
+        b"BT 20 60 Td (Jane) Tj ( ) Tj ET",
+    ],
+    [b"BT 3 Tr /O 10 Tf 20 100 Td " + JANE + b" Tj <0100> Tj ET"],
+    [
+        b"BT 3 Tr /O 10 Tf 20 100 Td " + JANE + b" Tj ET",
+        b"/Span <</ActualText ( )>> BDC BT 20 60 Td <0020> Tj ET EMC",
+        b"/Span <</ActualText (Invoice)>> BDC BT 20 40 Td <0020> Tj ET EMC",
+    ],
+]
+
+
+def spelled(first: int, last: int, text: int) -> bytes:
+    """Return a ToUnicode CMap of codes `first` to `last`, from `text` on (9.10.3)."""
+    return content(
+        b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n"
+        b"/CIDSystemInfo << /Registry (SL) /Ordering (UCS) /Supplement 0 >> def\n"
+        b"/CMapName /SL-UCS2 def /CMapType 2 def\n"
+        b"1 begincodespacerange <0000> <FFFF> endcodespacerange\n"
+        b"1 beginbfrange <%04X> <%04X> <%04X> endbfrange\n"
+        % (first, last, text)
+        + b"endcmap CMapName currentdict /CMap defineresource pop end end\n"
+    )
+
+
+def gaps(shown: list[list[bytes]]) -> list[str | bytes]:
+    """Return the objects of a page each of `shown`."""
+    glyphs = [gap_glyph(width) for width in GAP_WIDTHS[:-1]]
+    glyphs.append(content(b"%d 0 d0" % GAP_WIDTHS[-1]))
+    # After the catalog, page tree, forms X and Y, the fonts, their parts and a glyph.
+    first = 20
+    pages = first + len(glyphs)
+    at = pages + len(shown)
+    names = ("A", "B", "C", "D", "E", "space")
+    procedures = " ".join(f"/{name} {first + n} 0 R" for n, name in enumerate(names))
+    widths = " ".join(map(str, GAP_WIDTHS))
+    resources = (
+        "/Resources << /Font << /F 4 0 R /V 5 0 R /H 11 0 R /T 13 0 R "
+        "/O 15 0 R >> "
+        "/XObject << /X 3 0 R /Y 10 0 R >> /ExtGState << /G << /LW 2 >> /M << "
+        "/SMask << /S /Luminosity /G 3 0 R >> >> >> /Properties "
+        "<< /P << /Type /Pagination /BBox [28 100 44.125 108] >> >> >>"
+    )
+    kids: list[str | bytes] = []
+    contents: list[str | bytes] = []
+    for streams in shown:
+        held = refs(range(at + len(contents), at + len(contents) + len(streams)))
+        kids.append(page(f"{resources} /Contents [{held}]"))
+        contents += [content(data) for data in streams]
+    return [
+        CATALOG,
+        f"<< /Type /Pages /Kids [{refs(range(pages, at))}] /Count {len(shown)} >>",
+        stream(
+            f"<< /Type /XObject /Subtype /Form /BBox [0 0 200 200] {resources} ",
+            b"BT /F 10 Tf 20 100 Td (AB) Tj (CDE) Tj ET",
+        ),
+        (
+            "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 0 0] /FontMatrix [0.01 0 0 "
+            f"0.01 0 0] /FirstChar 65 /LastChar 70 /Widths [{widths}] "
+            "/Encoding << /Differences [65 /A /B /C /D /E /space] >> /CharProcs << "
+            f"{procedures} >> /Resources << >> >>"
+        ),
+        (
+            "<< /Type /Font /Subtype /Type0 /BaseFont /SLTest /Encoding /Identity-V "
+            "/DescendantFonts [6 0 R] /ToUnicode 19 0 R >>"
+        ),
+        *type0("Identity-V", embedded=True)[1:-1],
+        # CID 792 is glyph 0, which is empty.
+        content(b"\0\1" * 792 + b"\0\0"),
+        # Its T* goes by the leading of what draws it.
+        stream(
+            f"<< /Type /XObject /Subtype /Form /BBox [0 0 200 200] {resources} ",
+            b"BT /F 10 Tf 20 100 Td T* (AB) Tj ET",
+        ),
+        (
+            "<< /Type /Font /Subtype /Type1 /BaseFont /SLSans /FirstChar 32 /LastChar "
+            f"122 /Widths [{' '.join(['500'] * 91)}] /Encoding /WinAnsiEncoding "
+            "/FontDescriptor 12 0 R >>"
+        ),
+        SANS,
+        (
+            "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 0 0] /FontMatrix [0.01 0 0 "
+            "0.01 0 0] /FirstChar 65 /LastChar 65 /Widths [100] /Encoding << "
+            "/Differences [65 /A] >> /CharProcs << /A 14 0 R >> /Resources << /Font << "
+            "/F 4 0 R >> >> >>"
+        ),
+        content(b"100 0 d0 BT /F 100 Tf 0 20 Td T* (A) Tj ET"),
+        (
+            "<< /Type /Font /Subtype /Type0 /BaseFont /SLTest /Encoding /Identity-H "
+            "/DescendantFonts [16 0 R] /ToUnicode 18 0 R >>"
+        ),
+        (
+            "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /SLTest /FontDescriptor 7 "
+            "0 R /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) "
+            "/Supplement 0 >> /DW 500 /CIDToGIDMap 17 0 R >>"
+        ),
+        content(b"\0\0" * 257),
+        spelled(0x20, 0x7E, 0x20),
+        # CID 792 is a space.
+        spelled(792, 792, 0x20),
+        *glyphs,
+        *kids,
+        *contents,
+    ]
+
+
 # Painted squares around strings an unknown operator, one in BX/EX, and q take (7.8.2).
 UNKNOWN = (
     b"0 0 1 rg 100 100 50 50 re f (SECRETU) Zz BX (SECRETX) Zy EX (SECRETS) q Q "
@@ -2866,19 +3200,24 @@ FILES: dict[str, list[str | bytes]] = {
         GLYPH,
         (
             "<< /Type /StructTreeRoot /K 8 0 R /ParentTree 12 0 R "
-            "/ParentTreeNextKey 2 >>"
+            "/ParentTreeNextKey 2 /ClassMap << /CLASSKEPT << /O /Layout "
+            "/TextAlign /Center >> >> >>"
         ),
         (
             "<< /Type /StructElem /S /Document /P 7 0 R /K [9 0 R 10 0 R 11 0 "
-            "R] /Alt (DOCALTGONE) >>"
+            "R] /Alt (DOCALTGONE) /T (DOCTITLEKEPT) /C /DOCCLASSKEPT /A [14 0 R << /O "
+            "/Layout /Height 93.125 /Placement /DOCPLACEKEPT >>] >>"
         ),
         (
             "<< /Type /StructElem /S /P /P 8 0 R /Pg 3 0 R /K 0 /ActualText "
-            "(STRUCTGONE) /Alt (STRUCTALTGONE) >>"
+            "(STRUCTGONE) /Alt (STRUCTALTGONE) /T (TITLEGONE) /Phoneme (PHONEMEGONE) "
+            "/PhoneticAlphabet /ipa /C /CLASSGONE /A << /O /Layout /BBox [20 150 "
+            "110 160] /Width 90.125 >> >>"
         ),
         (
             "<< /Type /StructElem /S /P /P 8 0 R /Pg 3 0 R /K 1 /ActualText "
-            "(STRUCTKEPT) >>"
+            "(STRUCTKEPT) /T (TITLEKEPT) /C /CLASSKEPT /A << /O /Layout /Width "
+            "91.125 >> >>"
         ),
         (
             "<< /Type /StructElem /S /Link /P 8 0 R /Pg 3 0 R /K << /Type "
@@ -2889,6 +3228,7 @@ FILES: dict[str, list[str | bytes]] = {
             "<< /Type /Annot /Subtype /Link /Rect [18 145 120 165] /Border [0 "
             "0 0] /StructParent 1 /P 3 0 R >>"
         ),
+        "<< /O /List /ListNumbering /DOCLISTKEPT /Width 92.125 /BBox [1 2 3 94.125] >>",
     ],
     "redact/text-clip.pdf": [
         CATALOG,
@@ -2912,6 +3252,8 @@ FILES: dict[str, list[str | bytes]] = {
         ),
         *SLTEST,
     ],
+    "redact/text-gaps.pdf": gaps(GAPS),
+    "redact/text-invisible.pdf": gaps(INVISIBLE),
     "redact/text-hidden.pdf": [
         (
             "<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [7 0 R] /D "
@@ -2962,6 +3304,7 @@ FILES: dict[str, list[str | bytes]] = {
         type3(65, 90, 6),
         GLYPH,
     ],
+    "redact/text-state.pdf": gaps(STATES),
     "redact/text-stroked-miter.pdf": [
         CATALOG,
         TREE,

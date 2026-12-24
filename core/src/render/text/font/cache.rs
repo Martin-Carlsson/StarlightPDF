@@ -154,6 +154,7 @@ impl Cache {
         if broken {
             job.warn("9.9", "a glyph is broken")?;
         }
+        traced.broken = broken;
         traced.points.shrink_to_fit();
         traced.verbs.shrink_to_fit();
         let size = traced.bytes();

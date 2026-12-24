@@ -11,7 +11,6 @@ use crate::deflate::Deflate;
 use crate::objects::ObjectId;
 use crate::overlay::{Data, Object};
 use crate::pull::Pull;
-use crate::render::allocate;
 use crate::render::data::{self, Category, Resolved, Scope};
 use crate::render::fixed::Fixed;
 use crate::render::geometry::{Matrix, Point};
@@ -21,17 +20,17 @@ use crate::render::interpret::{
 };
 use crate::render::job;
 use crate::render::redact::cut::{self, Outline};
+use crate::render::redact::gap::Gap;
+use crate::render::redact::glyph::{self, Outcome};
 use crate::render::redact::marks::{self, Marks};
 use crate::render::redact::shared;
 use crate::render::redact::stage::Stage;
+use crate::render::redact::stretch::{Kind, Listed, Parameter, Step, Stretch};
 use crate::render::redact::structure::{self, Level};
-use crate::render::redact::{glyph, image, mesh};
+use crate::render::redact::{image, mesh};
 use crate::render::text::{self, Block};
-use crate::syntax::write_name;
+use crate::syntax::{is_white_space, write_name};
 use crate::{ErrorCode, PdfError};
-
-/// Bytes of a stream's edits held before they count against the decoded limit.
-const EDITS_LENT: u64 = 0x4000;
 
 /// The resource categories copies replace entries of.
 const REPLACED: [&[u8]; 3] = [b"ExtGState", b"Properties", b"XObject"];
@@ -85,6 +84,20 @@ enum Copied {
     Out,
 }
 
+/// An operator that names a copy of a resource, which stands for it only where it stays.
+struct Copy {
+    /// What comes before the name.
+    before: String,
+    /// The resource's category.
+    category: (&'static [u8], Category),
+    /// What comes after the name.
+    operator: &'static str,
+    /// Where the operator is.
+    span: (u64, u64),
+    /// The copy.
+    value: Object,
+}
+
 /// A change to a stream: the bytes from `from` to `to` become `text`.
 pub(super) struct Edit {
     /// The first byte.
@@ -95,6 +108,9 @@ pub(super) struct Edit {
     pub to: u64,
 }
 
+/// Changes to a stream.
+type Edits = Listed<Edit>;
+
 /// What walking a stream found.
 #[derive(Default)]
 pub(super) struct Found {
@@ -103,13 +119,11 @@ pub(super) struct Found {
     /// Damage ended it.
     pub damaged: bool,
     /// Its changes, in order.
-    pub edits: Vec<Edit>,
+    pub edits: Edits,
     /// The `StructParent` keys of the forms a mark touched in it (14.7.5.3).
     pub elements: Vec<i64>,
     /// Where it paints, when measured.
     pub ink: Ink,
-    /// The bytes of its edits counted while alive, and what counts them.
-    pub lent: (u64, Option<Rc<()>>),
     /// The property lists in resources a mark touched in it and the forms it draws.
     pub lists: Vec<shared::Key>,
     /// The marked-content levels open at its end.
@@ -130,8 +144,6 @@ pub(super) struct Found {
     pub struck: Vec<(i64, i64)>,
     /// A text object is open at its end.
     pub texting: bool,
-    /// The bytes its edits' texts take.
-    pub texts: u64,
     /// Content a mark meets is in it, which was drawn within marked content structure keeps.
     pub touched: bool,
     /// The resources it uses unchanged, by category and name.
@@ -141,41 +153,7 @@ pub(super) struct Found {
 impl Found {
     /// Whether its stream must be copied.
     pub(super) const fn changed(&self) -> bool {
-        self.damaged || !self.edits.is_empty() || !self.added.is_empty()
-    }
-
-    /// Adds `edit`; past [`EDITS_LENT`] bytes the edits count against the decoded limit beside
-    /// all else held.
-    ///
-    /// # Errors
-    ///
-    /// [`ErrorCode::LimitExceeded`] if they do not fit or the work runs out, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
-    fn edit(&mut self, job: &job::Job<'_>, edit: Edit) -> Result<(), PdfError> {
-        let (count, room) = (self.edits.len(), self.edits.capacity());
-        let grown = if count < room {
-            room
-        } else {
-            room.saturating_mul(2).max(4)
-        };
-        let text = u64::try_from(edit.text.capacity()).unwrap_or(u64::MAX);
-        self.texts = self.texts.saturating_add(text);
-        let bytes = u64::try_from(grown.saturating_mul(size_of::<Edit>()))
-            .unwrap_or(u64::MAX)
-            .saturating_add(self.texts);
-        if bytes > self.lent.0.saturating_add(EDITS_LENT) {
-            let token = Rc::new(());
-            job.lend(&token, bytes)?;
-            self.lent = (bytes, Some(token));
-        }
-        if grown > room {
-            allocate::reserve(
-                &mut self.edits,
-                grown.saturating_sub(count),
-                job.objects.operation(),
-            )?;
-        }
-        self.edits.push(edit);
-        Ok(())
+        self.damaged || !self.edits.list.is_empty() || !self.added.is_empty()
     }
 }
 
@@ -187,18 +165,32 @@ struct Frame {
     clipping: bool,
     /// In the text object, a show that clips had glyphs, and one still has.
     clips: (bool, bool),
+    /// The operators that name copies.
+    copies: Listed<Copy>,
     /// What it found.
     found: Found,
+    /// What moved the text's place since a glyph last held it.
+    gap: Gap,
+    /// What operators become that only told how much was removed, in place of other changes there.
+    gone: Edits,
     /// A box of default user space the clip surely keeps, empty where none is known; none: all.
     held: Option<[Fixed; 4]>,
     /// It runs within marked content that structure keeps.
     inside: bool,
+    /// The leading a reader of the copy has if [`Self::passed`] stays or goes.
+    leading: [Fixed; 2],
+    /// The `TL` to add if [`Self::passed`] stays.
+    led: Edits,
     /// The marked-content levels open.
     marked: Vec<Level>,
     /// Whether it changes content or measures it.
     mode: Mode,
+    /// A `BT` came in the text object: its lines stay as they are.
+    nested: bool,
     /// The path, held to be cut.
     outline: Outline,
+    /// The removal of the operators that only moved the text's place since a glyph last held it.
+    passed: Edits,
     /// The box of the path, in default user space.
     path: Option<[Fixed; 4]>,
     /// Where the path's construction and clipping operators are.
@@ -208,22 +200,174 @@ struct Frame {
     renamed: BTreeMap<Renamed, Vec<u8>>,
     /// The resources it uses copies of, by category and name.
     replaced: Vec<(&'static [u8], Vec<u8>)>,
-    /// The saved states, their clips and what those surely keep.
-    saved: Vec<(State, [Option<[Fixed; 4]>; 2])>,
+    /// What `q` saved.
+    saved: Vec<Saved>,
     /// The shading patterns of meshes it selects before a copy of their mesh is known.
     selections: Vec<Selection>,
     /// The path's box where it is one rectangle in default user space.
     solid: Option<[Fixed; 4]>,
     /// Where the operator run is.
     span: (u64, u64),
+    /// What came since something painted.
+    stretch: Stretch,
+    /// What the last show becomes if no glyph is removed before one next holds the place, and if one
+    /// is: without the numbers after its last glyph.
+    tail: Option<(Option<Edit>, Edit)>,
     /// The text object.
     text: Option<Block>,
 }
 
 impl Frame {
+    /// A path ended: whether it `paints` and `clips`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Edits::add`].
+    fn drew(&mut self, job: &job::Job<'_>, (paints, clips): (bool, bool)) -> Result<(), PdfError> {
+        if paints {
+            return self.settle(job, &[], false);
+        }
+        if clips {
+            self.note(job, Kind::Place)?;
+        }
+        Ok(())
+    }
+
+    /// The text object ends or a glyph holds its place: where glyphs were removed since the last,
+    /// what only moved the place goes, `line` coming in its stead (9.4.2).
+    ///
+    /// # Errors
+    ///
+    /// As [`Edits::add`].
+    fn hold(
+        &mut self,
+        job: &job::Job<'_>,
+        open: bool,
+        mut line: Option<Edit>,
+    ) -> Result<(), PdfError> {
+        let settled = |[stays, goes]: [Fixed; 2]| [if open { goes } else { stays }; 2];
+        let (passed, led) = (mem::take(&mut self.passed), mem::take(&mut self.led));
+        self.leading = settled(self.leading);
+        if !passed.list.is_empty() {
+            job.spend(u64::try_from(self.saved.len()).unwrap_or(u64::MAX))?;
+            for saved in &mut self.saved {
+                saved.leading = settled(saved.leading);
+            }
+        }
+        if let Some((whole, less)) = self.tail.take()
+            && let Some(edit) = if open { Some(less) } else { whole }
+        {
+            self.found.edits.add(job, edit)?;
+        }
+        for edit in if open { passed.list } else { led.list } {
+            // Before the glyphs that paint nothing the operator there shows.
+            if let Some(found) = line.take_if(|found| found.from == edit.from) {
+                self.found.edits.add(job, found)?;
+            }
+            self.found.edits.add(job, edit)?;
+        }
+        line.map_or(Ok(()), |found| self.found.edits.add(job, found))
+    }
+
     /// Whether the content is within marked content that structure keeps.
     fn kept(&self) -> bool {
         self.inside || self.marked.iter().any(Level::kept)
+    }
+
+    /// What the operator run draws moves by the leading, `leading`: a reader of the copy has it
+    /// (8.10.1, 9.6.4).
+    ///
+    /// # Errors
+    ///
+    /// As [`Edits::add`].
+    fn lead(&mut self, job: &job::Job<'_>, leading: Fixed) -> Result<(), PdfError> {
+        if self.mode == Mode::Measure || self.leading == [leading; 2] {
+            return Ok(());
+        }
+        self.leading = [leading; 2];
+        self.note(job, Kind::Set(Parameter::Leading))?;
+        self.found.edits.add(job, led(self.span.0, leading))
+    }
+
+    /// The operator run moves the text's place as `kind` does; its own changes are apart.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::step`].
+    fn moves(&mut self, job: &job::Job<'_>, kind: Kind) -> Result<(), PdfError> {
+        let (from, _) = self.span;
+        self.step(job, Step::new((from, from), kind))
+    }
+
+    /// The operator `name` of `given`, run, begins a line under the leading `leading` (9.4.2).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for operands that are not the operator's numbers, else as [`Edits::add`].
+    fn next_line(
+        &mut self,
+        job: &job::Job<'_>,
+        (name, given): (&[u8], &[Object]),
+        leading: Fixed,
+    ) -> Result<(), PdfError> {
+        let at = self.span.0;
+        let by = match name {
+            b"Td" | b"TD" => Some(numbers::<2>(job, given)?),
+            b"Tm" => None,
+            _ => {
+                self.found.ink.leads = true;
+                if self.nested || !self.gap.is_open() {
+                    self.moves(job, Kind::Line)?;
+                }
+                if self.mode == Mode::Rewrite && self.leading[0] != leading {
+                    let listed = if self.nested {
+                        &mut self.found.edits
+                    } else {
+                        &mut self.led
+                    };
+                    listed.add(job, led(at, leading))?;
+                }
+                Some([Fixed::default(), Fixed::default().minus(leading)])
+            }
+        };
+        if !matches!(name, b"Td" | b"Tm") {
+            self.leading[0] = leading;
+        }
+        if self.nested {
+            self.leading = [self.leading[0]; 2];
+            self.gap.restart();
+        } else {
+            self.gap.next_line(at, by);
+        }
+        Ok(())
+    }
+
+    /// The operator run does `kind`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::step`].
+    fn note(&mut self, job: &job::Job<'_>, kind: Kind) -> Result<(), PdfError> {
+        self.step(job, Step::new(self.span, kind))
+    }
+
+    /// The line the operator run began is written anew.
+    fn open(&mut self) {
+        self.gap.open();
+        self.stretch.open();
+    }
+
+    /// The operator run, `text` without its moves, only moves the text's place.
+    ///
+    /// # Errors
+    ///
+    /// As [`Edits::add`].
+    fn pass(&mut self, job: &job::Job<'_>, text: String) -> Result<(), PdfError> {
+        if self.mode == Mode::Measure {
+            return Ok(());
+        }
+        let (from, to) = self.span;
+        self.passed.add(job, Edit { from, text, to })
     }
 
     /// Whether what paints `shape`, none being anywhere, meets a mark; measuring, it is counted.
@@ -246,6 +390,34 @@ impl Frame {
             |found| marks.meets(job, found),
         )
     }
+
+    /// Something paints after the operators noted, or may not go with them, or at `end` nothing more
+    /// does; those at `pins` read the text state.
+    ///
+    /// # Errors
+    ///
+    /// As [`Edits::add`].
+    fn settle(&mut self, job: &job::Job<'_>, pins: &[u64], end: bool) -> Result<(), PdfError> {
+        self.found.ink.paints |= !end;
+        let changes = (&mut self.found.edits, &mut self.gone);
+        self.stretch.settle(job, changes, pins, end)?;
+        if self.gap.is_open() {
+            self.stretch.remove();
+        }
+        Ok(())
+    }
+
+    /// Notes `step`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Edits::add`].
+    fn step(&mut self, job: &job::Job<'_>, step: Step) -> Result<(), PdfError> {
+        if self.mode == Mode::Measure {
+            return Ok(());
+        }
+        self.stretch.add(job, step)
+    }
 }
 
 /// Where content paints.
@@ -255,6 +427,10 @@ pub(super) struct Ink {
     pub all: bool,
     /// The box of what it paints: left, bottom, right and top.
     pub area: Option<[Fixed; 4]>,
+    /// Text in it moves by the leading, maybe that it starts with.
+    pub leads: bool,
+    /// Something may paint in it, or structure refers to marked content in it.
+    pub paints: bool,
 }
 
 impl Ink {
@@ -275,6 +451,8 @@ impl Ink {
     /// Adds `other`.
     pub(super) fn merge(&mut self, other: Self) {
         self.all |= other.all;
+        self.leads |= other.leads;
+        self.paints |= other.paints;
         if let Some(area) = other.area {
             self.area = Some(joined(self.area, area));
         }
@@ -292,6 +470,16 @@ pub(super) enum Mode {
 
 /// A pattern or shading by category and name, and the copy of its mesh.
 type Renamed = (&'static [u8], Vec<u8>, shared::Id);
+
+/// What `q` saves.
+struct Saved {
+    /// [`Frame::clip`] and [`Frame::held`].
+    clips: [Option<[Fixed; 4]>; 2],
+    /// [`Frame::leading`].
+    leading: [Fixed; 2],
+    /// The state.
+    state: State,
+}
 
 /// A shading pattern of a mesh `scn` or `SCN` selects.
 struct Selection {
@@ -344,7 +532,8 @@ impl content::Walker for Walking<'_, '_> {
                     text: String::new(),
                     to,
                 };
-                self.frame.found.edit(run.job, edit)?;
+                self.frame.found.edits.add(run.job, edit)?;
+                self.frame.stretch.remove();
             }
             return Ok(ControlFlow::Continue(()));
         };
@@ -367,9 +556,12 @@ impl content::Walker for Walking<'_, '_> {
         let to = operations.input().position();
         // An unreadable operator is dropped: what it shows is not known.
         if frame.mode == Mode::Rewrite
-            && let Some(text) = changed.unwrap_or_else(|| Some(String::new()))
+            && let Some(text) = changed.unwrap_or_else(|| {
+                frame.stretch.remove();
+                Some(String::new())
+            })
         {
-            frame.found.edit(
+            frame.found.edits.add(
                 run.job,
                 Edit {
                     from: begun,
@@ -403,6 +595,9 @@ fn coloured(
 ) -> Result<Option<String>, PdfError> {
     let job = run.job;
     paint::color(run, name, given)?;
+    if let Some(set) = Parameter::of(name) {
+        frame.note(job, Kind::Set(set))?;
+    }
     // The others took the operands given, so only the setters leave some out.
     let left = given.len().saturating_sub(paint::taken(run, name, given));
     trimmed(job, frame, operations, left)?;
@@ -435,19 +630,12 @@ fn coloured(
         pattern: (pattern, data::name(last).unwrap_or_default().to_vec()),
         span: frame.span,
     };
-    match cx.meshes.get(&key) {
-        Some(&Some(made)) if frame.mode == Mode::Rewrite => {
-            renamed(run, frame, &found, made).map(Some)
-        }
-        None if frame.mode == Mode::Rewrite => {
-            frame.selections.push(found);
-            Ok(None)
-        }
-        Some(_) | None => {
-            cx.drawn.extend(shared::referenced(job, &found.pattern.0)?);
-            Ok(None)
-        }
+    if frame.mode == Mode::Rewrite && !matches!(cx.meshes.get(&key), Some(&None)) {
+        frame.selections.push(found);
+    } else {
+        cx.drawn.extend(shared::referenced(job, &found.pattern.0)?);
     }
+    Ok(None)
 }
 
 /// The stream `owner` with `data`, Flate-coded, and `resources`.
@@ -473,6 +661,42 @@ pub(super) fn corners(matrix: &Matrix, corners: [Fixed; 4]) -> Vec<Point> {
         .collect()
 }
 
+/// An image, a form or a shading drawn, `name`; what it becomes, when changed (8.7.4.2, 8.8).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object or, under strict, damaged content, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter or content it cannot cut, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
+fn drawing(
+    run: &mut Run<'_, '_>,
+    cx: &mut Context<'_>,
+    frame: &mut Frame,
+    operations: &mut content::Operations<'_>,
+    (name, given): (&[u8], &[Object]),
+) -> Result<Option<String>, PdfError> {
+    let job = run.job;
+    let changed = match name {
+        b"BI" => {
+            let shape = corners(&run.state.matrix, unit());
+            if frame.reach(job, cx.marks, Some(&shape))? {
+                touched(run, frame)?;
+                let using = (cx.marks, &mut *cx.stage, &mut cx.meshes);
+                let made = image::inline(run, using, operations)?;
+                Some(made.map_or_else(|| Ok(String::new()), |copy| drawn(run, frame, copy))?)
+            } else {
+                inline::pass(run, operations).map(|_named| None)?
+            }
+        }
+        b"Do" => xobject(run, cx, frame, name_operand(job, given, 0)?)?,
+        _ => sh(run, cx, frame, given)?,
+    };
+    if changed.as_ref().is_some_and(String::is_empty) {
+        frame.stretch.remove();
+    } else {
+        frame.settle(job, &[], false)?;
+    }
+    Ok(changed)
+}
+
 /// `Do` of the `XObject` `made`, under a name `frame`'s copy adds.
 ///
 /// # Errors
@@ -491,7 +715,7 @@ fn drawn(run: &Run<'_, '_>, frame: &mut Frame, made: ObjectId) -> Result<String,
 }
 
 /// `data`, the bytes `from` up to `to` of what `found` walked, with the edits begun there made,
-/// Flate-coded within `room` bytes.
+/// Flate-coded within `room` bytes; white space at what is gone does not tell how much that was.
 ///
 /// Its edits from `first` on begin at `from` or later; those before, written where they begin,
 /// reach `reach`.
@@ -508,12 +732,13 @@ pub(super) fn emit(
 ) -> Result<Vec<u8>, PdfError> {
     let outer = job.damaged.get();
     let mut reader = content::Ending::new(job, data);
-    let rest = found.edits.get(first..).unwrap_or_default();
+    let rest = found.edits.list.get(first..).unwrap_or_default();
     let mut edits = rest.iter().take_while(|edit| edit.from < to).peekable();
     let (mut out, mut buffer, mut plain) = (Vec::new(), vec![0; 0x4000], Vec::new());
     let mut deflate = Deflate::new(&mut out);
     // What those begun before replace is skipped here.
     let (mut at, mut skipped) = (from, from.max(reach));
+    let (mut last, mut gone) = (b'\n', false);
     loop {
         let count = reader.pull(&mut buffer)?;
         if count == 0 {
@@ -521,11 +746,17 @@ pub(super) fn emit(
         }
         for byte in buffer.get(..count).unwrap_or_default() {
             while let Some(edit) = edits.next_if(|edit| edit.from <= at) {
-                plain.push(b'\n');
+                gone = edit.text.is_empty();
+                if !gone || !is_white_space(last) {
+                    plain.push(b'\n');
+                }
                 plain.extend_from_slice(edit.text.as_bytes());
+                last = plain.last().copied().unwrap_or(last);
                 skipped = skipped.max(edit.to);
             }
-            if at >= skipped {
+            if at >= skipped && !(gone && is_white_space(*byte)) {
+                gone = false;
+                last = *byte;
                 plain.push(*byte);
             }
             at = at.saturating_add(1);
@@ -594,20 +825,26 @@ fn ended(
     let made = structure::stripped(list.value());
     if let Some(entry) = named {
         frame.replaced.push(entry);
-        let name = fresh(run, &mut frame.found.named, Category::Properties)?;
-        write_name(&mut text, &name);
-        frame.found.added.push((b"Properties", name, made));
-    } else {
-        made.syntax(&mut text);
+        let copy = Copy {
+            before: text,
+            category: (b"Properties", Category::Properties),
+            operator: " BDC",
+            span: level.span,
+            value: made,
+        };
+        return frame.copies.push(run.job, copy, 0);
     }
+    made.syntax(&mut text);
     text.push_str(" BDC");
     let (from, to) = level.span;
-    frame.found.edit(run.job, Edit { from, text, to })?;
+    frame.found.edits.add(run.job, Edit { from, text, to })?;
     Ok(())
 }
 
-/// The form `found` drawn: walked under its matrix (8.10.1). Where a mark meets it, its copy,
-/// or none where it is left out; nothing where it stays.
+/// The form `found` drawn, or not itself `drawn` but a mask: walked under its matrix (8.10.1).
+///
+/// Where a mark meets it, its copy, or none where it is left out, as one drawn is that no longer
+/// paints; nothing where it stays.
 ///
 /// # Errors
 ///
@@ -616,7 +853,7 @@ fn form(
     run: &mut Run<'_, '_>,
     cx: &mut Context<'_>,
     frame: &mut Frame,
-    found: &Resolved,
+    (found, drawn): (&Resolved, bool),
 ) -> Result<Copied, PdfError> {
     let job = run.job;
     let owner = found.value();
@@ -631,16 +868,7 @@ fn form(
             return Ok(Copied::Kept);
         }
         // Not drawn, so left out: nothing unread stays.
-        if let Some(reached) = id {
-            let keys = [
-                structure::key(job, owner, b"StructParent")?,
-                structure::key(job, owner, b"StructParents")?,
-            ];
-            frame
-                .found
-                .moved
-                .push((reached, None, keys.into_iter().flatten().collect()));
-        }
+        left_out(job, frame, found)?;
         return Ok(Copied::Out);
     }
     job.spend(job::NESTING_WORK)?;
@@ -693,10 +921,18 @@ fn form(
         frame.found.ink.merge(walked.ink);
         return Ok(Copied::Kept);
     }
+    let leaves = drawn && walked.changed() && !walked.ink.paints && !walked.damaged;
+    if walked.ink.leads && !leaves {
+        frame.lead(job, run.state.text.leading)?;
+    }
     if !walked.changed() {
         return Ok(Copied::Kept);
     }
     frame.found.elements.extend(element);
+    if leaves {
+        left_out(job, frame, found)?;
+        return Ok(Copied::Out);
+    }
     let reopened = data::open(job, &mut run.caches.streams, found)?;
     let bytes = emit(
         job,
@@ -748,11 +984,11 @@ fn graphics(
     cx: &mut Context<'_>,
     frame: &mut Frame,
     key: &[u8],
-) -> Result<Option<String>, PdfError> {
+) -> Result<(), PdfError> {
     let job = run.job;
     let Some(found) = data::named(job, &run.scope, Category::ExtGState, key)? else {
         job.warn("7.8.3", "a graphics state dictionary is missing")?;
-        return Ok(None);
+        return Ok(());
     };
     // Each as the renderer sets it, but the soft mask, which is walked.
     let entries = data::pairs(found.value()).ok_or_else(|| job.objects.malformed())?;
@@ -770,7 +1006,7 @@ fn graphics(
     let group = data::entry(job, mask.value(), b"G")?;
     let walked = if frame.mode == Mode::Rewrite && matches!(*group.value(), Object::Stream(..)) {
         // As the renderer, which then has no soft mask.
-        let done = form(run, cx, frame, &group);
+        let done = form(run, cx, frame, (&group, false));
         job.tolerate(done, "8.4.5", "a graphics state parameter is malformed")?
             .unwrap_or(Copied::Out)
     } else {
@@ -780,7 +1016,7 @@ fn graphics(
         Copied::Kept => {
             cx.drawn.extend(shared::referenced(job, &found)?);
             let _new: bool = frame.found.used.insert((b"ExtGState", key.to_vec()));
-            return Ok(None);
+            return Ok(());
         }
         Copied::Made(made) => {
             let mut copy = mask.value().clone();
@@ -792,12 +1028,14 @@ fn graphics(
     frame.replaced.push((b"ExtGState", key.to_vec()));
     let mut state = found.value().clone();
     state.set(b"SMask", Some(changed_mask));
-    let name = fresh(run, &mut frame.found.named, Category::ExtGState)?;
-    let mut text = String::new();
-    write_name(&mut text, &name);
-    text.push_str(" gs");
-    frame.found.added.push((b"ExtGState", name, state));
-    Ok(Some(text))
+    let copy = Copy {
+        before: String::new(),
+        category: (b"ExtGState", Category::ExtGState),
+        operator: " gs",
+        span: frame.span,
+        value: state,
+    };
+    frame.copies.push(job, copy, 0)
 }
 
 /// The box both `first` and `second` hold, empty where none.
@@ -825,6 +1063,35 @@ pub(super) fn joined(area: Option<[Fixed; 4]>, more: [Fixed; 4]) -> [Fixed; 4] {
         right.max(other_right),
         top.max(other_top),
     ]
+}
+
+/// Sets the leading `leading` before the operator at `at` (9.3.1).
+fn led(at: u64, leading: Fixed) -> Edit {
+    let mut text = String::new();
+    marks::decimal(&mut text, leading);
+    text.push_str(" TL ");
+    Edit {
+        from: at,
+        text,
+        to: at,
+    }
+}
+
+/// The copy leaves out the form `found` (14.7.4.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
+fn left_out(job: &job::Job<'_>, frame: &mut Frame, found: &Resolved) -> Result<(), PdfError> {
+    if let Some(reached) = found.id() {
+        let keys = [
+            structure::key(job, found.value(), b"StructParent")?,
+            structure::key(job, found.value(), b"StructParents")?,
+        ];
+        let listed = keys.into_iter().flatten().collect();
+        frame.found.moved.push((reached, None, listed));
+    }
+    Ok(())
 }
 
 /// The property list `name`, `list`, of the resources walked.
@@ -856,7 +1123,10 @@ fn marked(
 ) -> Result<(), PdfError> {
     match name {
         b"EMC" => match frame.marked.pop() {
-            Some(level) => ended(run, cx, frame, level)?,
+            Some(level) => {
+                ended(run, cx, frame, level)?;
+                frame.note(run.job, Kind::Unmark)?;
+            }
             None => run.job.warn("14.6", "EMC without BMC or BDC")?,
         },
         b"DP" => {
@@ -873,7 +1143,10 @@ fn marked(
                 return Err(run.job.limit());
             }
             let level = structure::level(run, name, operands, frame.span)?;
+            let kept = level.id.is_some();
+            frame.found.ink.paints |= kept;
             frame.marked.push(level);
+            frame.note(run.job, Kind::Mark(kept))?;
         }
         _ => {}
     }
@@ -898,6 +1171,7 @@ fn painted(
         frame.clipping = false;
         return Ok(None);
     };
+    let clips = frame.clipping;
     if mem::take(&mut frame.clipping) {
         frame.clip = Some(frame.clip.map_or(area, |clip| intersected(clip, area)));
         frame.held = Some(clipped(frame.held, solid.unwrap_or_default()));
@@ -912,10 +1186,10 @@ fn painted(
     // Under a singular matrix only a stroke paints, as a hairline (8.4.4).
     let singular = !stroked && run.state.matrix.inverse().is_none();
     if (name == b"n" && frame.mode == Mode::Measure) || singular {
-        return Ok(None);
+        return frame.drew(run.job, (name != b"n", clips)).map(|()| None);
     }
     if !frame.reach(run.job, cx.marks, Some(&shape))? {
-        return Ok(None);
+        return frame.drew(run.job, (name != b"n", clips)).map(|()| None);
     }
     if name != b"n" {
         touched(run, frame)?;
@@ -939,16 +1213,43 @@ fn painted(
             )?;
         }
     }
-    let text = cut::path(run, (cx.marks, &shape), outline, name)?;
+    let (text, paints) = cut::path(run, (cx.marks, &shape), outline, name)?;
+    if !paints && name != b"n" {
+        frame.stretch.remove();
+    }
+    frame.drew(run.job, (paints, clips))?;
     for (from, to) in pieces {
         let edit = Edit {
             from,
             text: String::new(),
             to,
         };
-        frame.found.edit(run.job, edit)?;
+        frame.found.edits.add(run.job, edit)?;
     }
     Ok(Some(text))
+}
+
+/// The copy leaves out the operands the renderer passes over as too long (7.8.2).
+///
+/// # Errors
+///
+/// As [`Edits::add`]: [`ErrorCode::LimitExceeded`] past the decoded limit or the work limit, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
+fn passed_over(
+    job: &job::Job<'_>,
+    frame: &mut Frame,
+    operations: &content::Operations<'_>,
+) -> Result<(), PdfError> {
+    if frame.mode == Mode::Rewrite {
+        for &(from, to) in operations.long() {
+            let edit = Edit {
+                from,
+                text: String::new(),
+                to,
+            };
+            frame.found.edits.add(job, edit)?;
+        }
+    }
+    Ok(())
 }
 
 /// A path construction operator `name`: its points widen the path's box (8.5.2).
@@ -999,6 +1300,58 @@ fn path(
     Ok(())
 }
 
+/// A path operator `name` of `given`; none where another, which ends no path (8.5).
+fn pathed(
+    run: &mut Run<'_, '_>,
+    cx: &mut Context<'_>,
+    frame: &mut Frame,
+    (name, given): (&[u8], &[Object]),
+) -> Option<Result<Option<String>, PdfError>> {
+    Some(match name {
+        b"b" | b"B" | b"b*" | b"B*" | b"f" | b"F" | b"f*" | b"n" | b"s" | b"S" => {
+            painted(run, cx, frame, name)
+        }
+        b"c" | b"h" | b"l" | b"m" | b"re" | b"v" | b"y" => {
+            path(run, frame, name, given).map(|()| None)
+        }
+        b"W" | b"W*" => {
+            frame.clipping = true;
+            frame.outline.clip(name == b"W*");
+            if frame.mode == Mode::Rewrite && frame.outline.holds() {
+                frame.pieces.push(frame.span);
+            }
+            Ok(None)
+        }
+        _ if frame.path.is_some() => {
+            // It goes on past what may go.
+            frame.settle(run.job, &[], false).err().map(Err)?
+        }
+        _ => return None,
+    })
+}
+
+/// A text positioning operator `name` of `given` (9.4.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for operands that are not its numbers, [`ErrorCode::LimitExceeded`] past the decoded limit or the work limit, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
+fn placed(
+    run: &mut Run<'_, '_>,
+    frame: &mut Frame,
+    (name, given): (&[u8], &[Object]),
+) -> Result<(), PdfError> {
+    let job = run.job;
+    let Some(block) = frame.text.as_mut() else {
+        return job.warn("9.4.1", "a text operator outside a text object");
+    };
+    text::operator(run, block, name, given)?;
+    frame.next_line(job, (name, given), run.state.text.leading)?;
+    if frame.nested {
+        return Ok(());
+    }
+    frame.pass(job, String::new())
+}
+
 /// The operator of `found` selecting the copy of its pattern that the copy `made` of its mesh
 /// stands in, under a name `frame`'s copy adds (8.7.4.2).
 ///
@@ -1029,6 +1382,28 @@ fn renamed(
     text.push(' ');
     text.push_str(operator);
     Ok(text)
+}
+
+/// Puts the changes of [`Frame::gone`] in place of others there; where they are, in order.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] past the decoded limit or the work limit, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
+fn replaced(job: &job::Job<'_>, frame: &mut Frame) -> Result<Vec<(u64, u64)>, PdfError> {
+    let mut gone = mem::take(&mut frame.gone).list;
+    gone.sort_by_key(|edit| edit.from);
+    let edits = &mut frame.found.edits;
+    edits.list.sort_by_key(|edit| edit.from);
+    let mut next = gone.iter().peekable();
+    edits.list.retain(|edit| {
+        while next.next_if(|found| found.to <= edit.from).is_some() {}
+        next.peek().is_none_or(|found| edit.from < found.from)
+    });
+    let spans = gone.iter().map(|edit| (edit.from, edit.to)).collect();
+    for edit in gone {
+        edits.add(job, edit)?;
+    }
+    Ok(spans)
 }
 
 /// The resources of `scope` with what `found` adds.
@@ -1102,6 +1477,61 @@ pub(super) fn resources_with(
         made.set(key, Some(category));
     }
     Ok(made)
+}
+
+/// `q`, or `Q` (8.4.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] past [`job::SAVED`] levels, the decoded limit or the work limit, [`ErrorCode::Malformed`] under strict for `Q` without `q`, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
+fn saves(run: &mut Run<'_, '_>, frame: &mut Frame, saving: bool) -> Result<(), PdfError> {
+    let job = run.job;
+    let kind = if saving {
+        // Fewer deeper, so nesting does not multiply them.
+        if frame.saved.len() >= job::SAVED >> run.depth.min(6) {
+            return Err(job.capped());
+        }
+        frame.saved.push(Saved {
+            clips: [frame.clip, frame.held],
+            leading: frame.leading,
+            state: run.state.clone(),
+        });
+        Kind::Open
+    } else if let Some(saved) = frame.saved.pop() {
+        [frame.clip, frame.held] = saved.clips;
+        (run.state, frame.leading) = (saved.state, saved.leading);
+        Kind::Close
+    } else {
+        frame.found.stray = frame.found.stray.saturating_add(1);
+        job.warn("8.4.2", "Q without q")?;
+        return frame.settle(job, &[], false);
+    };
+    // Text goes on past it where within a text object.
+    if frame.text.is_some() {
+        return frame.settle(job, &[], false);
+    }
+    frame.note(job, kind)
+}
+
+/// An operator `name` of `given`, run, sets the state (8.3.4, 9.3.1).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for operands that are not the operator's numbers, [`ErrorCode::LimitExceeded`] past the decoded limit or the work limit, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
+fn set(
+    run: &Run<'_, '_>,
+    frame: &mut Frame,
+    (name, given): (&[u8], &[Object]),
+) -> Result<(), PdfError> {
+    if name == b"cm" {
+        let terms = numbers::<6>(run.job, given)?;
+        let step = Step::new(frame.span, Kind::Matrix).placing(Matrix { terms });
+        return frame.step(run.job, step);
+    }
+    if name == b"TL" {
+        frame.leading = [run.state.text.leading; 2];
+    }
+    Parameter::of(name).map_or(Ok(()), |found| frame.note(run.job, Kind::Set(found)))
 }
 
 /// `sh` of `operands` (8.7.4.2).
@@ -1192,19 +1622,21 @@ fn showing(
     (name, operands): (&[u8], &[Object]),
 ) -> Result<Option<String>, PdfError> {
     let job = run.job;
-    let mut before = String::new();
+    let mut before = [String::new(), String::new()];
     if name == b"\"" {
         let [word, character] = numbers(job, operands.get(..2).unwrap_or_default())?;
         run.state.text.word = word;
         run.state.text.character = character;
-        for (value, operator) in [(word, " Tw "), (character, " Tc ")] {
-            marks::decimal(&mut before, value);
-            before.push_str(operator);
+        let values = [(word, " Tw "), (character, " Tc ")];
+        for (text, (value, operator)) in before.iter_mut().zip(values) {
+            marks::decimal(text, value);
+            text.push_str(operator);
         }
     }
-    if name == b"'" || name == b"\"" {
+    let begins = matches!(name, b"'" | b"\"");
+    if begins {
         text::operator(run, block, b"T*", &[])?;
-        before.push_str("T* ");
+        frame.next_line(job, (name, &[]), run.state.text.leading)?;
     }
     let items = if name == b"TJ" {
         operands
@@ -1214,14 +1646,17 @@ fn showing(
             .to_vec()
     } else {
         let Some(string) = operands.last().filter(|item| data::text(item).is_some()) else {
-            // What it set stays; it shows nothing.
+            // What it set stays, and its line, written anew; it shows nothing.
+            if begins {
+                frame.open();
+            }
             let malformed = Err::<(), _>(job.objects.malformed());
             let _shown: Option<()> = job.tolerate(
                 malformed,
                 "7.8.2",
                 "an operator or its objects are malformed",
             )?;
-            return Ok(Some(before));
+            return Ok(Some(before.concat()));
         };
         vec![string.clone()]
     };
@@ -1230,29 +1665,37 @@ fn showing(
     if run.state.text.mode >= 4 {
         frame.held = Some([Fixed::default(); 4]);
     }
-    let clipping = run.state.text.mode >= 4
-        && run
-            .state
-            .text
-            .font
-            .as_ref()
-            .is_some_and(|font| font.procedures().is_none());
-    let (array, ink, kept) = glyph::show(run, cx, block, &items, marks)?;
-    frame.found.ink.merge(ink);
-    if clipping
-        && items
-            .iter()
-            .any(|item| data::text(item).is_some_and(|bytes| !bytes.is_empty()))
-    {
-        frame.clips = (true, frame.clips.1 || kept);
-    }
-    let Some(rewritten) = array else {
-        return Ok(None);
+    // Kept as it was where the operator fails.
+    let mut gap = frame.gap.clone();
+    let replaces = |level: &Level| level.replaces && !level.touched;
+    let given = (&*items, frame.marked.iter().any(replaces));
+    let shown = match glyph::show(run, cx, block, given, (marks, &mut gap, frame.span.0)) {
+        Ok(found) => found,
+        Err(error) => {
+            // Left out, but the line it began stays.
+            if begins {
+                frame.open();
+            }
+            return Err(error);
+        }
     };
-    touched(run, frame)?;
-    before.push_str(&rewritten);
-    before.push_str(" TJ");
-    Ok(Some(before))
+    frame.gap = gap;
+    if shown.closed.unwrap_or(shown.removed) {
+        frame.stretch.open();
+    }
+    if shown.removed {
+        touched(run, frame)?;
+    }
+    let nonempty = |item| data::text(item).is_some_and(|bytes| !bytes.is_empty());
+    let font = run.state.text.font.as_ref();
+    if run.state.text.mode >= 4
+        && shown.glyphs
+        && font.is_some_and(|found| found.procedures().is_none())
+        && items.iter().any(nonempty)
+    {
+        frame.clips = (true, frame.clips.1 || shown.kept);
+    }
+    wrote(run, frame, (name, before), shown)
 }
 
 /// A text showing operator `name` (9.4.3).
@@ -1275,6 +1718,7 @@ fn shown(
         }
         // Drawn nowhere here, and where others would draw it is not known.
         touched(run, frame)?;
+        frame.stretch.remove();
         return Ok(Some(String::new()));
     };
     let result = showing(run, cx, frame, &mut block, (name, operands));
@@ -1299,10 +1743,14 @@ fn step(
         Taken::Given(given, _) => given,
         Taken::Short => {
             job.warn("7.8.2", "an operator has too few operands")?;
+            frame.stretch.remove();
             return Ok(Some(String::new()));
         }
         // What it shows is not known.
-        Taken::Unknown => return Ok(Some(String::new())),
+        Taken::Unknown => {
+            frame.stretch.remove();
+            return Ok(Some(String::new()));
+        }
     };
     trimmed(
         job,
@@ -1310,87 +1758,30 @@ fn step(
         operations,
         operands.len().saturating_sub(given.len()),
     )?;
-    if frame.mode == Mode::Rewrite {
-        // Passed over too.
-        for &(from, to) in operations.long() {
-            let edit = Edit {
-                from,
-                text: String::new(),
-                to,
-            };
-            frame.found.edit(job, edit)?;
-        }
+    passed_over(job, frame, operations)?;
+    if let Some(done) = pathed(run, cx, frame, (name, given)) {
+        return done;
     }
     match name {
-        b"q" => {
-            // Fewer deeper, so nesting does not multiply them.
-            if frame.saved.len() >= job::SAVED >> run.depth.min(6) {
-                return Err(job.capped());
-            }
-            frame
-                .saved
-                .push((run.state.clone(), [frame.clip, frame.held]));
-        }
-        b"Q" => {
-            if let Some((saved, [clip, held])) = frame.saved.pop() {
-                (run.state, frame.clip, frame.held) = (saved, clip, held);
-            } else {
-                frame.found.stray = frame.found.stray.saturating_add(1);
-                job.warn("8.4.2", "Q without q")?;
-            }
-        }
-        b"b" | b"B" | b"b*" | b"B*" | b"f" | b"F" | b"f*" | b"n" | b"s" | b"S" => {
-            return painted(run, cx, frame, name);
-        }
-        b"c" | b"h" | b"l" | b"m" | b"re" | b"v" | b"y" => path(run, frame, name, given)?,
-        b"W" | b"W*" => {
-            frame.clipping = true;
-            frame.outline.clip(name == b"W*");
-            if frame.mode == Mode::Rewrite && frame.outline.holds() {
-                frame.pieces.push(frame.span);
-            }
-        }
+        b"q" | b"Q" => saves(run, frame, name == b"q")?,
         b"BDC" | b"BMC" | b"DP" | b"EMC" | b"MP" => marked(run, cx, frame, name, given)?,
-        // As the renderer, which keeps the text object open (9.4.1).
-        b"BT" if frame.text.is_some() => job.warn("9.4.1", "BT within a text object")?,
-        b"BT" => {
-            frame.text = Some(text::begin(run, (None, 0))?);
-            frame.clips = (false, false);
-        }
-        b"ET" => {
-            frame.text = None;
-            // The glyphs that clipped are gone: their clip keeps nothing (9.3.6).
-            if mem::take(&mut frame.clips) == (true, false) && frame.mode == Mode::Rewrite {
-                let mut text = String::from("ET");
-                cut::nowhere(&mut text, &run.state.matrix);
-                text.push_str(" W n");
-                return Ok(Some(text));
-            }
-        }
-        b"T*" | b"Td" | b"TD" | b"Tm" => match frame.text.as_mut() {
-            Some(block) => text::operator(run, block, name, given)?,
-            None => job.warn("9.4.1", "a text operator outside a text object")?,
-        },
+        b"BT" => text_begun(run, frame)?,
+        b"ET" => return text_ended(run, frame),
+        b"T*" | b"Td" | b"TD" | b"Tm" => placed(run, frame, (name, given))?,
         b"'" | b"\"" | b"Tj" | b"TJ" => return shown(run, cx, frame, name, given),
-        b"BI" => {
-            let shape = corners(&run.state.matrix, unit());
-            if !frame.reach(job, cx.marks, Some(&shape))? {
-                return inline::pass(run, operations).map(|_named| None);
-            }
-            touched(run, frame)?;
-            let using = (cx.marks, &mut *cx.stage, &mut cx.meshes);
-            return image::inline(run, using, operations)?.map_or_else(
-                || Ok(Some(String::new())),
-                |made| drawn(run, frame, made).map(Some),
-            );
+        b"BI" | b"Do" | b"sh" => return drawing(run, cx, frame, operations, (name, given)),
+        b"gs" => {
+            graphics(run, cx, frame, name_operand(job, given, 0)?)?;
+            frame.note(job, Kind::Fence)?;
         }
-        b"Do" => return xobject(run, cx, frame, name_operand(job, given, 0)?),
-        b"sh" => return sh(run, cx, frame, given),
-        b"gs" => return graphics(run, cx, frame, name_operand(job, given, 0)?),
         b"cs" | b"CS" | b"g" | b"G" | b"k" | b"K" | b"rg" | b"RG" | b"sc" | b"SC" | b"scn"
         | b"SCN" => return coloured(run, cx, frame, operations, (name, given)),
-        b"BX" | b"EX" | b"d0" | b"d1" => {}
-        _ => state::operator(run, &mut Vec::new(), name, given)?,
+        b"d0" | b"d1" => frame.settle(job, &[], false)?,
+        b"BX" | b"EX" => {}
+        _ => {
+            state::operator(run, &mut Vec::new(), name, given)?;
+            set(run, frame, (name, given))?;
+        }
     }
     Ok(None)
 }
@@ -1420,12 +1811,19 @@ pub(super) fn stream(
             clip: None,
             clipping: false,
             clips: (false, false),
+            copies: Listed::default(),
             found: Found::default(),
+            gap: Gap::default(),
+            gone: Edits::default(),
             held: surely,
             inside,
+            leading: [run.state.text.leading; 2],
+            led: Edits::default(),
             marked: Vec::new(),
             mode,
+            nested: false,
             outline: Outline::default(),
+            passed: Edits::default(),
             path: None,
             pieces: Vec::new(),
             renamed: BTreeMap::new(),
@@ -1434,26 +1832,53 @@ pub(super) fn stream(
             selections: Vec::new(),
             solid: None,
             span: (0, 0),
+            stretch: Stretch::default(),
+            tail: None,
             text: None,
         }),
     };
     content::drive(run, &mut operations, &mut walking)?;
     let Walking { cx, mut frame } = walking;
     frame.found.damaged |= job.damaged.replace(outer);
+    let open = frame.gap.is_open();
+    frame.hold(job, open, None)?;
+    // An operator past damage may read what is set.
+    let end = !frame.found.damaged;
+    frame.settle(job, &[], end)?;
     frame.found.marked = frame.marked.len();
     while let Some(level) = frame.marked.pop() {
         ended(run, cx, &mut frame, level)?;
     }
+    let gone = replaced(job, &mut frame)?;
+    let stays = |from: u64| {
+        let next = gone.partition_point(|span| span.1 <= from);
+        gone.get(next).is_none_or(|span| from < span.0)
+    };
+    for copy in mem::take(&mut frame.copies).list {
+        let (from, to) = copy.span;
+        if stays(from) {
+            let name = fresh(run, &mut frame.found.named, copy.category.1)?;
+            let mut text = copy.before;
+            write_name(&mut text, &name);
+            text.push_str(copy.operator);
+            let added = (copy.category.0, name, copy.value);
+            frame.found.added.push(added);
+            frame.found.edits.add(job, Edit { from, text, to })?;
+        }
+    }
     for found in mem::take(&mut frame.selections) {
+        if !stays(found.span.0) {
+            continue;
+        }
         if let Some(&Some(made)) = cx.meshes.get(&found.key) {
             let text = renamed(run, &mut frame, &found, made)?;
             let (from, to) = found.span;
-            frame.found.edit(job, Edit { from, text, to })?;
+            frame.found.edits.add(job, Edit { from, text, to })?;
         } else {
             cx.drawn.extend(shared::referenced(job, &found.pattern.0)?);
         }
     }
-    frame.found.edits.sort_by_key(|edit| edit.from);
+    frame.found.edits.list.sort_by_key(|edit| edit.from);
     let replaced = mem::take(&mut frame.replaced);
     frame.found.removed = replaced
         .into_iter()
@@ -1462,6 +1887,57 @@ pub(super) fn stream(
     frame.found.open = frame.saved.len();
     frame.found.texting = frame.text.is_some();
     Ok(frame.found)
+}
+
+/// `BT` (9.4.1).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] under strict for one within a text object, [`ErrorCode::LimitExceeded`] past the decoded limit or the work limit, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
+fn text_begun(run: &Run<'_, '_>, frame: &mut Frame) -> Result<(), PdfError> {
+    let job = run.job;
+    let Some(block) = frame.text.as_ref() else {
+        frame.text = Some(text::begin(run, (None, 0))?);
+        frame.clips = (false, false);
+        return frame.note(job, Kind::Begin);
+    };
+    // As the renderer, which keeps the text object open.
+    job.warn("9.4.1", "BT within a text object")?;
+    let line = frame.gap.split(&block.line());
+    let open = frame.gap.is_open();
+    frame.hold(job, open, line)?;
+    frame.nested = true;
+    frame.settle(job, &[], false)
+}
+
+/// `ET`; what it becomes, when changed (9.4.1).
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] past the decoded limit or the work limit, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
+fn text_ended(run: &Run<'_, '_>, frame: &mut Frame) -> Result<Option<String>, PdfError> {
+    let job = run.job;
+    if frame.text.take().is_none() {
+        frame.settle(job, &[], false)?;
+        return Ok(None);
+    }
+    let open = frame.gap.is_open();
+    frame.hold(job, open, None)?;
+    frame.gap = frame.gap.since();
+    frame.nested = false;
+    // The glyphs that clipped are gone: their clip keeps nothing (9.3.6).
+    if mem::take(&mut frame.clips) == (true, false) && frame.mode == Mode::Rewrite {
+        let mut text = String::new();
+        cut::nowhere(&mut text, &run.state.matrix);
+        text.push_str(" W n");
+        let step = Step::new(frame.span, Kind::End(open)).written(text.clone());
+        frame.step(job, step)?;
+        frame.note(job, Kind::Place)?;
+        text.insert_str(0, "ET");
+        return Ok(Some(text));
+    }
+    frame.note(job, Kind::End(open))?;
+    Ok(None)
 }
 
 /// Content a mark meets: the marked content around it is touched, and that around the form it
@@ -1484,7 +1960,7 @@ fn touched(run: &Run<'_, '_>, frame: &mut Frame) -> Result<(), PdfError> {
 ///
 /// # Errors
 ///
-/// As [`Found::edit`]: [`ErrorCode::LimitExceeded`] past the decoded limit or the work limit, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
+/// As [`Edits::add`]: [`ErrorCode::LimitExceeded`] past the decoded limit or the work limit, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn trimmed(
     job: &job::Job<'_>,
     frame: &mut Frame,
@@ -1497,7 +1973,7 @@ fn trimmed(
             text: String::new(),
             to: operations.from(left),
         };
-        frame.found.edit(job, edit)?;
+        frame.found.edits.add(job, edit)?;
     }
     Ok(())
 }
@@ -1525,6 +2001,82 @@ fn widened(state: &State, area: [Fixed; 4]) -> [Fixed; 4] {
         right.plus(reach),
         top.plus(reach),
     ]
+}
+
+/// What the show `name` that found `shown` becomes, when changed, `before` setting the spacing it
+/// does.
+///
+/// # Errors
+///
+/// [`ErrorCode::Unsupported`] for a font without a blank, [`ErrorCode::LimitExceeded`] past the decoded limit or the work limit, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
+fn wrote(
+    run: &Run<'_, '_>,
+    frame: &mut Frame,
+    (name, mut before): (&[u8], [String; 2]),
+    shown: Outcome,
+) -> Result<Option<String>, PdfError> {
+    let job = run.job;
+    let begins = matches!(name, b"'" | b"\"");
+    // What a glyph that goes set is noted apart, as later content may not need it.
+    let apart = shown.closed.is_none() && !shown.kept && !frame.nested && frame.gap.is_open();
+    if name == b"\"" {
+        let parameters = [Parameter::Word, Parameter::Character];
+        for (text, set) in before.iter_mut().zip(parameters) {
+            let (from, _) = frame.span;
+            let mut step = Step::new((from, from), Kind::Set(set));
+            if apart {
+                step = step.written(mem::take(text));
+            }
+            frame.step(job, step)?;
+        }
+    }
+    let [word, character] = before;
+    let mut text = word;
+    text.push_str(&character);
+    let Some(open) = shown.closed else {
+        frame.found.ink.merge(shown.ink);
+        if frame.nested && begins {
+            text.push_str("T* ");
+            return Ok(shown.text.map(|found| [text, found].concat()));
+        }
+        // Its line may yet come before it.
+        if begins || !shown.glyphs {
+            if !frame.gap.is_open() {
+                frame.moves(job, Kind::Number)?;
+            }
+            text.push_str(shown.text.as_deref().unwrap_or_default());
+            frame.pass(job, text)?;
+            return Ok(None);
+        }
+        return Ok(shown.text);
+    };
+    frame.hold(job, open, shown.line)?;
+    if shown.ink.leads {
+        frame.lead(job, run.state.text.leading)?;
+    }
+    frame.found.ink.merge(shown.ink);
+    let mut pins = Vec::new();
+    for edit in shown.edits {
+        pins.push(edit.from);
+        frame.found.edits.add(job, edit)?;
+    }
+    pins.sort_unstable();
+    frame.settle(job, &pins, false)?;
+    if begins && (frame.nested || !open) {
+        text.push_str("T* ");
+    }
+    let whole = shown.text.map(|found| [text, found].concat());
+    let Some(less) = shown.tail else {
+        return Ok(whole);
+    };
+    let (from, to) = frame.span;
+    let edit = |written| Edit {
+        from,
+        text: written,
+        to,
+    };
+    frame.tail = Some((whole.map(edit), edit(less)));
+    Ok(None)
 }
 
 /// `Do` of the `XObject` resource `key` (8.8).
@@ -1560,7 +2112,7 @@ fn xobject(
         }
         made.map_or(Copied::Out, Copied::Made)
     } else if matches!(*kind.value(), Object::Name(ref name) if name == b"Form") {
-        form(run, cx, frame, &found)?
+        form(run, cx, frame, (&found, true))?
     } else if matches!(*kind.value(), Object::Name(ref name) if name == b"Image") {
         Copied::Kept
     } else {

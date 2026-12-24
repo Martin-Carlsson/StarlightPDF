@@ -651,7 +651,7 @@ fn rewrite(
     for (item, &to) in items.iter().zip(ends) {
         job.spend(1)?;
         let (mut reached, first, before) = (reach > from, next, reach);
-        while let Some(edit) = found.edits.get(next).filter(|edit| edit.from < to) {
+        while let Some(edit) = found.edits.list.get(next).filter(|edit| edit.from < to) {
             (reached, reach, next) = (true, reach.max(edit.to), next.saturating_add(1));
         }
         if reached {
