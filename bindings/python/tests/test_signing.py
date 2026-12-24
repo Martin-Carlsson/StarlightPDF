@@ -64,8 +64,8 @@ HASHES: dict[Digest, Hash] = {"Sha256": SHA256, "Sha384": SHA384, "Sha512": SHA5
 UNSIGNED = CONTEXT | 1  # SignerInfo's [1] unsignedAttrs (RFC 5652, 5.3).
 RANGE_ITEMS = 4  # Of a ByteRange [0 a b c].
 HEADER = 2  # Bytes of a DER tag and short length.
-# An indirect object's start (7.3.10).
-OBJECT = re.compile(rb"\d+\s+\d+\s+obj\b")
+# An indirect object's start (7.3.10); only from a run of digits' first, so linear.
+OBJECT = re.compile(rb"(?<!\d)\d+\s+\d+\s+obj\b")
 CACHE: dict[str, Pki] = {}
 
 
