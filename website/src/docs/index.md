@@ -15,6 +15,7 @@ StarlightPDF is an open-source PDF library: one Rust core and one API model in R
 - [Annotations](/docs/features/annotations): list and delete them.
 - [Text](/docs/features/text): characters and their positions.
 - [Images](/docs/features/images): draw JPEG and PNG files on a page.
+- [Shapes and text](/docs/features/drawing): draw lines, shapes and text in the standard fonts on a page.
 - [Metadata](/docs/features/metadata): read and set the info dictionary.
 - [Bookmarks](/docs/features/bookmarks): read and add.
 - [Objects](/docs/features/objects): raw objects and stream data.

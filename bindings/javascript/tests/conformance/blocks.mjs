@@ -38,7 +38,7 @@ function shown(block) {
 }
 
 /** Each block of `page` in `unit`, `;`-separated, or `none`. @type {(page: Page, unit: BlockUnit) => Promise<string>} */
-async function listed(page, unit) {
+export async function listed(page, unit) {
   const found = [];
   for await (const block of page.blocks({ unit })) {
     found.push(shown(block));

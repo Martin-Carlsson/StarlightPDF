@@ -27,6 +27,8 @@ mod surface;
 mod text;
 mod tiling;
 
+pub(crate) use text::font::latin;
+
 use alloc::sync::Arc;
 use core::cell::{Cell, RefCell};
 

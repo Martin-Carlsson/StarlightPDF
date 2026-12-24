@@ -12,6 +12,7 @@
 #   packed MSB-first, each padded to a byte, 16-bit samples big-endian); mask_samples_sha256: the same of its SMask, or none;
 #   icc_sha256: of the decoded ICCBased profile stream, or none; decode: the Decode numbers space-separated, or none (8.9.5.2).
 #   Hashes are SHA-256 (FIPS 180-4), lowercase hex.
+# render: the page as draw_path.tsv says of it, reopened strict. A draw that fails gives its code as there.
 # ISO 32000-2:2020, 7.4.8: a JPEG (ITU-T T.81 baseline SOF0 or progressive SOF2) is embedded with its bytes unchanged under DCTDecode;
 #   1, 3 or 4 components give DeviceGray, DeviceRGB or DeviceCMYK (8.9.5.1). The CMYK files carry an Adobe APP14 marker, transform 0,
 #   and store inverted values, so their image dictionaries need Decode [1 0 1 0 1 0 1 0] (8.9.5.2).
@@ -345,9 +346,10 @@ draw_image	tests/corpus/images/bad-signature.png	format=Png	read=size	Malformed
 # 11.2.3: index 5 into a palette of 2 entries is Malformed
 draw_image	tests/corpus/images/palette-index.png	read=size	Malformed
 draw_image	tests/corpus/images/c2-b8.png	format=Jpeg	read=matrix	Malformed
-# Not implemented yet: a separate soft mask and opacity; a file of one image has no frame 1
+# ISO 32000-2:2020, 11.6.4.4: an opacity leaves the image, 9x6 at 72 DPI, where it is
+draw_image	tests/corpus/images/c2-b8.png	page_width=200	page_height=100	x=10	y=20	opacity=0.5	read=matrix	9 0 0 6 10 74
+# Not implemented yet: a separate soft mask; a file of one image has no frame 1
 draw_image	tests/corpus/images/c2-b8.png	mask=tests/corpus/images/c0-b8.png	read=matrix	NotImplemented
-draw_image	tests/corpus/images/c2-b8.png	opacity=0.5	read=matrix	NotImplemented
 draw_image	tests/corpus/images/c2-b8.png	frame=1	read=matrix	InvalidArgument
 # ISO 32000-2:2020, 7.7.3.4: on a page that is its own Parent the search for its inherited Rotate and boxes stops at the page:
 #   it is drawn as on a 100 x 100 page unrotated, the 13x9 image at displayed x 10, y 20 at user 10, 71; strict rejects it.

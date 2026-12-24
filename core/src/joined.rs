@@ -5,6 +5,9 @@ use crate::overlay::Object;
 use crate::pull::Pull;
 use crate::writer::size;
 
+/// The deviation of a content stream that cannot be read.
+pub(crate) const DAMAGED: &str = "a content stream is damaged";
+
 /// A page's content streams as one, white space between them, from so many bytes into the first.
 pub(crate) struct Joined<'doc, S> {
     /// The stream being read.

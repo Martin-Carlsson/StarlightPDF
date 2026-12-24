@@ -154,4 +154,4 @@ Returns the new document; `has_changes` is true from the start. Fails `InvalidAr
 
 ## Limits
 
-- Text, paths and other content cannot be drawn yet; a created document holds blank pages, inserted pages and [images](/docs/features/images).
+- Only [images](/docs/features/images) and [shapes and text](/docs/features/drawing) can be drawn on its pages.

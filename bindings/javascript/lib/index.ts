@@ -93,6 +93,8 @@ function unloaded<K extends Name>(name: K, arg: Signatures[K][0], why: string): 
     create: "Document.create",
     deleteAnnotation: "Annotation.delete",
     drawImage: "Page.drawImage",
+    drawPath: "Page.drawPath",
+    drawText: "Page.drawText",
     droppedWarnings: "Document.droppedWarnings",
     encryption: "Document.encryption",
     free: "free",
@@ -480,6 +482,9 @@ export type BlockUnit = "Character" | "Column" | "Line" | "Paragraph" | "Word";
 /** A page boundary (ISO 32000-2:2020, 14.11.2). */
 export type Boundary = "Art" | "Bleed" | "Crop" | "Media" | "Trim";
 
+/** Horizontal text alignment. */
+export type Align = "Center" | "End" | "Justify" | "Start";
+
 /** An annotation's kind (ISO 32000-2:2020, 12.5.6.1). */
 export type AnnotationKind =
   | "Ellipse"
@@ -504,6 +509,25 @@ export type AnnotationKind =
   | "Underline"
   | "Widget";
 
+/** A blend mode (ISO 32000-2:2020, 11.3.5). */
+export type BlendMode =
+  | "Color"
+  | "ColorBurn"
+  | "ColorDodge"
+  | "Darken"
+  | "Difference"
+  | "Exclusion"
+  | "HardLight"
+  | "Hue"
+  | "Lighten"
+  | "Luminosity"
+  | "Multiply"
+  | "Normal"
+  | "Overlay"
+  | "Saturation"
+  | "Screen"
+  | "SoftLight";
+
 /** A part a module may include. */
 export type Capability = "Conversion" | "Ocr" | "Printing" | "Rendering" | "Signing";
 
@@ -512,6 +536,9 @@ export type Cipher = "Aes128" | "Aes256" | "Rc4" | "Unencrypted";
 
 /** A colour space. */
 export type ColorSpace = "Cmyk" | "Gray" | "Rgb";
+
+/** Which areas a fill paints (ISO 32000-2:2020, 8.5.3.3). */
+export type FillRule = "EvenOdd" | "NonZero";
 
 /** An image file format. */
 export type ImageFormat =
@@ -597,6 +624,9 @@ export type Standard =
   | "PdfX3"
   | "PdfX4"
   | "PdfX6";
+
+/** Writing direction; `Auto`: from the text. */
+export type TextDirection = "Auto" | "LeftToRight" | "RightToLeft" | "Vertical";
 
 /** How a document is protected. */
 export interface Encryption {
@@ -724,6 +754,57 @@ export interface DrawImageOptions {
   /** Unset: from `height`, or the image's width at 72 DPI. */
   readonly width?: number;
   readonly x?: number;
+  readonly y?: number;
+}
+
+/** Options for `Page.drawPath`; points from the top-left of the displayed page, path data as in SVG 2, 9.3. */
+export interface DrawPathOptions {
+  /** Unset: `Normal`. */
+  readonly blendMode?: BlendMode;
+  /** Path data clipping the drawing; unset or empty none. */
+  readonly clip?: string;
+  /** Dash pattern lengths; unset or empty: solid. */
+  readonly dash?: readonly number[];
+  /** `#rgb`, `#rrggbb` or `device-cmyk()`; unset or empty none. */
+  readonly fill?: string;
+  /** Unset: `NonZero`. */
+  readonly fillRule?: FillRule;
+  /** Unset: 1. */
+  readonly opacity?: number;
+  readonly path?: string;
+  /** Must be empty: not implemented. */
+  readonly pattern?: string;
+  /** Tile size of `pattern`; unset: 10. */
+  readonly patternSize?: number;
+  /** As `fill`. */
+  readonly stroke?: string;
+  /** Unset: 1. */
+  readonly strokeWidth?: number;
+}
+
+/** Options for `Page.drawText`; points from the top-left of the displayed page. */
+export interface DrawTextOptions {
+  /** Unset: `Start`. */
+  readonly align?: Align;
+  /** `#rgb`, `#rrggbb` or `device-cmyk()`; unset or empty black. */
+  readonly color?: string;
+  /** Unset: `Auto`. `RightToLeft` and `Vertical` fail with `NotImplemented`. */
+  readonly direction?: TextDirection;
+  /** Must be empty: not implemented. */
+  readonly fallback?: readonly string[];
+  /** A standard Latin font (ISO 32000-2:2020, 9.6.2.2); unset or empty Helvetica. */
+  readonly font?: string;
+  /** Unset: 12. */
+  readonly fontSize?: number;
+  /** Unset: 1.2 × `fontSize`. */
+  readonly lineHeight?: number;
+  /** Unset: 1. */
+  readonly opacity?: number;
+  readonly text?: string;
+  /** Wrap within this width; unset: no wrapping. */
+  readonly width?: number;
+  readonly x?: number;
+  /** The top of the first line. */
   readonly y?: number;
 }
 
@@ -937,6 +1018,16 @@ export class Page {
       options,
       page: handles.get(this) ?? 0,
     });
+  }
+
+  /** Draws lines, shapes and curves in `layer`; no layer can exist yet. */
+  async drawPath(_layer: null = null, options: DrawPathOptions = {}): Promise<void> {
+    return call("drawPath", { options, page: handles.get(this) ?? 0 });
+  }
+
+  /** Draws text in `layer`; no layer can exist yet. Without rendering fails `CapabilityMissing`. */
+  async drawText(_layer: null = null, options: DrawTextOptions = {}): Promise<void> {
+    return call("drawText", { options, page: handles.get(this) ?? 0 });
   }
 
   /** The page's object. */

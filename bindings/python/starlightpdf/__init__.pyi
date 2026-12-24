@@ -44,6 +44,7 @@ __all__ = [
 ]
 
 # The core's names of each kind, in its order.
+_Align: TypeAlias = Literal["Center", "End", "Justify", "Start"]
 _AnnotationKind: TypeAlias = Literal[
     "Ellipse",
     "FileAttachment",
@@ -66,6 +67,24 @@ _AnnotationKind: TypeAlias = Literal[
     "Strikeout",
     "Underline",
     "Widget",
+]
+_BlendMode: TypeAlias = Literal[
+    "Color",
+    "ColorBurn",
+    "ColorDodge",
+    "Darken",
+    "Difference",
+    "Exclusion",
+    "HardLight",
+    "Hue",
+    "Lighten",
+    "Luminosity",
+    "Multiply",
+    "Normal",
+    "Overlay",
+    "Saturation",
+    "Screen",
+    "SoftLight",
 ]
 _BlockUnit: TypeAlias = Literal["Character", "Column", "Line", "Paragraph", "Word"]
 _Boundary: TypeAlias = Literal["Art", "Bleed", "Crop", "Media", "Trim"]
@@ -94,6 +113,7 @@ _ErrorCode: TypeAlias = Literal[
     "StaleHandle",
     "Unsupported",
 ]
+_FillRule: TypeAlias = Literal["EvenOdd", "NonZero"]
 _ImageFormat: TypeAlias = Literal[
     "Arw",
     "Avif",
@@ -174,6 +194,7 @@ _Standard: TypeAlias = Literal[
     "PdfX4",
     "PdfX6",
 ]
+_TextDirection: TypeAlias = Literal["Auto", "LeftToRight", "RightToLeft", "Vertical"]
 
 class PdfError(Exception):
     code: _ErrorCode
@@ -371,6 +392,39 @@ class Page:
         ignore_orientation: bool = False,
         format: _ImageFormat | None = None,  # noqa: A002 runtime keyword name
         frame: int = 0,
+        opacity: float | None = None,
+    ) -> None: ...
+    def draw_path(
+        self,
+        layer: None = None,
+        *,
+        path: str = "",
+        fill: str = "",
+        fill_rule: _FillRule = "NonZero",
+        stroke: str = "",
+        stroke_width: float | None = None,
+        dash: list[float] = ...,
+        clip: str = "",
+        pattern: str = "",
+        pattern_size: float | None = None,
+        opacity: float | None = None,
+        blend_mode: _BlendMode = "Normal",
+    ) -> None: ...
+    def draw_text(
+        self,
+        layer: None = None,
+        *,
+        text: str = "",
+        x: float = 0.0,
+        y: float = 0.0,
+        width: float | None = None,
+        font: str = "",
+        fallback: list[str] = ...,
+        font_size: float | None = None,
+        line_height: float | None = None,
+        align: _Align = "Start",
+        direction: _TextDirection = "Auto",
+        color: str = "",
         opacity: float | None = None,
     ) -> None: ...
     @property

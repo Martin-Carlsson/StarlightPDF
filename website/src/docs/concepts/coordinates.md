@@ -82,7 +82,7 @@ For a US Letter page with an "A" one inch from the left, this prints `media: 0 0
 
 ## Units
 
-A point is 1/72 inch. Displayed sizes are points: annotation and image places, blank page sizes and text blocks. A page's `UserUnit` is applied to them, so a displayed point is a point whatever the page's unit. Boundaries are not: they are in default user space units, 1/72 inch times `UserUnit`. Render resolution is in pixels per inch.
+A point is 1/72 inch. Displayed sizes are points: annotation and image places, drawn shapes and text, blank page sizes and text blocks. A page's `UserUnit` is applied to them, so a displayed point is a point whatever the page's unit. Boundaries are not: they are in default user space units, 1/72 inch times `UserUnit`. Render resolution is in pixels per inch.
 
 ## The displayed page
 
@@ -93,6 +93,8 @@ These use displayed coordinates:
 - `x`, `y`, `width`, `height` and `quads` of [`Page.add_annotation`](/docs/features/annotations) and [`AnnotationInfo`](/docs/reference/types#annotationinfo).
 - [`Block`](/docs/reference/types#block) from [`Page.blocks`](/docs/features/text).
 - `x`, `y`, `width`, `height` of [`Page.draw_image`](/docs/features/images).
+- The path data and lengths of [`Page.draw_path`](/docs/features/drawing).
+- `x`, `y`, `width` and the sizes of [`Page.draw_text`](/docs/features/drawing).
 - The pixels of [`Page.render`](/docs/features/render).
 
 A displayed coordinate holds only for the rotation and crop box it was read under. Rotate the page 90 degrees and the "A" above reads at x 717.6, y 72; its boundary does not change.
