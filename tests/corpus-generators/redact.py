@@ -572,6 +572,7 @@ PLAIN = {
     "redact/annotations-direct-marked.pdf",
     "redact/annotations-direct.pdf",
     "redact/annotations-reply-page.pdf",
+    "redact/content-not-stream.pdf",
     "redact/content-replaced.pdf",
     "redact/content-split.pdf",
     "redact/content-start.pdf",
@@ -782,6 +783,15 @@ FILES: dict[str, list[str | bytes]] = {
         page("/Resources << /Font << /F 5 0 R >> >> /Contents 4 0 R"),
         content(b"0 0 0 rg BT /F 10 Tf 20 100 Td <00410042> Tj ET"),
         *type0("Identity-H", embedded=False),
+    ],
+    "redact/content-not-stream.pdf": [
+        CATALOG,
+        "<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 /MediaBox [0 0 100 100] >>",
+        "<< /Type /Page /Parent 2 0 R /Contents [3 0 R 4 0 R 5 0 R 7 0 R] >>",
+        content(b"0 0 1 rg 20 20 20 20 re f 60 60 20 20 re f"),
+        "<< /Type /Page /Parent 2 0 R /Contents 6 0 R /Resources 7 0 R >>",
+        content(b"/GS gs 0 1 0 rg 60 60 20 20 re f"),
+        "<< /ExtGState << /GS << /CA 0.5 /ca 0.5 >> >> >>",
     ],
     "redact/content-replaced.pdf": [
         CATALOG,

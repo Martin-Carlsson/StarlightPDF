@@ -33,14 +33,15 @@ pub(crate) fn blocks(
     })
 }
 
-/// The blocks of page `index=` of the file at `relative` in `unit=`, with `imposed` of its [`sheets`].
+/// The blocks of page `index=` of the file at `relative` in `unit=`, or without a unit in the default one, with
+/// `imposed` of its [`sheets`].
 ///
-/// Without rendering a `Character` case passes on `CapabilityMissing`.
+/// Without rendering a case passes on `CapabilityMissing`.
 ///
 /// # Errors
 ///
-/// For bad arguments, an unreadable file or a case failure, or, without rendering, a `Character` case failing before
-/// the blocks or otherwise than `CapabilityMissing`; a library error is returned as its code.
+/// For bad arguments, an unreadable file or a case failure, or, without rendering, a case failing before the blocks or
+/// otherwise than `CapabilityMissing`; a library error is returned as its code.
 pub(crate) fn call(
     operation: &str,
     file: bool,
@@ -61,15 +62,15 @@ pub(crate) fn call(
             _ => others.push(arg),
         }
     }
-    let (Some(index), Some(unit)) = (page, named) else {
-        return Err(format!("{operation} needs index= and unit="));
+    let Some(index) = page else {
+        return Err(format!("{operation} needs index="));
     };
     let case = parse(operation, &[OPEN.as_slice(), &IMPOSED].concat(), &others)?;
     combine(operation, "blocks", &case)?;
-    // By name, so that this compiles before `BlockUnit::Character` exists.
-    let rendered = unit.name() == "Character";
     let mut options = BlocksOptions::default();
-    options.unit = unit;
+    if let Some(unit) = named {
+        options.unit = unit;
+    }
     let opened = source(relative, file)?
         .and_then(|found| open(&found, &case))
         .map_err(Failure::Pdf)
@@ -83,7 +84,7 @@ pub(crate) fn call(
     let document = match opened {
         Ok(document) => document,
         Err(Failure::Case(why)) => return Err(format!("{operation}: {why}")),
-        Err(Failure::Pdf(error)) if cfg!(feature = "rendering") || !rendered => {
+        Err(Failure::Pdf(error)) if cfg!(feature = "rendering") => {
             return Ok(failed(&error, expected));
         }
         Err(Failure::Pdf(error)) => {
@@ -94,7 +95,7 @@ pub(crate) fn call(
         }
     };
     let listed = blocks(&document, index, options);
-    if !cfg!(feature = "rendering") && rendered {
+    if !cfg!(feature = "rendering") {
         return render::without_rendering(operation, listed.err(), expected);
     }
     Ok(listed.unwrap_or_else(|error| failed(&error, expected)))

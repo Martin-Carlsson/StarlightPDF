@@ -295,13 +295,19 @@ def boundary(
 def blocks(document: starlightpdf.Document, given: dict[str, str], close: Close) -> str:
     """Give each block of the page in `unit=` as `TEXT X Y WIDTH HEIGHT`, or `none`.
 
-    TEXT is its code points as `U+XXXX` joined by `+`, each number rounded to 4
-    fraction digits, then ` heading=N` unless its heading is 0; `close` before.
+    Without `unit=`, in the default unit. TEXT is its code points as `U+XXXX`
+    joined by `+`, each number rounded to 4 fraction digits, then ` heading=N`
+    unless its heading is 0; `close` before.
     """
     shown = page(document, given)
     close()
     found = []
-    for block in shown.blocks(unit=cast("BlockUnit", given["unit"])):
+    listed = (
+        shown.blocks(unit=cast("BlockUnit", given["unit"]))
+        if "unit" in given
+        else shown.blocks()
+    )
+    for block in listed:
         text = "+".join(f"U+{ord(character):04X}" for character in block.text)
         numbers = (block.x, block.y, block.width, block.height)
         heading = f" heading={block.heading}" if block.heading else ""
@@ -588,7 +594,7 @@ READS: dict[
     ),
     "image": ({"index", "name", "path", "read"}, {"read"}, read_image),
     "page": ({"closed", "counted", "index"}, {"index"}, read_page),
-    "blocks": ({"index", "unit"}, {"index", "unit"}, blocks),
+    "blocks": ({"index", "unit"}, {"index"}, blocks),
     "boundary": (
         {"box", "closed", "counted", "index", *EDITS},
         {"index", "box"},

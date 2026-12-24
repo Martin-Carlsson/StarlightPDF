@@ -105,8 +105,6 @@ A piece of text and its box, from [`Page.blocks`](/docs/features/text). Places a
 
 The unit of [`Page.blocks`](/docs/features/text): `Character`, `Column`, `Line`, `Paragraph` (default), `Word`.
 
-Only `Character` works; the others, the default included, fail `NotImplemented`. Pass `Character` explicitly.
-
 ## BookmarkInfo
 
 A bookmark's properties, from [`Bookmark.info`](/docs/features/bookmarks) (ISO 32000-2:2020, 12.3.3).

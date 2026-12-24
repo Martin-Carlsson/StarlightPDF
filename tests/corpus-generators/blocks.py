@@ -5,7 +5,7 @@ wide and its font 0.8 em above the baseline and 0.2 em below, so each character 
 5 wide, 10 high and its top at 92 from the page's top.
 """
 
-from pdf import stream, write
+from pdf import flate, stream, write
 from redact import SANS, type0
 
 CATALOG = "<< /Type /Catalog /Pages 2 0 R >>"
@@ -187,6 +187,24 @@ def type3() -> bytes:
     )
 
 
+def flat() -> bytes:
+    """Return a page showing AB, BA 5 after, AB 15 lower in a Type 3 font of no height.
+
+    Its FontBBox is all 0 and FontMatrix 0.01; A and B are 50 units, 0.5 em, wide.
+    """
+    return single(
+        "/MediaBox [0 0 200 200] /Resources << /Font << /F 5 0 R >> >>",
+        b"BT /F 10 Tf 20 100 Td [(AB) -500 (BA)] TJ 0 -15 Td (AB) Tj ET",
+        (
+            "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 0 0] "
+            "/FontMatrix [0.01 0 0 0.01 0 0] /FirstChar 65 /LastChar 66 "
+            "/Widths [50 50] /Encoding << /Differences [65 /A /B] >> "
+            "/CharProcs << /A 6 0 R /B 6 0 R >> /Resources << >> >>"
+        ),
+        stream("<< ", b"50 0 d0 0 0 50 80 re f"),
+    )
+
+
 def builtin() -> bytes:
     """Return a page showing Symbol's alpha, parenlefttp, ZapfDingbats' a1, a71.
 
@@ -200,6 +218,34 @@ def builtin() -> bytes:
         standard("ZapfDingbats", 33, 108, "/FontDescriptor 8 0 R "),
         descriptor("Symbol", 4, metrics),
         descriptor("ZapfDingbats", 4, metrics),
+    )
+
+
+def lines(*rows: tuple[int, float, float, str]) -> bytes:
+    """Return a page showing each row: its size, x, baseline y and text."""
+    return shown(
+        b" ".join(
+            f"BT /F {size} Tf {x:g} {y:g} Td ({text}) Tj ET".encode()
+            for size, x, y, text in rows
+        )
+    )
+
+
+def many() -> bytes:
+    """Return a page of 64 lines of 64 A in 2 points, 3 apart, compressed."""
+    data = b"BT /F 2 Tf 3 TL 10 195 Td" + (b" (" + b"A" * 64 + b") '") * 64 + b" ET"
+    return write(
+        [
+            CATALOG,
+            TREE,
+            (
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] "
+                "/Resources << /Font << /F 5 0 R >> >> /Contents 4 0 R >>"
+            ),
+            flate("<< /Filter /FlateDecode ", data),
+            sans(65, 70),
+            SANS,
+        ]
     )
 
 
@@ -220,6 +266,7 @@ def files() -> dict[str, bytes]:
             standard("Helvetica", 65, 65),
         ),
         "blocks/extent-type3.pdf": type3(),
+        "blocks/flat.pdf": flat(),
         "blocks/to-unicode.pdf": single(
             "/MediaBox [0 0 200 200] /Resources << /Font << /F 5 0 R >> >>",
             b"BT /F 10 Tf 20 100 Td (ABCDEF) Tj ET",
@@ -243,6 +290,54 @@ def files() -> dict[str, bytes]:
         "blocks/names-builtin.pdf": builtin(),
         "blocks/modes.pdf": shown(b"BT /F 10 Tf 3 Tr 20 100 Td (A) Tj 7 Tr (B) Tj ET"),
         # No bundled face holds a glyph named zzzz.
+        # Size 10: B 2.5 after A, 4 up; D 6 up; E, F 3 apart, then A 20; B, C 21.
+        "blocks/line.pdf": lines(
+            (10, 10, 100, "A"),
+            (10, 17.5, 104, "B"),
+            (10, 50, 100, "C"),
+            (10, 56, 106, "D"),
+            (10, 90, 100, "E"),
+            (10, 98, 100, "F"),
+            (10, 123, 100, "A"),
+            (10, 156, 100, "B"),
+            (10, 182, 100, "C"),
+        ),
+        # Below AB: CD 15 apart, 16 apart, in 8 points, and beside it.
+        "blocks/paragraph.pdf": lines(
+            (10, 10, 150, "AB"),
+            (10, 10, 135, "CD"),
+            (10, 50, 150, "AB"),
+            (10, 50, 134, "CD"),
+            (10, 90, 150, "AB"),
+            (8, 90, 138, "CD"),
+            (10, 130, 150, "AB"),
+            (10, 141, 140, "CD"),
+        ),
+        # Below a line 20 wide, one 15 wide overlapping it by 11, one 10 wide by 8.
+        "blocks/columns.pdf": lines(
+            (10, 10, 150, "ABCD"),
+            (10, 19, 120, "CDE"),
+            (10, 70, 150, "ABCD"),
+            (10, 82, 120, "EF"),
+        ),
+        "blocks/lower-first.pdf": lines((10, 20, 50, "CD"), (10, 20, 150, "AB")),
+        "blocks/ab-turned-30.pdf": shown(
+            b"BT /F 10 Tf 0.8660254 0.5 -0.5 0.8660254 50 100 Tm (AB) Tj ET"
+        ),
+        # A heading in 20 points across two columns of two paragraphs each.
+        "blocks/heading-columns.pdf": lines(
+            (20, 10, 170, "EEEEEEEEEE"),
+            (10, 10, 140, "AAAA"),
+            (10, 10, 110, "BBBB"),
+            (10, 90, 140, "CCCC"),
+            (10, 90, 110, "DDDD"),
+        ),
+        # Sizes 17 down to 11 above BBB in 10 points.
+        "blocks/headings.pdf": lines(
+            *((size, 10, 180 - 25 * (17 - size), "A") for size in range(17, 10, -1)),
+            (10, 10, 10, "BBB"),
+        ),
+        "blocks/many.pdf": many(),
         "blocks/unheld-invisible.pdf": single(
             "/MediaBox [0 0 200 200] /Resources << /Font << /F 5 0 R >> >>",
             b"BT /F 10 Tf 3 Tr 20 100 Td (A) Tj ET",
