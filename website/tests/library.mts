@@ -28,13 +28,16 @@ interface Event {
   readonly params?: Record<string, unknown>;
 }
 
+/** The result of a DevTools command, for the worker with that session if given. */
+type SendTo = (method: string, params: Record<string, unknown>, sessionId?: string) => Promise<Result>;
+
 /** Gives the result of a DevTools command. */
 type Send = (method: string, params: Record<string, unknown>) => Promise<Result>;
 
 /** What `use` gives, connected to DevTools at `address`; `heard` gets each event. */
 async function connected<T>(
   address: string,
-  use: (send: Send) => Promise<T>,
+  use: (send: SendTo) => Promise<T>,
   heard: (event: Event) => void = () => undefined,
 ): Promise<T> {
   const socket = new WebSocket(address);
@@ -60,11 +63,11 @@ async function connected<T>(
   });
   try {
     await Promise.race([opened.promise, closed.promise]);
-    return await use(async (method, params) => {
+    return await use(async (method, params, sessionId) => {
       id += 1;
       const reply = Promise.withResolvers<Reply>();
       waiting.set(id, reply.resolve);
-      socket.send(JSON.stringify({ id, method, params }));
+      socket.send(JSON.stringify({ id, method, params, sessionId }));
       const { error, result } = await Promise.race([reply.promise, closed.promise]);
       if (error !== undefined) {
         throw new Error(`${method}: ${error.message}`);
@@ -96,24 +99,32 @@ async function evaluate(send: Send, expression: string): Promise<unknown> {
   }
 }
 
-/** What `use` gives, given the DevTools of the page at `url` and of its browser, whose events `heard` gets. */
+/**
+ * What `use` gives, given the DevTools of the page at `url` and of its browser; `heard` gets the events of both. `stuck` is
+ * as for `withChrome`.
+ */
 async function withPage<T>(
   url: string,
-  use: (page: Send, browser: Send) => Promise<T>,
+  use: (page: SendTo, browser: Send) => Promise<T>,
   heard?: (event: Event) => void,
+  stuck?: () => Promise<string>,
 ): Promise<T> {
-  return await withChrome("--remote-debugging-port=0", async (devtools) => {
-    const address = await devtools;
-    return connected(
-      address,
-      async (browser) => {
-        const { targetId } = await browser("Target.createTarget", { url });
-        const page = new URL(`/devtools/page/${targetId}`, address).href;
-        return connected(page, (send) => use(send, browser));
-      },
-      heard,
-    );
-  });
+  return await withChrome(
+    "--remote-debugging-port=0",
+    async (devtools) => {
+      const address = await devtools;
+      return connected(
+        address,
+        async (browser) => {
+          const { targetId } = await browser("Target.createTarget", { url });
+          const page = new URL(`/devtools/page/${targetId}`, address).href;
+          return connected(page, (send) => use(send, browser), heard);
+        },
+        heard,
+      );
+    },
+    stuck,
+  );
 }
 
 /** What `run` (page script, inside an async function) returns at `url`, given `library` and `pdf`, PDF opened with it. */
@@ -158,4 +169,4 @@ return { header: String.fromCharCode(...(await sink.takeBytes()).subarray(0, 5))
   );
 }
 
-export { type Event, evaluate, render, SAVED, type Send, save, withPage };
+export { type Event, evaluate, render, SAVED, type Send, type SendTo, save, withPage };
