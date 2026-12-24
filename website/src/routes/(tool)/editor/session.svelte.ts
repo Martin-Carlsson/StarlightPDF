@@ -124,7 +124,7 @@ function withCrop(edits: readonly Edit[], ref: PageRef, box: Edit["box"]): Edit[
 
 /** What becomes of a mark, in words. */
 export function fateOf({ left, pared }: Mark): string {
-  return left ? (pared ? "Keeps only its place and colour" : "Stays as it is") : "Already in file";
+  return left ? (pared ? "Keeps only its place, colour, author and comment" : "Stays as it is") : "Already in file";
 }
 
 export class Session {
