@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
 from typing import TYPE_CHECKING, TypedDict, cast
 
 import starlightpdf
@@ -289,15 +290,16 @@ def page_faults(
         return [f"{page}: {later.width}x{later.height}, not {size}"]
     faults = []
     coloured = differ = most = 0
-    for at in range(later.width * later.height):
-        was = earlier.samples[at * earlier.channels : (at + 1) * earlier.channels]
-        now = later.samples[at * later.channels : (at + 1) * later.channels]
+    # Each pair of colours once, as pages have few.
+    for (was, now), count in Counter(
+        zip(earlier.pixels(), later.pixels(), strict=True)
+    ).items():
         if grey and now.count(now[0]) != len(now):
-            coloured += 1
+            coloured += count
             continue
         worst = max(abs(old - new) for old, new in zip(was, now, strict=False))
         if worst > tolerance:
-            differ += 1
+            differ += count
             most = max(most, worst)
     if coloured:
         faults.append(f"{page}: {coloured} not grey")
