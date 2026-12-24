@@ -1,0 +1,17 @@
+# operation	path	argument…	expected
+# fields_bytes, fields_file: the steps, reads and results fields.tsv describes.
+# Without rendering, set= on a Text, Dropdown or List field must fail CapabilityMissing, and so must render=; the case
+#   then gives its expected value.
+# ISO 32000-2:2020, 7.5.6, 12.7.4.1: a filled form saved reads back its values, strict
+fields_bytes	tests/corpus/forms/text.pdf	set=Left=é	set=Multi=AAAA AAAA	saved	strict	show=value	Left value=é | Centre value=Z | Right value=Z | Auto value=Z | Multi value=AAAA AAAA | Two value=Z | Short value= | Limited.kid value=
+fields_file	tests/corpus/forms/text.pdf	set=Left=é	set=Multi=AAAA AAAA	saved	strict	show=value	Left value=é | Centre value=Z | Right value=Z | Auto value=Z | Multi value=AAAA AAAA | Two value=Z | Short value= | Limited.kid value=
+fields_bytes	tests/corpus/forms/buttons.pdf	set=Agree=Agreed	set=Size=L	set=Done=Off	saved	strict	show=value	Agree value=Agreed | Size value=L | Done value=Off
+fields_file	tests/corpus/forms/buttons.pdf	set=Agree=Agreed	set=Size=L	set=Done=Off	saved	strict	show=value	Agree value=Agreed | Size value=L | Done value=Off
+fields_bytes	tests/corpus/forms/choices.pdf	set=Color=g	set=Edit=Teal	set=Fruits=Apple\nCherry	saved	strict	show=value	Color value=g | Edit value=Teal | Fruits value=Apple\nCherry | Single value=
+fields_file	tests/corpus/forms/choices.pdf	set=Color=g	set=Edit=Teal	set=Fruits=Apple\nCherry	saved	strict	show=value	Color value=g | Edit value=Teal | Fruits value=Apple\nCherry | Single value=
+# 12.5.5: its appearances render strict as before the save (text.pdf as in set_value_text.tsv, buttons.pdf as in
+#   set_value_radio.tsv)
+fields_bytes	tests/corpus/forms/text.pdf	set=Left=A	saved	strict	render=0	200x400 30,40=ff0000 100,40=ffffff
+fields_file	tests/corpus/forms/text.pdf	set=Left=A	saved	strict	render=0	200x400 30,40=ff0000 100,40=ffffff
+fields_bytes	tests/corpus/forms/buttons.pdf	set=Size=L	saved	strict	render=0	200x200 119,80=ff0000 119,130=00ff00
+fields_file	tests/corpus/forms/buttons.pdf	set=Size=L	saved	strict	render=0	200x200 119,80=ff0000 119,130=00ff00

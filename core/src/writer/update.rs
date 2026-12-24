@@ -95,6 +95,15 @@ impl Numbering for Own<'_> {
         &self.merged
     }
 
+    // An update keeps the source's protection (ISO 32000-2:2020, 7.5.6).
+    fn protected(
+        &mut self,
+        _run: &Rewrite<'_>,
+        entries: Dictionary,
+    ) -> Result<Dictionary, PdfError> {
+        Ok(entries)
+    }
+
     fn reference(&mut self, id: ObjectId) -> Result<Option<ObjectId>, PdfError> {
         if self.overlay.is_imported(id.number) && !self.reached.contains(&id.number) {
             self.charge.take(mapped::<u32, ()>(1), OPERATION)?;
@@ -145,6 +154,7 @@ pub(crate) fn append(
         owner: None,
         part: false,
         progress,
+        protection: None,
         sparse: false,
         // Whether a stream an object holds is deflated (7.4.4).
         version: objects.version(),
@@ -635,7 +645,7 @@ fn updated(
         out.flush()?;
         let mut trailer = format!("trailer\n<< /Size {}", own.next).into_bytes();
         trailer.extend_from_slice(&text);
-        identify(out, objects, false, &mut trailer)?;
+        identify(out, run, &mut trailer)?;
         trailer.extend_from_slice(format!(" >>\nstartxref\n{at}\n%%EOF\n").as_bytes());
         return out.put(&trailer);
     }
@@ -652,7 +662,7 @@ fn updated(
     index.push(b']');
     index.extend_from_slice(&text);
     out.flush()?;
-    identify(out, objects, false, &mut index)?;
+    identify(out, run, &mut index)?;
     let rows = |give: &mut dyn FnMut([u64; 3]) -> Result<(), PdfError>| {
         for &(offset, generation, used) in own.offsets.values() {
             give([u64::from(used), offset, u64::from(generation)])?;

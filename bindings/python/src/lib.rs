@@ -52,9 +52,10 @@ use starlightpdf::arrange::{
     ImposeOptions, InsertBlankPageOptions, InsertPagesOptions, SplitOptions,
 };
 use starlightpdf::document::{CreateOptions, OpenOptions, PageOptions, SaveOptions};
-use starlightpdf::drawing::DrawImageOptions;
+use starlightpdf::drawing::{DrawImageOptions, DrawPathOptions, DrawTextOptions};
 use starlightpdf::edit::ApplyRedactionsOptions;
 use starlightpdf::extract::BlocksOptions;
+use starlightpdf::forms::{DeleteFieldOptions, SetValueOptions};
 use starlightpdf::input::{FileSourceOptions, ReadAt, ReadAtSourceOptions};
 use starlightpdf::limits::ResourcePolicyOptions;
 use starlightpdf::metadata::SetInfoDictionaryOptions;
@@ -67,8 +68,8 @@ use starlightpdf::page::{
 use starlightpdf::progress::Progress;
 use starlightpdf::rendering::RenderOptions;
 use starlightpdf::{
-    Capability, ErrorCode, Version, annotations, compliance, document, extract, input, limits,
-    navigation, objects, output, page,
+    Capability, ErrorCode, Version, annotations, compliance, document, extract, forms, input,
+    limits, navigation, objects, output, page,
 };
 
 create_exception!(
@@ -743,6 +744,19 @@ impl Document {
         })
     }
 
+    /// The terminal form fields, in field tree order.
+    ///
+    /// # Errors
+    ///
+    /// A `PdfError` from [`document::Document::fields`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::Unsupported`].
+    #[getter]
+    fn fields(slf: &Bound<'_, Self>, py: Python<'_>) -> PyResult<Fields> {
+        let document = &slf.get().inner;
+        py.detach(|| document.fields())
+            .map(|found| Fields(found, slf.clone().unbind()))
+            .into_py_result()
+    }
+
     /// Whether the document differs from its source: an edit, or made by `create` or `split`.
     ///
     /// # Errors
@@ -1196,6 +1210,180 @@ impl Encryption {
     }
 }
 
+/// A form field, and its document.
+#[pyclass(frozen, module = "starlightpdf")]
+struct Field {
+    /// Its document, kept.
+    _document: Py<Document>,
+    /// The field.
+    field: forms::Field,
+}
+
+#[pymethods]
+impl Field {
+    /// Removes the field, its widgets from their pages and it from the form's calculation order.
+    ///
+    /// # Errors
+    ///
+    /// A `PdfError` from [`forms::Field::delete`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
+    fn delete(&self, py: Python<'_>) -> PyResult<()> {
+        py.detach(|| self.field.delete(&DeleteFieldOptions::default()))
+            .into_py_result()
+    }
+
+    /// Its kind, name, value, choices, flags, tooltip, scripts and first widget's page and place.
+    ///
+    /// # Errors
+    ///
+    /// A `PdfError` from [`forms::Field::info`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
+    #[getter]
+    fn info(&self, py: Python<'_>) -> PyResult<FieldInfo> {
+        let found = py.detach(|| self.field.info()).into_py_result()?;
+        Ok(FieldInfo {
+            calculation_script: found.calculation_script,
+            choices: found.choices,
+            format_script: found.format_script,
+            height: found.height,
+            kind: found.kind.name(),
+            name: found.name,
+            page: found.page,
+            read_only: found.read_only,
+            required: found.required,
+            tooltip: found.tooltip,
+            validation_script: found.validation_script,
+            value: found.value,
+            width: found.width,
+            x: found.x,
+            y: found.y,
+        })
+    }
+
+    /// Fills the field with `value`: text, a choice, several of a multi-select list's separated by line feeds, or a
+    /// checkbox's or radio button's export value or `"Off"`.
+    ///
+    /// # Errors
+    ///
+    /// A `TypeError` unless `value` is a string; else a `PdfError` from [`forms::Field::set_value`]: [`ErrorCode::InvalidArgument`] for a value the field cannot take, [`ErrorCode::Unsupported`] for a value or field that cannot be drawn, [`ErrorCode::CapabilityMissing`] for text or a choice without rendering built in, [`ErrorCode::BudgetExceeded`], [`ErrorCode::Busy`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
+    #[pyo3(signature = (*, value))]
+    fn set_value(&self, py: Python<'_>, value: String) -> PyResult<()> {
+        let options = record!(SetValueOptions { value: value });
+        py.detach(|| self.field.set_value(&options))
+            .into_py_result()
+    }
+}
+
+/// A form field's kind, name, value, choices, flags, tooltip, scripts and first widget's page and place in points
+/// from the top-left.
+#[pyclass(eq, frozen, module = "starlightpdf")]
+#[derive(PartialEq)]
+struct FieldInfo {
+    /// JavaScript that computes the value, never run.
+    #[pyo3(get)]
+    calculation_script: String,
+    /// A dropdown's or list's choices.
+    #[pyo3(get)]
+    choices: Vec<String>,
+    /// JavaScript that formats the value, never run.
+    #[pyo3(get)]
+    format_script: String,
+    /// The first widget's height.
+    #[pyo3(get)]
+    height: f64,
+    /// The kind, such as `"Text"`.
+    #[pyo3(get)]
+    kind: &'static str,
+    /// The fully qualified name.
+    #[pyo3(get)]
+    name: String,
+    /// The first widget's page index; `None` for no widget.
+    #[pyo3(get)]
+    page: Option<u32>,
+    /// Not editable.
+    #[pyo3(get)]
+    read_only: bool,
+    /// Must be filled.
+    #[pyo3(get)]
+    required: bool,
+    /// The tooltip.
+    #[pyo3(get)]
+    tooltip: String,
+    /// JavaScript that checks a new value, never run.
+    #[pyo3(get)]
+    validation_script: String,
+    /// The value.
+    #[pyo3(get)]
+    value: String,
+    /// The first widget's width.
+    #[pyo3(get)]
+    width: f64,
+    /// The first widget's left edge.
+    #[pyo3(get)]
+    x: f64,
+    /// The first widget's top edge.
+    #[pyo3(get)]
+    y: f64,
+}
+
+#[pymethods]
+impl FieldInfo {
+    /// `FieldInfo(name=..., ...)`.
+    ///
+    /// # Errors
+    ///
+    /// When getting or showing a field raises.
+    fn __repr__(slf: &Bound<'_, Self>) -> PyResult<String> {
+        shown(
+            slf,
+            "FieldInfo",
+            &[
+                "name",
+                "kind",
+                "value",
+                "choices",
+                "read_only",
+                "required",
+                "tooltip",
+                "calculation_script",
+                "format_script",
+                "validation_script",
+                "page",
+                "x",
+                "y",
+                "width",
+                "height",
+            ],
+        )
+    }
+}
+
+/// A document's form fields, iterated, and their document.
+#[pyclass(frozen, module = "starlightpdf")]
+struct Fields(forms::Fields, Py<Document>);
+
+#[pymethods]
+impl Fields {
+    /// Itself.
+    const fn __iter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
+        slf
+    }
+
+    /// The next field.
+    ///
+    /// # Errors
+    ///
+    /// A `PdfError` from [`forms::Fields::next`]: [`ErrorCode::DocumentClosed`].
+    fn __next__(&self, py: Python<'_>) -> PyResult<Option<Field>> {
+        py.detach(|| self.0.next())
+            .map(|found| {
+                found.map(|each| Field {
+                    _document: self.1.clone_ref(py),
+                    field: each,
+                })
+            })
+            .into_py_result()
+    }
+}
+
 /// An append sink taken by one call, released when dropped.
 struct InUse<'sink>(&'sink AtomicBool);
 
@@ -1456,11 +1644,11 @@ impl Page {
             .into_py_result()
     }
 
-    /// The blocks of `unit`: `"Character"`, `"Column"`, `"Line"`, `"Paragraph"` or `"Word"`.
+    /// The blocks of `unit`: `"Character"`, `"Column"`, `"Line"`, `"Paragraph"` or `"Word"`; characters in content order, the others in reading order.
     ///
     /// # Errors
     ///
-    /// A `ValueError` for an unknown `unit`; else a `PdfError` from [`page::Page::blocks`]: [`ErrorCode::NotImplemented`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
+    /// A `ValueError` for an unknown `unit`; else a `PdfError` from [`page::Page::blocks`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     #[pyo3(signature = (*, unit = "Paragraph"))]
     fn blocks(&self, py: Python<'_>, unit: &str) -> PyResult<Blocks> {
         let options = record!(BlocksOptions { unit: value(unit)? });
@@ -1492,7 +1680,7 @@ impl Page {
     ///
     /// # Errors
     ///
-    /// A `TypeError` for an unknown keyword or a value of the wrong type; a `ValueError` for an unknown name; else a `PdfError` from [`page::Page::draw_image`]: [`ErrorCode::NotImplemented`] for `mask` or `opacity`, [`ErrorCode::InvalidArgument`] for a size or place not valid, a `frame` other than 0 or an integer out of range, [`ErrorCode::BudgetExceeded`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
+    /// A `TypeError` for an unknown keyword or a value of the wrong type; a `ValueError` for an unknown name; else a `PdfError` from [`page::Page::draw_image`]: [`ErrorCode::NotImplemented`] for `mask`, [`ErrorCode::InvalidArgument`] for a size, place or opacity not valid, a `frame` other than 0 or an integer out of range, [`ErrorCode::BudgetExceeded`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     #[pyo3(signature = (image, mask = None, layer = None, **keywords))]
     fn draw_image(
         &self,
@@ -1528,6 +1716,68 @@ impl Page {
             .unwrap_or_else(PoisonError::into_inner)
             .push(image.clone().into_any().unbind());
         result.into_py_result()
+    }
+
+    /// Draws `path`, SVG path data in points from the top-left, in `layer`, of which none can exist yet.
+    ///
+    /// # Errors
+    ///
+    /// A `TypeError` for an unknown keyword or a value of the wrong type; a `ValueError` for an unknown name; else a `PdfError` from [`page::Page::draw_path`]: [`ErrorCode::NotImplemented`] for a gradient or `pattern`, [`ErrorCode::InvalidArgument`] for path data, a colour or a number not valid or neither `fill` nor `stroke`, [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
+    #[pyo3(signature = (layer = None, **keywords))]
+    fn draw_path(
+        &self,
+        py: Python<'_>,
+        layer: Option<&Bound<'_, PyNone>>,
+        keywords: Option<Bound<'_, PyDict>>,
+    ) -> PyResult<()> {
+        let _: Option<&Bound<'_, PyNone>> = layer;
+        let options = keywords!(keywords, |given, key| DrawPathOptions {
+            blend_mode: value(&given.get(key, String::from("Normal"))?)?,
+            clip: given.get(key, String::new())?,
+            dash: given.get(key, Vec::new())?,
+            fill: given.get(key, String::new())?,
+            fill_rule: value(&given.get(key, String::from("NonZero"))?)?,
+            opacity: given.get(key, None)?,
+            path: given.get(key, String::new())?,
+            pattern: given.get(key, String::new())?,
+            pattern_size: given.get(key, None)?,
+            stroke: given.get(key, String::new())?,
+            stroke_width: given.get(key, None)?,
+        });
+        py.detach(|| self.0.draw_path(None, &options))
+            .into_py_result()
+    }
+
+    /// Draws `text` in a standard font, `x`, `y` its box's top-left in points from the top-left, in `layer`, of which
+    /// none can exist yet.
+    ///
+    /// # Errors
+    ///
+    /// A `TypeError` for an unknown keyword or a value of the wrong type; a `ValueError` for an unknown name; else a `PdfError` from [`page::Page::draw_text`]: [`ErrorCode::NotImplemented`] for another font, `fallback`, a gradient or text not left to right, [`ErrorCode::InvalidArgument`] for a colour or number not valid, [`ErrorCode::Unsupported`] for a character `WinAnsiEncoding` lacks, [`ErrorCode::CapabilityMissing`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
+    #[pyo3(signature = (layer = None, **keywords))]
+    fn draw_text(
+        &self,
+        py: Python<'_>,
+        layer: Option<&Bound<'_, PyNone>>,
+        keywords: Option<Bound<'_, PyDict>>,
+    ) -> PyResult<()> {
+        let _: Option<&Bound<'_, PyNone>> = layer;
+        let options = keywords!(keywords, |given, key| DrawTextOptions {
+            align: value(&given.get(key, String::from("Start"))?)?,
+            color: given.get(key, String::new())?,
+            direction: value(&given.get(key, String::from("Auto"))?)?,
+            fallback: given.get(key, Vec::new())?,
+            font: given.get(key, String::new())?,
+            font_size: given.get(key, None)?,
+            line_height: given.get(key, None)?,
+            opacity: given.get(key, None)?,
+            text: given.get(key, String::new())?,
+            width: given.get(key, None)?,
+            x: given.get(key, 0.0_f64)?,
+            y: given.get(key, 0.0_f64)?,
+        });
+        py.detach(|| self.0.draw_text(None, &options))
+            .into_py_result()
     }
 
     /// The page object's id.
@@ -2148,6 +2398,9 @@ fn init(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<Document>()?;
     module.add_class::<Documents>()?;
     module.add_class::<Encryption>()?;
+    module.add_class::<Field>()?;
+    module.add_class::<FieldInfo>()?;
+    module.add_class::<Fields>()?;
     module.add_class::<InfoDictionary>()?;
     module.add_class::<Matrix>()?;
     module.add_class::<ObjectId>()?;

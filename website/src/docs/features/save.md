@@ -195,9 +195,9 @@ with Document.open(Source.from_file("photos.pdf")) as document:
     sys.stdout.write(f"saved {report.length} bytes\n")
 ```
 
-### Remove encryption
+### Change encryption
 
-A save keeps the source's encryption, key and passwords. Set `cipher` to `Unencrypted` to write the file decrypted; see [Encryption](/docs/features/encryption).
+A save keeps the source's encryption, key and passwords. Set `cipher` to `Unencrypted` to write the file decrypted, or to another cipher, with a password, to protect it; see [Encryption](/docs/features/encryption).
 
 ### Report progress or cancel
 
@@ -424,39 +424,39 @@ def save(
 
 In Python, `Cipher`, `ColorSpace`, `SaveMode`, `Optimization`, `Permission` and `Standard` are string `Literal` types, not importable names.
 
-| Option             | Type                                                         | Default   | Description                                                                               |
-| ------------------ | ------------------------------------------------------------ | --------- | ----------------------------------------------------------------------------------------- |
-| `progress`         | callback or none                                             | none      | Called with work done and total; anything but true cancels.                               |
-| `mode`             | [`SaveMode`](/docs/reference/types#savemode)                 | `Rewrite` | How to write. `InPlace` is not implemented.                                               |
-| `optimizations`    | list of [`Optimization`](/docs/reference/types#optimization) | empty     | Whole-file work; see above. `Linearize` is not implemented.                               |
-| `color_space`      | [`ColorSpace`](/docs/reference/types#colorspace) or none     | none      | Convert the colours pages draw. Only `Gray` works.                                        |
-| `image_quality`    | integer 1 to 100 or none                                     | none      | Re-encode 8-bit grey and colour images as JPEG at this quality.                           |
-| `image_resolution` | integer from 1 or none                                       | none      | Downsample each image drawn above this many pixels per inch, its masks with it.           |
-| `cipher`           | [`Cipher`](/docs/reference/types#cipher) or none             | none      | None keeps the source's encryption; `Unencrypted` removes it. Others are not implemented. |
-| `break_signatures` | bool                                                         | `false`   | Allow the save to invalidate signatures.                                                  |
-| `owner_password`   | string                                                       | empty     | Not implemented.                                                                          |
-| `user_password`    | string                                                       | empty     | Not implemented.                                                                          |
-| `recipients`       | bytes                                                        | empty     | Certificates to encrypt for. Not implemented.                                             |
-| `restrictions`     | list of [`Permission`](/docs/reference/types#permission)     | empty     | What the user password denies. Not implemented.                                           |
-| `standards`        | list of [`Standard`](/docs/reference/types#standard)         | empty     | Standards to conform to. Not implemented.                                                 |
-| `version`          | [`Version`](/docs/reference/types#version) or none           | none      | The PDF version to write. Not implemented.                                                |
-| `allow_loss`       | bool                                                         | `false`   | Let `standards` or `version` drop what they forbid. Not implemented.                      |
+| Option             | Type                                                         | Default   | Description                                                                                    |
+| ------------------ | ------------------------------------------------------------ | --------- | ---------------------------------------------------------------------------------------------- |
+| `progress`         | callback or none                                             | none      | Called with work done and total; anything but true cancels.                                    |
+| `mode`             | [`SaveMode`](/docs/reference/types#savemode)                 | `Rewrite` | How to write. `InPlace` is not implemented.                                                    |
+| `optimizations`    | list of [`Optimization`](/docs/reference/types#optimization) | empty     | Whole-file work; see above. `Linearize` is not implemented.                                    |
+| `color_space`      | [`ColorSpace`](/docs/reference/types#colorspace) or none     | none      | Convert the colours pages draw. Only `Gray` works.                                             |
+| `image_quality`    | integer 1 to 100 or none                                     | none      | Re-encode 8-bit grey and colour images as JPEG at this quality.                                |
+| `image_resolution` | integer from 1 or none                                       | none      | Downsample each image drawn above this many pixels per inch, its masks with it.                |
+| `cipher`           | [`Cipher`](/docs/reference/types#cipher) or none             | none      | None keeps the source's encryption; `Unencrypted` removes it. Others encrypt, with a password. |
+| `break_signatures` | bool                                                         | `false`   | Allow the save to invalidate signatures.                                                       |
+| `owner_password`   | string                                                       | empty     | Opens the file without `restrictions`; empty: `user_password` does.                            |
+| `user_password`    | string                                                       | empty     | Opens the file; empty: it opens without a password.                                            |
+| `recipients`       | bytes                                                        | empty     | Certificates to encrypt for. Not implemented.                                                  |
+| `restrictions`     | list of [`Permission`](/docs/reference/types#permission)     | empty     | What the user password denies.                                                                 |
+| `standards`        | list of [`Standard`](/docs/reference/types#standard)         | empty     | Standards to conform to. Not implemented.                                                      |
+| `version`          | [`Version`](/docs/reference/types#version) or none           | none      | The PDF version to write. Not implemented.                                                     |
+| `allow_loss`       | bool                                                         | `false`   | Let `standards` or `version` drop what they forbid. Not implemented.                           |
 
 Returns a [`SaveReport`](/docs/reference/types#savereport): `length`, the bytes written, and `broken_signatures`, the fully qualified names of the signature fields the save invalidated.
 
 Fails with:
 
-| Code                   | When                                                                                                      |
-| ---------------------- | --------------------------------------------------------------------------------------------------------- |
-| `InvalidArgument`      | The document has no pages, `image_quality` is outside 1 to 100, or `image_resolution` is 0.               |
-| `NotImplemented`       | An option or value marked not implemented above is set.                                                   |
-| `IncrementalRefused`   | `mode` is `Incremental` and the source's bytes cannot be kept (see above), or `InPlace` after redactions. |
-| `SignaturesWouldBreak` | A rewrite of a signed document, with `break_signatures` false.                                            |
-| `CapabilityMissing`    | `color_space`, `image_quality`, `image_resolution` or `SubsetFonts` in a build without rendering.         |
-| `Cancelled`            | The progress callback returned false.                                                                     |
-| `Busy`                 | The sink is in use by another operation.                                                                  |
-| `Io`                   | The sink failed to write.                                                                                 |
-| `DocumentClosed`       | The document was closed.                                                                                  |
+| Code                   | When                                                                                                                                                                       |
+| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `InvalidArgument`      | The document has no pages, `image_quality` is outside 1 to 100, `image_resolution` is 0, or the [protection](/docs/features/encryption#protect-with-passwords) is invalid. |
+| `NotImplemented`       | An option or value marked not implemented above is set.                                                                                                                    |
+| `IncrementalRefused`   | `mode` is `Incremental` and the source's bytes cannot be kept (see above), or `InPlace` after redactions.                                                                  |
+| `SignaturesWouldBreak` | A rewrite of a signed document, with `break_signatures` false.                                                                                                             |
+| `CapabilityMissing`    | `color_space`, `image_quality`, `image_resolution` or `SubsetFonts` in a build without rendering.                                                                          |
+| `Cancelled`            | The progress callback returned false.                                                                                                                                      |
+| `Busy`                 | The sink is in use by another operation.                                                                                                                                   |
+| `Io`                   | The sink failed to write.                                                                                                                                                  |
+| `DocumentClosed`       | The document was closed.                                                                                                                                                   |
 
 Reading the source can also fail as [Open](/docs/features/open) lists, since a save reads every object it writes.
 
@@ -464,7 +464,7 @@ Reading the source can also fail as [Open](/docs/features/open) lists, since a s
 
 - `InPlace` mode fails `NotImplemented`, or `IncrementalRefused` after redactions.
 - An incremental save leaves what the changes removed in the source's bytes.
-- No encrypting: a `cipher` other than `Unencrypted`, passwords, `recipients` and `restrictions` fail `NotImplemented`.
+- No certificate encryption: `recipients` fails `NotImplemented`.
 - No conversion to RGB or CMYK, no `Linearize`, no `standards` (PDF/A and others) and no `version` change.
 - Grayscale conversion turns each colour grey before blending, where a grey render blends in colour, so separable blend modes other than Normal can differ.
-- AES-encrypted output is not byte-for-byte reproducible (random initialization vectors); RC4 output is.
+- AES-encrypted output is not byte-for-byte reproducible (random initialization vectors, keys and salts); RC4 output is.

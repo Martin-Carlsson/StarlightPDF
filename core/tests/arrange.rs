@@ -20,7 +20,7 @@ use starlightpdf::arrange::{
 use starlightpdf::document::{
     CloseOptions, CreateOptions, Document, OpenOptions, Optimization, PageOptions, SaveOptions,
 };
-use starlightpdf::drawing::DrawImageOptions;
+use starlightpdf::drawing::{DrawImageOptions, DrawPathOptions};
 use starlightpdf::input::{
     BytesSourceOptions, FileSourceOptions, ReadAt, ReadAtSourceOptions, Source,
 };
@@ -31,6 +31,7 @@ use starlightpdf::page::{Boundary, BoundaryOptions, Page, SetRotationOptions};
 use starlightpdf::progress::Progress;
 #[cfg(feature = "rendering")]
 use starlightpdf::rendering::RenderOptions;
+use starlightpdf::security::Cipher;
 use starlightpdf::{ErrorCode, PdfError};
 
 /// The corpus directory.
@@ -1224,6 +1225,19 @@ fn describe(page: &Page, kind: Boundary) -> Result<String, PdfError> {
     ))
 }
 
+/// Draws a triangle of `opacity` on `page`.
+///
+/// # Errors
+///
+/// If the call fails.
+fn draw(page: &Page, opacity: f64) -> Result<(), PdfError> {
+    let mut options = DrawPathOptions::default();
+    options.path = "M0 0H1V1".into();
+    options.fill = "#000".into();
+    options.opacity = Some(opacity);
+    page.draw_path(None, &options)
+}
+
 /// Images drawn on a page read before saving.
 ///
 /// A JPEG's bytes unchanged, a PNG's samples as after saving, as many as its header gives, with
@@ -1275,6 +1289,58 @@ fn drawn_images_read_before_saving() -> Result<(), Box<dyn Error>> {
         return Err("a drawn PNG's samples read wrong".into());
     }
     Ok(())
+}
+
+/// Draws of one opacity on a page share a graphics state (ISO 32000-2:2020, 8.4.5).
+///
+/// # Errors
+///
+/// If a call fails or the page has none or two.
+#[test]
+fn draws_share_a_graphics_state() -> Result<(), Box<dyn Error>> {
+    let document = one_page()?;
+    let page = document.page(&PageOptions::default())?;
+    draw(&page, 0.5)?;
+    draw(&page, 0.5)?;
+    let drawn = first_page(&document)?;
+    if drawn.matches("/ca 0.5").count() == 1 {
+        Ok(())
+    } else {
+        Err(drawn.into())
+    }
+}
+
+/// Drawing on eight pages that share content with a `Q` without its `q` saves at most one more
+/// stream of it (ISO 32000-2:2020, 7.8.2, 8.4.2).
+///
+/// # Errors
+///
+/// If a call fails or the file doubles.
+#[test]
+fn draws_share_content_changed_alike() -> Result<(), Box<dyn Error>> {
+    let content: Vec<String> = (0..10_000_u32).map(|at| format!("{at} 0 m")).collect();
+    let page = b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] /Contents 3 0 R >>";
+    let kids: Vec<String> = (4..12_u32).map(|at| format!("{at} 0 R")).collect();
+    let mut objects = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        format!("<< /Type /Pages /Count 8 /Kids [{}] >>", kids.join(" ")).into_bytes(),
+        pdf::stream("", format!("Q {}", content.join(" ")).as_bytes()),
+    ];
+    objects.resize(11, page.to_vec());
+    let file = pdf::file("2.0", "\r\n", &objects);
+    let length = file.len();
+    let document = opened(file)?;
+    for index in 0..8 {
+        let mut options = PageOptions::default();
+        options.index = index;
+        draw(&document.page(&options)?, 1.0)?;
+    }
+    let after = bytes(&document)?.len();
+    if after < length.saturating_mul(2) {
+        Ok(())
+    } else {
+        Err(format!("{length} bytes became {after}").into())
+    }
 }
 
 /// Each page of `document`, as [`describe`] gives its crop box.
@@ -1442,6 +1508,47 @@ fn imposed_pages_deduplicated_save_within_work_the_file_gives() -> Result<(), Bo
         if found != expected {
             return Err(format!("shared {shared}: {found:?}, not {expected:?}").into());
         }
+    }
+    Ok(())
+}
+
+/// Protecting imposed pages takes none of the work their save has: up to 16 [`runs`] pages sharing
+/// a content stream end alike saved plain and with RC4 (ISO 32000-2:2020, 7.6.4).
+///
+/// # Errors
+///
+/// If a call fails, the saves end otherwise, or all or none succeed.
+#[test]
+fn imposed_pages_save_alike_when_protected() -> Result<(), Box<dyn Error>> {
+    let mut limits = ResourcePolicyOptions::default();
+    limits.decoded_limit = Some(0x4_0000);
+    let policy = ResourcePolicy::new(&limits)?;
+    let mut protect = SaveOptions::default();
+    protect.cipher = Some(Cipher::Rc4);
+    protect.user_password = String::from("secret");
+    let mut saved = 0_usize;
+    for pages in 1..=16 {
+        let mut options = BytesSourceOptions::default();
+        options.bytes = Arc::new(runs(pages, true));
+        let document = Document::open(
+            &Source::from_bytes(&options)?,
+            Some(&policy),
+            &OpenOptions::default(),
+        )?;
+        let imposed = document.impose(None, &ImposeOptions::default())?;
+        let plain = bytes(&imposed).map(drop).map_err(|error| error.code());
+        let sink = Sink::in_memory(&MemorySinkOptions::default())?;
+        let protected = imposed
+            .save(&sink, None, &protect)
+            .map(drop)
+            .map_err(|error| error.code());
+        if protected != plain {
+            return Err(format!("{pages} pages: {protected:?}, not {plain:?}").into());
+        }
+        saved = saved.saturating_add(usize::from(plain.is_ok()));
+    }
+    if saved == 0 || saved == 16 {
+        return Err(format!("{saved} of 16 saved").into());
     }
     Ok(())
 }

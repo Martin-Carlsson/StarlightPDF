@@ -1,0 +1,36 @@
+# operation	path	argument…	expected
+# fields_bytes, fields_file: the steps, reads and results fields.tsv describes.
+# delete.pdf before: A's widgets on pages 1 and 2, Total and Sum in CO
+fields_bytes	tests/corpus/forms/delete.pdf	A | Total | Sum | Group.x | Group.y
+fields_file	tests/corpus/forms/delete.pdf	A | Total | Sum | Group.x | Group.y
+fields_bytes	tests/corpus/forms/delete.pdf	annotations=0	Widget 10,10,80,30;Widget 10,50,80,30;Widget 10,90,80,30;Widget 10,130,80,30;Link 100,170,90,20
+fields_file	tests/corpus/forms/delete.pdf	annotations=0	Widget 10,10,80,30;Widget 10,50,80,30;Widget 10,90,80,30;Widget 10,130,80,30;Link 100,170,90,20
+fields_bytes	tests/corpus/forms/delete.pdf	annotations=1	Widget 10,10,80,30;Widget 10,50,80,30
+fields_file	tests/corpus/forms/delete.pdf	annotations=1	Widget 10,10,80,30;Widget 10,50,80,30
+# ISO 32000-2:2020, 12.7.3, 12.7.4.1: the field leaves Fields or its parent's Kids, and is not listed
+fields_bytes	tests/corpus/forms/delete.pdf	delete=A	Total | Sum | Group.x | Group.y
+fields_file	tests/corpus/forms/delete.pdf	delete=A	Total | Sum | Group.x | Group.y
+fields_bytes	tests/corpus/forms/delete.pdf	delete=Total	object=AcroForm/Fields	[<<A>> <<Sum>> <<Group>>]
+fields_file	tests/corpus/forms/delete.pdf	delete=Total	object=AcroForm/Fields	[<<A>> <<Sum>> <<Group>>]
+fields_bytes	tests/corpus/forms/delete.pdf	delete=Group.x	object=AcroForm/Fields/3/Kids	[<<y>>]
+fields_file	tests/corpus/forms/delete.pdf	delete=Group.x	object=AcroForm/Fields/3/Kids	[<<y>>]
+fields_bytes	tests/corpus/forms/delete.pdf	delete=Group.x	A | Total | Sum | Group.y
+fields_file	tests/corpus/forms/delete.pdf	delete=Group.x	A | Total | Sum | Group.y
+# 12.5.2, 12.7.4.1: each of its widgets leaves its page's Annots; other annotations stay
+fields_bytes	tests/corpus/forms/delete.pdf	delete=A	annotations=0	Widget 10,50,80,30;Widget 10,90,80,30;Widget 10,130,80,30;Link 100,170,90,20
+fields_file	tests/corpus/forms/delete.pdf	delete=A	annotations=0	Widget 10,50,80,30;Widget 10,90,80,30;Widget 10,130,80,30;Link 100,170,90,20
+fields_bytes	tests/corpus/forms/delete.pdf	delete=A	annotations=1	Widget 10,50,80,30
+fields_file	tests/corpus/forms/delete.pdf	delete=A	annotations=1	Widget 10,50,80,30
+# 12.7.3: it leaves CO
+fields_bytes	tests/corpus/forms/delete.pdf	delete=Total	object=AcroForm/CO	[<<Sum>>]
+fields_file	tests/corpus/forms/delete.pdf	delete=Total	object=AcroForm/CO	[<<Sum>>]
+# Its handle is stale
+fields_bytes	tests/corpus/forms/delete.pdf	delete=A	stale=info	StaleHandle
+fields_file	tests/corpus/forms/delete.pdf	delete=A	stale=info	StaleHandle
+fields_bytes	tests/corpus/forms/delete.pdf	delete=A	stale=delete	StaleHandle
+fields_file	tests/corpus/forms/delete.pdf	delete=A	stale=delete	StaleHandle
+# 7.5.6: a save keeps it gone, and opens strict
+fields_bytes	tests/corpus/forms/delete.pdf	delete=A	saved	strict	Total | Sum | Group.x | Group.y
+fields_file	tests/corpus/forms/delete.pdf	delete=A	saved	strict	Total | Sum | Group.x | Group.y
+fields_bytes	tests/corpus/forms/delete.pdf	delete=A	saved	annotations=0	Widget 10,50,80,30;Widget 10,90,80,30;Widget 10,130,80,30;Link 100,170,90,20
+fields_file	tests/corpus/forms/delete.pdf	delete=A	saved	annotations=0	Widget 10,50,80,30;Widget 10,90,80,30;Widget 10,130,80,30;Link 100,170,90,20

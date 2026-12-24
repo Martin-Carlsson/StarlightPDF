@@ -37,18 +37,21 @@ function shown(block) {
   return `${text} ${numbers}${block.heading === 0 ? "" : ` heading=${block.heading}`}`;
 }
 
-/** Each block of `page` in `unit`, `;`-separated, or `none`. @type {(page: Page, unit: BlockUnit) => Promise<string>} */
-async function listed(page, unit) {
+/**
+ * Each block of `page` in `unit`, or the default unit when it is undefined, `;`-separated, or `none`.
+ * @type {(page: Page, unit: BlockUnit | undefined) => Promise<string>}
+ */
+export async function listed(page, unit) {
   const found = [];
-  for await (const block of page.blocks({ unit })) {
+  for await (const block of page.blocks(unit === undefined ? {} : { unit })) {
     found.push(shown(block));
   }
   return found.join(";") || "none";
 }
 
 /**
- * The blocks of page `index=` of the file first in `args` in `unit=`, with `imposed` of it imposed; without rendering
- * a `Character` case passes on `CapabilityMissing`, and fails on any error before the blocks.
+ * The blocks of page `index=` of the file first in `args` in `unit=`, or without it in the default unit, with `imposed`
+ * of it imposed; without rendering a case passes on `CapabilityMissing`, and fails on any error before the blocks.
  * @param {Api} api
  * @param {Environment} environment
  * @param {boolean} file
@@ -64,12 +67,12 @@ export async function blocks(api, environment, file, args, expected) {
   const given = parse(
     options,
     new Set([...OPEN, "index", "unit", "imposed", ...IMPOSE]),
-    ["index", "unit"],
+    ["index"],
     [["unit", oneOf(UNITS)], ...IMPOSING],
   );
   combine(given);
-  const unit = /** @type {BlockUnit} */ (given.get("unit"));
-  const needs = unit === "Character" && !(await api.capabilities()).includes("Rendering");
+  const unit = /** @type {BlockUnit | undefined} */ (given.get("unit"));
+  const needs = !(await api.capabilities()).includes("Rendering");
   /** @type {Page} */
   let page;
   try {

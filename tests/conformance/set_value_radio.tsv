@@ -1,0 +1,23 @@
+# operation	path	argument…	expected
+# fields_bytes, fields_file: the steps, reads and results fields.tsv describes.
+# Without rendering, set= on a Text, Dropdown or List field must fail CapabilityMissing, and so must render=; the case
+#   then gives its expected value.
+# buttons.pdf: radio group Size of S, M and L, M on; on states green, Off red, as set_value_checkbox.tsv renders before
+# ISO 32000-2:2020, 12.7.5.2.4: one button's on state: V, its AS, and the others' AS Off
+fields_bytes	tests/corpus/forms/buttons.pdf	set=Size=L	object=AcroForm/Fields/1/V	/L
+fields_file	tests/corpus/forms/buttons.pdf	set=Size=L	object=AcroForm/Fields/1/V	/L
+fields_bytes	tests/corpus/forms/buttons.pdf	set=Size=L	object=AcroForm/Fields/1/Kids/0/AS	/Off
+fields_file	tests/corpus/forms/buttons.pdf	set=Size=L	object=AcroForm/Fields/1/Kids/0/AS	/Off
+fields_bytes	tests/corpus/forms/buttons.pdf	set=Size=L	object=AcroForm/Fields/1/Kids/1/AS	/Off
+fields_file	tests/corpus/forms/buttons.pdf	set=Size=L	object=AcroForm/Fields/1/Kids/1/AS	/Off
+fields_bytes	tests/corpus/forms/buttons.pdf	set=Size=L	object=AcroForm/Fields/1/Kids/2/AS	/L
+fields_file	tests/corpus/forms/buttons.pdf	set=Size=L	object=AcroForm/Fields/1/Kids/2/AS	/L
+fields_bytes	tests/corpus/forms/buttons.pdf	set=Size=L	render=0	200x200 119,30=ff0000 119,80=ff0000 119,130=00ff00
+fields_file	tests/corpus/forms/buttons.pdf	set=Size=L	render=0	200x200 119,30=ff0000 119,80=ff0000 119,130=00ff00
+# 12.7.5.2.4: Off turns every button off
+fields_bytes	tests/corpus/forms/buttons.pdf	set=Size=Off	object=AcroForm/Fields/1/V	/Off
+fields_file	tests/corpus/forms/buttons.pdf	set=Size=Off	object=AcroForm/Fields/1/V	/Off
+fields_bytes	tests/corpus/forms/buttons.pdf	set=Size=Off	object=AcroForm/Fields/1/Kids/1/AS	/Off
+fields_file	tests/corpus/forms/buttons.pdf	set=Size=Off	object=AcroForm/Fields/1/Kids/1/AS	/Off
+fields_bytes	tests/corpus/forms/buttons.pdf	set=Size=Off	render=0	200x200 119,30=ff0000 119,80=ff0000 119,130=ff0000
+fields_file	tests/corpus/forms/buttons.pdf	set=Size=Off	render=0	200x200 119,30=ff0000 119,80=ff0000 119,130=ff0000

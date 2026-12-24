@@ -1,6 +1,6 @@
 //! A document's changed and added objects, held in memory over its source (ISO 32000-2:2020, 7.3).
 
-use alloc::collections::{BTreeMap, VecDeque};
+use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use alloc::sync::Arc;
 use core::fmt::Debug;
 use core::mem::replace;
@@ -51,15 +51,14 @@ pub(crate) type Dictionary = Vec<(Vec<u8>, Object)>;
 struct Edits {
     /// Changes made, which make [`Reading`]s from before them stale.
     changes: u64,
-    /// Other documents' objects numbered here, by their first number; boxed, as most documents
-    /// have none and each holds its overlay.
-    imports: Option<Box<Imports>>,
+    /// Boxed, as most documents have none and each holds its overlay.
+    extra: Option<Box<Extra>>,
     /// The number the next added object gets.
     next: u32,
     /// Changed and added objects, by number.
     objects: BTreeMap<u32, (u16, Object)>,
     /// The entries paid for, those of `objects` and more to come, and the bytes of them and of
-    /// the imports, taken from the memory budget; after both, so given back once they are freed.
+    /// `extra`, taken from the memory budget; after both, so given back once they are freed.
     paid: (usize, Held),
     /// Content was redacted, which the source's bytes still hold.
     redacted: bool,
@@ -68,6 +67,36 @@ struct Edits {
 }
 
 impl Edits {
+    /// As [`Overlay::add`].
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past the last object number, [`ErrorCode::BudgetExceeded`]
+    /// where its entry does not fit.
+    fn add(&mut self, object: Object, operation: &'static str) -> Result<ObjectId, PdfError> {
+        let number = self.next;
+        let next = number
+            .checked_add(1)
+            .ok_or_else(|| PdfError::new(ErrorCode::LimitExceeded, "Overlay::add"))?;
+        self.put(number, (0, object), operation)?;
+        self.next = next;
+        self.changes = self.changes.wrapping_add(1);
+        Ok(ObjectId {
+            generation: 0,
+            number,
+        })
+    }
+
+    /// The object [`Overlay::share`] added of `data`, unless since changed.
+    fn copied(&self, data: &Arc<[u8]>) -> Option<ObjectId> {
+        let (kept, id) = self.extra.as_deref()?.copies.get_key_value(data)?;
+        matches!(
+            self.objects.get(&id.number),
+            Some(&(0, Object::Stream(_, Data::Bytes(ref held)))) if Arc::ptr_eq(held, kept)
+        )
+        .then_some(*id)
+    }
+
     /// The import that numbers object `number`, unless changed here.
     fn imported(&self, number: u32) -> Option<Arc<Import>> {
         if self.objects.contains_key(&number) {
@@ -78,7 +107,7 @@ impl Edits {
 
     /// The import that numbers object `number`.
     fn numbering(&self, number: u32) -> Option<&Arc<Import>> {
-        let imports = &self.imports.as_deref()?.0;
+        let imports = &self.extra.as_deref()?.imports;
         let after = imports.partition_point(|import| import.base() <= number);
         imports
             .get(after.checked_sub(1)?)
@@ -120,10 +149,16 @@ impl Edits {
     }
 }
 
-/// Other documents' objects numbered in a document, by their first number, and the bytes of their
-/// files as [`Reading::import`] counts them.
+/// What few documents' overlays hold.
 #[derive(Clone, Debug, Default)]
-struct Imports(Vec<Arc<Import>>, u64);
+struct Extra {
+    /// The objects [`Overlay::share`] added, by their data.
+    copies: BTreeMap<Arc<[u8]>, ObjectId>,
+    /// The bytes of the files of `imports`, as [`Reading::import`] counts them.
+    imported: u64,
+    /// Other documents' objects numbered here, by their first number.
+    imports: Vec<Arc<Import>>,
+}
 
 /// A page tree node read from the source: its id, a key and the values of that key and `Parent`.
 type Node = (ObjectId, Vec<u8>, Option<Object>, Option<Object>);
@@ -280,19 +315,7 @@ impl Overlay {
         object: Object,
         operation: &'static str,
     ) -> Result<ObjectId, PdfError> {
-        let mut edits = self.edits();
-        let number = edits.next;
-        let next = number
-            .checked_add(1)
-            .ok_or_else(|| PdfError::new(ErrorCode::LimitExceeded, "Overlay::add"))?;
-        edits.put(number, (0, object), operation)?;
-        edits.next = next;
-        edits.changes = edits.changes.wrapping_add(1);
-        drop(edits);
-        Ok(ObjectId {
-            generation: 0,
-            number,
-        })
+        self.edits().add(object, operation)
     }
 
     /// The catalog, the trailer's `Root` through references, and its id when indirect
@@ -663,7 +686,11 @@ impl Overlay {
     /// [`Reading::import`] counts them.
     pub(crate) fn imported(&self) -> u64 {
         let viewed = self.view.as_deref().map_or(0, View::imported);
-        let here = self.edits().imports.as_deref().map_or(0, |found| found.1);
+        let here = self
+            .edits()
+            .extra
+            .as_deref()
+            .map_or(0, |found| found.imported);
         viewed.saturating_add(here)
     }
 
@@ -856,7 +883,7 @@ impl Overlay {
             closed: AtomicBool::new(false),
             edits: Mutex::new(Edits {
                 changes: 0,
-                imports: None,
+                extra: None,
                 next: next.max(1),
                 objects: BTreeMap::new(),
                 paid: (0, held),
@@ -995,6 +1022,46 @@ impl Overlay {
         self.writable().trailer = Some(Box::new(trailer));
     }
 
+    /// Puts at their places in `items` streams of `copies`, data in `FlateDecode`: each added, its
+    /// data charged, unless one was before and is unchanged. Without room for the data, none.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past the last object number, [`ErrorCode::BudgetExceeded`]
+    /// where they do not fit.
+    pub(crate) fn share(
+        &self,
+        copies: BTreeMap<usize, Arc<[u8]>>,
+        items: &mut [Object],
+        operation: &'static str,
+    ) -> Result<(), PdfError> {
+        let mut edits = self.edits();
+        let new: BTreeSet<&Arc<[u8]>> = copies
+            .values()
+            .filter(|data| edits.copied(data).is_none())
+            .collect();
+        edits.paid.1.take(weight(new.into_iter()), operation)?;
+        for (place, data) in copies {
+            let id = if let Some(id) = edits.copied(&data) {
+                id
+            } else {
+                let filter = (b"Filter".to_vec(), Object::Name(b"FlateDecode".to_vec()));
+                let stream = Object::Stream(vec![filter], Data::Bytes(Arc::clone(&data)));
+                let id = edits.add(stream, operation)?;
+                // An insert alone would keep the key of the one since changed.
+                let shared = &mut edits.extra.get_or_insert_default().copies;
+                let _changed = shared.remove(&data);
+                let _none = shared.insert(data, id);
+                id
+            };
+            if let Some(item) = items.get_mut(place) {
+                *item = Object::Reference(id);
+            }
+        }
+        drop(edits);
+        Ok(())
+    }
+
     /// The overlay as it is now, which later changes to it leave as it is, as is its view, of its
     /// viewed document as that is now.
     ///
@@ -1014,13 +1081,13 @@ impl Overlay {
             .map(|found| found.snapshot(store, operation))
             .transpose()?;
         let edits = self.edits();
-        let imports = edits.imports.as_deref().map_or(0, |found| found.0.len());
-        let bytes =
-            mapped::<u32, (u16, Object)>(edits.objects.len())
-                .saturating_add(reserved::<Arc<Import>>(imports));
+        let extra = edits.extra.as_deref().map_or(0, |found| {
+            reserved::<Arc<Import>>(found.imports.len()).saturating_add(weight(found.copies.keys()))
+        });
+        let bytes = mapped::<u32, (u16, Object)>(edits.objects.len()).saturating_add(extra);
         let copied = Edits {
             changes: edits.changes,
-            imports: edits.imports.clone(),
+            extra: edits.extra.clone(),
             next: edits.next,
             objects: edits.objects.clone(),
             paid: (edits.objects.len(), store.hold(bytes, operation)?),
@@ -1069,21 +1136,29 @@ impl Overlay {
         self.walking.store(true, Ordering::Release);
     }
 
+    /// The bytes a page tree walk of the document of `objects` may read: [`WALK_PER_BYTE`] per byte
+    /// of its file and of those imported, and [`WALK_BEYOND`]. One eighth of what an operation may
+    /// read, as one walks the tree several times.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Io`] if a source fails.
+    pub(crate) fn walk_bytes(&self, objects: Objects<'_>) -> Result<u64, PdfError> {
+        Ok(objects
+            .file_length()?
+            .saturating_add(self.imported())
+            .saturating_mul(WALK_PER_BYTE)
+            .saturating_add(WALK_BEYOND))
+    }
+
     /// The bytes served this thread past which a page tree walk of the document of `objects`,
-    /// begun now, fails, as [`Objects::within_walk`] checks: [`WALK_PER_BYTE`] per byte of its
-    /// file and of those imported, and [`WALK_BEYOND`]. One eighth of what an operation may read,
-    /// as one walks the tree several times.
+    /// begun now, fails, as [`Objects::within_walk`] checks: [`Self::walk_bytes`] more.
     ///
     /// # Errors
     ///
     /// [`ErrorCode::Io`] if a source fails.
     pub(crate) fn walk_limit(&self, objects: Objects<'_>) -> Result<u64, PdfError> {
-        Ok(objects
-            .file_length()?
-            .saturating_add(self.imported())
-            .saturating_mul(WALK_PER_BYTE)
-            .saturating_add(WALK_BEYOND)
-            .saturating_add(input::served()))
+        Ok(self.walk_bytes(objects)?.saturating_add(input::served()))
     }
 
     /// An empty overlay seen through `view`, whose first added object gets `next`, its entries
@@ -1257,10 +1332,10 @@ impl Reading {
             edits.put(id.number, (id.generation, object), operation)?;
         }
         // After every number in use, so the imports stay in order.
-        let imports = edits.imports.get_or_insert_default();
-        imports.0.push(import);
-        imports.1 = imports
-            .1
+        let extra = edits.extra.get_or_insert_default();
+        extra.imports.push(import);
+        extra.imported = extra
+            .imported
             .max(imported.saturating_sub(viewed))
             .saturating_add(file);
         let changes = edits.changes;
@@ -1384,4 +1459,12 @@ pub(crate) fn stored_generation(
         Some(entry) if entry.kind == XrefKind::Compressed => Some(0),
         Some(_) | None => None,
     })
+}
+
+/// The bytes [`Extra::copies`] takes for the data `copies`.
+fn weight<'data>(copies: impl ExactSizeIterator<Item = &'data Arc<[u8]>>) -> u64 {
+    let entries = mapped::<Arc<[u8]>, ObjectId>(copies.len());
+    copies
+        .map(|data| reserved::<u8>(data.len()))
+        .fold(entries, u64::saturating_add)
 }

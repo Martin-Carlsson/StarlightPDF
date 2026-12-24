@@ -58,6 +58,10 @@ How each language represents them:
 
 Field names are snake_case in Rust and Python, camelCase in JavaScript. Enums and records may gain values and fields in later versions. Option records are listed on each operation's page.
 
+## Align
+
+How [`Page.draw_text`](/docs/features/drawing) aligns lines: `Center`, `End`, `Justify`, `Start` (default). All work.
+
 ## AnnotationInfo
 
 An annotation's properties, from [`Annotation.info`](/docs/features/annotations). Places are points on the [displayed page](/docs/concepts/coordinates), origin top-left.
@@ -80,6 +84,10 @@ An annotation's kind (ISO 32000-2:2020, 12.5.6.1): `Ellipse`, `FileAttachment`, 
 
 Every kind is read. Only `Redact` can be added by [`Page.add_annotation`](/docs/features/annotations); the others fail `NotImplemented`, and `Other`, `Popup` and `Widget` are read only.
 
+## BlendMode
+
+How [`Page.draw_path`](/docs/features/drawing) mixes with what is under it (ISO 32000-2:2020, 11.3.5): `Color`, `ColorBurn`, `ColorDodge`, `Darken`, `Difference`, `Exclusion`, `HardLight`, `Hue`, `Lighten`, `Luminosity`, `Multiply`, `Normal` (default), `Overlay`, `Saturation`, `Screen`, `SoftLight`. All work.
+
 ## Block
 
 A piece of text and its box, from [`Page.blocks`](/docs/features/text). Places are points on the [displayed page](/docs/concepts/coordinates), origin top-left.
@@ -96,8 +104,6 @@ A piece of text and its box, from [`Page.blocks`](/docs/features/text). Places a
 ## BlockUnit
 
 The unit of [`Page.blocks`](/docs/features/text): `Character`, `Column`, `Line`, `Paragraph` (default), `Word`.
-
-Only `Character` works; the others, the default included, fail `NotImplemented`. Pass `Character` explicitly.
 
 ## BookmarkInfo
 
@@ -126,7 +132,7 @@ Only `Rendering` exists today: builds with rendering report `[Rendering]`, build
 
 An encryption algorithm: `Aes128`, `Aes256`, `Rc4`, `Unencrypted`.
 
-[`Document.encryption`](/docs/features/encryption) reports every value. In `save`'s `cipher` option, only `Unencrypted` (remove encryption) works; unset keeps the source's encryption; the others fail `NotImplemented`.
+[`Document.encryption`](/docs/features/encryption) reports every value. In `save`'s `cipher` option, unset keeps the source's encryption, `Unencrypted` removes it and the others [protect with passwords](/docs/features/encryption#protect-with-passwords).
 
 ## ColorSpace
 
@@ -162,6 +168,36 @@ How a document is protected, from [`Document.encryption`](/docs/features/encrypt
 ## ErrorCode
 
 The code of a `PdfError`. See [Error codes](/docs/reference/error-codes).
+
+## FieldInfo
+
+A form field's properties, from `Field.info`. Places are its first widget's, in points on the [displayed page](/docs/concepts/coordinates), origin top-left.
+
+| Field                | Type                      | Description                                                  |
+| -------------------- | ------------------------- | ------------------------------------------------------------ |
+| `kind`               | [`FieldKind`](#fieldkind) | The kind.                                                    |
+| `name`               | string                    | Fully qualified name.                                        |
+| `value`              | string                    | The value; several selected choices separated by line feeds. |
+| `choices`            | list of string            | A dropdown's or list's export values.                        |
+| `page`               | optional integer          | The first widget's page; none for no widget.                 |
+| `x`                  | float                     | Left edge.                                                   |
+| `y`                  | float                     | Top edge.                                                    |
+| `width`              | float                     | Width.                                                       |
+| `height`             | float                     | Height.                                                      |
+| `read_only`          | bool                      | Not editable.                                                |
+| `required`           | bool                      | Must be filled.                                              |
+| `tooltip`            | string                    | The tooltip.                                                 |
+| `calculation_script` | string                    | JavaScript that computes the value, never run.               |
+| `format_script`      | string                    | JavaScript that formats the value, never run.                |
+| `validation_script`  | string                    | JavaScript that checks a new value, never run.               |
+
+## FieldKind
+
+A form field's kind (ISO 32000-2:2020, 12.7.4.1): `Button`, `Checkbox`, `Dropdown`, `List`, `Radio`, `Signature`, `Text` (default). All are read.
+
+## FillRule
+
+Which areas a fill of [`Page.draw_path`](/docs/features/drawing) paints (ISO 32000-2:2020, 8.5.3.3): `EvenOdd`, `NonZero` (default). Both work.
 
 ## ImageFormat
 
@@ -226,7 +262,7 @@ A whole-file optimization in [`Document.save`](/docs/features/save)'s `optimizat
 
 ## Permission
 
-A user permission (ISO 32000-2:2020, 7.6.4.2): `Annotate`, `Assemble`, `Copy`, `Edit`, `FillForms`, `Print`, `PrintHighQuality`. Reported in [`Encryption`](#encryption)'s `restrictions`. Setting restrictions in `save` fails `NotImplemented`.
+A user permission (ISO 32000-2:2020, 7.6.4.2): `Annotate`, `Assemble`, `Copy`, `Edit`, `FillForms`, `Print`, `PrintHighQuality`. Reported in [`Encryption`](#encryption)'s `restrictions`, denied by `save`'s `restrictions`.
 
 ## RasterFormat
 
@@ -269,6 +305,12 @@ Where [`Document.split`](/docs/features/arrange) starts parts: `Pages` (default,
 A standard a saved document conforms to, for [`Document.save`](/docs/features/save)'s `standards` option: `FacturX`, `Pdf`, `PdfA1A`, `PdfA1B`, `PdfA2A`, `PdfA2B`, `PdfA2U`, `PdfA3A`, `PdfA3B`, `PdfA3U`, `PdfA4`, `PdfA4E`, `PdfA4F`, `PdfE1`, `PdfUa1`, `PdfUa2`, `PdfVt`, `PdfX1A`, `PdfX3`, `PdfX4`, `PdfX6`.
 
 None works yet: any non-empty `standards` fails `NotImplemented`.
+
+## TextDirection
+
+The writing direction of [`Page.draw_text`](/docs/features/drawing): `Auto` (default), `LeftToRight`, `RightToLeft`, `Vertical`.
+
+`Auto` and `LeftToRight` work; `RightToLeft`, `Vertical` and a right-to-left character under `Auto` fail `NotImplemented`.
 
 ## Version
 

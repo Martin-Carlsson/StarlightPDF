@@ -19,10 +19,11 @@ use crate::compliance::{
     Deviations, Elements, OutputIntent, SetLanguageOptions, SetOutputIntentOptions, Standard,
     TagOptions, ValidateOptions,
 };
+use crate::decryption::Protection;
 use crate::edit::{ApplyRedactionsOptions, FlattenOptions, ReplaceTextOptions, StampOptions};
 use crate::extract::{ConvertToOptions, Hits, RecognizeOptions, SearchOptions};
 use crate::fonts::{AddFontOptions, Font, Fonts};
-use crate::forms::{ExportDataOptions, Fields, ImportDataOptions, SetXfaOptions, XfaOptions};
+use crate::forms::{self, ExportDataOptions, Fields, ImportDataOptions, SetXfaOptions, XfaOptions};
 use crate::impose::{self, Grid};
 use crate::input::Source;
 use crate::insert;
@@ -588,15 +589,15 @@ impl Document {
         ))
     }
 
-    /// The form fields.
-    ///
-    /// Not implemented: fails with [`ErrorCode::NotImplemented`].
+    /// The terminal form fields, each once, in field tree order, as the form's `Fields` and their
+    /// `Kids` give them; a field reached again, or a terminal one without a known `FT`, is left out,
+    /// a warning unless strict (ISO 32000-2:2020, 12.7.3, 12.7.4).
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::NotImplemented`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`].
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::Unsupported`].
     pub fn fields(&self) -> Result<Fields, PdfError> {
-        Err(PdfError::new(ErrorCode::NotImplemented, "Document::fields"))
+        forms::list((&self.store, &self.overlay))
     }
 
     /// Merges annotations, fields, layers or transparency into the page content.
@@ -1234,19 +1235,20 @@ impl Document {
     /// Writes the document; the session stays open. [`SaveMode::Rewrite`] writes only the objects
     /// reachable from the trailer, renumbered, unchanged streams byte for byte, with a file
     /// identifier from the content (ISO 32000-2:2020, 7.5, 14.4); an encrypted source is written
-    /// decrypted with [`Cipher::Unencrypted`], else with its encryption, key and passwords kept
-    /// (7.6). [`SaveMode::Incremental`] writes the source's bytes, then the changed and new
-    /// objects under their own numbers, encrypted as the source, a cross-reference section of
-    /// the source's last kind and a trailer with `Prev`, so signatures stay valid (7.5.6, 12.8);
-    /// unchanged, the source's bytes only.
+    /// decrypted with [`Cipher::Unencrypted`], with new passwords with another `cipher`, else with
+    /// its encryption, key and passwords kept (7.6). [`SaveMode::Incremental`] writes the
+    /// source's bytes, then the changed and new objects under their own numbers, encrypted as the
+    /// source, a cross-reference section of the source's last kind and a trailer with `Prev`, so
+    /// signatures stay valid (7.5.6, 12.8); unchanged, the source's bytes only.
     ///
-    /// An `image_quality` outside 1 to 100, an `image_resolution` of 0 or a rewrite without pages
-    /// fail with [`ErrorCode::InvalidArgument`]; an incremental save after redaction, of a
-    /// document made by `create` or a split, of a source rebuilt from damage, or with an option
-    /// but `allow_loss`, `break_signatures` and `mode`, with [`ErrorCode::IncrementalRefused`]
-    /// before writing; [`SaveMode::InPlace`], [`Optimization::Linearize`], a `color_space` but
-    /// [`ColorSpace::Gray`], `allow_loss`, `standards`, `version`, passwords, `recipients`,
-    /// `restrictions` and a `cipher` but [`Cipher::Unencrypted`] with
+    /// An `image_quality` outside 1 to 100, an `image_resolution` of 0, a rewrite without pages,
+    /// a password or restriction without a cipher that encrypts, and such a cipher without a
+    /// password or with one it does not take fail with [`ErrorCode::InvalidArgument`]; an
+    /// incremental save after redaction, of a document made by `create` or a split, of a source
+    /// rebuilt from damage, or with an option but `allow_loss`, `break_signatures` and `mode`,
+    /// with [`ErrorCode::IncrementalRefused`] before writing; [`SaveMode::InPlace`],
+    /// [`Optimization::Linearize`], a `color_space` but [`ColorSpace::Gray`], `allow_loss`,
+    /// `standards`, `version` and `recipients` with
     /// [`ErrorCode::NotImplemented`]; colour, image and font work without the rendering feature
     /// with [`ErrorCode::CapabilityMissing`].
     ///
@@ -1254,7 +1256,7 @@ impl Document {
     ///
     /// A save of the same document with the same options and library version gives the same
     /// bytes on every platform, native or WebAssembly, unless the output is AES-encrypted (its
-    /// initialization vectors are random); RC4 output is reproducible.
+    /// initialization vectors are random, and a new AES-256 key).
     ///
     /// # Errors
     ///
@@ -1301,7 +1303,8 @@ impl Document {
         } else if rendered && !cfg!(feature = "rendering") {
             Err(PdfError::new(ErrorCode::CapabilityMissing, SAVE))
         } else {
-            self.version().and_then(|version| {
+            Protection::new(options, SAVE).and_then(|protection| {
+                let version = self.version()?;
                 // Before any optimization's walk.
                 let broken = writer::check(objects, &self.overlay, options.break_signatures)?;
                 // One for the walks, the changes and finding duplicates.
@@ -1329,23 +1332,27 @@ impl Document {
                 let owner: Option<&dyn Fn(u32) -> Option<u64>> = Some(&lookup);
                 #[cfg(not(feature = "rendering"))]
                 let (changes, owner) = (None, None);
-                writer::rewrite(
-                    &Rewrite {
-                        bounds: &bounds,
-                        changes,
-                        encrypt: encrypted && options.cipher.is_none(),
-                        objects,
-                        optimizations: &options.optimizations,
-                        overlay: &self.overlay,
-                        owner,
-                        part: self.part,
-                        progress: told,
-                        sparse: self.sparse,
-                        version,
-                    },
-                    sink,
-                )
-                .map(|length| (broken, length))
+                let mut run = Rewrite {
+                    bounds: &bounds,
+                    changes,
+                    encrypt: encrypted && options.cipher.is_none(),
+                    objects,
+                    optimizations: &options.optimizations,
+                    overlay: &self.overlay,
+                    owner,
+                    part: self.part,
+                    progress: told,
+                    protection: None,
+                    sparse: self.sparse,
+                    version,
+                };
+                let protected;
+                if let Some(found) = protection {
+                    protected = found.protected(writer::identifier(&run)?, SAVE)?;
+                    run.protection = Some(&protected);
+                    run.version = found.version(version);
+                }
+                writer::rewrite(&run, sink).map(|length| (broken, length))
             })
         };
         let (broken_signatures, length) = sink.finish(result, SAVE)?;
@@ -2116,7 +2123,9 @@ pub struct SaveOptions {
     /// Allow a rewrite to invalidate signatures.
     pub break_signatures: bool,
     /// The encryption; `None`: keep the current protection, a source's encryption with its key
-    /// and passwords; [`Cipher::Unencrypted`] removes it.
+    /// and passwords; [`Cipher::Unencrypted`] removes it; another encrypts with 128-bit RC4 or AES
+    /// and the passwords here, in at least PDF 1.4 for RC4, 1.6 for AES-128 and 2.0 for AES-256
+    /// (ISO 32000-2:2020, 7.6).
     pub cipher: Option<Cipher>,
     /// Convert to this space every colour the pages draw and those of annotation, outline and form
     /// dictionaries; resources no page draws stay as they are (ISO 32000-2:2020, 10.4.2.2).
@@ -2131,16 +2140,20 @@ pub struct SaveOptions {
     pub mode: SaveMode,
     /// Whole-file optimizations to apply.
     pub optimizations: Vec<Optimization>,
-    /// The owner password.
+    /// The owner password; empty: the user password. RC4 and AES-128 take characters of
+    /// `PDFDocEncoding`, AES-256 what `SASLprep` allows (ISO 32000-2:2020, 7.6.4.3).
     pub owner_password: String,
     /// [Certificates](crate::signatures#certificates) to encrypt for, instead of passwords.
     pub recipients: Vec<u8>,
-    /// What the user password denies.
+    /// What the user password denies, and what follows from it: no [`Permission::Print`], no
+    /// [`Permission::PrintHighQuality`]; no [`Permission::FillForms`], no [`Permission::Annotate`]
+    /// (ISO 32000-2:2020, 7.6.4.2).
     pub restrictions: Vec<Permission>,
     /// Make the file conform: PDF/A, PDF/UA, PDF/X, PDF/E, PDF/VT, Factur-X; PDF/UA and PDF/A level a need
     /// [`Document::tag`] first.
     pub standards: Vec<Standard>,
-    /// The user password.
+    /// The user password, prepared as `owner_password`; empty with an owner password: the file
+    /// opens without one.
     pub user_password: String,
     /// Write this PDF version.
     pub version: Option<Version>,
@@ -2163,15 +2176,9 @@ impl SaveOptions {
                         | Optimization::SubsetFonts
                 )
             })
-            && self.owner_password.is_empty()
             && self.recipients.is_empty()
-            && self.restrictions.is_empty()
             && self.standards.is_empty()
-            && self.user_password.is_empty()
             && self.version.is_none()
-            && self
-                .cipher
-                .is_none_or(|cipher| cipher == Cipher::Unencrypted)
     }
 
     /// Whether an option rewrites the source's objects, which an incremental save keeps (ISO

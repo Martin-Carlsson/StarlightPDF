@@ -4,7 +4,7 @@ use alloc::rc::Rc;
 use core::cell::{Cell, RefCell};
 use core::ops::ControlFlow;
 
-use crate::joined::{self, Streams};
+use crate::joined::{self, DAMAGED, Streams};
 use crate::overlay::{Dictionary, Object};
 use crate::pull::Pull;
 use crate::render::OPERATION;
@@ -14,9 +14,6 @@ use crate::render::job::{self, Job};
 use crate::stream::Feeder;
 use crate::syntax::{Keyword, Reader, Token, is_white_space};
 use crate::{ErrorCode, PdfError};
-
-/// The deviation of a content stream that cannot be read.
-const DAMAGED: &str = "a content stream is damaged";
 
 /// How deep operands nest, the policy permitting.
 const DEPTH: u32 = 64;

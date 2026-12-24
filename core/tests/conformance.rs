@@ -8,6 +8,10 @@ mod blocks;
 mod bookmarks;
 #[path = "conformance/decode.rs"]
 mod decode;
+#[path = "conformance/draw.rs"]
+mod draw;
+#[path = "conformance/forms.rs"]
+mod forms;
 #[path = "conformance/insert.rs"]
 mod insert;
 #[path = "conformance/lzw.rs"]
@@ -321,8 +325,8 @@ const ROUNDS: [u32; 64] = [
 /// The positions of the cases running across the suite files' tests.
 static RUNNING: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-/// The save options' keys.
-const SAVE: [&str; 15] = [
+/// The save options' keys, and `saved_password=`.
+const SAVE: [&str; 16] = [
     "allow_loss",
     "break_signatures",
     "cancel",
@@ -335,6 +339,7 @@ const SAVE: [&str; 15] = [
     "owner_password",
     "recipients",
     "restrictions",
+    "saved_password",
     "standards",
     "user_password",
     "version",
@@ -473,6 +478,8 @@ struct Case {
     read: String,
     /// The save options.
     save: SaveOptions,
+    /// `saved_password=`: opens what was saved, instead of `password=`; empty: without a password.
+    saved_password: Option<String>,
     /// The keys given.
     seen: Vec<String>,
     /// The split options.
@@ -573,6 +580,12 @@ fn call(operation: &str, args: &[&str], expected: &str) -> Result<String, String
             ),
         );
     }
+    if matches!(operation, "draw_path" | "draw_text") {
+        let (&relative, rest) = args
+            .split_first()
+            .ok_or_else(|| format!("{operation} takes a path"))?;
+        return draw::call(operation, relative, rest, expected);
+    }
     let unknown = || format!("unknown operation '{operation}'");
     // These read no file, so take no `_bytes` or `_file`.
     let alone = ["create", "draw_image", "insert_blank_page"];
@@ -605,6 +618,12 @@ fn call(operation: &str, args: &[&str], expected: &str) -> Result<String, String
             .split_first()
             .ok_or_else(|| format!("{operation} takes a path"))?;
         return bookmarks::call(operation, file, relative, rest, expected);
+    }
+    if family == "fields" && operation != family {
+        let (&relative, rest) = args
+            .split_first()
+            .ok_or_else(|| format!("{operation} takes a path"))?;
+        return forms::call(operation, file, relative, rest, expected);
     }
     if family == "insert_pages" && operation != family {
         let (&relative, rest) = args
@@ -643,7 +662,7 @@ fn call(operation: &str, args: &[&str], expected: &str) -> Result<String, String
         }
         "insert_blank_page" => inserted(&case),
         "create" => created(&case),
-        "draw_image" => drawn(relative, &case),
+        "draw_image" => drawn(relative, &case, expected),
         _ => perform(family, &case, relative, file, expected),
     };
     match result {
@@ -858,7 +877,7 @@ fn decrypted(bytes: &[u8], case: &Case) -> Result<Option<Vec<u8>>, PdfError> {
 /// Appends a line of the SHA-256 of `bytes` to the file `STARLIGHTPDF_DIGESTS` names.
 ///
 /// Only for the `save.tsv` case this thread runs, as `position[#N]\targuments\tdigest` with N counting its saves from
-/// the second, and unless `document` saved `bytes` encrypted with `options`.
+/// the second, and unless `document` saved `bytes` with `options` encrypted by AES or as its source was.
 ///
 /// # Errors
 ///
@@ -871,10 +890,14 @@ pub(crate) fn digest(
     let Some(path) = env::var_os("STARLIGHTPDF_DIGESTS") else {
         return Ok(());
     };
-    if SAVING.with_borrow(Option::is_none)
-        || (options.cipher != Some(Cipher::Unencrypted)
-            && document.encryption()?.cipher != Cipher::Unencrypted)
-    {
+    if SAVING.with_borrow(Option::is_none) {
+        return Ok(());
+    }
+    let repeats = match options.cipher {
+        Some(cipher) => matches!(cipher, Cipher::Rc4 | Cipher::Unencrypted),
+        None => document.encryption()?.cipher == Cipher::Unencrypted,
+    };
+    if !repeats {
         return Ok(());
     }
     let line = SAVING.with_borrow_mut(|saving| {
@@ -929,12 +952,12 @@ fn disagreements(cases: &[(String, &str)]) -> Vec<String> {
 }
 
 /// Draws `path`'s image as `case` says, `draws=` times, on page `index=` of the PDF `on=` or else on a new
-/// document's one page, saves, reopens and reads `read=`.
+/// document's one page, saves, reopens and reads `read=`; `read=render` as [`draw::read`].
 ///
 /// # Errors
 ///
 /// The failure of the first call that fails, or a case failure if a file cannot be read, two saves differ or the image cannot be read.
-fn drawn(path: &str, case: &Case) -> Result<String, Failure> {
+fn drawn(path: &str, case: &Case, expected: &str) -> Result<String, Failure> {
     let (document, page) = if let Some(on) = case.on.as_deref() {
         let document = open(&from_bytes(on)?, case)?;
         turned(&document, case)?;
@@ -949,7 +972,7 @@ fn drawn(path: &str, case: &Case) -> Result<String, Failure> {
         turned(&document, case)?;
         (document, page)
     };
-    if !READS.contains(&case.read.as_str()) {
+    if !READS.contains(&case.read.as_str()) && case.read != "render" {
         return Err(Failure::Case(format!(
             "draw_image cannot read {}",
             case.read
@@ -958,7 +981,12 @@ fn drawn(path: &str, case: &Case) -> Result<String, Failure> {
     let image = from_bytes(path)?;
     let mask = case.mask.as_deref().map(from_bytes).transpose()?;
     for _ in 0..case.draws.max(1) {
-        page.draw_image(&image, mask.as_ref(), None, &case.draw)?;
+        draw::attempt(&document, expected, || {
+            page.draw_image(&image, mask.as_ref(), None, &case.draw)
+        })?;
+    }
+    if case.read == "render" {
+        return draw::read(&document, case.index, "render", None, expected);
     }
     let saved = reopen(twice(&document, &SaveOptions::default(), None, case)?, case)?;
     image_read(&saved, case.index, &case.read)
@@ -1767,6 +1795,15 @@ fn object_at(document: &Document, id: ObjectId) -> Result<Object, Failure> {
 ///
 /// [`ErrorCode::InvalidArgument`] for a limit of 0 or a `depth_limit` over 1,024; else as [`Document::open`]: [`ErrorCode::InvalidHeader`], [`ErrorCode::InvalidPassword`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::Unsupported`].
 fn open(source: &Source, case: &Case) -> Result<Document, PdfError> {
+    open_with(source, case, &case.password)
+}
+
+/// Opens `source` with `case`'s options but `password`.
+///
+/// # Errors
+///
+/// As [`open`].
+fn open_with(source: &Source, case: &Case, password: &str) -> Result<Document, PdfError> {
     let policy = case.policy.as_ref().map(ResourcePolicy::new).transpose()?;
     let mut options = OpenOptions::default();
     for pair in &case.cmaps {
@@ -1775,7 +1812,7 @@ fn open(source: &Source, case: &Case) -> Result<Document, PdfError> {
         options.cmap_names.push(pair.0.clone());
         options.cmaps.push(Source::from_file(&file)?);
     }
-    options.password.clone_from(&case.password);
+    options.password = String::from(password);
     options.strict = case.strict;
     Document::open(source, policy.as_ref(), &options)
 }
@@ -2203,7 +2240,7 @@ fn rejects_expectations_that_differ_by_source() -> Result<(), String> {
     )
 }
 
-/// Opens `bytes` with `case`'s options.
+/// Opens the saved `bytes` with `case`'s options and `saved_password=`, else `password=`.
 ///
 /// # Errors
 ///
@@ -2211,7 +2248,11 @@ fn rejects_expectations_that_differ_by_source() -> Result<(), String> {
 fn reopen(bytes: Vec<u8>, case: &Case) -> Result<Document, PdfError> {
     let mut options = BytesSourceOptions::default();
     options.bytes = Arc::new(bytes);
-    open(&Source::from_bytes(&options)?, case)
+    open_with(
+        &Source::from_bytes(&options)?,
+        case,
+        case.saved_password.as_ref().unwrap_or(&case.password),
+    )
 }
 
 /// The object `value` is, read when it is a reference.
@@ -2357,6 +2398,7 @@ fn set(case: &mut Case, key: &str, value: &str) -> Option<()> {
         "strict" => case.strict = true,
         "decode" => case.decode = true,
         "password" => case.password = String::from(value),
+        "saved_password" => case.saved_password = text(),
         "cmaps" => case.cmaps = cmaps(value)?,
         "decoded_limit" | "depth_limit" | "memory_budget" | "object_limit" | "warning_limit" => {
             set_limit(case.policy.get_or_insert_default(), key, value)?;
@@ -2417,7 +2459,7 @@ fn set(case: &mut Case, key: &str, value: &str) -> Option<()> {
         "y" => case.draw.y = real()?,
         "width" => case.draw.width = Some(real()?),
         "height" => case.draw.height = Some(real()?),
-        "opacity" => case.draw.opacity = Some(real()?),
+        "opacity" => case.draw.opacity = Some(draw::number(value)?),
         "ignore_orientation" => case.draw.ignore_orientation = true,
         "format" => case.draw.format = Some(lookup(&FORMATS, value)?),
         "frame" => case.draw.frame = integer(value)?,
@@ -2425,8 +2467,9 @@ fn set(case: &mut Case, key: &str, value: &str) -> Option<()> {
         "mask" => case.mask = text(),
         "on" => case.on = text(),
         "read" => {
-            (READS.contains(&value) || matches!(value, "layout" | "size" | "update" | "warnings"))
-                .then_some(())?;
+            (READS.contains(&value)
+                || matches!(value, "layout" | "render" | "size" | "update" | "warnings"))
+            .then_some(())?;
             case.read = String::from(value);
         }
         "name" => case.name = String::from(value),
