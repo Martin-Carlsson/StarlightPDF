@@ -20,9 +20,9 @@ save_file	tests/corpus/encryption/r6-aes-256.pdf	password=user	ok
 # 7.6: cipher=Unencrypted on a plain source has nothing to remove
 save_bytes	tests/corpus/page-count/one-page.pdf	cipher=Unencrypted	ok
 save_file	tests/corpus/page-count/one-page.pdf	cipher=Unencrypted	ok
-# 7.5.6: incremental and in-place saves are not implemented
-save_bytes	tests/corpus/page-count/one-page.pdf	mode=Incremental	NotImplemented
-save_file	tests/corpus/page-count/one-page.pdf	mode=Incremental	NotImplemented
+# 7.5.6: an incremental save of an unchanged document succeeds; in-place saves are not implemented
+save_bytes	tests/corpus/page-count/one-page.pdf	mode=Incremental	ok
+save_file	tests/corpus/page-count/one-page.pdf	mode=Incremental	ok
 save_bytes	tests/corpus/page-count/one-page.pdf	mode=InPlace	NotImplemented
 save_file	tests/corpus/page-count/one-page.pdf	mode=InPlace	NotImplemented
 # 7.6.4: a cipher needs a password; a password or a restriction, a cipher
@@ -69,7 +69,10 @@ save_file	tests/corpus/page-count/one-page.pdf	optimizations=Linearize	image_qua
 #   top=K packed=M xref=table|stream: the objects at the top level, those its object streams hold, inflated by the runner,
 #   and the kind of the cross-reference section startxref names (7.5.4, 7.5.7, 7.5.8). read=warnings: within-render when
 #   each warning the save records, by clause and message, is one a render of every page of the file opened again records,
-#   else the clauses of those it does not.
+#   else the clauses of those it does not. read=update: same when the save writes the source's bytes exactly; else
+#   appended xref=table|stream prev=ok|wrong free=N+M...|none when it writes them first: the kind of the section the last
+#   startxref names, whether its trailer's Prev is the source's last startxref, and the numbers, ascending, of its free
+#   entries but object 0's, each read by the runner, a stream's inflated; else rewritten (7.5.4, 7.5.6, 7.5.8).
 # Each option on a page with little to gain, where its own overhead could outweigh it, writes no more
 save_bytes	tests/corpus/page-count/one-page.pdf	optimizations=CompressStreams	read=size	no-larger
 save_file	tests/corpus/page-count/one-page.pdf	optimizations=CompressStreams	read=size	no-larger
@@ -742,3 +745,65 @@ save_bytes	tests/corpus/pages/tree-faults.pdf	ok
 save_file	tests/corpus/pages/tree-faults.pdf	ok
 save_bytes	tests/corpus/repair/object-stream-not-flate.pdf	ok
 save_file	tests/corpus/repair/object-stream-not-flate.pdf	ok
+# 7.5.6, 7.5.8: an incremental save appends the changed objects and a section of the kind the source's last is, whose
+#   trailer's Prev is the source's startxref
+save_bytes	tests/corpus/page-count/one-page.pdf	set_rotation=0@90	mode=Incremental	read=update	appended xref=table prev=ok free=none
+save_file	tests/corpus/page-count/one-page.pdf	set_rotation=0@90	mode=Incremental	read=update	appended xref=table prev=ok free=none
+save_bytes	tests/corpus/page-count/one-page.pdf	set_title=New	mode=Incremental	read=update	appended xref=table prev=ok free=none
+save_file	tests/corpus/page-count/one-page.pdf	set_title=New	mode=Incremental	read=update	appended xref=table prev=ok free=none
+save_bytes	tests/corpus/page-count/xref-stream.pdf	set_rotation=0@90	mode=Incremental	read=update	appended xref=stream prev=ok free=none
+save_file	tests/corpus/page-count/xref-stream.pdf	set_rotation=0@90	mode=Incremental	read=update	appended xref=stream prev=ok free=none
+# 7.5.6: with no change it writes the source's bytes exactly
+save_bytes	tests/corpus/page-count/one-page.pdf	mode=Incremental	read=update	same
+save_file	tests/corpus/page-count/one-page.pdf	mode=Incremental	read=update	same
+save_bytes	tests/corpus/page-count/xref-stream.pdf	mode=Incremental	read=update	same
+save_file	tests/corpus/page-count/xref-stream.pdf	mode=Incremental	read=update	same
+# 12.8.1: changed and saved incrementally, signed.pdf keeps every byte of its signatures' ByteRange and breaks none
+save_bytes	tests/corpus/save/signed.pdf	set_rotation=0@90	mode=Incremental	ok
+save_file	tests/corpus/save/signed.pdf	set_rotation=0@90	mode=Incremental	ok
+save_bytes	tests/corpus/save/signed.pdf	set_rotation=0@90	mode=Incremental	break_signatures	ok
+save_file	tests/corpus/save/signed.pdf	set_rotation=0@90	mode=Incremental	break_signatures	ok
+save_bytes	tests/corpus/save/signed.pdf	set_rotation=0@90	mode=Incremental	read=update	appended xref=table prev=ok free=none
+save_file	tests/corpus/save/signed.pdf	set_rotation=0@90	mode=Incremental	read=update	appended xref=table prev=ok free=none
+# 7.6: an encrypted source's update; r4-aes-128-object-stream.pdf's last section is a stream
+save_bytes	tests/corpus/encryption/r2-rc4-40.pdf	password=user	set_title=New	mode=Incremental	read=update	appended xref=table prev=ok free=none
+save_file	tests/corpus/encryption/r2-rc4-40.pdf	password=user	set_title=New	mode=Incremental	read=update	appended xref=table prev=ok free=none
+save_bytes	tests/corpus/encryption/r4-aes-128.pdf	password=user	set_title=New	mode=Incremental	read=update	appended xref=table prev=ok free=none
+save_file	tests/corpus/encryption/r4-aes-128.pdf	password=user	set_title=New	mode=Incremental	read=update	appended xref=table prev=ok free=none
+save_bytes	tests/corpus/encryption/r4-aes-128-object-stream.pdf	password=user	set_title=New	mode=Incremental	read=update	appended xref=stream prev=ok free=none
+save_file	tests/corpus/encryption/r4-aes-128-object-stream.pdf	password=user	set_title=New	mode=Incremental	read=update	appended xref=stream prev=ok free=none
+# 7.5.6: a source rebuilt from damage, and an option that rewrites the source's objects, refuse an incremental save, even
+#   one a rewrite does not implement
+save_bytes	tests/corpus/repair/xref-missing.pdf	mode=Incremental	IncrementalRefused
+save_file	tests/corpus/repair/xref-missing.pdf	mode=Incremental	IncrementalRefused
+save_bytes	tests/corpus/page-count/one-page.pdf	mode=Incremental	optimizations=CompressStreams	IncrementalRefused
+save_file	tests/corpus/page-count/one-page.pdf	mode=Incremental	optimizations=CompressStreams	IncrementalRefused
+save_bytes	tests/corpus/page-count/one-page.pdf	mode=Incremental	optimizations=Linearize	IncrementalRefused
+save_file	tests/corpus/page-count/one-page.pdf	mode=Incremental	optimizations=Linearize	IncrementalRefused
+save_bytes	tests/corpus/page-count/one-page.pdf	mode=Incremental	cipher=Unencrypted	IncrementalRefused
+save_file	tests/corpus/page-count/one-page.pdf	mode=Incremental	cipher=Unencrypted	IncrementalRefused
+save_bytes	tests/corpus/page-count/one-page.pdf	mode=Incremental	cipher=Aes256	IncrementalRefused
+save_file	tests/corpus/page-count/one-page.pdf	mode=Incremental	cipher=Aes256	IncrementalRefused
+save_bytes	tests/corpus/page-count/one-page.pdf	mode=Incremental	color_space=Gray	IncrementalRefused
+save_file	tests/corpus/page-count/one-page.pdf	mode=Incremental	color_space=Gray	IncrementalRefused
+save_bytes	tests/corpus/page-count/one-page.pdf	mode=Incremental	image_quality=75	IncrementalRefused
+save_file	tests/corpus/page-count/one-page.pdf	mode=Incremental	image_quality=75	IncrementalRefused
+save_bytes	tests/corpus/page-count/one-page.pdf	mode=Incremental	image_resolution=64	IncrementalRefused
+save_file	tests/corpus/page-count/one-page.pdf	mode=Incremental	image_resolution=64	IncrementalRefused
+save_bytes	tests/corpus/page-count/one-page.pdf	mode=Incremental	user_password=secret	IncrementalRefused
+save_file	tests/corpus/page-count/one-page.pdf	mode=Incremental	user_password=secret	IncrementalRefused
+save_bytes	tests/corpus/page-count/one-page.pdf	mode=Incremental	owner_password=secret	IncrementalRefused
+save_file	tests/corpus/page-count/one-page.pdf	mode=Incremental	owner_password=secret	IncrementalRefused
+save_bytes	tests/corpus/page-count/one-page.pdf	mode=Incremental	restrictions=Print	IncrementalRefused
+save_file	tests/corpus/page-count/one-page.pdf	mode=Incremental	restrictions=Print	IncrementalRefused
+save_bytes	tests/corpus/page-count/one-page.pdf	mode=Incremental	recipients=00	IncrementalRefused
+save_file	tests/corpus/page-count/one-page.pdf	mode=Incremental	recipients=00	IncrementalRefused
+save_bytes	tests/corpus/page-count/one-page.pdf	mode=Incremental	standards=PdfA2B	IncrementalRefused
+save_file	tests/corpus/page-count/one-page.pdf	mode=Incremental	standards=PdfA2B	IncrementalRefused
+save_bytes	tests/corpus/page-count/one-page.pdf	mode=Incremental	version=1.4	IncrementalRefused
+save_file	tests/corpus/page-count/one-page.pdf	mode=Incremental	version=1.4	IncrementalRefused
+save_bytes	tests/corpus/encryption/r4-aes-128.pdf	password=user	mode=Incremental	cipher=Unencrypted	IncrementalRefused
+save_file	tests/corpus/encryption/r4-aes-128.pdf	password=user	mode=Incremental	cipher=Unencrypted	IncrementalRefused
+# Loss is not implemented in either mode
+save_bytes	tests/corpus/page-count/one-page.pdf	mode=Incremental	allow_loss	NotImplemented
+save_file	tests/corpus/page-count/one-page.pdf	mode=Incremental	allow_loss	NotImplemented

@@ -4,7 +4,7 @@
 use crate::PdfError;
 use crate::deflate::Deflate;
 use crate::overlay::Object;
-use crate::writer::{DONE, Numbers, Out, PACKED, size, value};
+use crate::writer::{DONE, Numbers, Out, PACKED, renumbered, size, value};
 
 /// The most an entry in a cross-reference stream takes.
 const ENTRY: u64 = 8;
@@ -135,7 +135,7 @@ impl Chunk {
             let cipher = match out.handler {
                 Some(handler) => handler.stream_encryptor(
                     numbers.run.objects,
-                    (stream, out.ivs),
+                    (renumbered(stream), out.ivs),
                     &[],
                     (None, false),
                 )?,

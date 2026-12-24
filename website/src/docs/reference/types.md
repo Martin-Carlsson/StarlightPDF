@@ -301,7 +301,7 @@ A certificate's revocation status, from [`Signature.verify`](/docs/features/sign
 
 ## SaveMode
 
-How [`Document.save`](/docs/features/save) writes: `Rewrite` (default), `Incremental`, `InPlace`. Only `Rewrite` works; the others fail `NotImplemented`, or `IncrementalRefused` after redactions.
+How [`Document.save`](/docs/features/save) writes: `Rewrite` (default), `Incremental`, `InPlace`. `Incremental` fails `IncrementalRefused` where the source's bytes cannot be kept; `InPlace` fails `NotImplemented`, or `IncrementalRefused` after redactions.
 
 ## SaveReport
 

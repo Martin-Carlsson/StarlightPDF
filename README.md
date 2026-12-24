@@ -147,7 +147,8 @@ Design decisions are recorded in [`.architecture-decisions/`](.architecture-deci
 
 ### Digital signatures
 
-- 💤 **Sign:** certificate signatures, visible or invisible, multiple signatures, incremental saves
+- 💤 **Sign:** certificate signatures, visible or invisible, multiple signatures
+  - 👨‍💻 incremental saves that keep signatures valid
 - 💤 **Advanced:** timestamps, long-term validation, PAdES levels, certification signatures
 - 💤 **Hardware:** smart cards, HSMs, remote signing services
 - 👨‍💻 **Verify:** validate signatures, certificate chains, revocation, detect changes after signing
@@ -187,7 +188,8 @@ Design decisions are recorded in [`.architecture-decisions/`](.architecture-deci
 
 ### Engineering properties
 
-- 💤 **Performance:** streaming, low memory use, incremental updates, thread safety, async, batch processing
+- 💤 **Performance:** streaming, low memory use, thread safety, async, batch processing
+  - 👨‍💻 incremental updates
 - 💤 **Deployment:** minimal, audited dependencies, cross-platform, WebAssembly, command-line tool
 - 💤 **Robustness:** tolerance of malformed files, safe handling of untrusted input
 

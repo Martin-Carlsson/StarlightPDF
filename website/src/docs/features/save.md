@@ -39,7 +39,7 @@ with Document.open(Source.from_file("input.pdf")) as document:
     sys.stdout.write(f"saved {report.length} bytes\n")
 ```
 
-A save is a full rewrite: it writes only the objects still reachable, renumbered, unchanged streams byte for byte. The document stays open and unchanged, so you can keep editing and save again. Saving to a file replaces it only on success; see [Sinks](/docs/features/sinks).
+By default a save is a full rewrite: it writes only the objects still reachable, renumbered, unchanged streams byte for byte; an incremental save appends the changes instead (see below). The document stays open and unchanged, so you can keep editing and save again. Saving to a file replaces it only on success; see [Sinks](/docs/features/sinks).
 
 The same document saved with the same options and library version gives the same bytes on every platform, native or WebAssembly, unless the output is AES-encrypted.
 
@@ -256,9 +256,61 @@ with Document.open(Source.from_file("input.pdf")) as document:
     document.save(Sink.in_memory(), report)
 ```
 
+### Save incrementally
+
+`mode` `Incremental` writes the source's bytes unchanged, then appends the changed and new objects (ISO 32000-2:2020, 7.5.6), so signatures stay valid and a small change to a large file saves quickly. An object the changed document no longer reaches is marked free, but its bytes stay in the file. An unchanged document saves as its source's bytes; an encrypted one stays encrypted with its key.
+
+```rust
+use std::io::{self, Write as _};
+
+use starlightpdf::document::{Document, OpenOptions, PageOptions, SaveMode, SaveOptions};
+use starlightpdf::input::{FileSourceOptions, Source};
+use starlightpdf::output::{MemorySinkOptions, Sink};
+use starlightpdf::page::RotateByOptions;
+
+let mut input = FileSourceOptions::default();
+input.file = "signed.pdf".into();
+let document = Document::open(&Source::from_file(&input)?, None, &OpenOptions::default())?;
+let mut by = RotateByOptions::default();
+by.degrees = 90_i32;
+document.page(&PageOptions::default())?.rotate_by(&by)?;
+
+let mut options = SaveOptions::default();
+options.mode = SaveMode::Incremental;
+let report = document.save(
+    &Sink::in_memory(&MemorySinkOptions::default())?,
+    None,
+    &options,
+)?;
+writeln!(io::stdout(), "saved {} bytes", report.length)?;
+```
+```ts
+import { readFile } from "node:fs/promises";
+import { Document, Sink, Source } from "starlightpdf";
+
+await using document = await Document.open(await Source.fromBytes(await readFile("signed.pdf")));
+const page = await document.page({ index: 0 });
+await page.rotateBy({ degrees: 90 });
+
+const report = await document.save(await Sink.inMemory(), null, { mode: "Incremental" });
+console.log(`saved ${report.length} bytes`);
+```
+```python
+import sys
+
+from starlightpdf import Document, Sink, Source
+
+with Document.open(Source.from_file("signed.pdf")) as document:
+    document.page(index=0).rotate_by(degrees=90)
+    report = document.save(Sink.in_memory(), mode="Incremental")
+    sys.stdout.write(f"saved {report.length} bytes\n")
+```
+
+It fails `IncrementalRefused`, writing nothing, where the source's bytes cannot be kept: after `apply_redactions`, for a document made by `create`, `split` or `impose`, for a source rebuilt, or with a trailer salvaged, from damage, and with an option that rewrites the source's objects (any but `mode`, `break_signatures` and `allow_loss`).
+
 ### Save a signed document
 
-A rewrite invalidates digital signatures, so saving a signed document fails `SignaturesWouldBreak`. Set `break_signatures` to save anyway; the report names the signature fields it broke.
+A rewrite invalidates digital signatures, so it fails `SignaturesWouldBreak` for a signed document; save incrementally to keep them. Set `break_signatures` to rewrite anyway; the report names the signature fields it broke.
 
 ```rust
 use std::io::{self, Write as _};
@@ -375,7 +427,7 @@ In Python, `Cipher`, `ColorSpace`, `SaveMode`, `Optimization`, `Permission` and 
 | Option             | Type                                                         | Default   | Description                                                                                    |
 | ------------------ | ------------------------------------------------------------ | --------- | ---------------------------------------------------------------------------------------------- |
 | `progress`         | callback or none                                             | none      | Called with work done and total; anything but true cancels.                                    |
-| `mode`             | [`SaveMode`](/docs/reference/types#savemode)                 | `Rewrite` | How to write. Only `Rewrite` works.                                                            |
+| `mode`             | [`SaveMode`](/docs/reference/types#savemode)                 | `Rewrite` | How to write. `InPlace` is not implemented.                                                    |
 | `optimizations`    | list of [`Optimization`](/docs/reference/types#optimization) | empty     | Whole-file work; see above. `Linearize` is not implemented.                                    |
 | `color_space`      | [`ColorSpace`](/docs/reference/types#colorspace) or none     | none      | Convert the colours pages draw. Only `Gray` works.                                             |
 | `image_quality`    | integer 1 to 100 or none                                     | none      | Re-encode 8-bit grey and colour images as JPEG at this quality.                                |
@@ -398,8 +450,8 @@ Fails with:
 | ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `InvalidArgument`      | The document has no pages, `image_quality` is outside 1 to 100, `image_resolution` is 0, or the [protection](/docs/features/encryption#protect-with-passwords) is invalid. |
 | `NotImplemented`       | An option or value marked not implemented above is set.                                                                                                                    |
-| `IncrementalRefused`   | `mode` is `Incremental` or `InPlace` after redactions were applied.                                                                                                        |
-| `SignaturesWouldBreak` | The document is signed and `break_signatures` is false.                                                                                                                    |
+| `IncrementalRefused`   | `mode` is `Incremental` and the source's bytes cannot be kept (see above), or `InPlace` after redactions.                                                                  |
+| `SignaturesWouldBreak` | A rewrite of a signed document, with `break_signatures` false.                                                                                                             |
 | `CapabilityMissing`    | `color_space`, `image_quality`, `image_resolution` or `SubsetFonts` in a build without rendering.                                                                          |
 | `Cancelled`            | The progress callback returned false.                                                                                                                                      |
 | `Busy`                 | The sink is in use by another operation.                                                                                                                                   |
@@ -410,7 +462,8 @@ Reading the source can also fail as [Open](/docs/features/open) lists, since a s
 
 ## Limits
 
-- Only full rewrites: `Incremental` and `InPlace` modes fail `NotImplemented`, or `IncrementalRefused` after redactions.
+- `InPlace` mode fails `NotImplemented`, or `IncrementalRefused` after redactions.
+- An incremental save leaves what the changes removed in the source's bytes.
 - No certificate encryption: `recipients` fails `NotImplemented`.
 - No conversion to RGB or CMYK, no `Linearize`, no `standards` (PDF/A and others) and no `version` change.
 - Grayscale conversion turns each colour grey before blending, where a grey render blends in colour, so separable blend modes other than Normal can differ.
