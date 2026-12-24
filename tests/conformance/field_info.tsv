@@ -26,3 +26,13 @@ fields_file	tests/corpus/forms/buttons.pdf	strict	show=choices	Agree choices=Agr
 #   whose name is no UTF-8, Bare, which has only Off, and Loop, whose AP is a reference to itself (7.3.10)
 fields_bytes	tests/corpus/forms/on-states.pdf	show=value,choices	Plan value=Off choices=1;0 | Escaped value=Off choices=Café (#) | Latin value=Off choices= | Bare value=Off choices= | Loop value=Off choices=
 fields_file	tests/corpus/forms/on-states.pdf	show=value,choices	Plan value=Off choices=1;0 | Escaped value=Off choices=Café (#) | Latin value=Off choices= | Bare value=Off choices= | Loop value=Off choices=
+# 7.3.10: Loop's AP warns, and fails strict, where Plan, before it, reads
+fields_bytes	tests/corpus/forms/on-states.pdf	warnings	ISO 32000-2:2020, 7.3.10
+fields_file	tests/corpus/forms/on-states.pdf	warnings	ISO 32000-2:2020, 7.3.10
+fields_bytes	tests/corpus/forms/on-states.pdf	strict	show=choices	Malformed
+fields_file	tests/corpus/forms/on-states.pdf	strict	show=choices	Malformed
+fields_bytes	tests/corpus/forms/on-states.pdf	strict	set=Plan=1	object=AcroForm/Fields/0/V	/1
+fields_file	tests/corpus/forms/on-states.pdf	strict	set=Plan=1	object=AcroForm/Fields/0/V	/1
+# 12.7.9: none for a checkbox of a form with XFA, which takes no value
+fields_bytes	tests/corpus/forms/xfa-field.pdf	show=kind,choices	Name kind=Text choices= | Check kind=Checkbox choices=
+fields_file	tests/corpus/forms/xfa-field.pdf	show=kind,choices	Name kind=Text choices= | Check kind=Checkbox choices=

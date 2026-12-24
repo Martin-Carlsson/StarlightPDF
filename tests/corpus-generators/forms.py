@@ -359,6 +359,28 @@ def on_states() -> bytes:
     return doc.finish(f"/Fields [{refs([plan, *fields])}]", [box(200, 200)])
 
 
+def many_states() -> bytes:
+    """Return Size, a radio group, off, that lists its one widget 20,000 times.
+
+    The widget's normal appearances are Off and the on states 0 to 19999; read once per
+    listing, they are 400 million (12.7.5.2.4).
+    """
+    objects = Objects()
+    doc = Form(objects, 1)
+    (page,) = doc.pages
+    red = painted(objects, "1 0 0 rg 0 0 40 40 re f", 40, 40)
+    names = "".join(f"/{state} {red} 0 R" for state in range(20_000))
+    normal = objects.add(f"<< /Off {red} 0 R{names} >>")
+    size = objects.new()
+    kid = doc.on(
+        page,
+        widget("20 150 60 190", f"/Parent {size} 0 R /AS /Off {shows(normal)}"),
+    )
+    kids = refs([kid] * 20_000)
+    objects.put(size, f"<< {BTN} /Ff {RADIO} /T (Size) /V /Off /Kids [{kids}] >>")
+    return doc.finish(f"/Fields [{size} 0 R]", [box(200, 200)])
+
+
 def choices() -> bytes:
     """Return choice fields over old green appearances, 200 by 300, DA red at 20.
 
@@ -742,6 +764,7 @@ def files() -> dict[str, bytes]:
         "forms/info.pdf": info(),
         "forms/kinds.pdf": kinds(),
         "forms/loop.pdf": loop(),
+        "forms/many-states.pdf": many_states(),
         "forms/on-states.pdf": on_states(),
         "forms/stream-value.pdf": streamed(),
         "forms/text.pdf": text(),

@@ -19,7 +19,7 @@ import {
 /**
  * @import { Api, Document, Field, FieldInfo } from "../api.mts"
  * @import { Environment, Obj } from "../runner.mjs"
- * @typedef {{ annotations: number } | { count: true } | { names: true } | { object: string } | { render: number } | { show: string[] }} Read
+ * @typedef {{ annotations: number } | { count: true } | { names: true } | { object: string } | { render: number } | { show: string[] } | { warnings: true }} Read
  * @typedef {{ delete: string } | { saved: true } | { set: [string, string] } | { stale: "delete" | "info" }} Step
  */
 
@@ -118,6 +118,8 @@ function parsed(args, given) {
       steps.push({ saved: true });
     } else if (key === "count" && value === undefined) {
       read = { count: true };
+    } else if (key === "warnings" && value === undefined) {
+      read = { warnings: true };
     } else if (key === "show" && value !== undefined && value.split(",").every((name) => PROPERTIES.includes(name))) {
       read = { show: value.split(",") };
     } else if (key === "object" && value !== undefined && value !== "") {
@@ -230,7 +232,7 @@ async function find(document, name) {
   throw new Error(`no field ${name}`);
 }
 
-/** Each field of `document` by name, or as `show=` says, ` | `-joined, `-` for none; or with `count`, how many. @type {(document: Document, read: Read) => Promise<string>} */
+/** Each field of `document` by name, or as `show=` says, ` | `-joined, `-` for none; with `count`, how many; with `warnings`, the clauses of the warnings reading them gives. @type {(document: Document, read: Read) => Promise<string>} */
 async function listed(document, read) {
   /** @type {string[]} */
   const found = [];
@@ -244,7 +246,15 @@ async function listed(document, read) {
       found.push((await field.info()).name);
     } else if ("show" in read) {
       found.push(properties(await field.info(), read.show));
+    } else if ("warnings" in read) {
+      await field.info();
     }
+  }
+  if ("warnings" in read) {
+    for await (const warning of document.warnings()) {
+      found.push(warning.clause);
+    }
+    return found.join(";") || "none";
   }
   return "count" in read ? String(count) : found.join(" | ") || "-";
 }
