@@ -1,6 +1,6 @@
 //! Per-object bookkeeping within the memory budget: counting the pages of a file without a
-//! cross-reference table, saving a million objects, splitting a page off a million pages and
-//! changing a document.
+//! cross-reference table, saving a million objects, whole or incrementally, splitting a page off a
+//! million pages and changing a document.
 
 extern crate alloc;
 
@@ -9,12 +9,15 @@ use std::io::{self, Cursor, Write as _};
 use std::thread;
 
 use starlightpdf::arrange::{InsertBlankPageOptions, SplitBy, SplitOptions};
-use starlightpdf::document::{CloseOptions, CreateOptions, Document, OpenOptions, SaveOptions};
+use starlightpdf::document::{
+    CloseOptions, CreateOptions, Document, OpenOptions, PageOptions, SaveMode, SaveOptions,
+};
 use starlightpdf::input::{ReadAt, ReadAtSourceOptions, Source};
 use starlightpdf::limits::{ResourcePolicy, ResourcePolicyOptions};
+use starlightpdf::page::RotateByOptions;
 use starlightpdf::{ErrorCode, PdfError};
-use starlightpdf_memory::dropped;
 use starlightpdf_memory::generated::{NODE, Records, Render, Tree, Virtual, overflow};
+use starlightpdf_memory::{dropped, peak};
 
 /// The budget changing a document fails within, 64 KiB.
 const CHANGE_BUDGET: u64 = 1 << 16;
@@ -55,6 +58,14 @@ const SPLIT_PAGES: u64 = 1_000_000;
 
 /// Pages of the file counted: with 15,627 nodes and the catalog, [`OBJECTS`].
 const UNLISTED_PAGES: u32 = 984_372;
+
+/// Most bytes an update turning the first page of the file of [`SAVED_PAGES`] may append (ISO
+/// 32000-2:2020, 7.5.6).
+///
+/// The page of [`PAGE`] bytes with `/Rotate 90`, a table of at most two subsections of an entry
+/// each, and a trailer with `Size`, `Root`, `Prev` and a file identifier of two 16-byte strings,
+/// then `startxref` and `%%EOF`: under 800 bytes.
+const UPDATE_BOUND: u64 = 1 << 10;
 
 /// A file laid out in runs of records.
 #[derive(Default)]
@@ -435,10 +446,67 @@ fn saved(
         .map_err(|error| error.code()))
 }
 
+/// Opens `file` under `policy`, turns its first page and saves it incrementally; the bytes
+/// written, or the save's error, and the most the save held at once.
+///
+/// # Errors
+///
+/// As [`opened`], [`Document::page`] and [`starlightpdf::page::Page::rotate_by`].
+fn saved_incrementally(
+    file: &Arc<dyn ReadAt>,
+    policy: &ResourcePolicy,
+) -> Result<(Result<u64, ErrorCode>, usize), PdfError> {
+    let document = opened(file, policy)?;
+    let mut turn = RotateByOptions::default();
+    turn.degrees = 90_i32;
+    document.page(&PageOptions::default())?.rotate_by(&turn)?;
+    let mut options = SaveOptions::default();
+    options.mode = SaveMode::Incremental;
+    let (written, held) = peak(|| -> Result<u64, PdfError> {
+        let sink = dropped()?;
+        Ok(document.save(&sink, None, &options)?.length)
+    });
+    Ok((written.map_err(|error| error.code()), held))
+}
+
 /// Saves the file of [`OBJECTS`] objects under `policy`.
 fn saving(policy: &ResourcePolicy) -> Outcome<Result<u64, ErrorCode>> {
     generated(SAVED_PAGES, true, true, OBJECTS)
         .map(|file| saved(&file, policy).map_err(|error| error.code()))
+}
+
+/// Saving a small change incrementally keeps within the budget (ISO 32000-2:2020, 7.5.6).
+///
+/// # Panics
+///
+/// Unless the file of [`OBJECTS`] objects, its first page turned, saves incrementally under
+/// [`SMALL_BUDGET`], holding at most that at once, to its own size plus at most
+/// [`UPDATE_BOUND`] bytes. The whole save fails within that budget, and the bookkeeping of an
+/// entry for each object would pass it.
+#[test]
+fn saving_incrementally_keeps_within_the_budget() {
+    let made = generated(SAVED_PAGES, true, true, OBJECTS);
+    let size = made.as_ref().and_then(|file| file.size().ok());
+    let saved = made.map(|file| {
+        let limits = policy(Some(SMALL_BUDGET))?;
+        saved_incrementally(&file, &limits).map_err(|error| error.code())
+    });
+    let found = saved
+        .as_ref()
+        .and_then(|result| result.as_ref().ok())
+        .and_then(|&(ref written, held)| Some((*written.as_ref().ok()?, held)));
+    let update = found
+        .zip(size)
+        .and_then(|((length, _), source)| length.checked_sub(source));
+    assert!(
+        update.is_some_and(|added| added > 0 && added <= UPDATE_BOUND),
+        "2 MiB: {saved:?} after a source of {size:?} bytes"
+    );
+    let most = usize::try_from(SMALL_BUDGET).unwrap_or(usize::MAX);
+    assert!(
+        found.is_some_and(|(_, held)| held <= most),
+        "2 MiB: held {found:?}"
+    );
 }
 
 /// Saving keeps within the budget.

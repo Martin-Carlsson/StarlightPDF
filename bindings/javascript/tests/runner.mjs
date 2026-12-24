@@ -2,7 +2,7 @@
 import { inflate } from "./conformance/decode.mjs";
 import { unlzw } from "./conformance/lzw.mjs";
 import { sfntChecksums } from "./conformance/sfnt.mjs";
-import { layout, needsRendering, size, withoutRendering } from "./conformance/optimize.mjs";
+import { layout, needsRendering, size, update, withoutRendering } from "./conformance/optimize.mjs";
 import { rendered, withinRender } from "./conformance/render.mjs";
 import { annotate, redact } from "./conformance/redact.mjs";
 import { insertPages } from "./conformance/insert.mjs";
@@ -1121,11 +1121,12 @@ async function perform(api, environment, file, name, args, expected) {
   }
   const family = FAMILIES.get(name);
   /** @type {[string, (text: string) => unknown][]} */
-  const reads = [["read", oneOf([...IMAGE_READS, "layout", "size", "warnings"])]];
+  const reads = [["read", oneOf([...IMAGE_READS, "layout", "size", "update", "warnings"])]];
   /** @type {Map<string, string>} */
   let given;
   if (name === "save") {
-    given = parse(options, new Set([...OPEN, ...SAVE, "closed", "read"]), [], reads);
+    const edits = [...EDITS, ...INFO.map((key) => `set_${key}`)];
+    given = parse(options, new Set([...OPEN, ...SAVE, ...edits, "closed", "read"]), [], reads);
   } else if (name === "split") {
     given = parse(options, new Set([...OPEN, ...SPLIT, "closed"]), []);
   } else if (name === "impose") {
@@ -1163,6 +1164,9 @@ async function perform(api, environment, file, name, args, expected) {
     }
     if (read === "layout") {
       return layout(await twice(api, document, given));
+    }
+    if (read === "update") {
+      return update(await environment.bytes(path), await twice(api, document, given));
     }
     if (read === "warnings") {
       return withinRender(api, document, await open(api, made, given), given, expected);
@@ -1255,13 +1259,16 @@ async function boxes(document) {
   return found.join(";");
 }
 
-/** Creates a document of `version=`, inserts each `page=[WxH][@I]`, with `saved` saves and reopens: its version. @type {(api: Api, args: string[]) => Promise<string>} */
+/** Creates a document of `version=`, inserts each `page=[WxH][@I]`, with `saved` saves with its `mode=` and reopens: its version. @type {(api: Api, args: string[]) => Promise<string>} */
 async function created(api, args) {
   const [path, ...options] = args;
   if (path !== "-") {
     throw new Error("takes the path -");
   }
-  const [pages, given] = sheets(options, ["saved", "version"]);
+  const [pages, given] = sheets(options, ["mode", "saved", "version"]);
+  if (given.has("mode") && !given.has("saved")) {
+    throw new Error("mode= needs saved");
+  }
   const wanted = given.get("version");
   const document = await (wanted === undefined
     ? api.Document.create()
@@ -1269,7 +1276,8 @@ async function created(api, args) {
   for (const blank of pages) {
     await document.insertBlankPage(blank);
   }
-  const result = given.has("saved") ? await reopen(api, await twice(api, document, new Map()), new Map()) : document;
+  const saving = new Map([...given].filter(([key]) => key === "mode"));
+  const result = given.has("saved") ? await reopen(api, await twice(api, document, saving), new Map()) : document;
   return (await result.version()).join(".");
 }
 

@@ -1,4 +1,4 @@
-"""Reads a saved file's layout and size: `read=layout` and `read=size`."""
+"""Reads a saved file: `read=layout`, `read=size` and `read=update`."""
 
 from __future__ import annotations
 
@@ -20,6 +20,7 @@ from conformance import (
 )
 
 PLAIN = "no-larger-than-plain"  # No larger than a save without color_space.
+WIDTHS = 3  # The fields of a cross-reference stream's row.
 
 
 def written(document: starlightpdf.Document, given: dict[str, str]) -> int:
@@ -150,18 +151,19 @@ def members(found: Top) -> int:
     return int(count)
 
 
+def startxref(data: bytes) -> int | None:
+    """Return the offset the last `startxref` of `data` gives (7.5.5)."""
+    at = data.rfind(b"startxref")
+    after = data[at + len(b"startxref") :].lstrip(WHITE.encode())
+    digits = re.match(rb"[0-9]+", after)
+    return None if at < 0 or digits is None else int(digits.group())
+
+
 def cross_reference(saved: bytes) -> str:
     """`table` or `stream`: what the section `startxref` names is (7.5.4, 7.5.8)."""
     msg = "no cross-reference section at startxref"
-    at = saved.rfind(b"startxref")
-    if at < 0:
-        raise ValueError(msg)
-    after = saved[at + len(b"startxref") :].lstrip(WHITE.encode())
-    digits = re.match(rb"[0-9]+", after)
-    if digits is None:
-        raise ValueError(msg)
-    offset = int(digits.group())
-    if offset > len(saved):
+    offset = startxref(saved)
+    if offset is None or offset > len(saved):
         raise ValueError(msg)
     if saved.startswith(b"xref", offset):
         return "table"
@@ -191,3 +193,114 @@ def layout(saved: bytes) -> str:
         if entry(found.value, "Type") == Name("ObjStm")
     )
     return f"top={len(objects)} packed={packed} xref={cross_reference(saved)}"
+
+
+def integers_of(found: Top, key: str) -> list[int] | None:
+    """Return the direct integers of the array `key` of `found`, if it is one."""
+    items = entry(found.value, key)
+    if not isinstance(items, list):
+        return None
+    words = [item for item in items if isinstance(item, str) and item.isdigit()]
+    return [int(word) for word in words] if len(words) == len(items) else None
+
+
+def stream_rows(found: Top) -> tuple[list[int], list[int], bytes]:
+    """Return `W`, `Index` and the data of a cross-reference stream (7.5.8).
+
+    Its data inflated by the runner; `Index` from `Size` when it has none.
+    """
+    size = entry(found.value, "Size")
+    widths = integers_of(found, "W")
+    index = integers_of(found, "Index")
+    if entry(found.value, "Index") is None and isinstance(size, str) and size.isdigit():
+        index = [0, int(size)]
+    names_ = filters(entry(found.value, "Filter"))
+    if entry(found.value, "Type") != Name("XRef"):
+        msg = "a cross-reference stream not of Type XRef"
+    elif widths is None or len(widths) != WIDTHS or not sum(widths):
+        msg = "a cross-reference stream without a direct W of three integers"
+    elif index is None or len(index) % 2:
+        msg = "a cross-reference stream without a direct Index or Size"
+    elif entry(found.value, "DecodeParms") is not None:
+        msg = "a cross-reference stream with DecodeParms"
+    elif names_ not in {"none", "FlateDecode"}:
+        msg = f"a cross-reference stream filtered by {names_}"
+    else:
+        stored = found.data or b""
+        data = stored if names_ == "none" else decode.inflate(stored)
+        return widths, index, data
+    raise ValueError(msg)
+
+
+def stream_free(found: Top) -> list[int]:
+    """Return the numbers of the type 0 rows of a cross-reference stream (7.5.8)."""
+    widths, index, data = stream_rows(found)
+    stride, kind = sum(widths), widths[0]
+    free: list[int] = []
+    row = 0
+    for first, count in zip(index[::2], index[1::2], strict=True):
+        for number in range(first, first + count):
+            if (row + 1) * stride > len(data):
+                msg = "a cross-reference stream shorter than its Index"
+                raise ValueError(msg)
+            # Type 1 when W gives the type no bytes.
+            if kind and not any(data[row * stride : row * stride + kind]):
+                free.append(number)
+            row += 1
+    return free
+
+
+def table_free(saved: bytes, offset: int) -> tuple[Obj, list[int]]:
+    """Return the trailer of the table at `offset` and its `f` entries (7.5.4)."""
+    msg = "the update's cross-reference section: a table the runner cannot read"
+    at = saved.find(b"trailer", offset + len(b"xref"))
+    if at < 0:
+        raise ValueError(msg)
+    rows = tokens(saved[offset + len(b"xref") : at].decode("latin-1"))
+    free: list[int] = []
+    while rows:
+        head, size = [*rows, "", ""][:2]
+        if not head.isdigit() or not size.isdigit():
+            raise ValueError(msg)
+        first, count = int(head), int(size)
+        entries, rows = rows[2 : 2 + 3 * count], rows[2 + 3 * count :]
+        if len(entries) != 3 * count or not set(entries[2::3]) <= {"f", "n"}:
+            raise ValueError(msg)
+        free += [first + nth for nth, kind in enumerate(entries[2::3]) if kind == "f"]
+    words = tokens(saved[at + len(b"trailer") :].decode("latin-1"))
+    return parse_object(words, 0)[0], free
+
+
+def update(source: bytes, saved: bytes) -> str:
+    """Return `same`, `rewritten` or `appended xref=... prev=... free=...`.
+
+    `same` when `saved` is `source`, `rewritten` when it does not start with it. Else
+    the kind of the section the last `startxref` of `saved` names, whether its
+    trailer's `Prev` is the last `startxref` of `source`, and the numbers but 0 of
+    its free entries, ascending, `+`-joined, or `none` (7.5.4, 7.5.6, 7.5.8).
+    """
+    if saved == source:
+        return "same"
+    if not saved.startswith(source):
+        return "rewritten"
+    before, offset = startxref(source), startxref(saved)
+    if before is None or offset is None:
+        msg = "the update's cross-reference section: no startxref"
+        raise ValueError(msg)
+    if saved.startswith(b"xref", offset):
+        kind = "table"
+        trailer, free = table_free(saved, offset)
+    else:
+        found = header(saved, offset)
+        if found is None or found[0] != offset:
+            msg = "the update's cross-reference section: no object at startxref"
+            raise ValueError(msg)
+        kind = "stream"
+        value = top(saved, found[1])[1]
+        trailer, free = value.value, stream_free(value)
+    prev = entry(trailer, "Prev")
+    good = isinstance(prev, str) and prev.isdigit() and int(prev) == before
+    listed = "+".join(str(number) for number in sorted(set(free) - {0}))
+    return (
+        f"appended xref={kind} prev={'ok' if good else 'wrong'} free={listed or 'none'}"
+    )
