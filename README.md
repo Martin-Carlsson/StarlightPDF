@@ -147,10 +147,10 @@ Design decisions are recorded in [`.architecture-decisions/`](.architecture-deci
 
 ### Digital signatures
 
-- 💤 **Sign:** certificate signatures, visible or invisible, multiple signatures
+- 👨‍💻 **Sign:** certificate signatures, visible or invisible, multiple signatures
   - 👨‍💻 incremental saves that keep signatures valid
-- 💤 **Advanced:** timestamps, long-term validation, PAdES levels, certification signatures
-- 💤 **Hardware:** smart cards, HSMs, remote signing services
+- 👨‍💻 **Advanced:** timestamps, long-term validation, PAdES levels, certification signatures
+- 👨‍💻 **Hardware:** smart cards, HSMs, remote signing services
 - 👨‍💻 **Verify:** validate signatures, certificate chains, revocation, detect changes after signing
 
 ### Standards and compliance
@@ -288,7 +288,8 @@ Danish law. Copenhagen City Court.
 | svelte | MIT | [Repository](https://github.com/sveltejs/svelte), [npm](https://www.npmjs.com/package/svelte), [Homepage](https://svelte.dev) | Website: the UI framework; large to write here. |
 | @sveltejs/kit | MIT | [Repository](https://github.com/sveltejs/kit), [npm](https://www.npmjs.com/package/@sveltejs/kit), [Homepage](https://svelte.dev/docs/kit) | Website: routing and prerendering; Svelte's standard app framework. |
 | @ui-sdk/svelte | Apache-2.0 | [Repository](https://github.com/vercel-labs/ui), [npm](https://www.npmjs.com/package/@ui-sdk/svelte), [Homepage](https://ui-sdk.dev) | Website: accessible component behaviours; risky to write here. Beta. |
-| @ui-sdk/core | Apache-2.0 | [Repository](https://github.com/vercel-labs/ui), [npm](https://www.npmjs.com/package/@ui-sdk/core), [Homepage](https://ui-sdk.dev) | Website: the cascade layers of @ui-sdk/svelte's styles; needed by it too. Beta. |
+| @ui-sdk/core | Apache-2.0 | [Repository](https://github.com/vercel-labs/ui), [npm](https://www.npmjs.com/package/@ui-sdk/core), [Homepage](https://ui-sdk.dev) | Website: the cascade layers of @ui-sdk/svelte's styles, and reordering, selecting and resizing, risky to write here; needed by it too. Beta. |
+| @phosphor-icons/core | MIT | [Repository](https://github.com/phosphor-icons/core), [npm](https://www.npmjs.com/package/@phosphor-icons/core), [Homepage](https://phosphoricons.com) | Website: its icons; large to draw here. |
 | @mdsvex/render | MIT | [Repository](https://github.com/pngwn/MDsveX), [npm](https://www.npmjs.com/package/@mdsvex/render) | Website: renders the documentation's Markdown; large to write here. |
 | @mdsvex/parse | MIT | [Repository](https://github.com/pngwn/MDsveX), [npm](https://www.npmjs.com/package/@mdsvex/parse) | Website: parses the documentation's Markdown for @mdsvex/render. |
 | @speed-highlight/core | CC0-1.0 | [Repository](https://github.com/speed-highlight/core), [npm](https://www.npmjs.com/package/@speed-highlight/core) | Website, only runs: highlights the documentation's code as it is built; nothing of it is served. Large to write here. |

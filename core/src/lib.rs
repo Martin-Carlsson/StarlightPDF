@@ -378,6 +378,13 @@ impl PdfError {
         self
     }
 
+    /// This error, as `operation`'s.
+    #[cfg(feature = "signing")]
+    pub(crate) const fn in_operation(mut self, operation: &'static str) -> Self {
+        self.operation = operation;
+        self
+    }
+
     /// An [`ErrorCode::Io`] error caused by `error`.
     fn io(error: &io::Error, operation: &'static str) -> Self {
         Self {

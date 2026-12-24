@@ -1163,24 +1163,58 @@ impl Document {
 
     /// Saves incrementally with room for a signature, for the caller to sign.
     ///
-    /// Not implemented: fails with [`ErrorCode::NotImplemented`].
+    /// Writes the document's changes and a signature dictionary of `SubFilter`
+    /// `ETSI.CAdES.detached` whose `ByteRange` leaves out only `Contents`: zeros, room for
+    /// `certificates` and 16,384 bytes. Its field is `field` or a new invisible one on the first
+    /// page, `Signature1` or the next number free; the form's `SigFlags` becomes 3, and a
+    /// certification writes a `DocMDP` (ISO 32000-2:2020, 7.5.6, 12.7.3, 12.7.5.5, 12.8). Only
+    /// `M`, the time of the call, depends on the clock.
+    ///
+    /// A sink that is no file fails with [`ErrorCode::NotSeekable`], before any option is checked;
+    /// [`SignatureKind::DocumentTimestamp`](crate::signatures::SignatureKind::DocumentTimestamp)
+    /// with [`ErrorCode::NotImplemented`]; [`Digest::Sha1`](crate::signatures::Digest::Sha1),
+    /// `certificates` empty or not DER certificates, a `field` not an unsigned terminal signature
+    /// field, and certifying a document with a signature with [`ErrorCode::InvalidArgument`]; a
+    /// signer key not RSA or ECDSA on P-256 or P-384 with [`ErrorCode::Unsupported`]; where
+    /// [`Self::save`] refuses an incremental save, with [`ErrorCode::IncrementalRefused`]. A
+    /// failure leaves the file as it was.
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::NotImplemented`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`], [`ErrorCode::CapabilityMissing`], [`ErrorCode::DocumentClosed`], [`ErrorCode::IncrementalRefused`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::NotSeekable`].
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::Busy`] while the sink is in use, [`ErrorCode::Cancelled`], [`ErrorCode::CapabilityMissing`] without signing built in, [`ErrorCode::DocumentClosed`], [`ErrorCode::IncrementalRefused`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::NotImplemented`], [`ErrorCode::NotSeekable`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     pub fn prepare_signature(
         &self,
         sink: &Sink,
         progress: Option<&dyn Progress>,
         options: &PrepareSignatureOptions,
     ) -> Result<PendingSignature, PdfError> {
-        let _: &Sink = sink;
-        let _: Option<&dyn Progress> = progress;
-        let _: &PrepareSignatureOptions = options;
-        Err(PdfError::new(
-            ErrorCode::NotImplemented,
-            "Document::prepare_signature",
-        ))
+        #[cfg(feature = "signing")]
+        {
+            let _in_use = sink.take(signatures::PREPARE)?;
+            self.overlay.ensure_open(signatures::PREPARE)?;
+            let objects = self.store.objects(signatures::PREPARE);
+            let refused = self.overlay.redacted() || self.unkept(objects);
+            let encrypted = objects.security().is_some() && !self.part;
+            // Told no less done than before, by the digest after the write too.
+            let onward = progress.map(writer::Onward::new);
+            let told = onward.as_ref().map(|found| -> &dyn Progress { found });
+            let result = signatures::prepare(
+                (&self.store, &self.overlay),
+                (refused, encrypted),
+                (sink, told),
+                options,
+            );
+            sink.finish(result, signatures::PREPARE)
+        }
+        #[cfg(not(feature = "signing"))]
+        {
+            let _: (&Sink, Option<&dyn Progress>) = (sink, progress);
+            let _: &PrepareSignatureOptions = options;
+            Err(PdfError::new(
+                ErrorCode::CapabilityMissing,
+                "Document::prepare_signature",
+            ))
+        }
     }
 
     /// Sends pages to a printer.
@@ -1312,8 +1346,7 @@ impl Document {
         let _in_use = sink.take(SAVE)?;
         let objects = self.store.objects(SAVE);
         let encrypted = objects.security().is_some() && !self.part;
-        // No source whose objects and trailer an update keeps (7.5.6).
-        let unkept = self.part || objects.rebuilt() || objects.salvaged_trailer();
+        let unkept = self.unkept(objects);
         // Image and colour work and subsetting need the renderer's decoders.
         let rendered = options.color_space.is_some()
             || options.image_quality.is_some()
@@ -1336,8 +1369,8 @@ impl Document {
         } else if options.mode == SaveMode::Incremental && (unkept || options.rewrites()) {
             Err(PdfError::new(ErrorCode::IncrementalRefused, SAVE))
         } else if options.mode == SaveMode::Incremental && !options.allow_loss {
-            writer::append(objects, &self.overlay, (encrypted, told), sink)
-                .map(|length| (Vec::new(), length))
+            writer::append(objects, &self.overlay, (encrypted, told), (sink, None))
+                .map(|(length, _)| (Vec::new(), length))
         } else if !options.implemented() {
             Err(PdfError::new(ErrorCode::NotImplemented, SAVE))
         } else if rendered && !cfg!(feature = "rendering") {
@@ -1810,6 +1843,12 @@ impl Document {
         let _: Option<&dyn Progress> = progress;
         let _: &TagOptions = options;
         Err(PdfError::new(ErrorCode::NotImplemented, "Document::tag"))
+    }
+
+    /// Whether there is no source whose objects and trailer an update keeps: a part, or a source
+    /// rebuilt from damage (ISO 32000-2:2020, 7.5.6).
+    fn unkept(&self, objects: Objects<'_>) -> bool {
+        self.part || objects.rebuilt() || objects.salvaged_trailer()
     }
 
     /// Reads everything and reports each deviation from a standard.

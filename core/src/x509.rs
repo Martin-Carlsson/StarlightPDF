@@ -522,6 +522,12 @@ pub(crate) fn hash(algorithm: &Algorithm<'_>) -> Option<Hash> {
         .map(|pair| pair.1)
 }
 
+/// The object identifier of `hash`, its contents octets (RFC 5754, 2).
+#[cfg(feature = "signing")]
+pub(crate) fn hash_oid(hash: Hash) -> Option<&'static [u8]> {
+    HASHES.iter().find(|pair| pair.1 == hash).map(|pair| pair.0)
+}
+
 /// Whether `SubjectPublicKeyInfo` contents `info` are an algorithm and a `BIT STRING`
 /// (RFC 5280, 4.1).
 fn key_info(info: &[u8]) -> bool {
@@ -700,6 +706,16 @@ pub(crate) fn scheme(algorithm: &Algorithm<'_>) -> Option<Scheme> {
             .find(|pair| pair.0 == algorithm.oid)
             .map_or(Scheme::Other, |pair| pair.1)
     })
+}
+
+/// The object identifier of `scheme`, its contents octets; `None` for RSASSA-PSS and others
+/// (RFC 5754, 3.2, 3.3).
+#[cfg(feature = "signing")]
+pub(crate) fn scheme_oid(scheme: Scheme) -> Option<&'static [u8]> {
+    SCHEMES
+        .iter()
+        .find(|pair| pair.1 == scheme)
+        .map(|pair| pair.0)
 }
 
 /// The text of a directory string `value`; `None` for another type or bad text.

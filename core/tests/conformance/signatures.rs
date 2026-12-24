@@ -115,15 +115,7 @@ pub(crate) fn call(
             .info()
             .map_or_else(|error| failed(&error, expected), |info| none(shown(info)))),
         Read::Verify(shown) => {
-            let mut options = VerifyOptions::default();
-            if let Some(path) = request.roots.as_deref() {
-                options.roots =
-                    fs::read(format!("{ROOT}/{path}")).map_err(|err| format!("{path}: {err}"))?;
-            }
-            if let Some(time) = request.time.as_deref() {
-                time.clone_into(&mut options.time);
-            }
-            let verified = signature.verify(&options);
+            let verified = signature.verify(&options(&request)?);
             if !cfg!(feature = "signing") {
                 return without_signing(operation, verified.err(), expected);
             }
@@ -173,6 +165,23 @@ fn nth(document: &Document, index: usize) -> Result<Option<Signature>, PdfError>
     found.next()
 }
 
+/// The verify options `request` gives: `roots=` and `time=`.
+///
+/// # Errors
+///
+/// When the roots cannot be read.
+fn options(request: &Request) -> Result<VerifyOptions, String> {
+    let mut options = VerifyOptions::default();
+    if let Some(path) = request.roots.as_deref() {
+        options.roots =
+            fs::read(format!("{ROOT}/{path}")).map_err(|err| format!("{path}: {err}"))?;
+    }
+    if let Some(time) = request.time.as_deref() {
+        time.clone_into(&mut options.time);
+    }
+    Ok(options)
+}
+
 /// The request `args` give; `None` for an unknown or repeated key, or keys that do not go together: `index=` and
 /// `read=` both or neither, `time=` exactly with a verify read, `roots=` only with one.
 fn parsed(args: &[&str]) -> Option<Request> {
@@ -204,6 +213,29 @@ fn parsed(args: &[&str]) -> Option<Request> {
         && request.time.is_some() == verify
         && (verify || request.roots.is_none()))
     .then_some(request)
+}
+
+/// What a signatures case of `args`, without its path, gives for `document`, in a build with signing.
+///
+/// # Errors
+///
+/// The failure of the first call that fails but info and verify, whose failure is their code, or a case failure for
+/// bad arguments or a missing signature.
+pub(crate) fn read(document: &Document, args: &[&str], expected: &str) -> Result<String, Failure> {
+    let request = parsed(args).ok_or_else(|| Failure::Case(String::from("bad signatures read")))?;
+    let (Some(index), Some(read)) = (request.index, request.read) else {
+        return fields(document);
+    };
+    let signature =
+        nth(document, index)?.ok_or_else(|| Failure::Case(format!("no signature {index}")))?;
+    Ok(match read {
+        Read::Info(shown) => signature
+            .info()
+            .map_or_else(|error| failed(&error, expected), |info| none(shown(info))),
+        Read::Verify(shown) => signature
+            .verify(&options(&request).map_err(Failure::Case)?)
+            .map_or_else(|error| failed(&error, expected), shown),
+    })
 }
 
 /// The expected value when `verify`, in a build without signing, failed with `failed`, which must be

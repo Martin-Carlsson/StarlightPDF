@@ -107,8 +107,11 @@ def signatures(kind: str, args: list[str]) -> str:
     value of signature `index=`, 0-based. Empty is `none`.
     """
     path, *rest = args
-    request = parsed(rest)
-    document = open_document(source(kind, path), {})
+    return answer(open_document(source(kind, path), {}), parsed(rest))
+
+
+def answer(document: starlightpdf.Document, request: Request) -> str:
+    """Return the signed fields of `document`, or the value `request` reads."""
     if request.position is None or request.read is None:
         return fields(document)
     signature = nth(document, request.position)

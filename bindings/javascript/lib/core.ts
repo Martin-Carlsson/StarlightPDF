@@ -16,6 +16,7 @@ import type {
   DrawTextOptions,
   Encryption,
   FieldInfo,
+  FinalizeSignatureOptions,
   ImposeOptions,
   InfoDictionary,
   InsertBlankPageOptions,
@@ -23,6 +24,7 @@ import type {
   Matrix,
   ObjectId,
   OpenOptions,
+  PrepareSignatureOptions,
   Rect,
   RenderOptions,
   ResourcePolicyOptions,
@@ -47,6 +49,7 @@ import init, {
   Field,
   Fields,
   Page,
+  PendingSignature,
   ResourcePolicy,
   Signature,
   Signatures as SignatureList,
@@ -92,6 +95,7 @@ export interface Signatures {
   encryption: [number, Encryption];
   fieldInfo: [number, FieldInfo];
   fields: [number, number];
+  finalize: [{ options: FinalizeSignatureOptions; pending: number }, undefined];
   free: [number, undefined];
   hasChanges: [number, boolean];
   headerVersion: [Uint8Array, [number, number]];
@@ -113,6 +117,15 @@ export interface Signatures {
   pageCount: [number, number];
   pageId: [number, ObjectId];
   policy: [ResourcePolicyOptions, number];
+  prepareSignature: [
+    {
+      document: number;
+      options: PrepareSignatureOptions;
+      progress: Callback<[number, number]> | null;
+      sink: number;
+    },
+    number,
+  ];
   render: [
     { options: RenderOptions; page: number; progress: Callback<[number, number]> | null; sink: number },
     undefined,
@@ -136,6 +149,7 @@ export interface Signatures {
   split: [{ document: number; options: SplitOptions }, number];
   streamData: [{ decode: boolean; document: number; id: ObjectId; sink: number }, undefined];
   takeBytes: [number, Uint8Array];
+  toSign: [number, Uint8Array];
   unsupported: [{ message: string; operation: string }, never];
   userSpaceMatrix: [number, Matrix];
   verify: [{ options: VerifyOptions; signature: number }, Verification];
@@ -168,6 +182,7 @@ const fields = new Map<number, Field>();
 const forms = new Map<number, Fields>();
 const signatures = new Map<number, Signature>();
 const signatureLists = new Map<number, SignatureList>();
+const pendings = new Map<number, PendingSignature>();
 const held: Map<number, { free(): void }>[] = [
   sources,
   documents,
@@ -185,6 +200,7 @@ const held: Map<number, { free(): void }>[] = [
   forms,
   signatures,
   signatureLists,
+  pendings,
 ];
 let last = 0;
 
@@ -289,6 +305,9 @@ const operations: { [K in Name]: (arg: Signatures[K][0]) => Signatures[K][1] } =
   fields(document) {
     return hold(forms, get(documents, document).fields());
   },
+  finalize({ options, pending }) {
+    get(pendings, pending).finalize(options);
+  },
   free(handle) {
     for (const kind of held) {
       kind.get(handle)?.free();
@@ -378,6 +397,14 @@ const operations: { [K in Name]: (arg: Signatures[K][0]) => Signatures[K][1] } =
   policy(options) {
     return hold(policies, ResourcePolicy.create(options));
   },
+  prepareSignature({ document, options, progress, sink }) {
+    const [prepared, into] = [get(documents, document), get(sinks, sink)];
+    // Added last, as the core forgets it whatever then fails.
+    return hold(
+      pendings,
+      prepared.prepareSignature(into, progress === null ? undefined : add(updates, progress), options),
+    );
+  },
   render({ options, page, progress, sink }) {
     const [shown, into] = [get(pages, page), get(sinks, sink)];
     // Added last, as the core forgets it whatever then fails.
@@ -434,6 +461,9 @@ const operations: { [K in Name]: (arg: Signatures[K][0]) => Signatures[K][1] } =
   },
   takeBytes(sink) {
     return get(sinks, sink).takeBytes();
+  },
+  toSign(pending) {
+    return get(pendings, pending).toSign();
   },
   unsupported({ message, operation }) {
     throw unsupported(operation, message);

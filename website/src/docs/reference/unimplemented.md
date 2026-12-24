@@ -81,11 +81,10 @@ To move or delete pages today, build a new document with `Document.insert_pages`
 
 ### Security and signatures
 
-| Method                                                                  | Planned for               |
-| ----------------------------------------------------------------------- | ------------------------- |
-| `Document.sanitize`                                                     | Removing hidden data      |
-| `Document.prepare_signature` and `PendingSignature.to_sign`, `finalize` | Signing                   |
-| `Document.add_verification_data`, `Document.verification_data`          | Long-term validation data |
+| Method                                                         | Planned for               |
+| -------------------------------------------------------------- | ------------------------- |
+| `Document.sanitize`                                            | Removing hidden data      |
+| `Document.add_verification_data`, `Document.verification_data` | Long-term validation data |
 
 ### Compliance
 
@@ -112,31 +111,33 @@ To move or delete pages today, build a new document with `Document.insert_pages`
 
 These operations work, but the listed values fail `NotImplemented`. Columns JS and Py say whether the binding accepts the value; where it does, it fails the same way.
 
-| Operation             | Fails `NotImplemented` for                                                                    | JS     | Py     |
-| --------------------- | --------------------------------------------------------------------------------------------- | ------ | ------ |
-| `Document.save`       | `mode` `InPlace`                                                                              | Yes    | Yes    |
-|                       | `optimizations` with `Linearize`                                                              | Yes    | Yes    |
-|                       | `color_space` `Rgb` or `Cmyk`                                                                 | Yes    | Yes    |
-|                       | `recipients`, `standards`, `version` set                                                      | Yes    | Yes    |
-|                       | `allow_loss` `true`                                                                           | Yes    | Yes    |
-| `Page.render`         | `format` `Tiff` or `Heif`                                                                     | Yes    | Yes    |
-|                       | `color_space` `Cmyk`                                                                          | Yes    | Yes    |
-|                       | `hidden_layers` not empty                                                                     | Yes    | Yes    |
-| `Page.add_annotation` | `kind` `FreeText`, `RubberStamp`, `FileAttachment`, `Media` or `Model3d`                      | Yes    | Yes    |
-|                       | `kind` `Popup`, `Widget` or `Other`; a `javascript:` `target`                                 | Yes    | Yes    |
-| `Annotation.set_info` | a `javascript:` `target`                                                                      | Yes    | Yes    |
-| `Document.convert_to` | `format` `Docx`, `Xlsx`, `Json` or `Xml`                                                      | Yes    | Yes    |
-| `Page.draw_image`     | `mask` or `layer` set                                                                         | `mask` | `mask` |
-| `Page.draw_path`      | `fill` or `stroke` a gradient; `pattern` set                                                  | Yes    | Yes    |
-|                       | `layer` set                                                                                   | No     | No     |
-| `Page.draw_text`      | `font` other than the [twelve standard fonts](/docs/features/drawing#fonts), such as `Symbol` | Yes    | Yes    |
-|                       | `fallback` not empty; `color` a gradient                                                      | Yes    | Yes    |
-|                       | `direction` `RightToLeft` or `Vertical`, or `Auto` with a right-to-left character             | Yes    | Yes    |
-|                       | `layer` set                                                                                   | No     | No     |
-| `Document.split`      | `by` `Bookmarks` or `Size`                                                                    | Yes    | Yes    |
-| `ResourcePolicy`      | `cache_limit`, `concurrency`, `temporary_directory`, `temporary_quota` set                    | No     | No     |
+| Operation                    | Fails `NotImplemented` for                                                                    | JS     | Py     |
+| ---------------------------- | --------------------------------------------------------------------------------------------- | ------ | ------ |
+| `Document.save`              | `mode` `InPlace`                                                                              | Yes    | Yes    |
+|                              | `optimizations` with `Linearize`                                                              | Yes    | Yes    |
+|                              | `color_space` `Rgb` or `Cmyk`                                                                 | Yes    | Yes    |
+|                              | `recipients`, `standards`, `version` set                                                      | Yes    | Yes    |
+|                              | `allow_loss` `true`                                                                           | Yes    | Yes    |
+| `Page.render`                | `format` `Tiff` or `Heif`                                                                     | Yes    | Yes    |
+|                              | `color_space` `Cmyk`                                                                          | Yes    | Yes    |
+|                              | `hidden_layers` not empty                                                                     | Yes    | Yes    |
+| `Page.add_annotation`        | `kind` `FreeText`, `RubberStamp`, `FileAttachment`, `Media` or `Model3d`                      | Yes    | Yes    |
+|                              | `kind` `Popup`, `Widget` or `Other`; a `javascript:` `target`                                 | Yes    | Yes    |
+| `Annotation.set_info`        | a `javascript:` `target`                                                                      | Yes    | Yes    |
+| `Document.convert_to`        | `format` `Docx`, `Xlsx`, `Json` or `Xml`                                                      | Yes    | Yes    |
+| `Page.draw_image`            | `mask` or `layer` set                                                                         | `mask` | `mask` |
+| `Page.draw_path`             | `fill` or `stroke` a gradient; `pattern` set                                                  | Yes    | Yes    |
+|                              | `layer` set                                                                                   | No     | No     |
+| `Page.draw_text`             | `font` other than the [twelve standard fonts](/docs/features/drawing#fonts), such as `Symbol` | Yes    | Yes    |
+|                              | `fallback` not empty; `color` a gradient                                                      | Yes    | Yes    |
+|                              | `direction` `RightToLeft` or `Vertical`, or `Auto` with a right-to-left character             | Yes    | Yes    |
+|                              | `layer` set                                                                                   | No     | No     |
+| `Document.split`             | `by` `Bookmarks` or `Size`                                                                    | Yes    | Yes    |
+| `Document.prepare_signature` | `kind` `DocumentTimestamp`                                                                    | Yes    | Yes    |
+| `PendingSignature.finalize`  | `private_key` without `signature`                                                             | Yes    | Yes    |
+| `ResourcePolicy`             | `cache_limit`, `concurrency`, `temporary_directory`, `temporary_quota` set                    | No     | No     |
 
-No layer can be made yet, so the bindings type `hidden_layers` as empty and `layer` as `null` or `None`.
+No layer can be made yet, so the bindings type `hidden_layers` as empty and `layer` as `null` or `None`. JavaScript's `prepareSignature` fails `NotSeekable` first.
 
 ## Accepted but ignored
 

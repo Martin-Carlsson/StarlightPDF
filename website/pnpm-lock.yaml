@@ -14,6 +14,9 @@ importers:
       '@mdsvex/render':
         specifier: 1.2.0
         version: 1.2.0(svelte@5.63.0)
+      '@phosphor-icons/core':
+        specifier: 2.1.1
+        version: 2.1.1
       '@sveltejs/kit':
         specifier: 3.5.3
         version: 3.5.3(@sveltejs/vite-plugin-svelte@7.3.3(svelte@5.63.0)(vite@8.4.4(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)))(svelte@5.63.0)(typescript@7.1.2)(vite@8.4.4(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0))
@@ -544,6 +547,9 @@ packages:
 
   '@oxc-project/types@0.163.0':
     resolution: {integrity: sha512-qhrnX/CaAe5hmDfzReWpZifJ7hJ7hfR4ChsDF355GjyoQAJjB2wXy5aFvJqpNCu1sEevUO45REl7JgtF1X+y8w==}
+
+  '@phosphor-icons/core@2.1.1':
+    resolution: {integrity: sha512-v4ARvrip4qBCImOE5rmPUylOEK4iiED9ZyKjcvzuezqMaiRASCHKcRIuvvxL/twvLpkfnEODCOJp5dM4eZilxQ==}
 
   '@polka/url@1.0.0-next.29':
     resolution: {integrity: sha512-wwQAWhWSuHaag8c4q/KN/vCoeOJYshAIvMQwD4GpSb3OiZklFfvAgmj0VCBBImRpuF/aFgIRzllXlVX93Jevww==}
@@ -1811,6 +1817,8 @@ snapshots:
       svelte: 5.63.0
 
   '@oxc-project/types@0.163.0': {}
+
+  '@phosphor-icons/core@2.1.1': {}
 
   '@polka/url@1.0.0-next.29': {}
 

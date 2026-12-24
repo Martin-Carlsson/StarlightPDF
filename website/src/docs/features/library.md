@@ -128,4 +128,4 @@ Rust: `starlightpdf::Version { major, minor }`. JavaScript: `[major, minor]`. Py
 
 ## Limits
 
-- `capabilities` reports only `Conversion`, `Rendering` and `Signing`; the other capabilities do not exist in any build yet. `Signing` covers verifying only.
+- `capabilities` reports only `Conversion`, `Rendering` and `Signing`; the other capabilities do not exist in any build yet. `Signing` covers verifying, and signing with a signature the caller makes.

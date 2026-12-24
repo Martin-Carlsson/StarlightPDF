@@ -4,6 +4,7 @@
   "dependencies": {
     "@mdsvex/parse": "1.2.0",
     "@mdsvex/render": "1.2.0",
+    "@phosphor-icons/core": "2.1.1",
     "@sveltejs/kit": "3.5.3",
     "@tailwindcss/vite": "4.3.5",
     "@ui-sdk/core": "0.1.0-beta.26",
