@@ -1,0 +1,49 @@
+# operation	arguments	expected
+# Page edits, beside rotate_by=I@D and set_rotation=I@D: set_boundary=I@Kind@x,y,w,h sets page I's boundary Kind (Media, Crop,
+#   Bleed, Trim or Art) to x, y, width w, height h in default user space; scale_by=I@S scales page I by S (scale_by.tsv). A
+#   number is a decimal, optionally followed by e and a signed integer exponent, or inf, -inf or nan. Edits apply after opening
+#   in the order given, and a key may repeat. boundary, rotation, object, warnings, user_space_matrix, render, annotate, redact
+#   and draw_image (with on=, before it gets its page) take them. A failed edit gives its code and must leave has_changes as it
+#   was; after one that succeeds, the handle that made it must give the id a new handle of its page gives.
+# pages/square.pdf: 200 x 100 pages drawing a red square at 20 20 50 50. 0 has its own MediaBox; 1 and 2 inherit MediaBox and
+#   CropBox [10 10 150 80] from a node; 3 has its own MediaBox [0 0 200 100], CropBox [5 5 195 95], BleedBox [10 10 190 90],
+#   TrimBox [15 15 185 85] and ArtBox [20 20 180 80].
+# ISO 32000-2:2020, 14.11.2: a crop box reads back as set, and an image drawn at the displayed (0, 0) has its top-left at the
+#   crop box's top-left, user (20, 70) (8.3.2.3)
+boundary_bytes	tests/corpus/pages/square.pdf	set_boundary=0@Crop@20,20,100,50	index=0	box=Crop	20 20 100 50
+boundary_file	tests/corpus/pages/square.pdf	set_boundary=0@Crop@20,20,100,50	index=0	box=Crop	20 20 100 50
+draw_image	tests/corpus/images/baseline-rgb.jpg	on=tests/corpus/pages/square.pdf	set_boundary=0@Crop@20,20,100,50	x=0	y=0	read=matrix	13 0 0 9 20 61
+# 14.11.2: each boundary reads back as set after a save
+boundary_bytes	tests/corpus/pages/square.pdf	set_boundary=0@Media@0,0,300,150	saved	index=0	box=Media	0 0 300 150
+boundary_bytes	tests/corpus/pages/square.pdf	set_boundary=0@Crop@20,20,100,50	saved	index=0	box=Crop	20 20 100 50
+boundary_bytes	tests/corpus/pages/square.pdf	set_boundary=0@Bleed@10,10,180,80	saved	index=0	box=Bleed	10 10 180 80
+boundary_bytes	tests/corpus/pages/square.pdf	set_boundary=0@Trim@15,15,170,70	saved	index=0	box=Trim	15 15 170 70
+boundary_bytes	tests/corpus/pages/square.pdf	set_boundary=0@Art@30.5,30.25,40,20	saved	index=0	box=Art	30.5 30.25 40 20
+# 14.11.2: a box other than the media box is stored clipped to it, so it reads so after the media box is enlarged
+boundary_bytes	tests/corpus/pages/square.pdf	set_boundary=0@Crop@-10,-10,100,50	index=0	box=Crop	0 0 90 40
+boundary_bytes	tests/corpus/pages/square.pdf	set_boundary=0@Crop@-10,-10,100,50	set_boundary=0@Media@-20,-20,240,140	index=0	box=Crop	0 0 90 40
+# 14.11.2: a media box set smaller than the page's own crop box leaves the crop box clipped to it (images/pages.pdf page 3,
+#   described in draw_image.tsv: MediaBox [0 0 300 200], CropBox [50 20 250 120])
+boundary_bytes	tests/corpus/images/pages.pdf	set_boundary=3@Media@0,0,150,100	index=3	box=Crop	50 20 100 80
+# 14.11.2: an inherited crop box wholly outside the new media box gives way to the media box
+boundary_bytes	tests/corpus/pages/square.pdf	set_boundary=1@Media@300,0,100,100	index=1	box=Crop	300 0 100 100
+# 7.7.3.4: a page inheriting its boxes gets its own; its sibling still inherits, after a save too
+boundary_bytes	tests/corpus/pages/square.pdf	set_boundary=1@Crop@20,20,50,50	index=1	box=Crop	20 20 50 50
+boundary_bytes	tests/corpus/pages/square.pdf	set_boundary=1@Crop@20,20,50,50	index=2	box=Crop	10 10 140 70
+boundary_bytes	tests/corpus/pages/square.pdf	set_boundary=1@Media@0,0,300,150	saved	index=1	box=Media	0 0 300 150
+boundary_bytes	tests/corpus/pages/square.pdf	set_boundary=1@Media@0,0,300,150	saved	index=2	box=Media	0 0 200 100
+# 14.11.2: an enlarged media box enlarges the page, its content where it was in user space: the 400 x 300 render shows the
+#   square, user 20..70 both ways, at pixels 120..170 across and 130..180 down
+boundary_bytes	tests/corpus/pages/square.pdf	set_boundary=0@Media@-100,-100,400,300	index=0	box=Media	-100 -100 400 300
+render_bytes	tests/corpus/pages/square.pdf	set_boundary=0@Media@-100,-100,400,300	400x300 145,155=ff0000 121,131=ff0000 168,178=ff0000 118,155=ffffff 172,155=ffffff 145,128=ffffff 145,182=ffffff
+# 7.9.5, 14.11.2: a width or height not above 0, a number not finite, or a box other than the media box sharing no area with it,
+#   touching it only at an edge included, is refused, the page unchanged
+boundary_bytes	tests/corpus/pages/square.pdf	set_boundary=0@Crop@20,20,0,50	index=0	box=Crop	InvalidArgument
+boundary_bytes	tests/corpus/pages/square.pdf	set_boundary=0@Media@0,0,200,-1	index=0	box=Media	InvalidArgument
+boundary_bytes	tests/corpus/pages/square.pdf	set_boundary=0@Crop@nan,20,100,50	index=0	box=Crop	InvalidArgument
+boundary_bytes	tests/corpus/pages/square.pdf	set_boundary=0@Media@0,0,inf,100	index=0	box=Media	InvalidArgument
+boundary_bytes	tests/corpus/pages/square.pdf	set_boundary=0@Crop@300,20,50,50	index=0	box=Crop	InvalidArgument
+boundary_bytes	tests/corpus/pages/square.pdf	set_boundary=0@Trim@200,0,50,100	index=0	box=Trim	InvalidArgument
+# 7.5, 14.11.2: the saved file opens strict with no warnings and renders as before the save
+warnings_bytes	tests/corpus/pages/square.pdf	set_boundary=1@Media@0,0,300,150	saved	strict	none
+render_bytes	tests/corpus/pages/square.pdf	set_boundary=1@Media@0,0,300,150	saved	strict	same

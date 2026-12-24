@@ -19,6 +19,7 @@ import flate
 import fn
 import gray
 import images
+import impose
 import insert
 import jpeg
 import kids
@@ -28,7 +29,9 @@ import mesh
 import parse
 import png
 import redact
+import reduce
 import repair
+import salvage
 import save
 import security
 import seeds
@@ -57,6 +60,7 @@ def main() -> None:
         fn.files(),
         gray.files(),
         images.files(),
+        impose.files(),
         insert.files(),
         jpeg.files(),
         kids.files(),
@@ -66,7 +70,9 @@ def main() -> None:
         parse.files(),
         png.files(),
         redact.files(),
+        reduce.files(),
         repair.files(),
+        salvage.files(),
         save.files(),
         security.files(),
         seeds.files(),

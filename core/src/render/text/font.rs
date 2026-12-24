@@ -26,8 +26,8 @@ use crate::render::text::cmap::Cmap;
 use crate::render::text::type3::Procedures;
 use crate::{ErrorCode, PdfError};
 use cache::Embedded;
-use composite::Composite;
-use simple::{missing, named, simple, widths};
+use composite::{Composite, descendant};
+use simple::{holder, missing, named, simple, stand_in, untagged, widths};
 
 /// The bytes a font's dictionary gives at least.
 const TABLE_SIZE: u64 = 0x1100;
@@ -41,7 +41,7 @@ const UNUSABLE: &str = "an embedded font program cannot be used";
 /// A code and what the font says of it.
 #[derive(Clone, Copy)]
 pub(crate) struct Code {
-    /// The advance, in the font's units.
+    /// The advance, in the font's units, or what stands in for it.
     pub advance: Fixed,
     /// Its bytes.
     pub length: usize,
@@ -49,6 +49,8 @@ pub(crate) struct Code {
     pub measured: bool,
     /// The position vector of vertical writing.
     pub origin: [Fixed; 2],
+    /// Rendering may place what follows it: its advance is known or, outside strict, stood in for.
+    pub placed: bool,
     /// How far up the advance goes, in the font's units: a Type 3 font's may.
     pub rise: Fixed,
     /// The code, or its CID.
@@ -211,12 +213,15 @@ impl Font {
             return composite.code(job, bytes);
         }
         Ok(bytes.first().map(|byte| {
-            let width = self.tables.advance(*byte);
+            let known = self.tables.advance(*byte);
+            let width = self.tables.widths.get(usize::from(*byte)).copied();
             Code {
                 advance: width.unwrap_or_default(),
                 length: 1,
-                measured: width.is_some(),
+                measured: known.is_some(),
                 origin: [Fixed::default(); 2],
+                placed: known.is_some()
+                    || (self.tables.procedures.is_none() && !job.objects.strict()),
                 rise: self
                     .tables
                     .rises
@@ -261,19 +266,45 @@ impl Font {
             }
             return Ok(None);
         };
-        let traced = cache.traced(job, embedded, chosen)?;
-        if traced.bounds.is_none() {
-            return Ok(None);
-        }
-        let matrix = Matrix {
-            terms: program.matrix(chosen).map(Fixed::from_bits),
-        };
-        Ok(Some((traced, matrix)))
+        drawn(job, cache, embedded, chosen)
     }
 
     /// Its procedures, as a Type 3 font.
     pub(crate) fn procedures(&self) -> Option<&Procedures> {
         self.tables.procedures.as_ref()
+    }
+
+    /// What draws it as a composite font without a program, read once; none without a `ToUnicode`
+    /// that can be read.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Io`] when the file cannot be read, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] or [`ErrorCode::StaleHandle`] as `Job::spend`.
+    fn proxy(&self, run: &mut Run<'_, '_>) -> Result<Option<Rc<Proxy>>, PdfError> {
+        if let Some(found) = self.tables.proxy.get() {
+            return Ok(found.clone());
+        }
+        let job = run.job;
+        let read = self.unicode(run).and_then(|found| {
+            let Some(unicode) = found else {
+                return Ok(None);
+            };
+            let face = stand_in(job, descendant(job, self.given.value())?.value())?;
+            Ok(Some(Rc::new(Proxy { face, unicode })))
+        });
+        let made = match read {
+            // Its text is left out, as without a ToUnicode.
+            Err(error) if error.code() == ErrorCode::Unsupported => None,
+            Ok(_) | Err(_) => {
+                let message = "what stands in for a composite font cannot be read";
+                job.tolerate(read, "9.10.3", message)?.flatten()
+            }
+        };
+        if let Some(held) = made.as_ref() {
+            job.lend(held, held.unicode.bytes())?;
+        }
+        let _held: Result<(), Option<Rc<Proxy>>> = self.tables.proxy.set(made.clone());
+        Ok(made)
     }
 
     /// Descent and ascent of a character's box, in text space units of size 1: the descriptor's
@@ -350,8 +381,38 @@ impl Font {
         Ok([bottom, top].map(|value| value.over(THOUSAND).unwrap_or_default()))
     }
 
-    /// What characters take of it, read once: its `ToUnicode` `CMap`, its codes' text by their
-    /// names and its extent (9.8, 9.10).
+    /// As [`Font::outline`], what stands in for the glyph of the code `bytes` of a composite font
+    /// without a program: that of the one character its `ToUnicode` gives, in a fallback face (9.10.3).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Io`] when the file cannot be read, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] or [`ErrorCode::StaleHandle`] as `Job::spend`.
+    pub(super) fn substitute(
+        &self,
+        run: &mut Run<'_, '_>,
+        bytes: &[u8],
+    ) -> Result<Option<(Rc<Traced>, Matrix)>, PdfError> {
+        if self.tables.composite.is_none() || self.program.is_some() {
+            return Ok(None);
+        }
+        let Some(proxy) = self.proxy(run)? else {
+            return Ok(None);
+        };
+        let job = run.job;
+        let text = proxy.unicode.text(bytes).unwrap_or_default();
+        job.spend(u64::try_from(text.len()).unwrap_or(u64::MAX))?;
+        let mut characters = text.chars();
+        let (Some(character), None) = (characters.next(), characters.next()) else {
+            return Ok(None);
+        };
+        let Some((held, glyph)) = holder(run, proxy.face, character)? else {
+            return Ok(None);
+        };
+        drawn(job, &mut run.caches.fonts.loaded, &held, glyph)
+    }
+
+    /// What characters take of it, read once: its `ToUnicode` `CMap`, its codes' text by its
+    /// encoding or program and its extent (9.8, 9.10).
     ///
     /// # Errors
     ///
@@ -362,16 +423,13 @@ impl Font {
         }
         let job = run.job;
         let owner = self.given.value();
-        let listed = data::entry(job, owner, b"ToUnicode")?;
-        let unicode = if matches!(*listed.value(), Object::Stream(..)) {
-            Cmap::unicode(run, &listed)?
-        } else {
-            None
-        };
+        let unicode = self.unicode(run)?;
         let names = if self.tables.composite.is_some() {
             Vec::new()
         } else {
-            named(job, owner, self.tables.built_in)?
+            let embedded = self.program.as_deref();
+            let own = embedded.filter(|_program| self.tables.embedded);
+            named(job, owner, &self.tables, own.map(|found| &found.program))?
         };
         let read = self.reach(job);
         let extent = job
@@ -391,6 +449,8 @@ impl Font {
     pub(super) fn unheld(&self) -> (&'static str, &'static str) {
         if self.tables.composite.is_some() {
             ("9.7.4", "a composite font is not embedded")
+        } else if self.tables.stand_in == StandIn::Faced {
+            self.unmeasured()
         } else if self.tables.stand_in == StandIn::Symbolic {
             (
                 "9.6.5.4",
@@ -403,6 +463,33 @@ impl Font {
             )
         }
     }
+
+    /// Its `ToUnicode`; none where it has none, or one that uses a `CMap` not known (9.10.3).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged object or, under strict, `CMap`, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Io`] when the file cannot be read, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] or [`ErrorCode::StaleHandle`] as `Job::spend`.
+    fn unicode(&self, run: &mut Run<'_, '_>) -> Result<Option<Cmap>, PdfError> {
+        let listed = data::entry(run.job, self.given.value(), b"ToUnicode")?;
+        if matches!(*listed.value(), Object::Stream(..)) {
+            Cmap::unicode(run, &listed)
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// The clause and message of a code of a simple font whose advance is not known.
+    pub(super) fn unmeasured(&self) -> (&'static str, &'static str) {
+        self.tables.unmeasured
+    }
+}
+
+/// What draws a composite font without a program (9.7.4, 9.10.3).
+struct Proxy {
+    /// The face that stands in for it.
+    face: Face,
+    /// Its `ToUnicode`.
+    unicode: Cmap,
 }
 
 /// A simple font not embedded, by how its fallback face stands in.
@@ -424,8 +511,8 @@ struct Tables {
     bbox: Option<[Fixed; 4]>,
     /// Each code of a simple font whose glyph's name marks nothing.
     blanks: Vec<bool>,
-    /// The encoding a simple font's codes are named by where its own names none: none for its
-    /// program's (9.6.5).
+    /// The encoding that names a simple font's codes for text where its own has no base: none for
+    /// its program's (9.6.5).
     built_in: Option<Base>,
     /// Its part as a Type 0 font.
     composite: Option<Composite>,
@@ -438,7 +525,8 @@ struct Tables {
     encoding: Option<Encoding>,
     /// What `Font::extent` found.
     extent: Cell<Option<[Fixed; 2]>>,
-    /// The face that stands in for a simple font not embedded whose advances are known.
+    /// The face that stands in for a simple font not embedded; under strict, one whose advances
+    /// are known.
     face: Option<Face>,
     /// That program's stream.
     file: Option<ObjectId>,
@@ -449,8 +537,13 @@ struct Tables {
     lent: Vec<Option<Face>>,
     /// `Widths` or a standard font's fallback face give its advances.
     measured: bool,
+    /// The `BaseFont`, the `CIDFont`'s for Type 0, without its subset tag, of a font with a
+    /// program; empty when it is no name: it picks a collection's font.
+    named: Vec<u8>,
     /// Its part as a Type 3 font.
     procedures: Option<Procedures>,
+    /// What draws it as a composite font without a program, once read; none: nothing does.
+    proxy: OnceCell<Option<Rc<Proxy>>>,
     /// Each code's advance up, where a Type 3 font's `FontMatrix` turns it.
     rises: Vec<Fixed>,
     /// What kind of simple font not embedded it is.
@@ -459,7 +552,9 @@ struct Tables {
     texts: OnceCell<Rc<Texts>>,
     /// The codes whose advance is not known, a bit each.
     unknown: [u64; 4],
-    /// Each code's advance.
+    /// The clause and message of a code of a simple font whose advance is not known.
+    unmeasured: (&'static str, &'static str),
+    /// Each code's advance, or that of the glyph that draws it, 0 where none does.
     widths: Vec<Fixed>,
 }
 
@@ -501,6 +596,7 @@ impl Tables {
                 .saturating_add(u64::try_from(map).unwrap_or(u64::MAX))
         });
         let procedures = self.procedures.as_ref().map_or(0, Procedures::bytes);
+        let named = u64::try_from(self.named.capacity()).unwrap_or(u64::MAX);
         let lent = self
             .lent
             .capacity()
@@ -509,6 +605,7 @@ impl Tables {
             .saturating_add(u64::try_from(lent).unwrap_or(u64::MAX))
             .saturating_add(composite)
             .saturating_add(procedures)
+            .saturating_add(named)
             .saturating_add(self.descriptor.as_ref().map_or(0, data::size))
             .saturating_add(self.encoding.as_ref().map_or(0, Encoding::bytes))
     }
@@ -518,7 +615,7 @@ impl Tables {
 pub(crate) struct Texts {
     /// Descent and ascent of a character's box, in text space units of size 1.
     extent: [Fixed; 2],
-    /// A simple font's codes' text by their glyph names.
+    /// A simple font's codes' text by its encoding or program.
     names: Vec<Option<char>>,
     /// `ToUnicode`.
     unicode: Option<Cmap>,
@@ -541,8 +638,8 @@ impl Texts {
         self.extent
     }
 
-    /// The text of the code `bytes`: `ToUnicode`'s, else a simple font's by its glyph name, else
-    /// U+FFFD (9.10.2, 9.10.3).
+    /// The text of the code `bytes`: `ToUnicode`'s, else a simple font's by its encoding or
+    /// program, else U+FFFD (9.10.2, 9.10.3).
     pub(crate) fn text(&self, bytes: &[u8]) -> String {
         let mapped = self.unicode.as_ref().and_then(|cmap| cmap.text(bytes));
         let named = || {
@@ -680,6 +777,27 @@ pub(super) fn bounds(job: &Job<'_>, owner: &Object) -> Result<Option<[Fixed; 4]>
     }
 }
 
+/// The outline of `glyph` in `embedded` and its map to text space; none marks nothing.
+///
+/// # Errors
+///
+/// As `Cache::traced`: [`ErrorCode::Malformed`] under strict, [`ErrorCode::LimitExceeded`], [`ErrorCode::Cancelled`] or [`ErrorCode::StaleHandle`].
+fn drawn(
+    job: &Job<'_>,
+    cache: &mut Cache,
+    embedded: &Embedded,
+    glyph: u32,
+) -> Result<Option<(Rc<Traced>, Matrix)>, PdfError> {
+    let traced = cache.traced(job, embedded, glyph)?;
+    if traced.bounds.is_none() {
+        return Ok(None);
+    }
+    let matrix = Matrix {
+        terms: embedded.program.matrix(glyph).map(Fixed::from_bits),
+    };
+    Ok(Some((traced, matrix)))
+}
+
 /// The program's stream the descriptor of `owner` lists, and whether as Type 1's.
 ///
 /// # Errors
@@ -756,7 +874,18 @@ fn made(
     let mut program = if let Some(found) = listed.as_ref() {
         let stream = &found.0;
         tables.file = stream.id();
-        run.caches.fonts.loaded.program(job, stream)?
+        // A simple font's is read again in `simple`; a CIDFont's that cannot be read is none.
+        let base = if composed.is_some() {
+            data::entry(job, described, b"BaseFont").ok()
+        } else {
+            Some(data::entry(job, described, b"BaseFont")?)
+        };
+        let given = base.as_ref().and_then(|entry| data::name(entry.value()));
+        tables.named = untagged(given.unwrap_or_default()).to_vec();
+        run.caches
+            .fonts
+            .loaded
+            .program(job, stream, &tables.named)?
     } else {
         None
     };

@@ -28,6 +28,7 @@ __all__ = [
     "Documents",
     "Encryption",
     "InfoDictionary",
+    "Matrix",
     "ObjectId",
     "Page",
     "Pages",
@@ -132,6 +133,7 @@ _ImageFormat: TypeAlias = Literal[
     "Xbm",
     "Xpm",
 ]
+_Imposition: TypeAlias = Literal["Booklet", "NUp", "Poster", "Tile"]
 _Optimization: TypeAlias = Literal[
     "CompressStreams", "Deduplicate", "Linearize", "ObjectStreams", "SubsetFonts"
 ]
@@ -237,6 +239,23 @@ class Rect:
     def width(self) -> float: ...
     @property
     def height(self) -> float: ...
+
+@final
+class Matrix:
+    @override
+    def __eq__(self, other: object, /) -> bool: ...
+    @property
+    def m11(self) -> float: ...
+    @property
+    def m12(self) -> float: ...
+    @property
+    def m21(self) -> float: ...
+    @property
+    def m22(self) -> float: ...
+    @property
+    def dx(self) -> float: ...
+    @property
+    def dy(self) -> float: ...
 
 @final
 class AnnotationInfo:
@@ -372,7 +391,19 @@ class Page:
     def rotate_by(self, *, degrees: int) -> None: ...
     @property
     def rotation(self) -> int: ...
+    def scale_by(self, *, scale: float) -> None: ...
+    def set_boundary(
+        self,
+        *,
+        kind: _Boundary = "Crop",
+        x: float,
+        y: float,
+        width: float,
+        height: float,
+    ) -> None: ...
     def set_rotation(self, *, degrees: int) -> None: ...
+    @property
+    def user_space_matrix(self) -> Matrix: ...
 
 @final
 class Pages:
@@ -523,6 +554,18 @@ class Document:
         subject: str | None = None,
         title: str | None = None,
     ) -> None: ...
+    def impose(
+        self,
+        progress: Callable[[int, int], bool] | None = None,
+        *,
+        columns: int | None = None,
+        rows: int | None = None,
+        margin: float = 0.0,
+        sheet_width: float | None = None,
+        sheet_height: float | None = None,
+        kind: _Imposition = "NUp",
+        allow_loss: bool = False,
+    ) -> Document: ...
     def insert_blank_page(
         self,
         *,

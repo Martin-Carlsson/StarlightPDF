@@ -9,6 +9,10 @@ from pdf import TRAILER, V17, V20, document, objects, stream
 
 NOTE = "<< /Type /Annot /Subtype /Text /Rect [10 20 30 40] >>"
 
+# A highlight of QuadPoints {} over its Rect, and those QuadPoints.
+HIGHLIGHT = "<< /Type /Annot /Subtype /Highlight /Rect [10 20 30 40] /QuadPoints {} >>"
+QUADS = "[10 40 30 40 10 20 30 20]"
+
 
 def pages(*kids: str) -> list[str]:
     """Return a catalog, a root node and pages 3 on, each with `kids`' entries."""
@@ -198,6 +202,54 @@ def image_pages() -> bytes:
     return document(bodies, header=V20, eol=b"\r\n", trailer=TRAILER)
 
 
+def square() -> bytes:
+    """Return 200 by 100 pages drawing a red square at 20 20 50 50 (7.7.3.4, 14.11.2).
+
+    0 has its own MediaBox; 1 and 2 inherit MediaBox and CropBox [10 10 150 80] from a
+    node; 3 has its own Media, Crop, Bleed, Trim and Art boxes, each inside the last.
+    """
+    media = "/MediaBox [0 0 200 100]"
+    own = (
+        f"{media} /CropBox [5 5 195 95] /BleedBox [10 10 190 90] "
+        "/TrimBox [15 15 185 85] /ArtBox [20 20 180 80]"
+    )
+    page = "<< /Type /Page /Parent {} 0 R /Resources << >> {}/Contents 8 0 R >>".format
+    return write(
+        [
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R 4 0 R 7 0 R] /Count 4 >>",
+            page(2, f"{media} "),
+            (
+                "<< /Type /Pages /Parent 2 0 R /Kids [5 0 R 6 0 R] /Count 2 "
+                f"{media} /CropBox [10 10 150 80] >>"
+            ),
+            page(4, ""),
+            page(4, ""),
+            page(2, f"{own} "),
+            stream("<< ", b"1 0 0 rg 20 20 50 50 re f"),
+        ]
+    )
+
+
+def highlighted(annots: str, *rest: str) -> bytes:
+    """Return a 200 by 100 page of Annots `annots`; `rest` is objects 4 on (12.5.6.10).
+
+    For a scale: an annotation listed twice is read once; QuadPoints that annotations
+    share are scaled once (12.5.2).
+    """
+    return write(
+        [
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            (
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] "
+                f"/Annots [{annots}] >>"
+            ),
+            *rest,
+        ]
+    )
+
+
 def files() -> dict[str, bytes]:
     """Return each file by its path under tests/corpus."""
     return {
@@ -217,6 +269,13 @@ def files() -> dict[str, bytes]:
         "pages/parent-direct.pdf": parent_direct(),
         "pages/rotate-inherited.pdf": rotate_inherited(),
         "pages/rotate-real.pdf": rotate_real(),
+        "pages/scale-listed-twice.pdf": highlighted(
+            "4 0 R 4 0 R", HIGHLIGHT.format(QUADS)
+        ),
+        "pages/scale-shared-quads.pdf": highlighted(
+            "4 0 R 5 0 R", *[HIGHLIGHT.format("6 0 R")] * 2, QUADS
+        ),
+        "pages/square.pdf": square(),
         "pages/user-unit-huge.pdf": user_unit_huge(),
         "split/xfa-form.pdf": xfa_form(),
     }

@@ -41,7 +41,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex, PoisonError};
 use std::thread;
 
-use starlightpdf::arrange::{InsertBlankPageOptions, SplitBy, SplitOptions};
+use starlightpdf::arrange::{
+    ImposeOptions, Imposition, InsertBlankPageOptions, SplitBy, SplitOptions,
+};
 use starlightpdf::compliance::Standard;
 use starlightpdf::document::{
     CloseOptions, CreateOptions, Document, OpenOptions, Optimization, PageOptions, SaveMode,
@@ -54,7 +56,10 @@ use starlightpdf::limits::{ResourcePolicy, ResourcePolicyOptions};
 use starlightpdf::metadata::SetInfoDictionaryOptions;
 use starlightpdf::objects::{ObjectId, ObjectOptions, StreamDataOptions};
 use starlightpdf::output::{MemorySinkOptions, Sink};
-use starlightpdf::page::{Boundary, BoundaryOptions, Rect, RotateByOptions, SetRotationOptions};
+use starlightpdf::page::{
+    Boundary, BoundaryOptions, Rect, RotateByOptions, ScaleByOptions, SetBoundaryOptions,
+    SetRotationOptions,
+};
 use starlightpdf::progress::Progress;
 use starlightpdf::rendering::ColorSpace;
 use starlightpdf::security::{Cipher, Permission};
@@ -87,8 +92,32 @@ const COLOR_SPACES: [(ColorSpace, &str); 3] = [
 /// Held while a line is appended to the file `STARLIGHTPDF_DIGESTS` names.
 static DIGESTS: Mutex<()> = Mutex::new(());
 
+/// The keys `draw_image` takes besides the page edits.
+const DRAW: [&str; 17] = [
+    "decoded_limit",
+    "draws",
+    "format",
+    "frame",
+    "height",
+    "ignore_orientation",
+    "index",
+    "mask",
+    "on",
+    "opacity",
+    "page_height",
+    "page_width",
+    "read",
+    "strict",
+    "width",
+    "x",
+    "y",
+];
+
+/// The page edit keys: `rotate_by=I@D`, `scale_by=I@S`, `set_boundary=I@Kind@x,y,w,h`, `set_rotation=I@D`.
+pub(crate) const EDITS: [&str; 4] = ["rotate_by", "scale_by", "set_boundary", "set_rotation"];
+
 /// The keys without a value.
-const FLAGS: [&str; 15] = [
+const FLAGS: [&str; 16] = [
     "allow_loss",
     "break_signatures",
     "cancel",
@@ -98,6 +127,7 @@ const FLAGS: [&str; 15] = [
     "details",
     "filter",
     "ignore_orientation",
+    "imposed",
     "inflate",
     "saved",
     "sfnt_checksums",
@@ -125,6 +155,29 @@ const GRAY_KEPT: [&str; 7] = [
     "tests/corpus/optimize/gray-pattern-painter-default.pdf",
     "tests/corpus/optimize/gray-split-default.pdf",
     "tests/corpus/optimize/gray-split-named.pdf",
+];
+
+/// The impose options' keys.
+const IMPOSE: [&str; 7] = [
+    "allow_loss",
+    "columns",
+    "kind",
+    "margin",
+    "rows",
+    "sheet_height",
+    "sheet_width",
+];
+
+/// The keys reading an imposed result: `imposed` and the impose options.
+pub(crate) const IMPOSED: [&str; 8] = [
+    "allow_loss",
+    "columns",
+    "imposed",
+    "kind",
+    "margin",
+    "rows",
+    "sheet_height",
+    "sheet_width",
 ];
 
 /// SHA-256's initial hash value (FIPS 180-4, 5.3.3).
@@ -268,8 +321,8 @@ const ROUNDS: [u32; 64] = [
 /// The positions of the cases running across the suite files' tests.
 static RUNNING: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-/// The save options' keys.
-const SAVE: [&str; 15] = [
+/// The save options' keys, and `saved_password=`.
+const SAVE: [&str; 16] = [
     "allow_loss",
     "break_signatures",
     "cancel",
@@ -282,6 +335,7 @@ const SAVE: [&str; 15] = [
     "owner_password",
     "recipients",
     "restrictions",
+    "saved_password",
     "standards",
     "user_password",
     "version",
@@ -321,9 +375,6 @@ const SPLITS: [(SplitBy, &str); 4] = [
 
 /// Each `standards=` value.
 const STANDARDS: [(Standard, &str); 1] = [(Standard::PdfA2B, "PdfA2B")];
-
-/// The page edit keys: `rotate_by=I@D`, `set_rotation=I@D`.
-pub(crate) const TURNS: [&str; 2] = ["rotate_by", "set_rotation"];
 
 /// A progress callback that returns false after `allowed` calls, on more done than a known total, or, when it
 /// keeps the most done, on less.
@@ -381,12 +432,16 @@ struct Case {
     draw: DrawImageOptions,
     /// `draws=`: how many times to draw; 0 means 1.
     draws: u32,
+    /// The page edits, in order.
+    edits: Vec<Turn>,
     /// `find=`.
     find: Vec<u8>,
     /// `id=`, its first entry.
     id: ObjectId,
     /// `id=`, a comma list: every entry, in order.
     ids: Vec<ObjectId>,
+    /// The impose options.
+    impose: ImposeOptions,
     /// `index=`.
     index: u32,
     /// `set_<key>=`.
@@ -419,14 +474,14 @@ struct Case {
     read: String,
     /// The save options.
     save: SaveOptions,
+    /// `saved_password=`: opens what was saved, instead of `password=`; empty: without a password.
+    saved_password: Option<String>,
     /// The keys given.
     seen: Vec<String>,
     /// The split options.
     split: SplitOptions,
     /// `strict`.
     strict: bool,
-    /// The page edit.
-    turn: Option<Turn>,
 }
 
 /// Why a case gives no value: a library error, whose code is the value, or a fault of the case.
@@ -460,10 +515,14 @@ enum Object {
 }
 
 /// A page edit of a case.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 enum Turn {
+    /// `set_boundary=I@Kind@x,y,w,h`: sets page I's boundary.
+    Bound(u32, Box<SetBoundaryOptions>),
     /// `rotate_by=I@D`: turns page I by D degrees.
     By(u32, i32),
+    /// `scale_by=I@S`: scales page I by S.
+    Scale(u32, ScaleByOptions),
     /// `set_rotation=I@D`: sets page I's rotation to D degrees.
     To(u32, u16),
 }
@@ -484,6 +543,23 @@ fn attempt(&(ref position, line): &(String, &str)) -> Result<(), String> {
         position.starts_with("save.tsv:") && env::var_os("STARLIGHTPDF_DIGESTS").is_some();
     SAVING.set(digests.then(|| (position.clone(), args.join("\t"), 0)));
     check(operation, &args, expected).map_err(|error| format!("{position}: {error}"))
+}
+
+/// Each page's `MediaBox` of `document`, `;`-separated.
+///
+/// # Errors
+///
+/// The failure of the first call that fails.
+fn boxes(document: &Document) -> Result<String, PdfError> {
+    let mut boundary = BoundaryOptions::default();
+    boundary.kind = Boundary::Media;
+    let mut found = Vec::new();
+    for index in 0..document.page_count()? {
+        let mut page = PageOptions::default();
+        page.index = index;
+        found.push(rect(document.page(&page)?.boundary(&boundary)?));
+    }
+    Ok(found.join(";"))
 }
 
 /// Calls `operation`; only operations listed here are known.
@@ -672,8 +748,10 @@ fn color_space(document: &Document, value: Option<Object>) -> Result<String, Fai
     }
 }
 
-/// Fails unless `case` combines its keys as `family` allows: save options only with `saved` or `part=`, split
-/// options only with `part=`, and not `saved` and `part=`.
+/// Fails unless `case` combines its keys as `family` allows.
+///
+/// Save options only with `saved` or `part=`, split options only with `part=`, impose options only with `imposed`, and
+/// at most one of `saved`, `part=` and `imposed`.
 ///
 /// # Errors
 ///
@@ -682,18 +760,25 @@ fn combine(operation: &str, family: &str, case: &Case) -> Result<(), String> {
     let has = |key: &str| case.seen.iter().any(|seen| seen == key);
     if !matches!(
         family,
-        "save" | "split" | "create" | "draw_image" | "insert_blank_page"
+        "save" | "split" | "impose" | "create" | "draw_image" | "insert_blank_page"
     ) {
         let saved = has("saved");
         let part = has("part");
+        let imposed = has("imposed");
         let lone = |keys: &[&str]| keys.iter().any(|&key| key != "allow_loss" && has(key));
-        if saved && part
+        if [saved, part, imposed]
+            .iter()
+            .filter(|&&given| given)
+            .count()
+            > 1
             || lone(&SAVE) && !saved && !part
             || lone(&SPLIT) && !part
-            || has("allow_loss") && !saved && !part
+            || lone(&IMPOSE) && !imposed
+            || has("allow_loss") && !saved && !part && !imposed
         {
             return Err(format!(
-                "{operation}: save options need saved or part=, split options part=, and not both"
+                "{operation}: save options need saved or part=, split options part=, impose options imposed, and \
+                 one of them at most"
             ));
         }
     }
@@ -770,7 +855,7 @@ fn decrypted(bytes: &[u8], case: &Case) -> Result<Option<Vec<u8>>, PdfError> {
 /// Appends a line of the SHA-256 of `bytes` to the file `STARLIGHTPDF_DIGESTS` names.
 ///
 /// Only for the `save.tsv` case this thread runs, as `position[#N]\targuments\tdigest` with N counting its saves from
-/// the second, and unless `document` saved `bytes` encrypted with `options`.
+/// the second, and unless `document` saved `bytes` with `options` encrypted by AES or as its source was.
 ///
 /// # Errors
 ///
@@ -783,10 +868,14 @@ pub(crate) fn digest(
     let Some(path) = env::var_os("STARLIGHTPDF_DIGESTS") else {
         return Ok(());
     };
-    if SAVING.with_borrow(Option::is_none)
-        || (options.cipher != Some(Cipher::Unencrypted)
-            && document.encryption()?.cipher != Cipher::Unencrypted)
-    {
+    if SAVING.with_borrow(Option::is_none) {
+        return Ok(());
+    }
+    let repeats = match options.cipher {
+        Some(cipher) => matches!(cipher, Cipher::Rc4 | Cipher::Unencrypted),
+        None => document.encryption()?.cipher == Cipher::Unencrypted,
+    };
+    if !repeats {
         return Ok(());
     }
     let line = SAVING.with_borrow_mut(|saving| {
@@ -849,6 +938,7 @@ fn disagreements(cases: &[(String, &str)]) -> Vec<String> {
 fn drawn(path: &str, case: &Case) -> Result<String, Failure> {
     let (document, page) = if let Some(on) = case.on.as_deref() {
         let document = open(&from_bytes(on)?, case)?;
+        turned(&document, case)?;
         let mut options = PageOptions::default();
         options.index = case.index;
         let page = document.page(&options)?;
@@ -857,6 +947,7 @@ fn drawn(path: &str, case: &Case) -> Result<String, Failure> {
         let policy = case.policy.as_ref().map(ResourcePolicy::new).transpose()?;
         let document = Document::create(policy.as_ref(), &CreateOptions::default())?;
         let page = document.insert_blank_page(&case.page)?;
+        turned(&document, case)?;
         (document, page)
     };
     if !READS.contains(&case.read.as_str()) {
@@ -872,6 +963,33 @@ fn drawn(path: &str, case: &Case) -> Result<String, Failure> {
     }
     let saved = reopen(twice(&document, &SaveOptions::default(), None, case)?, case)?;
     image_read(&saved, case.index, &case.read)
+}
+
+/// A page edit's number: a decimal with an optional exponent `e` and a signed integer, or `inf`, `-inf` or `nan`.
+fn edit_number(text: &str) -> Option<f64> {
+    match text {
+        "inf" => Some(f64::INFINITY),
+        "-inf" => Some(f64::NEG_INFINITY),
+        "nan" => Some(f64::NAN),
+        _ => {
+            let (mantissa, exponent) = text.split_once('e').unwrap_or((text, "0"));
+            let _: f64 = decimal(mantissa)?;
+            let _: i32 = signed(exponent)?;
+            text.parse().ok()
+        }
+    }
+}
+
+/// The page edit keys `family` takes besides its own.
+fn edited(family: &str) -> &'static [&'static str] {
+    if matches!(
+        family,
+        "object" | "rotation" | "boundary" | "warnings" | "user_space_matrix"
+    ) {
+        &EDITS
+    } else {
+        &[]
+    }
 }
 
 /// The value of `key` in `dictionary`, if it is a dictionary holding it.
@@ -947,6 +1065,16 @@ fn expectations_agree_across_files() -> Result<(), String> {
         Ok(())
     } else {
         Err(failures.join("\n"))
+    }
+}
+
+/// A case's real as [`decimal`] reads it, or `inf`, `-inf` or `nan`; `None` for anything else.
+fn extended(text: &str) -> Option<f64> {
+    match text {
+        "inf" => Some(f64::INFINITY),
+        "-inf" => Some(f64::NEG_INFINITY),
+        "nan" => Some(f64::NAN),
+        _ => decimal(text),
     }
 }
 
@@ -1266,6 +1394,18 @@ fn image_value(
     }
 }
 
+/// `document` imposed as `case` says, letting `cancel=` progress calls through when given; gives each sheet's
+/// `MediaBox` as [`sheets`] reads them.
+///
+/// # Errors
+///
+/// As [`sheets`].
+fn imposed(document: &Document, case: &Case) -> Result<String, Failure> {
+    let counted = case.cancel.map(After::new);
+    let stop = counted.as_ref().map(|after| -> &dyn Progress { after });
+    Ok(boxes(&sheets(document, case, stop)?)?)
+}
+
 /// Creates a document, inserts `case`'s pages, saves, reopens and gives each page's `MediaBox`.
 ///
 /// # Errors
@@ -1277,15 +1417,7 @@ fn inserted(case: &Case) -> Result<String, Failure> {
         drop(document.insert_blank_page(options)?);
     }
     let saved = reopen(twice(&document, &SaveOptions::default(), None, case)?, case)?;
-    let mut boundary = BoundaryOptions::default();
-    boundary.kind = Boundary::Media;
-    let mut boxes = Vec::new();
-    for index in 0..saved.page_count()? {
-        let mut page = PageOptions::default();
-        page.index = index;
-        boxes.push(rect(saved.page(&page)?.boundary(&boundary)?));
-    }
-    Ok(boxes.join(";"))
+    Ok(boxes(&saved)?)
 }
 
 /// Reads `family`'s value of `document`; with `closed`, closes it right before the read call.
@@ -1297,7 +1429,10 @@ fn inspect(family: &str, case: &Case, document: &Document) -> Result<String, Fai
     if case.ids.len() > 1 && !matches!(family, "warnings" | "dropped_warnings") {
         return Err(Failure::Case(format!("{family} takes one id=")));
     }
-    if matches!(family, "page" | "page_id" | "boundary" | "rotation") {
+    if matches!(
+        family,
+        "page" | "page_id" | "boundary" | "rotation" | "user_space_matrix"
+    ) {
         return paged(family, case, document);
     }
     // `warnings` and `dropped_warnings` close after their reads, `object` and `stream_data` after reaching the object.
@@ -1425,7 +1560,7 @@ fn keys(family: &str) -> Option<(Vec<&'static str>, &'static [&'static str])> {
                 &[],
             ));
         }
-        "object" => (&["closed", "id", "path", "rotate_by", "set_rotation"], &[]),
+        "object" => (&["closed", "id", "path"], &[]),
         "stream_data" => (
             &[
                 "closed",
@@ -1443,11 +1578,9 @@ fn keys(family: &str) -> Option<(Vec<&'static str>, &'static [&'static str])> {
             &[],
         ),
         "image" => (&["index", "name", "path", "read"], &["read"]),
-        "page" | "page_id" => (&["index", "closed", "counted"], &["index"]),
-        "rotation" => (
-            &["index", "closed", "counted", "rotate_by", "set_rotation"],
-            &["index"],
-        ),
+        "page" | "page_id" | "rotation" | "user_space_matrix" => {
+            (&["index", "closed", "counted"], &["index"])
+        }
         "boundary" => (&["index", "box", "closed", "counted"], &["index", "box"]),
         "warnings" => (&["id", "closed", "decode", "details"], &[]),
         "dropped_warnings" => (&["id", "closed"], &[]),
@@ -1468,36 +1601,23 @@ fn keys(family: &str) -> Option<(Vec<&'static str>, &'static [&'static str])> {
             return Some(([OPEN.as_slice(), &SAVE, &["closed", "read"]].concat(), &[]));
         }
         "split" => return Some(([OPEN.as_slice(), &SPLIT, &["closed"]].concat(), &[])),
+        "impose" => return Some(([OPEN.as_slice(), &IMPOSE, &["cancel"]].concat(), &[])),
         "insert_blank_page" => return Some((vec!["page"], &[])),
         "create" => return Some((vec!["page", "saved", "version"], &[])),
-        "draw_image" => {
-            return Some((
-                vec![
-                    "decoded_limit",
-                    "draws",
-                    "format",
-                    "frame",
-                    "height",
-                    "ignore_orientation",
-                    "index",
-                    "mask",
-                    "on",
-                    "opacity",
-                    "page_height",
-                    "page_width",
-                    "read",
-                    "strict",
-                    "width",
-                    "x",
-                    "y",
-                ],
-                &["read"],
-            ));
-        }
+        "draw_image" => return Some((DRAW.into_iter().chain(EDITS).collect(), &["read"])),
         _ => return None,
     };
     Some((
-        [OPEN.as_slice(), own, &["saved", "part"], &SAVE, &SPLIT].concat(),
+        [
+            OPEN.as_slice(),
+            own,
+            &["saved", "part"],
+            &SAVE,
+            &SPLIT,
+            edited(family),
+            &IMPOSED,
+        ]
+        .concat(),
         needs,
     ))
 }
@@ -1638,6 +1758,15 @@ fn object_at(document: &Document, id: ObjectId) -> Result<Object, Failure> {
 ///
 /// [`ErrorCode::InvalidArgument`] for a limit of 0 or a `depth_limit` over 1,024; else as [`Document::open`]: [`ErrorCode::InvalidHeader`], [`ErrorCode::InvalidPassword`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::Unsupported`].
 fn open(source: &Source, case: &Case) -> Result<Document, PdfError> {
+    open_with(source, case, &case.password)
+}
+
+/// Opens `source` with `case`'s options but `password`.
+///
+/// # Errors
+///
+/// As [`open`].
+fn open_with(source: &Source, case: &Case, password: &str) -> Result<Document, PdfError> {
     let policy = case.policy.as_ref().map(ResourcePolicy::new).transpose()?;
     let mut options = OpenOptions::default();
     for pair in &case.cmaps {
@@ -1646,7 +1775,7 @@ fn open(source: &Source, case: &Case) -> Result<Document, PdfError> {
         options.cmap_names.push(pair.0.clone());
         options.cmaps.push(Source::from_file(&file)?);
     }
-    options.password.clone_from(&case.password);
+    options.password = String::from(password);
     options.strict = case.strict;
     Document::open(source, policy.as_ref(), &options)
 }
@@ -1678,6 +1807,14 @@ fn paged(family: &str, case: &Case, document: &Document) -> Result<String, Failu
             let mut boundary = BoundaryOptions::default();
             boundary.kind = case.kind;
             Ok(rect(page.boundary(&boundary)?))
+        }
+        "user_space_matrix" => {
+            let matrix = page.user_space_matrix()?;
+            Ok([
+                matrix.m11, matrix.m12, matrix.m21, matrix.m22, matrix.dx, matrix.dy,
+            ]
+            .map(round)
+            .join(" "))
         }
         // `rotation`.
         _ => Ok(page.rotation()?.to_string()),
@@ -1766,7 +1903,7 @@ fn painted(document: &Document, page: Object) -> Result<(String, String), Failur
     Ok((label, ctms.join(";")))
 }
 
-/// Parses `args`, accepting only the keys in `takes`, each once but `page=`.
+/// Parses `args`, accepting only the keys in `takes`, each once but `page=` and the page edits.
 ///
 /// # Errors
 ///
@@ -1781,7 +1918,7 @@ fn parse(operation: &str, takes: &[&str], args: &[&str]) -> Result<Case, String>
             key == "cancel" && !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit());
         if !takes.contains(&key)
             || FLAGS.contains(&key) == arg.contains('=') && !counted
-            || key != "page" && case.seen.iter().any(|seen| seen == key)
+            || key != "page" && !EDITS.contains(&key) && case.seen.iter().any(|seen| seen == key)
         {
             return Err(bad());
         }
@@ -1851,7 +1988,7 @@ fn path(operation: &str, args: &[&str]) -> Result<String, String> {
 }
 
 /// Opens `source` with `case`'s options, edits it, performs `family`, after `saved` or `part=` on the document saved
-/// with its save options; with `closed`, a save or split closes it first.
+/// with its save options, after `imposed` on [`sheets`]; with `closed`, a save or split closes it first.
 ///
 /// Without rendering, a save that needs it must fail `CapabilityMissing` with the document unchanged, and gives
 /// `expected`.
@@ -1901,6 +2038,7 @@ fn perform(
                 report.broken_signatures.join(",")
             });
         }
+        "impose" => return imposed(&document, case),
         "split" => {
             let parts = document.split(&case.split)?;
             let mut counts = Vec::new();
@@ -1918,6 +2056,9 @@ fn perform(
     if has(case, "saved") {
         let bytes = twice(&document, &case.save, case.cancel, case)?;
         return inspect(family, case, &reopen(bytes, case)?);
+    }
+    if has(case, "imposed") {
+        return inspect(family, case, &sheets(&document, case, None)?);
     }
     if let Some(index) = case.part {
         let part = picked(&document, case, index)?;
@@ -2053,7 +2194,7 @@ fn rejects_expectations_that_differ_by_source() -> Result<(), String> {
     )
 }
 
-/// Opens `bytes` with `case`'s options.
+/// Opens the saved `bytes` with `case`'s options and `saved_password=`, else `password=`.
 ///
 /// # Errors
 ///
@@ -2061,7 +2202,11 @@ fn rejects_expectations_that_differ_by_source() -> Result<(), String> {
 fn reopen(bytes: Vec<u8>, case: &Case) -> Result<Document, PdfError> {
     let mut options = BytesSourceOptions::default();
     options.bytes = Arc::new(bytes);
-    open(&Source::from_bytes(&options)?, case)
+    open_with(
+        &Source::from_bytes(&options)?,
+        case,
+        case.saved_password.as_ref().unwrap_or(&case.password),
+    )
 }
 
 /// The object `value` is, read when it is a reference.
@@ -2207,6 +2352,7 @@ fn set(case: &mut Case, key: &str, value: &str) -> Option<()> {
         "strict" => case.strict = true,
         "decode" => case.decode = true,
         "password" => case.password = String::from(value),
+        "saved_password" => case.saved_password = text(),
         "cmaps" => case.cmaps = cmaps(value)?,
         "decoded_limit" | "depth_limit" | "memory_budget" | "object_limit" | "warning_limit" => {
             set_limit(case.policy.get_or_insert_default(), key, value)?;
@@ -2235,10 +2381,11 @@ fn set(case: &mut Case, key: &str, value: &str) -> Option<()> {
         "set_producer" => case.info.producer = text(),
         "set_subject" => case.info.subject = text(),
         "set_title" => case.info.title = text(),
-        "rotate_by" | "set_rotation" => turn(case, key, value)?,
+        "rotate_by" | "scale_by" | "set_boundary" | "set_rotation" => turn(case, key, value)?,
         "allow_loss" => {
             case.save.allow_loss = true;
             case.split.allow_loss = true;
+            case.impose.allow_loss = true;
         }
         "by" => case.split.by = lookup(&SPLITS, value)?,
         "count" => case.split.count = integer(value)?,
@@ -2253,6 +2400,12 @@ fn set(case: &mut Case, key: &str, value: &str) -> Option<()> {
             };
         }
         "part" => case.part = Some(integer(value)?),
+        "columns" => case.impose.columns = Some(integer(value)?),
+        "rows" => case.impose.rows = Some(integer(value)?),
+        "margin" => case.impose.margin = extended(value)?,
+        "sheet_width" => case.impose.sheet_width = Some(extended(value)?),
+        "sheet_height" => case.impose.sheet_height = Some(extended(value)?),
+        "kind" => case.impose.kind = value.parse::<Imposition>().ok()?,
         "page" => case.pages.push(sheet(value)?),
         "page_width" => case.page.width = Some(real()?),
         "page_height" => case.page.height = Some(real()?),
@@ -2286,8 +2439,8 @@ fn set(case: &mut Case, key: &str, value: &str) -> Option<()> {
         "cancel" if value.is_empty() => case.cancel = Some(0),
         "cancel" => case.cancel = Some(integer(value)?),
         // Their presence in `seen`.
-        "closed" | "counted" | "details" | "saved" | "filter" | "inflate" | "sfnt_checksums"
-        | "sha256" | "unlzw" => {}
+        "closed" | "counted" | "details" | "saved" | "imposed" | "filter" | "inflate"
+        | "sfnt_checksums" | "sha256" | "unlzw" => {}
         _ => set_save(&mut case.save, key, value)?,
     }
     Some(())
@@ -2425,6 +2578,44 @@ fn sheet(value: &str) -> Option<InsertBlankPageOptions> {
         options.index = Some(integer(index)?);
     }
     Some(options)
+}
+
+/// `document` imposed as `case` says with `progress`, saved twice and opened again strict, its sheets read without a
+/// warning.
+///
+/// # Errors
+///
+/// The failure of the first call that fails, or a case failure if imposing changed `document`, two saves differ or
+/// the result warns.
+pub(crate) fn sheets(
+    document: &Document,
+    case: &Case,
+    progress: Option<&dyn Progress>,
+) -> Result<Document, Failure> {
+    let state = |source: &Document| -> Result<(bool, u32), PdfError> {
+        Ok((source.has_changes()?, source.page_count()?))
+    };
+    let before = state(document)?;
+    let outcome = document.impose(progress, &case.impose);
+    if state(document)? != before {
+        return Err(Failure::Case(String::from("imposing changed the source")));
+    }
+    let bytes = twice(&outcome?, &SaveOptions::default(), None, case)?;
+    let policy = case.policy.as_ref().map(ResourcePolicy::new).transpose()?;
+    let mut source = BytesSourceOptions::default();
+    source.bytes = Arc::new(bytes);
+    let mut options = OpenOptions::default();
+    options.password.clone_from(&case.password);
+    options.strict = true;
+    let result = Document::open(&Source::from_bytes(&source)?, policy.as_ref(), &options)?;
+    drop(boxes(&result)?);
+    if let Some(deviation) = result.warnings()?.next()? {
+        return Err(Failure::Case(format!(
+            "the imposed document warns: {}",
+            deviation.clause
+        )));
+    }
+    Ok(result)
 }
 
 /// Closes `document` when `case` gives `closed`.
@@ -2811,51 +3002,85 @@ fn tokens(syntax: &str) -> Vec<String> {
     found
 }
 
-/// Sets `case`'s page edit `key=value`; `None` when the value is bad or `case` has one.
+/// Adds `case`'s page edit `key=value`; `None` when the value is bad.
 fn turn(case: &mut Case, key: &str, value: &str) -> Option<()> {
-    let (page, degrees) = value.split_once('@')?;
+    let (page, rest) = value.split_once('@')?;
     let index = integer(page)?;
-    let edit = if key == "rotate_by" {
-        Turn::By(index, signed(degrees)?)
-    } else {
-        Turn::To(index, integer(degrees)?)
+    let edit = match key {
+        "rotate_by" => Turn::By(index, signed(rest)?),
+        "set_rotation" => Turn::To(index, integer(rest)?),
+        "scale_by" => {
+            let mut options = ScaleByOptions::default();
+            options.scale = edit_number(rest)?;
+            Turn::Scale(index, options)
+        }
+        _ => {
+            let (kind, numbers) = rest.split_once('@')?;
+            let values = numbers
+                .split(',')
+                .map(edit_number)
+                .collect::<Option<Vec<f64>>>()?;
+            let [x, y, width, height] = *values.as_slice() else {
+                return None;
+            };
+            let mut options = SetBoundaryOptions::default();
+            options.kind = BOXES.iter().find(|pair| pair.0 == kind)?.1;
+            options.x = x;
+            options.y = y;
+            options.width = width;
+            options.height = height;
+            Turn::Bound(index, Box::new(options))
+        }
     };
-    case.turn.replace(edit).is_none().then_some(())
+    case.edits.push(edit);
+    Some(())
 }
 
-/// Applies `case`'s page edit, if any, to `document`.
+/// Applies `case`'s page edits, in order, to `document`.
 ///
 /// # Errors
 ///
-/// The failure of the edit, or a case failure if a failed edit changed the document.
+/// The failure of an edit, or a case failure if a failed edit changed the document or one that succeeded left its page
+/// another object.
 pub(crate) fn turned(document: &Document, case: &Case) -> Result<(), Failure> {
-    let Some(turn) = case.turn else {
-        return Ok(());
-    };
-    let before = document.has_changes()?;
-    let mut at = PageOptions::default();
-    let outcome = match turn {
-        Turn::By(index, degrees) => {
-            at.index = index;
-            let mut options = RotateByOptions::default();
-            options.degrees = degrees;
-            document.page(&at)?.rotate_by(&options)
+    for edit in &case.edits {
+        let before = document.has_changes()?;
+        let mut at = PageOptions::default();
+        at.index = match *edit {
+            Turn::By(index, _)
+            | Turn::To(index, _)
+            | Turn::Bound(index, _)
+            | Turn::Scale(index, _) => index,
+        };
+        let page = document.page(&at)?;
+        let outcome = match *edit {
+            Turn::By(_, degrees) => {
+                let mut options = RotateByOptions::default();
+                options.degrees = degrees;
+                page.rotate_by(&options)
+            }
+            Turn::To(_, degrees) => {
+                let mut options = SetRotationOptions::default();
+                options.degrees = degrees;
+                page.set_rotation(&options)
+            }
+            Turn::Bound(_, ref options) => page.set_boundary(options),
+            Turn::Scale(_, options) => page.scale_by(&options),
+        };
+        if let Err(error) = outcome {
+            if document.has_changes()? != before {
+                return Err(Failure::Case(format!(
+                    "failing with {}, the edit changed the document",
+                    error.code().name()
+                )));
+            }
+            return Err(Failure::Pdf(error));
         }
-        Turn::To(index, degrees) => {
-            at.index = index;
-            let mut options = SetRotationOptions::default();
-            options.degrees = degrees;
-            document.page(&at)?.set_rotation(&options)
-        }
-    };
-    if let Err(error) = outcome {
-        if document.has_changes()? != before {
-            return Err(Failure::Case(format!(
-                "failing with {}, the edit changed the document",
-                error.code().name()
+        if page.id()? != document.page(&at)?.id()? {
+            return Err(Failure::Case(String::from(
+                "the edit left its page another object",
             )));
         }
-        return Err(Failure::Pdf(error));
     }
     Ok(())
 }

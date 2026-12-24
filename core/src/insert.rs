@@ -90,7 +90,7 @@ impl Import {
     }
 
     /// `object` of it as numbered here: its links rewritten, then each reference moved by the
-    /// base, one past its numbers null, a stream's stored data read from it.
+    /// base, one past its numbers null but a kid, a stream's stored data read from it.
     ///
     /// # Errors
     ///
@@ -104,7 +104,7 @@ impl Import {
     }
 
     /// Object `number`, as numbered here, read as `objects` reads, and its generation; `None`
-    /// when free or missing.
+    /// when free or missing. An error of its read names it so numbered.
     ///
     /// # Errors
     ///
@@ -116,7 +116,13 @@ impl Import {
     ) -> Result<Option<(u16, Object)>, PdfError> {
         let from = self.from(objects);
         let local = number.saturating_sub(self.base);
-        let Some((generation, object)) = read(from, &self.source, local)? else {
+        let found = read(from, &self.source, local).map_err(|mut error| {
+            if error.object_number == Some(local) {
+                error.object_number = Some(number);
+            }
+            error
+        });
+        let Some((generation, object)) = found? else {
             return Ok(None);
         };
         Ok(Some((generation, self.moved(from, object)?)))
@@ -166,7 +172,8 @@ impl Import {
         })
     }
 
-    /// [`Self::shift`] of each value of `entries`.
+    /// [`Self::shift`] of each value of `entries`, but a kid one past its numbers to its free object
+    /// 0, so that it is skipped (ISO 32000-2:2020, 7.7.3.2).
     ///
     /// # Errors
     ///
@@ -176,9 +183,30 @@ impl Import {
         from: Objects<'_>,
         entries: Dictionary,
     ) -> Result<Dictionary, PdfError> {
+        let size = self.end.saturating_sub(self.base);
+        let kid = |kid: Object| {
+            if let Object::Reference(id) = kid
+                && (id.number == 0 || id.number >= size)
+            {
+                return Ok(Object::Reference(ObjectId {
+                    generation: id.generation,
+                    number: self.base,
+                }));
+            }
+            self.shift(from, kid)
+        };
         entries
             .into_iter()
-            .map(|(key, value)| Ok((key, self.shift(from, value)?)))
+            .map(|(key, value)| {
+                let moved = if key == b"Kids"
+                    && let Object::Array(kids) = value
+                {
+                    Object::Array(kids.into_iter().map(kid).collect::<Result<_, _>>()?)
+                } else {
+                    self.shift(from, value)?
+                };
+                Ok((key, moved))
+            })
             .collect()
     }
 }
@@ -311,13 +339,17 @@ struct Stored {
 }
 
 impl Produce for Stored {
+    fn charged(&self) -> bool {
+        false
+    }
+
     #[cfg(feature = "rendering")]
     fn held(&self) -> u64 {
         0
     }
 
-    fn length(&self) -> u64 {
-        self.length
+    fn length(&self, _asking: Objects<'_>) -> Result<u64, PdfError> {
+        Ok(self.length)
     }
 
     fn reader<'asking>(
@@ -427,14 +459,17 @@ fn appended(
         let Some(&Object::Reference(id)) = items.last() else {
             break;
         };
-        if overlay.is_imported(id.number) || path.iter().any(|entry| entry.0 == id) {
+        // After a kid skipped as after a page.
+        if overlay.is_imported(id.number)
+            || path.iter().any(|entry| entry.0 == id)
+            || !matches!(
+                tree::kid(objects, overlay, id, &[b"Kids"])?,
+                Some((_, true))
+            )
+        {
             break;
         }
-        let child = overlay.resolve(objects, id)?;
-        if child.get(b"Kids").is_none() {
-            break;
-        }
-        path.push((id, child));
+        path.push((id, overlay.resolve(objects, id)?));
     }
     let full = usize::try_from(FANOUT).unwrap_or(usize::MAX);
     let room = lengths.iter().rposition(|&length| length < full);
@@ -512,9 +547,10 @@ fn grafted(
 ) -> Result<bool, PdfError> {
     let source = Arc::clone(&import.source);
     let catalog = source.catalog(from)?.1;
-    let Some(Object::Reference(root)) = catalog.get(b"Pages") else {
+    let Some(Object::Reference(named)) = catalog.get(b"Pages") else {
         return Err(from.malformed());
     };
+    let root = tree::top(from, &source, named)?;
     // Names the source does not define are dropped, not read in the target (12.3.2.4).
     let mut leaves = [b"Dests".as_slice(), b"Names"]
         .into_iter()
@@ -893,6 +929,9 @@ fn lowered(
             let Object::Reference(id) = kid else {
                 return Err(objects.malformed());
             };
+            if tree::kid(objects, overlay, id, &[b"Kids"])?.is_none() {
+                continue;
+            }
             let mut object = overlay.resolve(objects, id)?;
             if !present(
                 objects,
@@ -993,9 +1032,10 @@ fn placed(
     if index.is_some_and(|at| u64::from(at) > had) {
         return Err(invalid());
     }
-    let Some(Object::Reference(top)) = overlay.catalog(objects)?.1.take(b"Pages") else {
+    let Some(Object::Reference(named)) = overlay.catalog(objects)?.1.take(b"Pages") else {
         return Err(objects.malformed());
     };
+    let top = tree::top(objects, overlay, named)?;
     let node = overlay.resolve(objects, top)?;
     let ((path, position), chain) = if let Some(at) = index.map(u64::from).filter(|&at| at < had) {
         let found = place(objects, overlay, (top, node), (at, right))?.ok_or_else(invalid)?;

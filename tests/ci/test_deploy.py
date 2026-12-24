@@ -591,6 +591,17 @@ class Deploy(unittest.TestCase):
         self.assertIn(PARTS[len('{"include":[') : -len("]}")], matrix)
         self.assertEqual(matrix.count('"part"'), 2)
 
+    def test_area_step_passes_the_event(self) -> None:
+        """An area only for the nightly and runs by hand is in their matrix alone."""
+        for event, runs in {
+            "schedule": True,
+            "workflow_dispatch": True,
+            "pull_request": False,
+        }.items():
+            with self.subTest(event=event):
+                matrix = areas(event, "core/src/lib.rs")["matrix"]
+                self.assertEqual('"area":"javascript-worker-safari"' in matrix, runs)
+
     def test_nightly(self) -> None:
         """Nightly: checks every area, tags, then deploys; a failure opens an issue."""
         out = areas("schedule", "")

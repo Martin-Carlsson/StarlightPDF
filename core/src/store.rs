@@ -5,7 +5,7 @@ use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use alloc::rc::Rc;
 use alloc::rc::Weak;
 use alloc::sync::Arc;
-use core::cell::{Cell, RefCell};
+use core::cell::{Cell, OnceCell, RefCell};
 use core::cmp::Ordering;
 use core::fmt::{self, Debug, Formatter};
 use core::mem::take;
@@ -29,7 +29,7 @@ use crate::stream::{Feeder, decoder};
 use crate::syntax::{At, Input, Keyword, Located, Reader, Token, Value, is_white_space};
 #[cfg(feature = "work-count")]
 use crate::work;
-use crate::xref::{self, Damaged};
+use crate::xref::{self, Damaged, TrailerAt};
 use crate::xref_stream::Section;
 use crate::{ErrorCode, PdfError, Version, parse_header};
 
@@ -170,6 +170,9 @@ pub(crate) struct Bounds {
     /// elsewhere.
     #[cfg(feature = "rendering")]
     pub pooled: Cell<Option<u64>>,
+    /// In a save, the work its reads of data a producer
+    /// [charges](crate::overlay::Produce::charged) may still take, given at the first.
+    pub produced: OnceCell<Cell<u64>>,
     /// In page lookups, the object stream read last and the place read in it: what the store
     /// keeps of one too long to keep whole starts there.
     pub read: Cell<Option<(u32, u64)>>,
@@ -1315,11 +1318,12 @@ impl<'store> Objects<'store> {
 
     /// The offset and length of the data of the stream in object `number`, where known, whose
     /// dictionary `reader` has just read, its `Length` where `lengths` allows. A wrong or missing
-    /// `Length` is a deviation: the data then ends before `endstream` (ISO 32000-2:2020, 7.3.8).
+    /// `Length` is a deviation: the data then ends before `endstream`, or with none at the end of
+    /// the file (ISO 32000-2:2020, 7.3.8).
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::Malformed`] for damaged syntax, no `stream`, no end of line after it or no `endstream`, or when strict for a `Length` wrong or missing, `endstream` missing or `stream` followed by spaces or tabs or ended by CR alone, [`ErrorCode::Unsupported`] for an object or cross-reference stream in a filter it cannot decode, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
+    /// [`ErrorCode::Malformed`] for damaged syntax, no `stream` or no end of line after it, or when strict for a `Length` wrong or missing, `endstream` missing or `stream` followed by spaces or tabs or ended by CR alone, [`ErrorCode::Unsupported`] for an object or cross-reference stream in a filter it cannot decode, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn extent<I>(
         self,
         reader: &mut Reader<I>,
@@ -1359,7 +1363,10 @@ impl<'store> Objects<'store> {
             number,
             Some(start),
         )?;
-        let end = self.find_endstream(start, size)?;
+        let end = match self.find_endstream(start, size) {
+            Err(error) if error.code() == ErrorCode::Malformed => size,
+            found => found?,
+        };
         Ok((start, end.saturating_sub(start)))
     }
 
@@ -1488,7 +1495,25 @@ impl<'store> Objects<'store> {
                 Kept::Reference(id) => Value::Reference(id),
             }));
         }
-        self.index(dictionary, key)
+        self.index(dictionary, key, self.salvaged(dictionary))
+    }
+
+    /// [`Self::get`], the dictionary read as its first `kept` entries where given
+    /// (ISO 32000-2:2020, 7.5.5).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::get`].
+    pub(crate) fn get_kept(
+        self,
+        dictionary: At,
+        key: &[u8],
+        kept: Option<u32>,
+    ) -> Result<Option<Value>, PdfError> {
+        match kept {
+            Some(_) => self.index(dictionary, key, kept),
+            None => self.get(dictionary, key),
+        }
     }
 
     /// Decodes more of object stream `number` at `extent` for `reader`, which reads `wanted`
@@ -1704,12 +1729,17 @@ impl<'store> Objects<'store> {
     }
 
     /// The value of key `key` of the dictionary at `dictionary`, reading it whole and keeping its
-    /// keys (ISO 32000-2:2020, 7.3.7).
+    /// keys, or its first `left` entries where given (ISO 32000-2:2020, 7.3.7).
     ///
     /// # Errors
     ///
     /// As [`Self::get`].
-    fn index(self, dictionary: At, key: &[u8]) -> Result<Option<Value>, PdfError> {
+    fn index(
+        self,
+        dictionary: At,
+        key: &[u8],
+        mut left: Option<u32>,
+    ) -> Result<Option<Value>, PdfError> {
         let inner = self.inner_depth();
         let rebuilt = self.store.is_rebuilt();
         let mut reader = self.reader(dictionary)?;
@@ -1720,21 +1750,27 @@ impl<'store> Objects<'store> {
             keys: Default::default(),
             length: 0,
         };
-        let mut found = None;
+        let (mut found, whole) = (None, left.is_none());
         loop {
-            match reader.token()? {
+            let token = if left == Some(0) {
+                Token::DictionaryEnd
+            } else {
+                reader.token()?
+            };
+            left = left.map(|count| count.saturating_sub(1));
+            match token {
                 Token::DictionaryEnd => {
                     indexed.length =
                         u32::try_from(reader.position().saturating_sub(dictionary.offset()))
                             .unwrap_or(u32::MAX);
-                    // Not kept when the entries were rebuilt meanwhile: `dictionary` may then be
-                    // another; locks taken in `set_rebuilt`'s order.
+                    // Not kept when partial, or when the entries were rebuilt meanwhile:
+                    // `dictionary` may then be another; locks taken in `set_rebuilt`'s order.
                     let current = self
                         .store
                         .rebuilt
                         .read()
                         .unwrap_or_else(PoisonError::into_inner);
-                    if current.is_some() == rebuilt {
+                    if current.is_some() == rebuilt && whole {
                         *self
                             .store
                             .dictionary
@@ -2841,8 +2877,8 @@ impl<'store> Objects<'store> {
         self.owned(id)
     }
 
-    /// The trailer dictionary read into memory; without one, `Root` and `Info` found by scanning
-    /// (ISO 32000-2:2020, 7.5.5).
+    /// The trailer dictionary read into memory, a damaged one's entries before the damage; without
+    /// one, `Root` and `Info` found by scanning (ISO 32000-2:2020, 7.5.5).
     ///
     /// # Errors
     ///
@@ -2850,6 +2886,7 @@ impl<'store> Objects<'store> {
     pub(crate) fn owned_trailer(self) -> Result<Object, PdfError> {
         let at = match self.store.trailer {
             Trailer::Dictionary(at) => at,
+            Trailer::Salvaged(offset, _) => At::new(offset, None),
             Trailer::Scanned(root, info) => {
                 return Ok(Object::Dictionary(
                     [(b"Root", root), (b"Info", info)]
@@ -2865,7 +2902,21 @@ impl<'store> Objects<'store> {
         let mut ledger = self.policy.ledger();
         self.room(&mut reader, &ledger);
         let token = reader.item()?;
-        self.read(&mut reader, token, self.depth_limit(), &mut Ok, &mut ledger)
+        let Some(kept) = self.salvaged(at) else {
+            return self.read(&mut reader, token, self.depth_limit(), &mut Ok, &mut ledger);
+        };
+        let mut entries = Vec::new();
+        for _ in 0..kept {
+            let Token::Name(key) = reader.item()? else {
+                return Err(self.malformed());
+            };
+            self.hold(&mut ledger, key.len())?;
+            self.room(&mut reader, &ledger);
+            let item = reader.item()?;
+            let value = self.read(&mut reader, item, self.inner_depth(), &mut Ok, &mut ledger)?;
+            entries.push((key, value));
+        }
+        Ok(Object::Dictionary(last_values(entries)))
     }
 
     /// These objects, reporting progress through `pace` as their reads take work.
@@ -3449,8 +3500,57 @@ impl<'store> Objects<'store> {
     pub(crate) fn root(self) -> Result<Option<Value>, PdfError> {
         match self.store.trailer {
             Trailer::Dictionary(trailer) => self.get(trailer, b"Root"),
+            Trailer::Salvaged(offset, _) => self.get(At::new(offset, None), b"Root"),
             Trailer::Scanned(Some(id), _) => Ok(Some(Value::Reference(id))),
             Trailer::Scanned(None, _) => Err(self.malformed()),
+        }
+    }
+
+    /// The entries before the damage of the trailer at `at`, none where undamaged
+    /// (ISO 32000-2:2020, 7.5.5).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] where the damage is in `Encrypt`'s value, so the file never reads as unencrypted (7.6.1); reading, but for other damaged syntax: [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
+    pub(crate) fn salvage(self, at: At) -> Result<Option<u32>, PdfError> {
+        let mut reader = self.reader(at)?;
+        let _start = reader.token()?;
+        let mut kept = 0_u32;
+        loop {
+            let mut encrypt = false;
+            let read = reader.token().and_then(|token| match token {
+                Token::DictionaryEnd => Ok(false),
+                Token::Name(key) => {
+                    encrypt = key == b"Encrypt";
+                    reader.value(self.inner_depth()).map(|_| true)
+                }
+                Token::ArrayEnd
+                | Token::ArrayStart
+                | Token::DictionaryStart
+                | Token::Integer(_)
+                | Token::Keyword(_)
+                | Token::Real(_)
+                | Token::Reference(_)
+                | Token::String(_) => Err(self.malformed()),
+            });
+            self.charge(&mut reader)?;
+            match read {
+                Ok(true) => kept = kept.saturating_add(1),
+                Ok(false) => return Ok(None),
+                Err(error) if error.code() == ErrorCode::Malformed && !encrypt => {
+                    return Ok(Some(kept));
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    /// The entries the store's trailer holds where it is at `at` and damaged, as
+    /// [`Self::salvage`] found them.
+    pub(crate) fn salvaged(self, at: At) -> Option<u32> {
+        match self.store.trailer {
+            Trailer::Salvaged(offset, kept) if at == At::new(offset, None) => Some(kept),
+            Trailer::Dictionary(_) | Trailer::Salvaged(..) | Trailer::Scanned(..) => None,
         }
     }
 
@@ -3912,6 +4012,26 @@ impl<'store> Objects<'store> {
     #[cfg(feature = "work-count")]
     pub(crate) fn work_limit(self) -> u64 {
         self.store.policy.work_limit()
+    }
+
+    /// These objects, unbounded, their reads taking work from `left`.
+    pub(crate) const fn worked<'view>(self, left: &'view Cell<u64>) -> Objects<'view>
+    where
+        'store: 'view,
+    {
+        Objects {
+            asked: Some(Meter {
+                left,
+                pace: self.pace,
+            }),
+            bounds: None,
+            checked: self.checked,
+            operation: self.operation,
+            pace: self.pace,
+            policy: self.policy,
+            scanned: self.scanned,
+            store: self.store,
+        }
     }
 }
 
@@ -4478,13 +4598,14 @@ impl Store {
     /// Indexes the objects found by scanning the file, the newest of each number, and the last
     /// trailer, else the last catalog and information dictionary unless encrypted, authenticating `password` when encrypted; records the
     /// deviation, of `startxref` when `at_startxref` and the file has cross-reference data, else of
-    /// the table, and the catalog taken (ISO 32000-2:2020, 7.5.4 and 7.5.5).
+    /// the table, a damaged trailer and the catalog taken (ISO 32000-2:2020, 7.5.4 and 7.5.5).
     ///
     /// # Errors
     ///
     /// [`ErrorCode::Malformed`] when strict; as [`decryption::open`], [`ErrorCode::InvalidPassword`] for a wrong password, [`ErrorCode::Unsupported`] for another handler, `V` or `R`, or an object stream in an unknown filter, [`ErrorCode::Malformed`] for a damaged object or `Encrypt` dictionary; [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget.
     fn rebuild(&mut self, at_startxref: bool, password: &str) -> Result<(), PdfError> {
         self.declared = 0;
+        self.trailer = Trailer::Scanned(None, None);
         let mut found = repair::scan(
             self.objects(OPEN),
             self.policy.charge(),
@@ -4494,9 +4615,11 @@ impl Store {
             self.objects(OPEN).through(found.entries()),
             found.trailers(),
         )?;
-        self.trailer = trailer.map_or(Trailer::Scanned(None, None), Trailer::Dictionary);
+        self.trailer = trailer.map_or(Trailer::Scanned(None, None), Trailer::read);
         self.security = trailer
-            .map(|at| decryption::open(self.objects(OPEN).through(found.entries()), at, password))
+            .map(|(at, _)| {
+                decryption::open(self.objects(OPEN).through(found.entries()), at, password)
+            })
             .transpose()?
             .flatten()
             .map(Box::new);
@@ -4523,6 +4646,10 @@ impl Store {
             ("7.5.4", "cross-reference table damaged or missing")
         };
         self.objects(OPEN).deviation(clause, message, None, None)?;
+        if let Some((at, Some(_))) = trailer {
+            self.objects(OPEN)
+                .deviation("7.5.5", "trailer damaged", None, Some(at.offset()))?;
+        }
         if let Trailer::Scanned(Some(catalog), _) = self.trailer {
             self.objects(OPEN).deviation(
                 "7.5.5",
@@ -4534,10 +4661,38 @@ impl Store {
         self.count(0)
     }
 
+    /// Sets the entries found by scanning the file, the table's still read first, and returns
+    /// the catalog and information dictionary found, as [`repair::catalog`] finds them
+    /// (ISO 32000-2:2020, 7.5.4 and 7.5.5).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::rebuild`].
+    fn scanned(&self) -> Result<(Option<ObjectId>, Option<ObjectId>), PdfError> {
+        let mut found = repair::scan(
+            self.objects(OPEN),
+            self.policy.charge(),
+            self.policy.object_limit(),
+        )?;
+        let (left, mut marks) = (Cell::new(self.policy.decoded_limit()), BTreeMap::new());
+        self.objects(OPEN)
+            .with_members(&mut found, (&left, &mut marks))?;
+        let both = repair::catalog(
+            self.objects(OPEN).through(found.entries()),
+            found.entries(),
+            (&left, &marks),
+        )?;
+        self.set_rebuilt(found);
+        Ok(both)
+    }
+
     /// Locates the cross-reference sections and checks that the catalog and its page tree root
     /// are dictionaries, leaving a limit or an unsupported feature met there to later reads, after
     /// authenticating `password` when encrypted; returns the entries the sections declare. A
-    /// failure tells whether `startxref` led nowhere (ISO 32000-2:2020, 7.5.5 to 7.5.8, 7.6, 7.7.2).
+    /// damaged newest trailer reads as its entries before the damage, the catalog found by
+    /// scanning where `Root` is not one of them, and fails where neither `Prev` nor object 0's
+    /// entry is. A failure tells whether `startxref` led nowhere
+    /// (ISO 32000-2:2020, 7.5.5 to 7.5.8, 7.6, 7.7.2).
     ///
     /// # Errors
     ///
@@ -4548,17 +4703,46 @@ impl Store {
         if !xref::is_section(objects, newest).map_err(|error| (true, error))? {
             return Err((true, objects.malformed()));
         }
-        let (trailer, declared, size) =
+        let ((trailer, kept), declared, size) =
             xref::walk(objects, newest).map_err(|error| (false, error))?;
         self.declared = size;
         self.newest = newest;
-        self.trailer = Trailer::Dictionary(trailer);
-        self.security = decryption::open(self.objects(OPEN), trailer, password)
+        self.trailer = Trailer::read((trailer, kept));
+        let opened = self.objects(OPEN);
+        if kept.is_some() {
+            // `Prev` perhaps after the damage: an update, without object 0's entry, is rebuilt
+            // (ISO 32000-2:2020, 7.5.4 and 7.5.6).
+            let prev = opened
+                .get(trailer, b"Prev")
+                .map_err(|error| (false, error))?;
+            if prev.is_none()
+                && xref::entry(opened, newest, 0)
+                    .map_err(|error| (false, error))?
+                    .0
+                    .is_none()
+            {
+                return Err((false, opened.malformed()));
+            }
+            opened
+                .deviation("7.5.5", "trailer damaged", None, Some(trailer.offset()))
+                .map_err(|error| (false, error))?;
+        }
+        self.security = decryption::open(opened, trailer, password)
             .map_err(|error| (false, error))?
             .map(Box::new);
+        let rootless = kept.is_some()
+            && self
+                .objects(OPEN)
+                .get(trailer, b"Root")
+                .map_err(|error| (false, error))?
+                .is_none();
+        if rootless {
+            let (catalog, info) = self.scanned().map_err(|error| (false, error))?;
+            self.trailer = Trailer::Scanned(catalog, info);
+        }
         let checked = self.objects(OPEN);
         match checked
-            .get(trailer, b"Root")
+            .root()
             .and_then(|root| checked.dictionary(root))
             .and_then(|catalog| checked.get(catalog, b"Pages"))
             .and_then(|pages| checked.dictionary(pages))
@@ -4665,9 +4849,22 @@ impl Pull for Teed<'_> {
 enum Trailer {
     /// Where the newest trailer dictionary is.
     Dictionary(At),
+    /// Where a damaged one is and the entries before the damage, all it holds
+    /// (ISO 32000-2:2020, 7.5.5).
+    Salvaged(u64, u32),
     /// None: the catalog and document information dictionary found by scanning, if any
     /// (ISO 32000-2:2020, 7.5.5 and 14.3.3).
     Scanned(Option<ObjectId>, Option<ObjectId>),
+}
+
+impl Trailer {
+    /// The trailer at `at`, damaged where it holds only its first `kept` entries.
+    const fn read((at, kept): TrailerAt) -> Self {
+        match kept {
+            Some(count) => Self::Salvaged(at.offset(), count),
+            None => Self::Dictionary(at),
+        }
+    }
 }
 
 /// An object stream the store keeps decoded, whole or from a place on, with its members' places
@@ -4949,7 +5146,7 @@ fn window_start(
 
 /// A stream's `entries` without a leading `Crypt` filter and its parameters (ISO 32000-2:2020,
 /// 7.4.10).
-fn without_crypt(entries: Vec<(Vec<u8>, Object)>) -> Vec<(Vec<u8>, Object)> {
+pub(crate) fn without_crypt(entries: Vec<(Vec<u8>, Object)>) -> Vec<(Vec<u8>, Object)> {
     let crypt =
         |object: Option<&Object>| matches!(object, Some(Object::Name(name)) if name == b"Crypt");
     let Some(filter) = entries

@@ -315,9 +315,13 @@ impl Overlay {
         Ok((id, catalog))
     }
 
-    /// The changes made, which [`Self::keep_descent`] takes.
+    /// The changes made here and to the viewed document, which [`Self::keep_descent`] takes, so
+    /// that what is kept of a walk lapses with either.
     pub(crate) fn changes(&self) -> u64 {
-        self.edits().changes
+        let own = self.edits().changes;
+        self.view
+            .as_deref()
+            .map_or(own, |view| own.wrapping_add(view.changes()))
     }
 
     /// Marks the document closed, for [`Self::ensure_open`].
@@ -720,15 +724,19 @@ impl Overlay {
     }
 
     /// Keeps that a walk begun after `changes` changes with the store's rebuilt state `rebuilt`
-    /// found a wrong `Count` at node `number`, 0 for a root written in the catalog, unless one was
-    /// kept then or later.
-    pub(crate) fn keep_wrong(&self, (changes, rebuilt): (u64, bool), number: u32) {
+    /// found a wrong `Count` at node `number`, 0 for a root written in the catalog, or a kid
+    /// `number` skipped, and the deviation's `message`, unless one was kept then or later.
+    pub(crate) fn keep_wrong(
+        &self,
+        (changes, rebuilt): (u64, bool),
+        (number, message): (u32, &'static str),
+    ) {
         self.walk(|walked| {
             if walked
                 .wrong
                 .is_none_or(|kept| kept.1 != rebuilt || kept.0 < changes)
             {
-                walked.wrong = Some((changes, rebuilt, number));
+                walked.wrong = Some((changes, rebuilt, number, message));
             }
         });
     }
@@ -1051,21 +1059,29 @@ impl Overlay {
         self.walking.store(true, Ordering::Release);
     }
 
+    /// The bytes a page tree walk of the document of `objects` may read: [`WALK_PER_BYTE`] per byte
+    /// of its file and of those imported, and [`WALK_BEYOND`]. One eighth of what an operation may
+    /// read, as one walks the tree several times.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Io`] if a source fails.
+    pub(crate) fn walk_bytes(&self, objects: Objects<'_>) -> Result<u64, PdfError> {
+        Ok(objects
+            .file_length()?
+            .saturating_add(self.imported())
+            .saturating_mul(WALK_PER_BYTE)
+            .saturating_add(WALK_BEYOND))
+    }
+
     /// The bytes served this thread past which a page tree walk of the document of `objects`,
-    /// begun now, fails, as [`Objects::within_walk`] checks: [`WALK_PER_BYTE`] per byte of its
-    /// file and of those imported, and [`WALK_BEYOND`]. One eighth of what an operation may read,
-    /// as one walks the tree several times.
+    /// begun now, fails, as [`Objects::within_walk`] checks: [`Self::walk_bytes`] more.
     ///
     /// # Errors
     ///
     /// [`ErrorCode::Io`] if a source fails.
     pub(crate) fn walk_limit(&self, objects: Objects<'_>) -> Result<u64, PdfError> {
-        Ok(objects
-            .file_length()?
-            .saturating_add(self.imported())
-            .saturating_mul(WALK_PER_BYTE)
-            .saturating_add(WALK_BEYOND)
-            .saturating_add(input::served()))
+        Ok(self.walk_bytes(objects)?.saturating_add(input::served()))
     }
 
     /// An empty overlay seen through `view`, whose first added object gets `next`, its entries
@@ -1084,10 +1100,10 @@ impl Overlay {
         edits
     }
 
-    /// The changes after which a walk found a wrong `Count`, and the first node it found one at,
-    /// kept by [`Self::keep_wrong`], by number, 0 for a root written in the catalog, while the
-    /// store's rebuilt state is `rebuilt`.
-    pub(crate) fn wrong(&self, rebuilt: bool) -> Option<(u64, u32)> {
+    /// The changes after which a walk found a wrong `Count` or skipped a kid, and the first node or
+    /// kid it found, kept by [`Self::keep_wrong`], by number, 0 for a root written in the catalog,
+    /// with the deviation's message, while the store's rebuilt state is `rebuilt`.
+    pub(crate) fn wrong(&self, rebuilt: bool) -> Option<(u64, (u32, &'static str))> {
         if !self.walking.load(Ordering::Acquire) {
             return None;
         }
@@ -1097,18 +1113,28 @@ impl Overlay {
             .as_ref()
             .and_then(|walked| walked.wrong)
             .filter(|kept| kept.1 == rebuilt)
-            .map(|kept| (kept.0, kept.2))
+            .map(|kept| (kept.0, (kept.2, kept.3)))
     }
 }
 
 /// Stream data written at save time.
 pub(crate) trait Produce: Debug + Send + Sync {
+    /// Whether a save's reads of it take from its work for such data, [`Bounds::produced`]: data
+    /// that decodes what other data may decode too.
+    ///
+    /// [`Bounds::produced`]: crate::store::Bounds::produced
+    fn charged(&self) -> bool;
+
     /// Bytes a reader holds whole while it is alive.
     #[cfg(feature = "rendering")]
     fn held(&self) -> u64;
 
-    /// Bytes [`Produce::write`] writes.
-    fn length(&self) -> u64;
+    /// Bytes [`Produce::write`] writes, read as `asking` reads.
+    ///
+    /// # Errors
+    ///
+    /// Whatever reading the data fails with.
+    fn length(&self, asking: Objects<'_>) -> Result<u64, PdfError>;
 
     /// The data read in order, as `asking` reads.
     ///
@@ -1259,6 +1285,9 @@ impl Deref for Reading {
 
 /// Objects computed or rewritten on read.
 pub(crate) trait View: Debug + Send + Sync {
+    /// The changes made to the viewed document, as [`Overlay::changes`] counts them.
+    fn changes(&self) -> u64;
+
     /// The generation of object `number` when not changed; `None` when free or missing.
     ///
     /// # Errors
@@ -1333,8 +1362,9 @@ struct Walked {
     /// first, and whether the store was rebuilt when they were read.
     nodes: (bool, VecDeque<Node>),
     /// The first node a walk found a wrong `Count` at, by number, 0 for a root written in the
-    /// catalog, with the changes and whether the store was rebuilt when it began.
-    wrong: Option<(u64, bool, u32)>,
+    /// catalog, or kid it skipped, with the changes and whether the store was rebuilt when it
+    /// began, and the deviation's message.
+    wrong: Option<(u64, bool, u32, &'static str)>,
 }
 
 /// The generation of object `number` that its entry in `objects` gives; `None` when free or

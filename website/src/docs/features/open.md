@@ -196,7 +196,7 @@ Every limit is listed on [Resource limits](/docs/concepts/resource-limits).
 
 ### Supply CMaps
 
-Identity-H and Identity-V are built in. Text in a font that names another predefined CMap, such as `90ms-RKSJ-H`, fails `Unsupported` when rendered, redacted or extracted, unless you supply the CMap file by name.
+Identity-H and Identity-V are built in. Text in a font that names another predefined CMap, such as `90ms-RKSJ-H`, needs that CMap file, supplied by name. Without it, rendering and extraction leave out the text, and what follows it on the line, with a warning, or fail `Unsupported` under `strict`; redaction fails `Unsupported`.
 
 ```rust
 use std::io::{self, Write as _};

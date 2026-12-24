@@ -60,16 +60,105 @@ blocks_file	tests/corpus/blocks/modes.pdf	index=0	unit=Character	U+0041 20 92 5 
 # ISO 32000-2:2020, 7.8.2: a page without text has no blocks.
 blocks_bytes	tests/corpus/render/output-blank.pdf	index=0	unit=Character	none
 blocks_file	tests/corpus/render/output-blank.pdf	index=0	unit=Character	none
-# ISO 32000-2:2020, 9.3.6, 9.6.2.1, 9.7.5.2: text that makes render fail makes blocks fail: a glyph the bundled face lacks,
-#   not embedded and without Widths; a predefined CMap other than Identity; a code without a known advance.
-blocks_bytes	tests/corpus/render/fallback-missing-glyph.pdf	index=0	unit=Character	Unsupported
-blocks_file	tests/corpus/render/fallback-missing-glyph.pdf	index=0	unit=Character	Unsupported
-blocks_bytes	tests/corpus/render/predefined-cmap.pdf	index=0	unit=Character	Unsupported
-blocks_file	tests/corpus/render/predefined-cmap.pdf	index=0	unit=Character	Unsupported
-blocks_bytes	tests/corpus/redact/text-widths-absent.pdf	index=0	unit=Character	Unsupported
-blocks_file	tests/corpus/redact/text-widths-absent.pdf	index=0	unit=Character	Unsupported
-blocks_bytes	tests/corpus/render/fallback-unknown-advance.pdf	index=0	unit=Character	Unsupported
-blocks_file	tests/corpus/render/fallback-unknown-advance.pdf	index=0	unit=Character	Unsupported
+# ISO 32000-2:2020, 9.6.2.2: without Widths, a glyph Helvetica lacks advances 0, so its box has no width: Ccaron at size
+#   40 from 10, 30, the face's FontBBox from 9 below to 37.8 above; a tab between A and B, 667 wide, at size 20 from 10,
+#   50, 4.5 below to 18.9 above. Annex D names neither, so neither has a character (9.10.2). Strict fails.
+blocks_bytes	tests/corpus/render/fallback-missing-glyph.pdf	index=0	unit=Character	U+FFFD 10 32.2 0 46.8
+blocks_file	tests/corpus/render/fallback-missing-glyph.pdf	index=0	unit=Character	U+FFFD 10 32.2 0 46.8
+blocks_bytes	tests/corpus/render/fallback-missing-glyph.pdf	strict	index=0	unit=Character	Unsupported
+blocks_file	tests/corpus/render/fallback-missing-glyph.pdf	strict	index=0	unit=Character	Unsupported
+blocks_bytes	tests/corpus/render/widths-standard-tab.pdf	index=0	unit=Character	U+0041 10 31.1 13.34 23.4;U+FFFD 23.34 31.1 0 23.4;U+0042 23.34 31.1 13.34 23.4
+blocks_file	tests/corpus/render/widths-standard-tab.pdf	index=0	unit=Character	U+0041 10 31.1 13.34 23.4;U+FFFD 23.34 31.1 0 23.4;U+0042 23.34 31.1 13.34 23.4
+blocks_bytes	tests/corpus/render/widths-standard-tab.pdf	strict	index=0	unit=Character	Unsupported
+blocks_file	tests/corpus/render/widths-standard-tab.pdf	strict	index=0	unit=Character	Unsupported
+# ISO 32000-2:2020, 9.6.2.1: a font not standard, not embedded and without Widths advances by the bundled face's: A and B,
+#   667 wide. No descriptor gives it a height.
+blocks_bytes	tests/corpus/render/widths-absent-calibri.pdf	index=0	unit=Character	U+0041 10 50 13.34 0;U+0042 23.34 50 13.34 0
+blocks_file	tests/corpus/render/widths-absent-calibri.pdf	index=0	unit=Character	U+0041 10 50 13.34 0;U+0042 23.34 50 13.34 0
+blocks_bytes	tests/corpus/render/widths-absent-calibri.pdf	strict	index=0	unit=Character	Unsupported
+blocks_file	tests/corpus/render/widths-absent-calibri.pdf	strict	index=0	unit=Character	Unsupported
+blocks_bytes	tests/corpus/render/widths-absent-arialmt.pdf	index=0	unit=Character	U+0041 10 50 13.34 0;U+0042 23.34 50 13.34 0
+blocks_file	tests/corpus/render/widths-absent-arialmt.pdf	index=0	unit=Character	U+0041 10 50 13.34 0;U+0042 23.34 50 13.34 0
+blocks_bytes	tests/corpus/render/widths-absent-arialmt.pdf	strict	index=0	unit=Character	Unsupported
+blocks_file	tests/corpus/render/widths-absent-arialmt.pdf	strict	index=0	unit=Character	Unsupported
+#   Symbol's alpha 631 wide, Ccaron, which no face holds, 0, and I 278.
+blocks_bytes	tests/corpus/render/widths-absent-lent.pdf	index=0	unit=Character	U+03B1 10 50 12.62 0;U+FFFD 22.62 50 0 0;U+0049 22.62 50 5.56 0
+blocks_file	tests/corpus/render/widths-absent-lent.pdf	index=0	unit=Character	U+03B1 10 50 12.62 0;U+FFFD 22.62 50 0 0;U+0049 22.62 50 5.56 0
+blocks_bytes	tests/corpus/render/widths-absent-lent.pdf	strict	index=0	unit=Character	Unsupported
+blocks_file	tests/corpus/render/widths-absent-lent.pdf	strict	index=0	unit=Character	Unsupported
+#   A at size 40 from 10, 30, Ascent 800 and Descent 0; then Helvetica's I, 278 wide, by its FontBBox.
+blocks_bytes	tests/corpus/render/fallback-unknown-advance.pdf	index=0	unit=Character	U+0041 10 38 26.68 32;U+0049 36.68 32.2 11.12 46.8
+blocks_file	tests/corpus/render/fallback-unknown-advance.pdf	index=0	unit=Character	U+0041 10 38 26.68 32;U+0049 36.68 32.2 11.12 46.8
+blocks_bytes	tests/corpus/render/fallback-unknown-advance.pdf	strict	index=0	unit=Character	Unsupported
+blocks_file	tests/corpus/render/fallback-unknown-advance.pdf	strict	index=0	unit=Character	Unsupported
+# ISO 32000-2:2020, 9.6.2.1: an embedded font without Widths advances by its program's: ten of 1000 at size 10; A 600,
+#   ! by .notdef 1000 and B 600 at size 20. Strict fails.
+blocks_bytes	tests/corpus/redact/text-widths-absent.pdf	index=0	unit=Character	U+0041 20 92 10 8;U+0041 30 92 10 8;U+0041 40 92 10 8;U+0041 50 92 10 8;U+0041 60 92 10 8;U+0041 70 92 10 8;U+0041 80 92 10 8;U+0041 90 92 10 8;U+0041 100 92 10 8;U+0041 110 92 10 8
+blocks_file	tests/corpus/redact/text-widths-absent.pdf	index=0	unit=Character	U+0041 20 92 10 8;U+0041 30 92 10 8;U+0041 40 92 10 8;U+0041 50 92 10 8;U+0041 60 92 10 8;U+0041 70 92 10 8;U+0041 80 92 10 8;U+0041 90 92 10 8;U+0041 100 92 10 8;U+0041 110 92 10 8
+blocks_bytes	tests/corpus/redact/text-widths-absent.pdf	strict	index=0	unit=Character	Malformed
+blocks_file	tests/corpus/redact/text-widths-absent.pdf	strict	index=0	unit=Character	Malformed
+blocks_bytes	tests/corpus/render/widths-absent-embedded.pdf	index=0	unit=Character	U+0041 10 34 12 16;U+0021 22 34 20 16;U+0042 42 34 12 16
+blocks_file	tests/corpus/render/widths-absent-embedded.pdf	index=0	unit=Character	U+0041 10 34 12 16;U+0021 22 34 20 16;U+0042 42 34 12 16
+blocks_bytes	tests/corpus/render/widths-absent-embedded.pdf	strict	index=0	unit=Character	Malformed
+blocks_file	tests/corpus/render/widths-absent-embedded.pdf	strict	index=0	unit=Character	Malformed
+# ISO 32000-2:2020, 9.7.4, 9.10.3: a composite font not embedded, or whose program cannot be used (9.9), by ToUnicode and
+#   W, 700; then a code ToUnicode lacks, W 300, one of two characters, W 400, one of U+0414, DW 1000, and A. Strict fails.
+blocks_bytes	tests/corpus/render/composite-to-unicode.pdf	index=0	unit=Character	U+0041 10 34 14 16;U+0041 24 34 14 16;U+0041 10 64 14 16
+blocks_file	tests/corpus/render/composite-to-unicode.pdf	index=0	unit=Character	U+0041 10 34 14 16;U+0041 24 34 14 16;U+0041 10 64 14 16
+blocks_bytes	tests/corpus/render/composite-to-unicode.pdf	strict	index=0	unit=Character	Unsupported
+blocks_file	tests/corpus/render/composite-to-unicode.pdf	strict	index=0	unit=Character	Unsupported
+blocks_bytes	tests/corpus/render/composite-to-unicode-unusable.pdf	index=0	unit=Character	U+0041 10 34 14 16;U+0041 24 34 14 16;U+0041 10 64 14 16
+blocks_file	tests/corpus/render/composite-to-unicode-unusable.pdf	index=0	unit=Character	U+0041 10 34 14 16;U+0041 24 34 14 16;U+0041 10 64 14 16
+blocks_bytes	tests/corpus/render/composite-to-unicode-unusable.pdf	strict	index=0	unit=Character	Malformed
+blocks_file	tests/corpus/render/composite-to-unicode-unusable.pdf	strict	index=0	unit=Character	Malformed
+blocks_bytes	tests/corpus/render/composite-to-unicode-undrawn.pdf	index=0	unit=Character	U+FFFD 10 34 6 16;U+0041+U+0041 16 34 8 16;U+0414 24 34 20 16;U+0041 44 34 14 16
+blocks_file	tests/corpus/render/composite-to-unicode-undrawn.pdf	index=0	unit=Character	U+FFFD 10 34 6 16;U+0041+U+0041 16 34 8 16;U+0414 24 34 20 16;U+0041 44 34 14 16
+blocks_bytes	tests/corpus/render/composite-to-unicode-undrawn.pdf	strict	index=0	unit=Character	Unsupported
+blocks_file	tests/corpus/render/composite-to-unicode-undrawn.pdf	strict	index=0	unit=Character	Unsupported
+# ISO 32000-2:2020, 9.7.5.2, 9.4.2: text in a predefined CMap other than Identity gives no block, nor does text after it up
+#   to the next operator that sets the position from the line, Td or a new text object. Strict fails.
+blocks_bytes	tests/corpus/render/predefined-cmap.pdf	index=0	unit=Character	none
+blocks_file	tests/corpus/render/predefined-cmap.pdf	index=0	unit=Character	none
+blocks_bytes	tests/corpus/render/predefined-cmap.pdf	strict	index=0	unit=Character	Unsupported
+blocks_file	tests/corpus/render/predefined-cmap.pdf	strict	index=0	unit=Character	Unsupported
+blocks_bytes	tests/corpus/render/predefined-cmap-lost.pdf	index=0	unit=Character	U+0041 10 14 20 16;U+0041 10 44 20 16;U+0041 10 74 20 16
+blocks_file	tests/corpus/render/predefined-cmap-lost.pdf	index=0	unit=Character	U+0041 10 14 20 16;U+0041 10 44 20 16;U+0041 10 74 20 16
+blocks_bytes	tests/corpus/render/predefined-cmap-lost.pdf	strict	index=0	unit=Character	Unsupported
+blocks_file	tests/corpus/render/predefined-cmap-lost.pdf	strict	index=0	unit=Character	Unsupported
+# ISO 32000-2:2020, 9.6.5.1, 9.10.2: without Encoding, a code is named by its Type 1 program's own encoding: 1 A, 65 eacute
+#   and 2 nothing; so is one ToUnicode lacks, which gives 1 as X; 27 in StandardEncoding is quoteright.
+blocks_bytes	tests/corpus/render/text-own-encoding-type1.pdf	index=0	unit=Character	U+0041 10 34 20 16;U+00E9 30 34 20 16;U+FFFD 50 34 20 16;U+0058 10 64 20 16;U+00E9 30 64 20 16;U+2019 50 64 20 16
+blocks_file	tests/corpus/render/text-own-encoding-type1.pdf	index=0	unit=Character	U+0041 10 34 20 16;U+00E9 30 34 20 16;U+FFFD 50 34 20 16;U+0058 10 64 20 16;U+00E9 30 64 20 16;U+2019 50 64 20 16
+#   So is one Differences, B for 1, leaves out without BaseEncoding.
+blocks_bytes	tests/corpus/render/text-own-encoding-differences.pdf	index=0	unit=Character	U+0042 10 34 20 16;U+00E9 30 34 20 16
+blocks_file	tests/corpus/render/text-own-encoding-differences.pdf	index=0	unit=Character	U+0042 10 34 20 16;U+00E9 30 34 20 16
+#   By a CFF program's own encoding (Adobe TN 5176, 12), 1 is A; by its Standard Encoding, bare or in OpenType, A is.
+blocks_bytes	tests/corpus/render/text-encoding-built-in-cff.pdf	index=0	unit=Character	U+0041 0 10 100 80
+blocks_file	tests/corpus/render/text-encoding-built-in-cff.pdf	index=0	unit=Character	U+0041 0 10 100 80
+blocks_bytes	tests/corpus/render/text-cff.pdf	index=0	unit=Character	U+0041 0 10 100 80
+blocks_file	tests/corpus/render/text-cff.pdf	index=0	unit=Character	U+0041 0 10 100 80
+blocks_bytes	tests/corpus/render/text-opentype.pdf	index=0	unit=Character	U+0041 0 10 100 80
+blocks_file	tests/corpus/render/text-opentype.pdf	index=0	unit=Character	U+0041 0 10 100 80
+# ISO 32000-2:2020, 9.6.5.4: without Encoding, a symbolic TrueType font's code is the lowest character its Unicode cmap
+#   maps to the glyph drawn, U+00E9 of that and U+0416, or U+F041 alone; B has no glyph.
+blocks_bytes	tests/corpus/render/text-truetype-symbolic-unicode.pdf	index=0	unit=Character	U+00E9 10 34 20 16;U+FFFD 30 34 20 16
+blocks_file	tests/corpus/render/text-truetype-symbolic-unicode.pdf	index=0	unit=Character	U+00E9 10 34 20 16;U+FFFD 30 34 20 16
+blocks_bytes	tests/corpus/render/text-truetype-symbol-unicode.pdf	index=0	unit=Character	U+F041 25 30 50 40
+blocks_file	tests/corpus/render/text-truetype-symbol-unicode.pdf	index=0	unit=Character	U+F041 25 30 50 40
+#   Without one, its (1,0) cmap gives 8E in Mac OS Roman (Annex D.2), eacute; 41 has no glyph.
+blocks_bytes	tests/corpus/render/text-truetype-symbolic-roman.pdf	index=0	unit=Character	U+00E9 10 34 20 16;U+FFFD 30 34 20 16
+blocks_file	tests/corpus/render/text-truetype-symbolic-roman.pdf	index=0	unit=Character	U+00E9 10 34 20 16;U+FFFD 30 34 20 16
+#   A (3,0) cmap names no character.
+blocks_bytes	tests/corpus/render/text-truetype-symbolic-only.pdf	index=0	unit=Character	U+FFFD 10 34 20 16;U+FFFD 30 34 20 16
+blocks_file	tests/corpus/render/text-truetype-symbolic-only.pdf	index=0	unit=Character	U+FFFD 10 34 20 16;U+FFFD 30 34 20 16
+#   A nonsymbolic one's is by StandardEncoding, A and, for 27, quoteright; then Differences give B for A.
+blocks_bytes	tests/corpus/render/text-truetype-nonsymbolic.pdf	index=0	unit=Character	U+0041 10 34 20 16;U+2019 30 34 20 16;U+0042 50 34 20 16;U+2019 70 34 20 16
+blocks_file	tests/corpus/render/text-truetype-nonsymbolic.pdf	index=0	unit=Character	U+0041 10 34 20 16;U+2019 30 34 20 16;U+0042 50 34 20 16;U+2019 70 34 20 16
+#   So is one's whose program cannot be used (9.9). Strict fails.
+blocks_bytes	tests/corpus/render/text-truetype-nonsymbolic-unusable.pdf	index=0	unit=Character	U+0041 10 34 20 16;U+2019 30 34 20 16
+blocks_file	tests/corpus/render/text-truetype-nonsymbolic-unusable.pdf	index=0	unit=Character	U+0041 10 34 20 16;U+2019 30 34 20 16
+blocks_bytes	tests/corpus/render/text-truetype-nonsymbolic-unusable.pdf	strict	index=0	unit=Character	Malformed
+blocks_file	tests/corpus/render/text-truetype-nonsymbolic-unusable.pdf	strict	index=0	unit=Character	Malformed
 # ISO 32000-2:2020, 9.3.6: invisible text fails as visible text would: under strict, a glyph named zzzz that no bundled
 #   face holds, though its font has Widths.
 blocks_bytes	tests/corpus/blocks/unheld-invisible.pdf	strict	index=0	unit=Character	Unsupported

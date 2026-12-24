@@ -60,6 +60,7 @@ declare module "node:fs/promises" {
 
 declare module "node:http" {
   export interface IncomingMessage extends AsyncIterable<Uint8Array> {
+    readonly headers: Readonly<Record<string, string | undefined>>;
     readonly method: string | undefined;
     readonly url: string | undefined;
   }

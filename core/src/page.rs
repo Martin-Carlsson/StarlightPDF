@@ -6,8 +6,10 @@
 //! [`Page::user_space_matrix`] maps them to user space. Page boundaries are in default user space
 //! (ISO 32000-2:2020, 14.11.2).
 
+mod boundary;
 pub(crate) mod display;
 mod image;
+mod scale;
 pub(crate) mod tree;
 
 use alloc::collections::BTreeMap;
@@ -403,7 +405,7 @@ impl Page {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::NotImplemented`] for a unit other than characters, [`ErrorCode::BudgetExceeded`], [`ErrorCode::CapabilityMissing`] without rendering built in, [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`] also past the work limit, [`ErrorCode::Malformed`] also for a warning under strict, [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`] for text that makes [`Page::render`] fail so, a code of unknown advance, and vertical writing.
+    /// [`ErrorCode::NotImplemented`] for a unit other than characters, [`ErrorCode::BudgetExceeded`], [`ErrorCode::CapabilityMissing`] without rendering built in, [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`] also past the work limit, [`ErrorCode::Malformed`] also for a warning under strict, [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`] for a Type 3 font's code without a width, vertical writing, and under strict text that makes [`Page::render`] fail so.
     pub fn blocks(&self, options: &BlocksOptions) -> Result<Blocks, PdfError> {
         /// The operation.
         const BLOCKS: &str = "Page::blocks";
@@ -674,7 +676,7 @@ impl Page {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::Busy`] while the sink is in use, [`ErrorCode::Cancelled`], [`ErrorCode::CapabilityMissing`] without rendering built in, [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`] also past the work limit, a size, 8 levels of supplied `CMap` files, or under strict a cap, [`ErrorCode::Malformed`] also for a warning under strict or a supplied `CMap` file that is none, [`ErrorCode::NotImplemented`] for CMYK, TIFF, HEIF and hidden layers, [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`] for text in a simple font that is not embedded without `Widths` or a standard font's name, or of a glyph a standard font's fallback lacks without `Widths`, in a composite one of a predefined `CMap` other than Identity not supplied, under strict also in a composite one that is not embedded or of a glyph its fallback font lacks, and for image codings that are not read.
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::Busy`] while the sink is in use, [`ErrorCode::Cancelled`], [`ErrorCode::CapabilityMissing`] without rendering built in, [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`] also past the work limit, a size, 8 levels of supplied `CMap` files, or under strict a cap, [`ErrorCode::Malformed`] also for a warning under strict or a supplied `CMap` file that is none, [`ErrorCode::NotImplemented`] for CMYK, TIFF, HEIF and hidden layers, [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`] for a Type 3 font's code without a width, image codings that are not read, and under strict text in a simple font that is not embedded without `Widths` or a standard font's name, in a composite one that is not embedded or of a predefined `CMap` other than Identity not supplied, or of a glyph its fallback font lacks.
     pub fn render(
         &self,
         sink: &Sink,
@@ -742,31 +744,27 @@ impl Page {
         Ok(u16::try_from(self.turned(ROTATION)?).unwrap_or_default())
     }
 
-    /// Scales the page and its content.
-    ///
-    /// Not implemented: fails with [`ErrorCode::NotImplemented`].
+    /// Scales the page, its boundaries, content and annotations about the origin of default user
+    /// space; `Rotate` and `UserUnit` stay (ISO 32000-2:2020, 14.11.2). A failure changes nothing.
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::NotImplemented`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`] for a scale not above 0 or not finite or a result that cannot be written, [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     pub fn scale_by(&self, options: &ScaleByOptions) -> Result<(), PdfError> {
-        let _: &ScaleByOptions = options;
-        Err(PdfError::new(ErrorCode::NotImplemented, "Page::scale_by"))
+        scale::by(self, options.scale)
     }
 
-    /// Sets a page boundary (crop, resize), in default user space.
-    ///
-    /// Not implemented: fails with [`ErrorCode::NotImplemented`].
+    /// Sets a page boundary (crop, resize), in default user space, as the page's own. Another box
+    /// is stored clipped to the media box; a media box set keeps the page's other boxes within it,
+    /// removing one wholly outside, and a crop box inherited wholly outside gives way to it
+    /// (ISO 32000-2:2020, 7.7.3.4, 14.11.2).
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::NotImplemented`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`] for a width or height not above 0, a number not finite or out of range, or a box other than the media box sharing no area with it, [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     pub fn set_boundary(&self, options: &SetBoundaryOptions) -> Result<(), PdfError> {
-        let _: &SetBoundaryOptions = options;
-        Err(PdfError::new(
-            ErrorCode::NotImplemented,
-            "Page::set_boundary",
-        ))
+        self.overlay.ensure_open("Page::set_boundary")?;
+        boundary::set(self, options)
     }
 
     /// Moves the page to `index`.
@@ -888,18 +886,35 @@ impl Page {
         Ok(degrees)
     }
 
-    /// Maps displayed coordinates to user space, with rotation, crop offset and `UserUnit`.
-    ///
-    /// Not implemented: fails with [`ErrorCode::NotImplemented`].
+    /// Maps displayed coordinates to default user space, with rotation, crop offset and
+    /// `UserUnit`; a `Rotate` not a multiple of 90 counts as 0 and a `UserUnit` not positive as 1
+    /// (ISO 32000-2:2020, 7.7.3.3, 8.3.2.3, 14.11.2).
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::NotImplemented`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     pub fn user_space_matrix(&self) -> Result<Matrix, PdfError> {
-        Err(PdfError::new(
-            ErrorCode::NotImplemented,
-            "Page::user_space_matrix",
-        ))
+        /// The operation.
+        const USER_SPACE_MATRIX: &str = "Page::user_space_matrix";
+        self.overlay.ensure_open(USER_SPACE_MATRIX)?;
+        let objects = self.store.objects(USER_SPACE_MATRIX);
+        let numbered = |error: PdfError| error.in_object(self.id.number);
+        let dictionary = self.overlay.resolve(objects, self.id).map_err(numbered)?;
+        if !matches!(dictionary, Object::Dictionary(_)) {
+            return Err(numbered(objects.malformed()));
+        }
+        let [m11, m12, m21, m22, dx, dy] = display::display(objects, &self.overlay, &dictionary)
+            .map_err(numbered)?
+            .matrix
+            .map(|units| display::decimal(units).parse().unwrap_or_default());
+        Ok(Matrix {
+            dx,
+            dy,
+            m11,
+            m12,
+            m21,
+            m22,
+        })
     }
 
     /// Sets the page's own `Rotate` to `degrees`, even 0, so none is inherited.
@@ -1187,7 +1202,12 @@ fn descend_once(
     for depth in 0..objects.depth_limit() {
         let level = stops.len();
         let mut kids = match link {
-            Object::Reference(id) => {
+            Object::Reference(named) => {
+                let id = if depth == 0 {
+                    tree::top(objects, overlay, named)?
+                } else {
+                    named
+                };
                 path.push(id);
                 Kids::open(objects, overlay, id, kept.get(level).map(|stop| stop.node))
                     .map_err(|error| error.in_object(id.number))?
@@ -1313,12 +1333,7 @@ pub(crate) fn find(
     // each would be decoded again (7.5.7).
     let bounds = Bounds::lookups();
     let objects = store.objects("Document::page").unchecked().within(&bounds);
-    let found = tree::wrong(objects, overlay).and_then(|wrong| {
-        wrong.map_or_else(
-            || by_count(objects, &bounds, (store, overlay), index),
-            |number| walked(objects, (store, overlay), index, number),
-        )
-    });
+    let found = looked_up(objects, &bounds, (store, overlay), index);
     objects.keep_unpacked();
     found
 }
@@ -1361,7 +1376,7 @@ fn find_stored_once(
     let (root, mut dictionary) = if let Some(&(node, ..)) = last.first() {
         (kept_root, node)
     } else {
-        stored_root(objects)?
+        stored_root(objects, overlay)?
     };
     // The nodes descended through, by id; the root, when direct, has none.
     let mut path: Vec<ObjectId> = root.into_iter().collect();
@@ -1426,32 +1441,27 @@ fn find_stored_once(
             };
             objects.within_walk(limit)?;
             let numbered = |error: PdfError| error.in_object(kid.number);
-            let child = objects
-                .dictionary(Some(Value::Reference(kid)))
-                .map_err(numbered)?;
             // The pages before, at most the index looked up, and the index, saturated.
             let stop = (dictionary, kids, place, saturated(before), saturated(at));
-            let pages = if objects.get(child, b"Kids").map_err(numbered)?.is_some() {
-                let Some((_, pages)) = tree::taken(objects, overlay, kid)? else {
-                    return Ok(Reached::Doubt);
-                };
-                pages
-            } else if left == 0 {
+            let Some((branch, pages)) = tree::taken(objects, overlay, kid)? else {
+                return Ok(Reached::Doubt);
+            };
+            if !branch && left == 0 {
                 descent.push(stop);
                 return Ok(Reached::Found((
                     Page::new(kid, store, overlay),
                     (rebuilt, root, descent),
                 )));
-            } else {
-                1
-            };
+            }
             if left < pages {
                 if path.contains(&kid) {
                     return Err(numbered(objects.malformed()));
                 }
                 path.push(kid);
                 descent.push(stop);
-                dictionary = child;
+                dictionary = objects
+                    .dictionary(Some(Value::Reference(kid)))
+                    .map_err(numbered)?;
                 break;
             }
             left = left.saturating_sub(pages);
@@ -1518,6 +1528,27 @@ fn held_rectangle(
     Ok([x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)])
 }
 
+/// [`find`] with `objects`, which reads under `bounds`.
+///
+/// # Errors
+///
+/// As [`find`].
+fn looked_up(
+    objects: Objects<'_>,
+    bounds: &Bounds,
+    (store, overlay): (&Arc<Store>, &Arc<Overlay>),
+    index: u32,
+) -> Result<Page, PdfError> {
+    if let Some(wrong) = tree::wrong(objects, overlay)? {
+        return walked(objects, (store, overlay), index, wrong);
+    }
+    let page = by_count(objects, bounds, (store, overlay), index)?;
+    // Unless it skipped a kid, which leaves the `Count`s above it wrong.
+    tree::wrong(objects, overlay)?.map_or(Ok(page), |wrong| {
+        walked(objects, (store, overlay), index, wrong)
+    })
+}
+
 /// `[left, bottom, right, top]` as a [`Rect`].
 fn rect(rectangle: [f64; 4]) -> Rect {
     let [left, bottom, right, top] = rectangle;
@@ -1582,17 +1613,28 @@ fn span(high: f64, low: f64) -> f64 {
 /// # Errors
 ///
 /// [`ErrorCode::Malformed`] for no trailer nor catalog found, a catalog or root not a dictionary or a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory.
-fn stored_root(objects: Objects<'_>) -> Result<(Option<ObjectId>, At), PdfError> {
+fn stored_root(
+    objects: Objects<'_>,
+    overlay: &Overlay,
+) -> Result<(Option<ObjectId>, At), PdfError> {
     let catalog = objects.dictionary(objects.root()?)?;
-    let root = objects.get(catalog, b"Pages")?;
+    let root = match objects.get(catalog, b"Pages")? {
+        Some(Value::Reference(named)) => {
+            Some(Value::Reference(tree::top(objects, overlay, named)?))
+        }
+        found => found,
+    };
     Ok((
         root.as_ref().and_then(Value::reference),
         objects.dictionary(root)?,
     ))
 }
 
-/// [`find`] once a walk found a wrong `Count`, at node `number`, 0 for a root written in the
-/// catalog, which records a deviation: as [`tree::walked`] finds it (ISO 32000-2:2020, 7.7.3.2).
+/// [`find`] once a walk found a wrong `Count` or skipped a kid: as [`tree::walked`] finds it
+/// (ISO 32000-2:2020, 7.7.3.2).
+///
+/// Records again the deviation of `message`, at node or kid `number`, 0 for a root written in the
+/// catalog.
 ///
 /// # Errors
 ///
@@ -1601,14 +1643,9 @@ fn walked(
     objects: Objects<'_>,
     (store, overlay): (&Arc<Store>, &Arc<Overlay>),
     index: u32,
-    number: u32,
+    (number, message): (u32, &'static str),
 ) -> Result<Page, PdfError> {
-    objects.deviation(
-        "7.7.3.2",
-        tree::WRONG,
-        (number != 0).then_some(number),
-        None,
-    )?;
+    objects.deviation("7.7.3.2", message, (number != 0).then_some(number), None)?;
     match tree::walked(objects, overlay, u64::from(index))? {
         tree::Walked::Found(cursor) => Ok(Page::new(cursor.page(), store, overlay)),
         tree::Walked::Past(_) => Err(PdfError::new(

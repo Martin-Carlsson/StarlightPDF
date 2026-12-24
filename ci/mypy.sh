@@ -15,6 +15,8 @@ if [ "${py}" = - ]; then
     -r bindings/python/requirements-dev.txt
   set -- --cache-dir "${tmp}/mypy" "$@"
 fi
+# The modules bindings/python/tests/test_protection.py imports.
+export MYPYPATH=tests/corpus-generators
 for c in deprecated exhaustive-match explicit-override ignore-without-code mutable-override possibly-undefined \
   redundant-expr redundant-self truthy-bool truthy-iterable unimported-reveal unused-awaitable unused-ignore; do
   set -- "$@" --enable-error-code "${c}"

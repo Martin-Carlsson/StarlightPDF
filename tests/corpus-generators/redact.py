@@ -1,7 +1,7 @@
 """Corpus files of tests/corpus/redact."""
 
 import struct
-from collections.abc import Collection, Iterable, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from fractions import Fraction
 
 import security
@@ -129,11 +129,47 @@ SLTEST: list[str | bytes] = [
 ]
 
 
-def truetype(character: int = 0x41, *, metrics: int = 2) -> bytes:
+def subtable(platform: int, characters: Sequence[int]) -> bytes:
+    """Return a cmap subtable mapping `characters`, ascending, to glyph 1.
+
+    Format 0 for `platform` 1, else 4 (ISO/IEC 14496-22, 5.2.1.3).
+    """
+    if platform == 1:
+        return struct.pack(">3H", 0, 262, 0) + bytes(
+            c in characters for c in range(256)
+        )
+    count = len(characters) + 1
+    power = count.bit_length() - 1
+    return struct.pack(
+        f">7H{count}HH{count}H{count}h{count}H",
+        *(4, 16 + 8 * count, 0, 2 * count),
+        *(2 << power, power, 2 * count - (2 << power)),
+        *(*characters, 0xFFFF, 0, *characters, 0xFFFF),
+        *((1 - c + 0x8000) % 0x10000 - 0x8000 for c in characters),
+        *(1, *[0] * count),
+    )
+
+
+def truetype(
+    character: int = 0x41,
+    *,
+    metrics: int = 2,
+    cmaps: Sequence[tuple[int, int, Sequence[int]]] = (),
+    changed: Mapping[bytes, bytes] | None = None,
+) -> bytes:
     """Return a TrueType program whose glyph 1, `character` in its cmap, is a square.
 
     Its `hmtx` holds `metrics`, 1 or 2, advances, each 1000 (ISO/IEC 14496-22, 5.2.4).
+    `cmaps`, ascending, replaces its (3, 1) subtable: each a platform, an encoding and
+    the characters of glyph 1.
+    Tables in `changed` replace or join its own.
     """
+    records, subtables = b"", b""
+    cmaps = cmaps or [(3, 1, [character])]
+    for platform, encoding, characters in cmaps:
+        at = 4 + 8 * len(cmaps) + len(subtables)
+        records += struct.pack(">2HI", platform, encoding, at)
+        subtables += subtable(platform, characters)
     # One contour of four on-curve points: 100,0 100,800 900,800 900,0.
     square = struct.pack(
         ">5h2H4B8h",
@@ -141,12 +177,7 @@ def truetype(character: int = 0x41, *, metrics: int = 2) -> bytes:
         *(100, 0, 800, 0, 0, 800, 0, -800),
     )
     tables = {
-        b"cmap": struct.pack(
-            ">4HI7H2HH2H2h2H",
-            *(0, 1, 3, 1, 12, 4, 32, 0, 4, 4, 1, 0),
-            *(character, 0xFFFF, 0, character, 0xFFFF),
-            *((1 - character + 0x8000) % 0x10000 - 0x8000, 1, 0, 0),
-        ),
+        b"cmap": struct.pack(">2H", 0, len(cmaps)) + records + subtables,
         b"glyf": square + b"\0\0",
         b"head": struct.pack(
             ">4I2H16x4h2H3h",
@@ -166,8 +197,16 @@ def truetype(character: int = 0x41, *, metrics: int = 2) -> bytes:
         b"loca": struct.pack(">3I", 0, 0, len(square) + 2),
         b"maxp": struct.pack(">I14H", 0x10000, 2, 4, 1, 0, 0, 2, *[0] * 8),
         b"post": struct.pack(">2I2h5I", 0x30000, 0, 0, 0, 0, 0, 0, 0, 0),
-    }
-    out = struct.pack(">I4H", 0x10000, len(tables), 128, 3, 0)
+    } | dict(changed or {})
+    power = 1 << (len(tables).bit_length() - 1)
+    out = struct.pack(
+        ">I4H",
+        0x10000,
+        len(tables),
+        16 * power,
+        power.bit_length() - 1,
+        16 * (len(tables) - power),
+    )
     body = b""
     for tag, data in sorted(tables.items()):
         padded = data + b"\0" * (-len(data) % 4)

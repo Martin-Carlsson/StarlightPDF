@@ -673,3 +673,49 @@ page_count_bytes	tests/corpus/page-count/one-page.pdf	by=Pages	count=1	part=0	ca
 page_count_file	tests/corpus/page-count/one-page.pdf	by=Pages	count=1	part=0	cancel	Cancelled
 page_count_bytes	tests/corpus/page-count/one-page.pdf	saved	cancel	Cancelled
 page_count_file	tests/corpus/page-count/one-page.pdf	saved	cancel	Cancelled
+# Salvage, ISO 32000-2:2020, 7.7.3.2: a kid missing, free or no dictionary is skipped, so of three kids two pages; strict refuses it
+page_count_bytes	tests/corpus/repair/kid-absent.pdf	2
+page_count_file	tests/corpus/repair/kid-absent.pdf	2
+page_count_bytes	tests/corpus/repair/kid-free.pdf	2
+page_count_file	tests/corpus/repair/kid-free.pdf	2
+page_count_bytes	tests/corpus/repair/kid-unparsable.pdf	2
+page_count_file	tests/corpus/repair/kid-unparsable.pdf	2
+page_count_bytes	tests/corpus/repair/kid-absent.pdf	strict	Malformed
+page_count_file	tests/corpus/repair/kid-absent.pdf	strict	Malformed
+page_count_bytes	tests/corpus/repair/kid-free.pdf	strict	Malformed
+page_count_file	tests/corpus/repair/kid-free.pdf	strict	Malformed
+page_count_bytes	tests/corpus/repair/kid-unparsable.pdf	strict	Malformed
+page_count_file	tests/corpus/repair/kid-unparsable.pdf	strict	Malformed
+# 7.3.10, 7.7.3.2: the root's second kid is a free object, so null: skipped
+page_count_bytes	tests/corpus/pages/kid-missing.pdf	1
+page_count_file	tests/corpus/pages/kid-missing.pdf	1
+# 7.5.5, 7.7.3.2: a file cut within its third page has the two before it
+page_count_bytes	tests/corpus/repair/cut-in-page.pdf	2
+page_count_file	tests/corpus/repair/cut-in-page.pdf	2
+page_count_bytes	tests/corpus/repair/cut-in-page.pdf	strict	Malformed
+page_count_file	tests/corpus/repair/cut-in-page.pdf	strict	Malformed
+# 7.5.5, 7.7.3.2: so does one whose root has ten kids, more than the objects before the cut
+page_count_bytes	tests/corpus/repair/cut-in-page-ten-kids.pdf	2
+page_count_file	tests/corpus/repair/cut-in-page-ten-kids.pdf	2
+page_count_bytes	tests/corpus/repair/cut-in-page-ten-kids.pdf	strict	Malformed
+page_count_file	tests/corpus/repair/cut-in-page-ten-kids.pdf	strict	Malformed
+# 7.7.2: the catalog's Pages names a page; the tree is the one its Parent leads up to
+page_count_bytes	tests/corpus/repair/pages-names-page.pdf	2
+page_count_file	tests/corpus/repair/pages-names-page.pdf	2
+page_count_bytes	tests/corpus/repair/pages-names-page.pdf	strict	Malformed
+page_count_file	tests/corpus/repair/pages-names-page.pdf	strict	Malformed
+# 7.5.5: a damaged trailer gives the entries before the damage; without Root the catalog is found by scanning
+page_count_bytes	tests/corpus/repair/trailer-damaged.pdf	1
+page_count_file	tests/corpus/repair/trailer-damaged.pdf	1
+page_count_bytes	tests/corpus/repair/trailer-damaged-no-table.pdf	1
+page_count_file	tests/corpus/repair/trailer-damaged-no-table.pdf	1
+page_count_bytes	tests/corpus/repair/trailer-damaged-before-root.pdf	1
+page_count_file	tests/corpus/repair/trailer-damaged-before-root.pdf	1
+page_count_bytes	tests/corpus/repair/trailer-damaged-prev-nowhere.pdf	1
+page_count_file	tests/corpus/repair/trailer-damaged-prev-nowhere.pdf	1
+page_count_bytes	tests/corpus/repair/trailer-damaged.pdf	strict	Malformed
+page_count_file	tests/corpus/repair/trailer-damaged.pdf	strict	Malformed
+page_count_bytes	tests/corpus/repair/trailer-damaged-no-table.pdf	strict	Malformed
+page_count_file	tests/corpus/repair/trailer-damaged-no-table.pdf	strict	Malformed
+page_count_bytes	tests/corpus/repair/trailer-damaged-before-root.pdf	strict	Malformed
+page_count_file	tests/corpus/repair/trailer-damaged-before-root.pdf	strict	Malformed

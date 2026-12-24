@@ -91,25 +91,26 @@ end
 end
 """
 
-# ISO 32000-2:2020, 9.10.3: a ToUnicode CMap of two-byte codes.
-WIDE_CMAP = b"""/CIDInit /ProcSet findresource begin
+
+def to_unicode(*pairs: str, last: str = "FFFF") -> bytes:
+    """Return a ToUnicode CMap of codes to `last`, `pairs` each a code and its text."""
+    return f"""/CIDInit /ProcSet findresource begin
 12 dict begin
 begincmap
 /CIDSystemInfo << /Registry (SL) /Ordering (UCS) /Supplement 0 >> def
 /CMapName /SL-UCS2 def
 /CMapType 2 def
 1 begincodespacerange
-<0000> <FFFF>
+<{"0" * len(last)}> <{last}>
 endcodespacerange
-2 beginbfchar
-<0041> <0058>
-<0102> <00E9>
+{len(pairs)} beginbfchar
+{chr(10).join(pairs)}
 endbfchar
 endcmap
 CMapName currentdict /CMap defineresource pop
 end
 end
-"""
+""".encode()
 
 
 def wide(*, cmap: bool) -> bytes:
@@ -127,7 +128,11 @@ def wide(*, cmap: bool) -> bytes:
         ),
         # Objects 6 to 9: its CIDFont, descriptor, program and CIDToGIDMap.
         *type0("Identity-H", embedded=True)[1:],
-        *([stream("<< ", WIDE_CMAP)] if cmap else []),
+        *(
+            [stream("<< ", to_unicode("<0041> <0058>", "<0102> <00E9>"))]
+            if cmap
+            else []
+        ),
     )
 
 

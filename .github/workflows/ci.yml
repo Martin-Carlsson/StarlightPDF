@@ -58,7 +58,7 @@ jobs:
           else
             git -c core.quotePath=false ls-files >"${RUNNER_TEMP}/changed"
           fi
-          sh ci/areas.sh <"${RUNNER_TEMP}/changed" >"${RUNNER_TEMP}/areas"
+          sh ci/areas.sh "${GITHUB_EVENT_NAME}" <"${RUNNER_TEMP}/changed" >"${RUNNER_TEMP}/areas"
           # A push to main checks and deploys the website if its area is selected, and nothing else.
           if [[ "${GITHUB_EVENT_NAME}" == push ]]; then
             grep -qx website "${RUNNER_TEMP}/areas" || exit 0

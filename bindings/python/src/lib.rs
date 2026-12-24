@@ -48,7 +48,9 @@ use pyo3::pybacked::PyBackedBytes;
 use pyo3::pyclass::{PyTraverseError, PyVisit};
 use pyo3::types::{PyBool, PyBytes, PyDict, PyList, PyNone, PyTuple};
 use starlightpdf::annotations::{AddAnnotationOptions, DeleteAnnotationOptions};
-use starlightpdf::arrange::{InsertBlankPageOptions, InsertPagesOptions, SplitOptions};
+use starlightpdf::arrange::{
+    ImposeOptions, InsertBlankPageOptions, InsertPagesOptions, SplitOptions,
+};
 use starlightpdf::document::{CreateOptions, OpenOptions, PageOptions, SaveOptions};
 use starlightpdf::drawing::DrawImageOptions;
 use starlightpdf::edit::ApplyRedactionsOptions;
@@ -59,7 +61,9 @@ use starlightpdf::metadata::SetInfoDictionaryOptions;
 use starlightpdf::navigation::AddBookmarkOptions;
 use starlightpdf::objects::{ObjectOptions, StreamDataOptions};
 use starlightpdf::output::{Append, AppendSinkOptions, FileSinkOptions, MemorySinkOptions};
-use starlightpdf::page::{BoundaryOptions, RotateByOptions, SetRotationOptions};
+use starlightpdf::page::{
+    BoundaryOptions, RotateByOptions, ScaleByOptions, SetBoundaryOptions, SetRotationOptions,
+};
 use starlightpdf::progress::Progress;
 use starlightpdf::rendering::RenderOptions;
 use starlightpdf::{
@@ -749,6 +753,45 @@ impl Document {
         py.detach(|| self.inner.has_changes()).into_py_result()
     }
 
+    /// A new document whose sheets hold the pages, `columns` × `rows` a sheet; `progress(done, total)` returns
+    /// `True` to go on; anything else cancels. After this document's next edit, it fails `StaleHandle`.
+    ///
+    /// # Errors
+    ///
+    /// The exception `progress` raised; a `TypeError` for an unknown keyword or a value of the wrong type; a `ValueError` for an unknown name; else a `PdfError` from [`document::Document::impose`]: [`ErrorCode::InvalidArgument`], also for an integer out of range, [`ErrorCode::NotImplemented`] for `kind` other than `"NUp"`, [`ErrorCode::Cancelled`] when `progress` returns other than `True`, [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::LossRefused`] unless `allow_loss`, [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
+    #[pyo3(signature = (progress = None, **keywords))]
+    fn impose(
+        slf: &Bound<'_, Self>,
+        py: Python<'_>,
+        progress: Option<Py<PyAny>>,
+        keywords: Option<Bound<'_, PyDict>>,
+    ) -> PyResult<Self> {
+        /// The operation.
+        const IMPOSE: &str = "Document.impose";
+        let options = keywords!(keywords, |given, key| ImposeOptions {
+            allow_loss: given.get(key, false)?,
+            columns: given.integer(key, IMPOSE)?,
+            kind: value(&given.get(key, String::from("NUp"))?)?,
+            margin: given.get(key, 0.0_f64)?,
+            rows: given.integer(key, IMPOSE)?,
+            sheet_height: given.get(key, None)?,
+            sheet_width: given.get(key, None)?,
+        });
+        let callback = progress.map(Callback::new);
+        let document = &slf.get().inner;
+        let result = py.detach(|| {
+            document.impose(
+                callback.as_ref().map::<&dyn Progress, _>(|each| each),
+                &options,
+            )
+        });
+        checked(result, &[callback.as_ref()]).map(|found| Self {
+            inner: found,
+            kept: Mutex::new(vec![slf.clone().into_any().unbind()]),
+            source: None,
+        })
+    }
+
     /// The document information dictionary.
     ///
     /// # Errors
@@ -1277,6 +1320,42 @@ impl<'py> Keywords<'py> {
     }
 }
 
+/// An affine transform: x' = m11·x + m21·y + dx, y' = m12·x + m22·y + dy.
+#[pyclass(eq, frozen, module = "starlightpdf")]
+#[derive(PartialEq)]
+struct Matrix {
+    /// Horizontal translation.
+    #[pyo3(get)]
+    dx: f64,
+    /// Vertical translation.
+    #[pyo3(get)]
+    dy: f64,
+    /// Scale of x into x'.
+    #[pyo3(get)]
+    m11: f64,
+    /// Share of x in y'.
+    #[pyo3(get)]
+    m12: f64,
+    /// Share of y in x'.
+    #[pyo3(get)]
+    m21: f64,
+    /// Scale of y into y'.
+    #[pyo3(get)]
+    m22: f64,
+}
+
+#[pymethods]
+impl Matrix {
+    /// `Matrix(m11=A, m12=B, m21=C, m22=D, dx=E, dy=F)`.
+    ///
+    /// # Errors
+    ///
+    /// When getting or showing a field raises.
+    fn __repr__(slf: &Bound<'_, Self>) -> PyResult<String> {
+        shown(slf, "Matrix", &["m11", "m12", "m21", "m22", "dx", "dy"])
+    }
+}
+
 /// An indirect object's number and generation.
 #[pyclass(eq, frozen, module = "starlightpdf")]
 #[derive(Eq, PartialEq)]
@@ -1523,6 +1602,42 @@ impl Page {
         py.detach(|| self.0.rotation()).into_py_result()
     }
 
+    /// Scales the page, its boundaries, content and annotations by `scale`, above 0.
+    ///
+    /// # Errors
+    ///
+    /// A `TypeError` unless `scale` is a number; else a `PdfError` from [`page::Page::scale_by`]: [`ErrorCode::InvalidArgument`] for a scale not above 0 or not finite or a result that cannot be written, [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
+    #[pyo3(signature = (*, scale))]
+    fn scale_by(&self, py: Python<'_>, scale: f64) -> PyResult<()> {
+        let options = record!(ScaleByOptions { scale: scale });
+        py.detach(|| self.0.scale_by(&options)).into_py_result()
+    }
+
+    /// Sets the boundary `kind`, `"Art"`, `"Bleed"`, `"Crop"`, `"Media"` or `"Trim"`, in default user space.
+    ///
+    /// # Errors
+    ///
+    /// A `TypeError` unless each number is one; a `ValueError` for an unknown `kind`; else a `PdfError` from [`page::Page::set_boundary`]: [`ErrorCode::InvalidArgument`] for a width or height not above 0, a number not finite or out of range, or a box other than the media box sharing no area with it, [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
+    #[pyo3(signature = (*, kind = "Crop", x, y, width, height))]
+    fn set_boundary(
+        &self,
+        py: Python<'_>,
+        kind: &str,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+    ) -> PyResult<()> {
+        let options = record!(SetBoundaryOptions {
+            height: height,
+            kind: value(kind)?,
+            width: width,
+            x: x,
+            y: y,
+        });
+        py.detach(|| self.0.set_boundary(&options)).into_py_result()
+    }
+
     /// Sets the rotation clockwise to `degrees`: 0, 90, 180 or 270.
     ///
     /// # Errors
@@ -1534,6 +1649,25 @@ impl Page {
             degrees: whole(degrees, "Page.set_rotation", "degrees")?,
         });
         py.detach(|| self.0.set_rotation(&options)).into_py_result()
+    }
+
+    /// Maps displayed coordinates, from the displayed top-left, to default user space.
+    ///
+    /// # Errors
+    ///
+    /// A `PdfError` from [`page::Page::user_space_matrix`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
+    #[getter]
+    fn user_space_matrix(&self, py: Python<'_>) -> PyResult<Matrix> {
+        py.detach(|| self.0.user_space_matrix())
+            .map(|matrix| Matrix {
+                dx: matrix.dx,
+                dy: matrix.dy,
+                m11: matrix.m11,
+                m12: matrix.m12,
+                m21: matrix.m21,
+                m22: matrix.m22,
+            })
+            .into_py_result()
     }
 }
 
@@ -2015,6 +2149,7 @@ fn init(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<Documents>()?;
     module.add_class::<Encryption>()?;
     module.add_class::<InfoDictionary>()?;
+    module.add_class::<Matrix>()?;
     module.add_class::<ObjectId>()?;
     module.add_class::<Page>()?;
     module.add_class::<Pages>()?;

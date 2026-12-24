@@ -11,6 +11,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::io::ErrorKind;
 use std::{fs, io};
 
+use starlightpdf::arrange::{SplitBy, SplitOptions};
 use starlightpdf::document::{Document, OpenOptions, PageOptions, SaveOptions};
 use starlightpdf::input::{BytesSourceOptions, ReadAt, ReadAtSourceOptions, Source};
 use starlightpdf::limits::{ResourcePolicy, ResourcePolicyOptions};
@@ -141,6 +142,33 @@ type Warning = (String, Option<u32>, Option<u64>);
 fn a_catalog_in_an_object_stream_is_found_without_the_xref_stream() {
     let found = read_and_render("lost-xref-stream.pdf", 1).map_err(|error| error.to_string());
     assert_eq!(found, Ok(()), "lost-xref-stream.pdf");
+}
+
+/// Updates whose damaged trailer holds `Prev` only after the damage save: the saved file opens
+/// strict without warnings, of every page, 2 where the update adds one (ISO 32000-2:2020, 7.5.5,
+/// 7.5.6).
+///
+/// # Panics
+///
+/// If a call fails, a page count differs or the saved file warns.
+#[test]
+fn a_damaged_trailer_hiding_prev_saves() {
+    saves("trailer-damaged-prev-after.pdf", 1);
+    saves("trailer-damaged-prev-after-page.pdf", 2);
+}
+
+/// A file cut 30 bytes into its third page has the two before it and saves: the saved file opens
+/// strict without warnings, of 2 pages (ISO 32000-2:2020, 7.5.5, 7.7.3.2).
+///
+/// So does one whose root has more kids than objects are left.
+///
+/// # Panics
+///
+/// If a call fails, a page count differs or the saved file warns.
+#[test]
+fn a_file_cut_within_a_page_saves() {
+    saves("cut-in-page.pdf", 2);
+    saves("cut-in-page-ten-kids.pdf", 2);
 }
 
 /// A header followed by 1,100 spaces reads the same starting early in a read as near its end
@@ -659,6 +687,40 @@ fn an_undecodable_object_stream_is_left_out_under_a_budget() {
     );
 }
 
+/// An object that cannot be parsed is saved as null (ISO 32000-2:2020, 7.3.10).
+///
+/// Page 3's `X`, object 5, no dictionary, is so saved without `allow_loss` by a save and by each
+/// split part's, each warning that it cites 7.3.10 for object 5; the saved file opens strict without
+/// warnings, of its 1 page, whose `X` is null (7.3.7).
+///
+/// # Errors
+///
+/// If a call fails, no part is made, a warning is missing or a saved file differs.
+#[test]
+fn an_unparsable_object_is_saved_as_null() -> Result<(), Box<dyn Error>> {
+    let document = open(corpus("object-unparsable.pdf")?, false)?;
+    let sink = Sink::in_memory(&MemorySinkOptions::default())?;
+    drop(document.save(&sink, None, &SaveOptions::default())?);
+    nulled(&document, &document, sink.take_bytes()?)?;
+    let source = open(corpus("object-unparsable.pdf")?, false)?;
+    let mut options = SplitOptions::default();
+    options.by = SplitBy::Pages;
+    options.count = 1;
+    let parts = source.split(&options)?;
+    let mut made = 0_u32;
+    while let Some(part) = parts.next()? {
+        let written = Sink::in_memory(&MemorySinkOptions::default())?;
+        drop(part.save(&written, None, &SaveOptions::default())?);
+        nulled(&source, &part, written.take_bytes()?)?;
+        made = made.saturating_add(1);
+    }
+    if made == 1 {
+        Ok(())
+    } else {
+        Err(format!("{made} parts").into())
+    }
+}
+
 /// Opens `bytes` leniently under a memory budget of `budget` bytes.
 ///
 /// # Errors
@@ -680,6 +742,19 @@ fn corpus(name: &str) -> Result<Vec<u8>, Box<dyn Error>> {
         "{}/../tests/corpus/repair/{name}",
         env!("CARGO_MANIFEST_DIR")
     ))?)
+}
+
+/// A content stream the end of the file cuts, raw or under `FlateDecode`, saves: the saved file
+/// opens strict without warnings, of 1 page (ISO 32000-2:2020, 7.3.8.2).
+///
+/// # Panics
+///
+/// If a call fails, a page count differs or the saved file warns.
+#[test]
+fn cut_streams_save() {
+    for name in ["stream-cut.pdf", "stream-cut-flate.pdf"] {
+        saves(name, 1);
+    }
 }
 
 /// A file cut before its `xref` keyword and one cut inside its cross-reference table read, render
@@ -804,6 +879,50 @@ fn misplaced(objects: &[(u32, Vec<u8>)], size: u32) -> Vec<u8> {
         format!("trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n").bytes(),
     );
     out
+}
+
+/// Checks the save of `saved`, `source` or a part of it, to `bytes`.
+///
+/// `source` or `saved` warns citing ISO 32000-2:2020, 7.3.10 for object 5, and `bytes` opens strict
+/// without warnings, of 1 page whose `X` is null: absent, null or a reference to null (7.3.7,
+/// 7.3.10).
+///
+/// # Errors
+///
+/// If a call fails, the warning is missing, or the saved file warns or differs.
+fn nulled(source: &Document, saved: &Document, bytes: Vec<u8>) -> Result<(), Box<dyn Error>> {
+    let mut found = warnings(source)?;
+    found.extend(warnings(saved)?);
+    if !found
+        .iter()
+        .any(|&(ref clause, number, _)| clause == "ISO 32000-2:2020, 7.3.10" && number == Some(5))
+    {
+        return Err(format!("warnings {found:?}").into());
+    }
+    let reopened = open(bytes, true)?;
+    let count = reopened.page_count()?;
+    let mut options = ObjectOptions::default();
+    options.id = reopened.page(&PageOptions::default())?.id()?;
+    let page = reopened.object(&options)?;
+    let mut tokens = page
+        .split_whitespace()
+        .skip_while(|&token| token != "/X")
+        .skip(1);
+    let null = match (tokens.next(), tokens.next(), tokens.next()) {
+        (None | Some("null"), _, _) => true,
+        (Some(number), Some(generation), Some("R")) => {
+            options.id.number = number.parse()?;
+            options.id.generation = generation.parse()?;
+            reopened.object(&options)? == "null"
+        }
+        _ => false,
+    };
+    let left = warnings(&reopened)?;
+    if (count, null, left.is_empty()) == (1, true, true) {
+        Ok(())
+    } else {
+        Err(format!("{count} pages, page {page}, warnings {left:?}").into())
+    }
 }
 
 /// Objects in stream data that crosses a 64 KiB read are not read, one before the read's end nor
@@ -1007,6 +1126,17 @@ fn resaved(name: &str) -> Result<(u32, u32, Vec<Warning>), Box<dyn Error>> {
     Ok((before, after, warnings(&saved)?))
 }
 
+/// Checks that `name`, opened leniently, has `pages` pages, and saved, opens strict without
+/// warnings, of as many.
+///
+/// # Panics
+///
+/// If a call fails, a page count differs or the saved file warns.
+fn saves(name: &str, pages: u32) {
+    let found = resaved(name).map_err(|error| error.to_string());
+    assert_eq!(found, Ok((pages, pages, Vec::new())), "{name}");
+}
+
 /// The bytes read of `bytes` opened leniently under the default policy, then given to `then` if
 /// the open succeeds.
 fn served(bytes: Vec<u8>, then: impl FnOnce(&Document)) -> u64 {
@@ -1021,6 +1151,19 @@ fn served(bytes: Vec<u8>, then: impl FnOnce(&Document)) -> u64 {
         then(&document);
     }
     counting.served.load(Ordering::Relaxed)
+}
+
+/// Files whose page tree root's second kid is missing, free or no dictionary save: the saved file
+/// opens strict without warnings, of the 2 pages left (ISO 32000-2:2020, 7.7.3.2).
+///
+/// # Panics
+///
+/// If a call fails, a page count differs or the saved file warns.
+#[test]
+fn skipped_kids_save() {
+    for name in ["kid-absent.pdf", "kid-free.pdf", "kid-unparsable.pdf"] {
+        saves(name, 2);
+    }
 }
 
 /// A zlib stream of `data`, not empty, in stored blocks (RFC 1950, 2.2 and 8.2; RFC 1951,
