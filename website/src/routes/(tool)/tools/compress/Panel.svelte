@@ -11,7 +11,7 @@ import Icon from "../../parts/Icon.svelte";
 import LossNote from "../../parts/LossNote.svelte";
 import ResolutionField from "../../parts/ResolutionField.svelte";
 import SliderField from "../../parts/SliderField.svelte";
-import { namesOf, noted } from "../../parts/text.ts";
+import { changeText, namesOf, noted } from "../../parts/text.ts";
 import type { PanelProps } from "../../tools.ts";
 import PanelForm from "../PanelForm.svelte";
 import { compress } from "./compress.ts";
@@ -40,7 +40,7 @@ function sizesOf(files: readonly DeskFile[]): string[] {
     name: `All ${sizes.length} files`,
   };
   return [...listed, ...(sizes.length > 1 ? [all] : [])].map(
-    ({ after, before, name }) => `${name}: ${formatFileSize(before)} → ${formatFileSize(after)}`,
+    ({ after, before, name }) => `${name}: ${changeText(formatFileSize(before), formatFileSize(after))}`,
   );
 }
 
