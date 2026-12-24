@@ -1,6 +1,7 @@
 # Text
 
-Read a page's text as characters, words, lines, paragraphs or columns, with their positions.
+Read a page's text as characters, words, lines, paragraphs or columns, with their positions, or convert a document's
+text to plain text, Markdown or HTML.
 
 ```rust
 use std::io::{self, Write as _};
@@ -59,7 +60,7 @@ display.
 
 ## Usage
 
-The example below continues the first one on this page, where `input.pdf` shows the text "AB".
+Each example below continues the first one on this page, where `input.pdf` shows the text "AB".
 
 ### Join the text
 
@@ -79,6 +80,33 @@ console.log(text); // AB
 ```python
 text = "".join(block.text for block in page.blocks(unit="Character"))
 sys.stdout.write(f"{text}\n")  # AB
+```
+
+### Convert to Markdown
+
+```rust
+use starlightpdf::extract::{ConvertToOptions, OutputFormat};
+use starlightpdf::output::{MemorySinkOptions, Sink};
+
+let markdown = Sink::in_memory(&MemorySinkOptions::default())?;
+let mut options = ConvertToOptions::default();
+options.format = OutputFormat::Markdown;
+document.convert_to(&markdown, None, &options)?;
+io::stdout().write_all(&markdown.take_bytes()?)?; // AB
+```
+```ts
+import { Sink } from "starlightpdf";
+
+const markdown = await Sink.inMemory();
+await document.convertTo(markdown, null, { format: "Markdown" });
+process.stdout.write(await markdown.takeBytes()); // AB
+```
+```python
+from starlightpdf import Sink
+
+markdown = Sink.in_memory()
+document.convert_to(markdown, format="Markdown")
+sys.stdout.write(markdown.take_bytes().decode())  # AB
 ```
 
 ## API reference
@@ -141,6 +169,66 @@ Fails with:
 - `Unsupported` for a Type 3 font's character code without a width, and vertical writing; under `strict`, also for
   text that makes `Page.render` fail so.
 
+### `Document.convert_to`
+
+Writes the text of the pages to a [sink](/docs/features/sinks), a page at a time: the paragraphs and headings
+`Page.blocks` gives with unit `Paragraph`.
+
+```rust
+pub fn convert_to(
+    &self,
+    sink: &Sink,
+    progress: Option<&dyn Progress>,
+    options: &ConvertToOptions,
+) -> Result<(), PdfError>
+```
+```ts
+convertTo(sink: Sink, progress?: Progress | null, options?: ConvertToOptions): Promise<void>
+```
+```python
+def convert_to(
+    self,
+    sink: Sink,
+    progress: Callable[[int, int], bool] | None = None,
+    *,
+    format: OutputFormat = "Text",
+    pages: list[int] | None = None,
+) -> None
+```
+
+| Option   | Type                                                 | Default   | Description                                                                                            |
+| -------- | ---------------------------------------------------- | --------- | ------------------------------------------------------------------------------------------------------ |
+| `format` | [`OutputFormat`](/docs/reference/types#outputformat) | `Text`    | `Text`, `Markdown` or `Html`.                                                                          |
+| `pages`  | integer list                                         | all pages | Indexes of the pages to write, in this order; a page listed twice is written twice, empty writes none. |
+
+The output is UTF-8 without a byte order mark, each line ending in U+000A. Tab, LF, VT, FF and CR in a paragraph are
+written as a space.
+
+- `Text`: each line of a paragraph on its own line, an empty line between paragraphs, U+000C between pages. A heading
+  is a paragraph.
+- `Markdown` (CommonMark 0.31.2): each paragraph on one line, a heading of level n after n `#` and a space, an empty
+  line between blocks, nothing between pages. A backslash escapes ``\ ` * _ [ ] < > & # ~``, and at a block's start
+  `-`, `+`, or `.` or `)` after digits; leading and trailing spaces are dropped.
+- `Html`: one document with `<meta charset="utf-8">` and the document's title, a `<section>` per page, in it an `<h1>`
+  to `<h6>` per heading and a `<p>` per paragraph. `&`, `<` and `>` become `&amp;`, `&lt;` and `&gt;`.
+
+A page without text writes nothing in `Text` and `Markdown`, an empty `<section>` in `Html`.
+
+`progress` counts pages; each page's bytes reach the sink before it is counted. See
+[Progress and cancellation](/docs/concepts/long-operations).
+
+Converting needs the conversion capability: the Rust feature `conversion` (on by default; it needs `rendering`), the
+`starlightpdf` npm entry point, and every Python wheel.
+
+Fails with:
+
+- `InvalidArgument` for a page past the last.
+- `NotImplemented` for `Docx`, `Xlsx`, `Json` and `Xml`.
+- `CapabilityMissing` without the conversion capability.
+- `Cancelled` when `progress` returns `false`.
+- `Busy` while another operation writes to the sink.
+- `LimitExceeded` and `Unsupported` as `Page.blocks`.
+
 ## Limits
 
 - Order comes from layout alone, not the structure tree or `ActualText`; right-to-left text stays in display order;
@@ -148,5 +236,7 @@ Fails with:
 - Vertical writing fails `Unsupported`.
 - Text in a predefined CMap other than Identity that you did not [supply](/docs/features/open), and what follows it on
   the line, is left out with a warning.
-- `Page.text`, `Page.tables`, `Document.search`, `Document.convert_to` and `Document.recognize` (OCR) exist in Rust
-  only and fail `NotImplemented`. See [Not yet implemented](/docs/reference/unimplemented).
+- `convert_to` writes paragraphs and headings only: no images, tables, lists, links, bold or italic. Heading levels
+  are per page, as `Page.blocks` gives them. Word, Excel, JSON and XML fail `NotImplemented`.
+- `Page.text`, `Page.tables`, `Document.search` and `Document.recognize` (OCR) exist in Rust only and fail
+  `NotImplemented`. See [Not yet implemented](/docs/reference/unimplemented).

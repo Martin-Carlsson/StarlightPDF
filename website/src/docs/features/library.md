@@ -36,7 +36,7 @@ sys.stdout.write(f"{major}.{minor}\n")
 
 ### Check for rendering
 
-Rendering is a capability a build can leave out: the Rust crate without its `rendering` feature, or the npm entry point `starlightpdf/without-rendering`. Check before you render; a call that needs it fails `CapabilityMissing`. See [Installation](/docs/installation#rendering).
+Rendering, and conversion, which needs it, are capabilities a build can leave out: the Rust crate without its `rendering` or `conversion` feature, or the npm entry point `starlightpdf/without-rendering`, which has neither. Check before you render; a call that needs it fails `CapabilityMissing`. See [Installation](/docs/installation#rendering).
 
 ```ts alone
 import { capabilities } from "starlightpdf/without-rendering";
@@ -69,7 +69,7 @@ Never fails.
 
 ### `capabilities`
 
-The capabilities this build includes. Today the list is `Rendering` or empty.
+The capabilities this build includes. Today the list is `Conversion` and `Rendering`, `Rendering` alone, or empty.
 
 ```rust
 // starlightpdf
@@ -105,13 +105,13 @@ Returns a `Version`. Fails with `InvalidHeader` unless `bytes` begins `%PDF-1.n`
 
 A part of the library a build can leave out.
 
-| Variant      | Meaning                           | Status                           |
-| ------------ | --------------------------------- | -------------------------------- |
-| `Conversion` | Conversion in and out             | Never reported yet               |
-| `Ocr`        | Text recognition                  | Never reported yet               |
-| `Printing`   | Sending to a printer              | Never reported yet               |
-| `Rendering`  | Rasterizing and vector export     | Reported with rendering built in |
-| `Signing`    | Creating and verifying signatures | Never reported yet               |
+| Variant      | Meaning                           | Status                            |
+| ------------ | --------------------------------- | --------------------------------- |
+| `Conversion` | Conversion in and out             | Reported with conversion built in |
+| `Ocr`        | Text recognition                  | Never reported yet                |
+| `Printing`   | Sending to a printer              | Never reported yet                |
+| `Rendering`  | Rasterizing and vector export     | Reported with rendering built in  |
+| `Signing`    | Creating and verifying signatures | Never reported yet                |
 
 Rust: `starlightpdf::Capability`, with `name()` and `FromStr`. JavaScript and Python: the variant's name as a string.
 
@@ -128,4 +128,4 @@ Rust: `starlightpdf::Version { major, minor }`. JavaScript: `[major, minor]`. Py
 
 ## Limits
 
-- `capabilities` reports only `Rendering`; the other capabilities do not exist in any build yet.
+- `capabilities` reports only `Conversion` and `Rendering`; the other capabilities do not exist in any build yet.

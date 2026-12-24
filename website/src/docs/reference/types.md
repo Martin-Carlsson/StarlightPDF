@@ -126,7 +126,7 @@ A page boundary for [`Page.boundary`](/docs/features/pages) and [`Page.set_bound
 
 A part a build can include, from [`capabilities`](/docs/features/library): `Conversion`, `Ocr`, `Printing`, `Rendering`, `Signing`.
 
-Only `Rendering` exists today: builds with rendering report `[Rendering]`, builds without it report none.
+Only `Conversion` and `Rendering` exist today: default builds report `[Conversion, Rendering]`, builds without conversion `[Rendering]`, builds without rendering none.
 
 ## Cipher
 
@@ -259,6 +259,10 @@ A whole-file optimization in [`Document.save`](/docs/features/save)'s `optimizat
 | `ObjectStreams`   | yes   | Packs objects into object streams behind a cross-reference stream where smaller (PDF 1.5 and later). |
 | `SubsetFonts`     | yes   | Removes glyphs no content shows from embedded TrueType and CFF fonts.                                |
 | `Linearize`       | no    | Fast web view. Fails `NotImplemented`.                                                               |
+
+## OutputFormat
+
+The format of [`Document.convert_to`](/docs/features/text): `Docx`, `Html`, `Json`, `Markdown`, `Text` (default), `Xlsx`, `Xml`. `Text`, `Markdown` and `Html` work; the others fail `NotImplemented`.
 
 ## Permission
 

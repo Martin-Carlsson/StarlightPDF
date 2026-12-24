@@ -74,7 +74,9 @@ Design decisions are recorded in [`.architecture-decisions/`](.architecture-deci
 - 💤 **Tables:** detect and extract to rows and columns
 - 💤 **Images:** extract embedded images in original format, or convert on export to PNG, JPEG, TIFF, HEIC/HEIF
 - 👨‍💻 **Other content:** vector graphics, attachments, links, bookmarks, form data, annotations, embedded fonts
-- 💤 **Conversion out:** to Markdown, HTML, XML, JSON, Word, Excel, plain text
+- 👨‍💻 **Conversion out:**
+  - ✅ Plain text, Markdown, HTML
+  - 💤 XML, JSON, Word, Excel
 - 💤 **OCR:** recognize text in scanned pages, add a searchable text layer
 - 💤 **Search:** find text, regular expressions, return hit positions
 
