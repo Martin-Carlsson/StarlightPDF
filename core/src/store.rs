@@ -2596,6 +2596,12 @@ impl<'store> Objects<'store> {
         }
     }
 
+    /// The offset of the newest cross-reference section, as `startxref` gives it (ISO
+    /// 32000-2:2020, 7.5.5).
+    pub(crate) const fn newest(self) -> u64 {
+        self.store.newest
+    }
+
     /// Object `id` in canonical syntax, a stream's dictionary for a stream; `null` when free or
     /// missing (ISO 32000-2:2020, 7.3.10).
     ///
@@ -3552,6 +3558,11 @@ impl<'store> Objects<'store> {
             Trailer::Salvaged(offset, kept) if at == At::new(offset, None) => Some(kept),
             Trailer::Dictionary(_) | Trailer::Salvaged(..) | Trailer::Scanned(..) => None,
         }
+    }
+
+    /// Whether the newest trailer is damaged, read only up to the damage (ISO 32000-2:2020, 7.5.5).
+    pub(crate) const fn salvaged_trailer(self) -> bool {
+        matches!(self.store.trailer, Trailer::Salvaged(..))
     }
 
     /// Where the first `endstream` from `start` lies, if any.

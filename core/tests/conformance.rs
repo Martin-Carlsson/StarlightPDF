@@ -8,6 +8,10 @@ mod blocks;
 mod bookmarks;
 #[path = "conformance/decode.rs"]
 mod decode;
+#[path = "conformance/draw.rs"]
+mod draw;
+#[path = "conformance/forms.rs"]
+mod forms;
 #[path = "conformance/insert.rs"]
 mod insert;
 #[path = "conformance/lzw.rs"]
@@ -20,6 +24,8 @@ mod redact;
 mod render;
 #[path = "conformance/sfnt.rs"]
 mod sfnt;
+#[path = "conformance/signatures.rs"]
+mod signatures;
 #[path = "conformance/suite.rs"]
 mod suite;
 
@@ -484,6 +490,9 @@ struct Case {
     strict: bool,
 }
 
+/// A family's `call`: operation, whether from a file, path, arguments and expected outcome.
+type Delegate = fn(&str, bool, &str, &[&str], &str) -> Result<String, String>;
+
 /// Why a case gives no value: a library error, whose code is the value, or a fault of the case.
 #[derive(Debug)]
 enum Failure {
@@ -576,6 +585,12 @@ fn call(operation: &str, args: &[&str], expected: &str) -> Result<String, String
             ),
         );
     }
+    if matches!(operation, "draw_path" | "draw_text") {
+        let (&relative, rest) = args
+            .split_first()
+            .ok_or_else(|| format!("{operation} takes a path"))?;
+        return draw::call(operation, relative, rest, expected);
+    }
     let unknown = || format!("unknown operation '{operation}'");
     // These read no file, so take no `_bytes` or `_file`.
     let alone = ["create", "draw_image", "insert_blank_page"];
@@ -591,29 +606,20 @@ fn call(operation: &str, args: &[&str], expected: &str) -> Result<String, String
         }
         found
     };
-    if family == "render" && operation != family {
+    let family_call: Option<Delegate> = match family {
+        "render" => Some(render::call),
+        "blocks" => Some(blocks::call),
+        "bookmarks" => Some(bookmarks::call),
+        "fields" => Some(forms::call),
+        "signatures" => Some(signatures::call),
+        "insert_pages" => Some(insert::call),
+        _ => None,
+    };
+    if let Some(delegate) = family_call.filter(|_| operation != family) {
         let (&relative, rest) = args
             .split_first()
             .ok_or_else(|| format!("{operation} takes a path"))?;
-        return render::call(operation, file, relative, rest, expected);
-    }
-    if family == "blocks" && operation != family {
-        let (&relative, rest) = args
-            .split_first()
-            .ok_or_else(|| format!("{operation} takes a path"))?;
-        return blocks::call(operation, file, relative, rest, expected);
-    }
-    if family == "bookmarks" && operation != family {
-        let (&relative, rest) = args
-            .split_first()
-            .ok_or_else(|| format!("{operation} takes a path"))?;
-        return bookmarks::call(operation, file, relative, rest, expected);
-    }
-    if family == "insert_pages" && operation != family {
-        let (&relative, rest) = args
-            .split_first()
-            .ok_or_else(|| format!("{operation} takes a path"))?;
-        return insert::call(operation, file, relative, rest, expected);
+        return delegate(operation, file, relative, rest, expected);
     }
     if matches!(family, "annotate" | "redact") && operation != family {
         let (&relative, rest) = args
@@ -646,8 +652,8 @@ fn call(operation: &str, args: &[&str], expected: &str) -> Result<String, String
         }
         "insert_blank_page" => inserted(&case),
         "create" => created(&case),
-        "draw_image" => drawn(relative, &case),
-        _ => perform(family, &case, source(relative, file)?, expected),
+        "draw_image" => drawn(relative, &case, expected),
+        _ => perform(family, &case, relative, file, expected),
     };
     match result {
         Ok(value) => Ok(value),
@@ -785,11 +791,12 @@ fn combine(operation: &str, family: &str, case: &Case) -> Result<(), String> {
     Ok(())
 }
 
-/// Creates a document with `case`'s version, inserts its pages, with `saved` saves and reopens; gives its version.
+/// Creates a document with `case`'s version, inserts its pages, with `saved` saves with its `mode=` and reopens; gives
+/// its version.
 ///
 /// # Errors
 ///
-/// The failure of the first call that fails, or a case failure if two saves differ.
+/// The failure of the first call that fails, or a case failure for `mode=` without `saved` or if two saves differ.
 fn created(case: &Case) -> Result<String, Failure> {
     let mut options = CreateOptions::default();
     options.version = case.save.version;
@@ -797,8 +804,13 @@ fn created(case: &Case) -> Result<String, Failure> {
     for page in &case.pages {
         drop(document.insert_blank_page(page)?);
     }
+    if has(case, "mode") && !has(case, "saved") {
+        return Err(Failure::Case(String::from("mode= needs saved")));
+    }
     if has(case, "saved") {
-        document = reopen(twice(&document, &SaveOptions::default(), None, case)?, case)?;
+        let mut save = SaveOptions::default();
+        save.mode = case.save.mode;
+        document = reopen(twice(&document, &save, None, case)?, case)?;
     }
     let version = document.version()?;
     Ok(format!("{}.{}", version.major, version.minor))
@@ -930,12 +942,12 @@ fn disagreements(cases: &[(String, &str)]) -> Vec<String> {
 }
 
 /// Draws `path`'s image as `case` says, `draws=` times, on page `index=` of the PDF `on=` or else on a new
-/// document's one page, saves, reopens and reads `read=`.
+/// document's one page, saves, reopens and reads `read=`; `read=render` as [`draw::read`].
 ///
 /// # Errors
 ///
 /// The failure of the first call that fails, or a case failure if a file cannot be read, two saves differ or the image cannot be read.
-fn drawn(path: &str, case: &Case) -> Result<String, Failure> {
+fn drawn(path: &str, case: &Case, expected: &str) -> Result<String, Failure> {
     let (document, page) = if let Some(on) = case.on.as_deref() {
         let document = open(&from_bytes(on)?, case)?;
         turned(&document, case)?;
@@ -950,7 +962,7 @@ fn drawn(path: &str, case: &Case) -> Result<String, Failure> {
         turned(&document, case)?;
         (document, page)
     };
-    if !READS.contains(&case.read.as_str()) {
+    if !READS.contains(&case.read.as_str()) && case.read != "render" {
         return Err(Failure::Case(format!(
             "draw_image cannot read {}",
             case.read
@@ -959,7 +971,12 @@ fn drawn(path: &str, case: &Case) -> Result<String, Failure> {
     let image = from_bytes(path)?;
     let mask = case.mask.as_deref().map(from_bytes).transpose()?;
     for _ in 0..case.draws.max(1) {
-        page.draw_image(&image, mask.as_ref(), None, &case.draw)?;
+        draw::attempt(&document, expected, || {
+            page.draw_image(&image, mask.as_ref(), None, &case.draw)
+        })?;
+    }
+    if case.read == "render" {
+        return draw::read(&document, case.index, "render", None, expected);
     }
     let saved = reopen(twice(&document, &SaveOptions::default(), None, case)?, case)?;
     image_read(&saved, case.index, &case.read)
@@ -1598,12 +1615,22 @@ fn keys(family: &str) -> Option<(Vec<&'static str>, &'static [&'static str])> {
             ));
         }
         "save" => {
-            return Some(([OPEN.as_slice(), &SAVE, &["closed", "read"]].concat(), &[]));
+            return Some((
+                [
+                    OPEN.as_slice(),
+                    &SAVE,
+                    &SET_INFO,
+                    &EDITS,
+                    &["closed", "read"],
+                ]
+                .concat(),
+                &[],
+            ));
         }
         "split" => return Some(([OPEN.as_slice(), &SPLIT, &["closed"]].concat(), &[])),
         "impose" => return Some(([OPEN.as_slice(), &IMPOSE, &["cancel"]].concat(), &[])),
         "insert_blank_page" => return Some((vec!["page"], &[])),
-        "create" => return Some((vec!["page", "saved", "version"], &[])),
+        "create" => return Some((vec!["mode", "page", "saved", "version"], &[])),
         "draw_image" => return Some((DRAW.into_iter().chain(EDITS).collect(), &["read"])),
         _ => return None,
     };
@@ -1987,8 +2014,10 @@ fn path(operation: &str, args: &[&str]) -> Result<String, String> {
     Ok(format!("{ROOT}/{relative}"))
 }
 
-/// Opens `source` with `case`'s options, edits it, performs `family`, after `saved` or `part=` on the document saved
-/// with its save options, after `imposed` on [`sheets`]; with `closed`, a save or split closes it first.
+/// Opens the file at `relative`, with `file` as a file source, and performs `family` on it.
+///
+/// It opens with `case`'s options, edits, and performs `family`, after `saved` or `part=` on the document saved with its
+/// save options, after `imposed` on [`sheets`]; with `closed`, a save or split closes it first.
 ///
 /// Without rendering, a save that needs it must fail `CapabilityMissing` with the document unchanged, and gives
 /// `expected`.
@@ -1999,10 +2028,11 @@ fn path(operation: &str, args: &[&str]) -> Result<String, String> {
 fn perform(
     family: &str,
     case: &Case,
-    source: Result<Source, PdfError>,
+    relative: &str,
+    file: bool,
     expected: &str,
 ) -> Result<String, Failure> {
-    let found = source?;
+    let found = source(relative, file).map_err(Failure::Case)??;
     let document = open(&found, case)?;
     if case.seen.iter().any(|key| SET_INFO.contains(&key.as_str())) {
         document.set_info_dictionary(&case.info)?;
@@ -2020,6 +2050,12 @@ fn perform(
             return match case.read.as_str() {
                 "size" => optimize::size(&document, &case.save, case.cancel, expected),
                 "layout" => optimize::layout(&twice(&document, &case.save, case.cancel, case)?),
+                "update" => {
+                    let path = format!("{ROOT}/{relative}");
+                    let before =
+                        fs::read(&path).map_err(|err| Failure::Case(format!("{path}: {err}")))?;
+                    optimize::update(&before, &twice(&document, &case.save, case.cancel, case)?)
+                }
                 "warnings" => {
                     render::within_render(&document, &open(&found, case)?, case, expected)
                 }
@@ -2413,7 +2449,7 @@ fn set(case: &mut Case, key: &str, value: &str) -> Option<()> {
         "y" => case.draw.y = real()?,
         "width" => case.draw.width = Some(real()?),
         "height" => case.draw.height = Some(real()?),
-        "opacity" => case.draw.opacity = Some(real()?),
+        "opacity" => case.draw.opacity = Some(draw::number(value)?),
         "ignore_orientation" => case.draw.ignore_orientation = true,
         "format" => case.draw.format = Some(lookup(&FORMATS, value)?),
         "frame" => case.draw.frame = integer(value)?,
@@ -2421,8 +2457,9 @@ fn set(case: &mut Case, key: &str, value: &str) -> Option<()> {
         "mask" => case.mask = text(),
         "on" => case.on = text(),
         "read" => {
-            (READS.contains(&value) || matches!(value, "layout" | "size" | "warnings"))
-                .then_some(())?;
+            (READS.contains(&value)
+                || matches!(value, "layout" | "render" | "size" | "update" | "warnings"))
+            .then_some(())?;
             case.read = String::from(value);
         }
         "name" => case.name = String::from(value),

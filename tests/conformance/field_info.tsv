@@ -1,0 +1,20 @@
+# operation	path	argument…	expected
+# fields_bytes, fields_file: the steps, reads and results fields.tsv describes.
+# ISO 32000-2:2020, 12.7.4.1, 12.7.5: V, inherited by a kid; a button's state; Opt's export values as choices, a
+#   multi-select list's values joined by line feeds
+fields_bytes	tests/corpus/forms/info.pdf	show=value,choices	Name value=Ada Lovelace choices= | Pick value=2 choices=One;2 | Group.one value=Shared choices= | Many value=One\nThree choices=One;Two;Three | Agree value=Yes choices=
+fields_file	tests/corpus/forms/info.pdf	show=value,choices	Name value=Ada Lovelace choices= | Pick value=2 choices=One;2 | Group.one value=Shared choices= | Many value=One\nThree choices=One;Two;Three | Agree value=Yes choices=
+# 12.7.4.1: Ff bits 1 and 2, inherited, and TU
+fields_bytes	tests/corpus/forms/info.pdf	show=read_only,required,tooltip	Name read_only=true required=true tooltip=Your name | Pick read_only=false required=true tooltip= | Group.one read_only=true required=false tooltip= | Many read_only=false required=false tooltip= | Agree read_only=false required=false tooltip=
+fields_file	tests/corpus/forms/info.pdf	show=read_only,required,tooltip	Name read_only=true required=true tooltip=Your name | Pick read_only=false required=true tooltip= | Group.one read_only=true required=false tooltip= | Many read_only=false required=false tooltip= | Agree read_only=false required=false tooltip=
+# 12.6.3, 12.6.4.17: the JavaScript of AA's C, F and V as text: a literal string, a stream, a UTF-16BE string
+fields_bytes	tests/corpus/forms/info.pdf	show=calculation_script,format_script,validation_script	Name calculation_script=event.value = 1; format_script=event.value = "x"; validation_script=event.rc = true; | Pick calculation_script= format_script= validation_script= | Group.one calculation_script= format_script= validation_script= | Many calculation_script= format_script= validation_script= | Agree calculation_script= format_script= validation_script=
+fields_file	tests/corpus/forms/info.pdf	show=calculation_script,format_script,validation_script	Name calculation_script=event.value = 1; format_script=event.value = "x"; validation_script=event.rc = true; | Pick calculation_script= format_script= validation_script= | Group.one calculation_script= format_script= validation_script= | Many calculation_script= format_script= validation_script= | Agree calculation_script= format_script= validation_script=
+# 12.5.2, 14.11.2: the first widget's page and Rect as displayed, also on a page turned 90 (7.7.3.3)
+fields_bytes	tests/corpus/forms/info.pdf	show=page,rect	Name page=1 rect=30,20,20,100 | Pick page=0 rect=10,140,100,50 | Group.one page=0 rect=10,80,50,20 | Many page=0 rect=110,20,80,80 | Agree page=0 rect=110,150,40,40
+fields_file	tests/corpus/forms/info.pdf	show=page,rect	Name page=1 rect=30,20,20,100 | Pick page=0 rect=10,140,100,50 | Group.one page=0 rect=10,80,50,20 | Many page=0 rect=110,20,80,80 | Agree page=0 rect=110,150,40,40
+fields_bytes	tests/corpus/split/form-fields.pdf	show=kind,page,rect	Name kind=Text page=0 rect=10,170,90,20
+fields_file	tests/corpus/split/form-fields.pdf	show=kind,page,rect	Name kind=Text page=0 rect=10,170,90,20
+# 7.9.3, 12.7.5.3: V as a text stream, Flate compressed in PDFDocEncoding, and in UTF-16BE
+fields_bytes	tests/corpus/forms/stream-value.pdf	show=value	Plain value=Ada Lovelace | Wide value=Malmö
+fields_file	tests/corpus/forms/stream-value.pdf	show=value	Plain value=Ada Lovelace | Wide value=Malmö

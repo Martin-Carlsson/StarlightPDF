@@ -1,0 +1,39 @@
+# operation	arguments	expected
+# draw_path and draw_text as draw_path.tsv and draw_text.tsv say.
+# ISO 32000-2:2020, 7.7.3.3, 14.11.2: on the pages of Rotate 90, 180 and 270, of a CropBox, of one and Rotate 90, and of UserUnit 2,
+#   the square's edges are at 20 and 70 and its stroke covers the 4 rows and columns about each; the green mark at 75,20 tells
+#   x from y
+draw_path	tests/corpus/images/pages.pdf	index=0	path=M 20 20 H 70 V 70 H 20 Z	fill=#ff0000	stroke=#0000ff	stroke_width=4	then	path=M 75 20 H 85 V 30 H 75 Z	fill=#00ff00	read=render	100x200 45,17=ffffff 45,18=0000ff 45,21=0000ff 45,22=ff0000 45,67=ff0000 45,68=0000ff 45,71=0000ff 45,72=ffffff 17,45=ffffff 18,45=0000ff 21,45=0000ff 22,45=ff0000 67,45=ff0000 68,45=0000ff 71,45=0000ff 72,45=ffffff 80,25=00ff00 25,80=ffffff
+draw_path	tests/corpus/images/pages.pdf	index=1	path=M 20 20 H 70 V 70 H 20 Z	fill=#ff0000	stroke=#0000ff	stroke_width=4	then	path=M 75 20 H 85 V 30 H 75 Z	fill=#00ff00	read=render	200x100 45,17=ffffff 45,18=0000ff 45,21=0000ff 45,22=ff0000 45,67=ff0000 45,68=0000ff 45,71=0000ff 45,72=ffffff 17,45=ffffff 18,45=0000ff 21,45=0000ff 22,45=ff0000 67,45=ff0000 68,45=0000ff 71,45=0000ff 72,45=ffffff 80,25=00ff00 25,80=ffffff
+draw_path	tests/corpus/images/pages.pdf	index=2	path=M 20 20 H 70 V 70 H 20 Z	fill=#ff0000	stroke=#0000ff	stroke_width=4	then	path=M 75 20 H 85 V 30 H 75 Z	fill=#00ff00	read=render	100x200 45,17=ffffff 45,18=0000ff 45,21=0000ff 45,22=ff0000 45,67=ff0000 45,68=0000ff 45,71=0000ff 45,72=ffffff 17,45=ffffff 18,45=0000ff 21,45=0000ff 22,45=ff0000 67,45=ff0000 68,45=0000ff 71,45=0000ff 72,45=ffffff 80,25=00ff00 25,80=ffffff
+draw_path	tests/corpus/images/pages.pdf	index=3	path=M 20 20 H 70 V 70 H 20 Z	fill=#ff0000	stroke=#0000ff	stroke_width=4	then	path=M 75 20 H 85 V 30 H 75 Z	fill=#00ff00	read=render	200x100 45,17=ffffff 45,18=0000ff 45,21=0000ff 45,22=ff0000 45,67=ff0000 45,68=0000ff 45,71=0000ff 45,72=ffffff 17,45=ffffff 18,45=0000ff 21,45=0000ff 22,45=ff0000 67,45=ff0000 68,45=0000ff 71,45=0000ff 72,45=ffffff 80,25=00ff00 25,80=ffffff
+draw_path	tests/corpus/images/pages.pdf	index=4	path=M 20 20 H 70 V 70 H 20 Z	fill=#ff0000	stroke=#0000ff	stroke_width=4	then	path=M 75 20 H 85 V 30 H 75 Z	fill=#00ff00	read=render	100x200 45,17=ffffff 45,18=0000ff 45,21=0000ff 45,22=ff0000 45,67=ff0000 45,68=0000ff 45,71=0000ff 45,72=ffffff 17,45=ffffff 18,45=0000ff 21,45=0000ff 22,45=ff0000 67,45=ff0000 68,45=0000ff 71,45=0000ff 72,45=ffffff 80,25=00ff00 25,80=ffffff
+draw_path	tests/corpus/images/pages.pdf	index=5	path=M 20 20 H 70 V 70 H 20 Z	fill=#ff0000	stroke=#0000ff	stroke_width=4	then	path=M 75 20 H 85 V 30 H 75 Z	fill=#00ff00	read=render	400x200 45,17=ffffff 45,18=0000ff 45,21=0000ff 45,22=ff0000 45,67=ff0000 45,68=0000ff 45,71=0000ff 45,72=ffffff 17,45=ffffff 18,45=0000ff 21,45=0000ff 22,45=ff0000 67,45=ff0000 68,45=0000ff 71,45=0000ff 72,45=ffffff 80,25=00ff00 25,80=ffffff
+# 8.4.2: on a page whose content leaves a cm scaling by 2, its image, 2 points wide at the bottom left, keeps its 4 greys, from
+#   the resources the page inherits
+draw_path	tests/corpus/images/pages.pdf	index=6	path=M 20 20 H 70 V 70 H 20 Z	fill=#ff0000	read=render	200x100 0,98=000000 1,98=404040 0,99=808080 1,99=c0c0c0 20,20=ff0000 69,20=ff0000 20,69=ff0000 69,69=ff0000 45,45=ff0000 19,45=ffffff 70,45=ffffff 45,19=ffffff 45,70=ffffff
+# 8.4.2, 9.4.1: content that paints blue at 100,60 and leaves a graphics state renders as before, and the square drawn after it as on
+#   a blank page, also in a second draw: an unclosed q with colours, line and text state, a cm and a clip; an unclosed q and in it an
+#   open BT; a stray Q between the colour and what it paints, then a clip
+draw_path	tests/corpus/draw/states.pdf	index=0	path=M 20 20 H 70 V 70 H 20 Z	fill=#ff0000	then	path=M 80 20 H 90 V 30 H 80 Z	fill=#00ff00	read=render	200x100 20,20=ff0000 69,20=ff0000 20,69=ff0000 69,69=ff0000 45,45=ff0000 19,45=ffffff 70,45=ffffff 45,19=ffffff 45,70=ffffff 80,20=00ff00 89,29=00ff00 90,25=ffffff 100,60=0000ff 139,89=0000ff 99,60=ffffff 140,89=ffffff 100,59=ffffff 139,90=ffffff
+draw_path	tests/corpus/draw/states.pdf	index=1	path=M 20 20 H 70 V 70 H 20 Z	fill=#ff0000	then	path=M 80 20 H 90 V 30 H 80 Z	fill=#00ff00	read=render	200x100 20,20=ff0000 69,20=ff0000 20,69=ff0000 69,69=ff0000 45,45=ff0000 19,45=ffffff 70,45=ffffff 45,19=ffffff 45,70=ffffff 80,20=00ff00 89,29=00ff00 90,25=ffffff 100,60=0000ff 139,89=0000ff 99,60=ffffff 140,89=ffffff 100,59=ffffff 139,90=ffffff
+draw_path	tests/corpus/draw/states.pdf	index=2	path=M 20 20 H 70 V 70 H 20 Z	fill=#ff0000	then	path=M 80 20 H 90 V 30 H 80 Z	fill=#00ff00	read=render	200x100 20,20=ff0000 69,20=ff0000 20,69=ff0000 69,69=ff0000 45,45=ff0000 19,45=ffffff 70,45=ffffff 45,19=ffffff 45,70=ffffff 80,20=00ff00 89,29=00ff00 90,25=ffffff 100,60=0000ff 139,89=0000ff 99,60=ffffff 140,89=ffffff 100,59=ffffff 139,90=ffffff
+# 7.2.4, 7.3.4.2, 8.9.7: q and BT in a comment, a string and an inline image's data are none; the image keeps its greys 71, 20, 71.
+#   7.8.2: a q in one stream and its Q in the next are a pair
+draw_path	tests/corpus/draw/states.pdf	index=3	path=M 20 20 H 70 V 70 H 20 Z	fill=#ff0000	then	path=M 80 20 H 90 V 30 H 80 Z	fill=#00ff00	read=render	200x100 20,20=ff0000 69,20=ff0000 20,69=ff0000 69,69=ff0000 45,45=ff0000 19,45=ffffff 70,45=ffffff 45,19=ffffff 45,70=ffffff 80,20=00ff00 89,29=00ff00 90,25=ffffff 100,60=0000ff 139,89=0000ff 99,60=ffffff 140,89=ffffff 100,59=ffffff 139,90=ffffff 155,85=717171 165,85=202020 175,85=717171
+draw_path	tests/corpus/draw/states.pdf	index=4	path=M 20 20 H 70 V 70 H 20 Z	fill=#ff0000	then	path=M 80 20 H 90 V 30 H 80 Z	fill=#00ff00	read=render	200x100 20,20=ff0000 69,20=ff0000 20,69=ff0000 69,69=ff0000 45,45=ff0000 19,45=ffffff 70,45=ffffff 45,19=ffffff 45,70=ffffff 80,20=00ff00 89,29=00ff00 90,25=ffffff 100,60=0000ff 139,89=0000ff 99,60=ffffff 140,89=ffffff 100,59=ffffff 139,90=ffffff
+# 11.6.4.4: content drawn at an opacity of 0.5, which it leaves set, keeps it, 0.5 x 255 = 127.5 of red and green, beside a draw at
+#   0.25, 0.75 x 255 = 191.25, and one without, though its resources take likely names
+draw_path	tests/corpus/draw/states.pdf	index=5	path=M 20 20 H 70 V 70 H 20 Z	fill=#000000	opacity=0.25	then	path=M 80 20 H 90 V 30 H 80 Z	fill=#00ff00	read=render	200x100 45,45=bfbfbf~1 85,25=00ff00 100,60=7f7fff~1 139,89=7f7fff~1
+# 9.3: Tc, Tz, Ts and Tr left set, or a font of a likely name, change no text drawn. Helvetica's A is 0.667 em wide, its box 0.945 em
+#   up and 0.225 down; the page's Courier A, 0.6 em, 0.803 up and 0.249 down, stays at 20,20 from the bottom: top 100 - 28.03
+draw_text	tests/corpus/draw/states.pdf	index=0	text=AB	font_size=20	x=10	y=50	read=blocks	U+0041 10 50 13.34 23.4;U+0042 23.34 50 13.34 23.4
+draw_text	tests/corpus/draw/states.pdf	index=1	text=AB	font_size=20	x=10	y=50	read=blocks	U+0041 10 50 13.34 23.4;U+0042 23.34 50 13.34 23.4
+draw_text	tests/corpus/draw/states.pdf	index=5	text=AB	font_size=20	x=10	y=50	read=blocks	U+0041 20 71.97 6 10.52;U+0041 10 50 13.34 23.4;U+0042 23.34 50 13.34 23.4
+# Its Tr 3 left set hides no text either: H's left stem, 0.077 to 0.172 em from its left and 0.718 em high (read from the bundled
+#   face), at size 100 from 10 on a baseline at -14.5 + 94.5 = 80 covers x 17.7 to 27.2 and y 8.2 to 80
+draw_text	tests/corpus/draw/states.pdf	index=0	text=H	font_size=100	x=10	y=-14.5	read=render	200x100 22,9=000000 22,79=000000 22,80=ffffff
+# A failed draw leaves the page as it was, whatever its content, also after one that succeeded
+draw_path	tests/corpus/draw/states.pdf	index=2	path=M 20 20 H 70 V 70 H 20 Z	fill=red	InvalidArgument
+draw_path	tests/corpus/draw/states.pdf	index=2	path=M 20 20 H 70 V 70 H 20 Z	fill=#ff0000	then	path=M 20 20 H 70 V 70 H 20 Z	fill=red	InvalidArgument
+draw_text	tests/corpus/draw/states.pdf	index=2	text=\u4e2d	Unsupported

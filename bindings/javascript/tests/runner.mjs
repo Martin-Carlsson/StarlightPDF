@@ -2,12 +2,15 @@
 import { inflate } from "./conformance/decode.mjs";
 import { unlzw } from "./conformance/lzw.mjs";
 import { sfntChecksums } from "./conformance/sfnt.mjs";
-import { layout, needsRendering, size, withoutRendering } from "./conformance/optimize.mjs";
+import { layout, needsRendering, size, update, withoutRendering } from "./conformance/optimize.mjs";
 import { rendered, withinRender } from "./conformance/render.mjs";
 import { annotate, redact } from "./conformance/redact.mjs";
 import { insertPages } from "./conformance/insert.mjs";
 import { blocks } from "./conformance/blocks.mjs";
 import { bookmarks } from "./conformance/bookmarks.mjs";
+import { fields } from "./conformance/forms.mjs";
+import { attempt, draw, number, read as readDrawn } from "./conformance/draw.mjs";
+import { signatures } from "./conformance/signatures.mjs";
 
 /**
  * @import { Api, Boundary, Deviation, Document, DrawImageOptions, ImposeOptions, InfoDictionary, ObjectId, Page, PdfError, Progress, ResourcePolicy, SaveOptions, SaveReport, Sink, Source, SplitOptions } from "./api.mts"
@@ -820,7 +823,7 @@ function idOf(text) {
  * @param {string[]} options
  * @param {Set<string>} takes
  * @param {string[]} needs
- * @param {[string, (text: string) => unknown][]} [values] `format=` and `read=`.
+ * @param {[string, (text: string) => unknown][]} [values] Those that differ by operation.
  * @returns {Map<string, string>}
  */
 export function parse(options, takes, needs, values = []) {
@@ -974,7 +977,7 @@ export async function twice(api, document, given, opening = given) {
 }
 
 /** Whether `first` and `second` hold the same bytes. @type {(first: Uint8Array, second: Uint8Array) => boolean} */
-function same(first, second) {
+export function same(first, second) {
   return first.length === second.length && first.every((byte, at) => byte === second[at]);
 }
 
@@ -1118,11 +1121,12 @@ async function perform(api, environment, file, name, args, expected) {
   }
   const family = FAMILIES.get(name);
   /** @type {[string, (text: string) => unknown][]} */
-  const reads = [["read", oneOf([...IMAGE_READS, "layout", "size", "warnings"])]];
+  const reads = [["read", oneOf([...IMAGE_READS, "layout", "size", "update", "warnings"])]];
   /** @type {Map<string, string>} */
   let given;
   if (name === "save") {
-    given = parse(options, new Set([...OPEN, ...SAVE, "closed", "read"]), [], reads);
+    const edits = [...EDITS, ...INFO.map((key) => `set_${key}`)];
+    given = parse(options, new Set([...OPEN, ...SAVE, ...edits, "closed", "read"]), [], reads);
   } else if (name === "split") {
     given = parse(options, new Set([...OPEN, ...SPLIT, "closed"]), []);
   } else if (name === "impose") {
@@ -1160,6 +1164,9 @@ async function perform(api, environment, file, name, args, expected) {
     }
     if (read === "layout") {
       return layout(await twice(api, document, given));
+    }
+    if (read === "update") {
+      return update(await environment.bytes(path), await twice(api, document, given));
     }
     if (read === "warnings") {
       return withinRender(api, document, await open(api, made, given), given, expected);
@@ -1252,13 +1259,16 @@ async function boxes(document) {
   return found.join(";");
 }
 
-/** Creates a document of `version=`, inserts each `page=[WxH][@I]`, with `saved` saves and reopens: its version. @type {(api: Api, args: string[]) => Promise<string>} */
+/** Creates a document of `version=`, inserts each `page=[WxH][@I]`, with `saved` saves with its `mode=` and reopens: its version. @type {(api: Api, args: string[]) => Promise<string>} */
 async function created(api, args) {
   const [path, ...options] = args;
   if (path !== "-") {
     throw new Error("takes the path -");
   }
-  const [pages, given] = sheets(options, ["saved", "version"]);
+  const [pages, given] = sheets(options, ["mode", "saved", "version"]);
+  if (given.has("mode") && !given.has("saved")) {
+    throw new Error("mode= needs saved");
+  }
   const wanted = given.get("version");
   const document = await (wanted === undefined
     ? api.Document.create()
@@ -1266,7 +1276,8 @@ async function created(api, args) {
   for (const blank of pages) {
     await document.insertBlankPage(blank);
   }
-  const result = given.has("saved") ? await reopen(api, await twice(api, document, new Map()), new Map()) : document;
+  const saving = new Map([...given].filter(([key]) => key === "mode"));
+  const result = given.has("saved") ? await reopen(api, await twice(api, document, saving), new Map()) : document;
   return (await result.version()).join(".");
 }
 
@@ -1579,8 +1590,8 @@ async function imageValue(api, document, id, read, ctm) {
   }
 }
 
-/** Creates a page, draws the image first in `args` as the options after it say, saves, reopens and reads. @type {(api: Api, environment: Environment, args: string[]) => Promise<string>} */
-async function drawn(api, environment, args) {
+/** Creates a page, draws the image first in `args` as the options after it say, saves, reopens and reads. @type {(api: Api, environment: Environment, args: string[], expected: string) => Promise<string>} */
+async function drawn(api, environment, args, expected) {
   const [path, ...options] = args;
   if (path === undefined) {
     throw new Error("takes a path");
@@ -1591,13 +1602,11 @@ async function drawn(api, environment, args) {
     ["read"],
     [
       ["format", oneOf(FORMATS)],
-      ["read", oneOf([...IMAGE_READS])],
+      ["opacity", number],
+      ["read", oneOf([...IMAGE_READS, "render"])],
     ],
   );
   const read = given.get("read") ?? "";
-  if (!IMAGE_READS.has(read)) {
-    throw new Error(`bad read '${read}'`);
-  }
   const [pageWidth, pageHeight] = ["page_width", "page_height"].map((key) =>
     given.has(key) ? real(given.get(key)) : undefined,
   );
@@ -1619,7 +1628,8 @@ async function drawn(api, environment, args) {
   const mask = given.has("mask") ? await api.Source.fromBytes(await environment.bytes(given.get("mask") ?? "")) : null;
   /** @type {(key: string) => number | undefined} */
   const optional = (key) => (given.has(key) ? real(given.get(key)) : undefined);
-  const [x, y, width, height, opacity] = ["x", "y", "width", "height", "opacity"].map(optional);
+  const [x, y, width, height] = ["x", "y", "width", "height"].map(optional);
+  const opacity = given.get("opacity");
   const frame = given.has("frame") ? integer(given.get("frame")) : undefined;
   const format = given.get("format");
   const drawing = /** @type {DrawImageOptions} */ ({
@@ -1627,14 +1637,17 @@ async function drawn(api, environment, args) {
     ...(format === undefined ? {} : { format }),
     ...(frame === undefined ? {} : { frame }),
     ...(height === undefined ? {} : { height }),
-    ...(opacity === undefined ? {} : { opacity }),
+    ...(opacity === undefined ? {} : { opacity: number(opacity) }),
     ...(width === undefined ? {} : { width }),
     ...(x === undefined ? {} : { x }),
     ...(y === undefined ? {} : { y }),
   });
   const image = await api.Source.fromBytes(await environment.bytes(path));
   for (let draw = 0; draw < Math.max(given.has("draws") ? integer(given.get("draws")) : 1, 1); draw += 1) {
-    await created.drawImage(image, mask, null, drawing);
+    await attempt(api, document, expected, async () => created.drawImage(image, mask, null, drawing));
+  }
+  if (read === "render") {
+    return readDrawn(api, document, index, read, undefined, expected);
   }
   return imageRead(api, await reopen(api, await twice(api, document, new Map()), given), index, read);
 }
@@ -1804,10 +1817,23 @@ async function check(api, environment, operation, args, expected) {
   const known =
     name !== undefined &&
     (FAMILIES.has(name) ||
-      ["annotate", "blocks", "bookmarks", "impose", "insert_pages", "redact", "render", "save", "split"].includes(
-        name,
-      ));
-  if (!known && !["create", "draw_image", "header_version", "insert_blank_page"].includes(operation)) {
+      [
+        "annotate",
+        "blocks",
+        "bookmarks",
+        "fields",
+        "impose",
+        "insert_pages",
+        "redact",
+        "render",
+        "save",
+        "signatures",
+        "split",
+      ].includes(name));
+  if (
+    !known &&
+    !["create", "draw_image", "draw_path", "draw_text", "header_version", "insert_blank_page"].includes(operation)
+  ) {
     return `unknown operation '${operation}'`;
   }
   let actual;
@@ -1820,6 +1846,10 @@ async function check(api, environment, operation, args, expected) {
       actual = await blocks(api, environment, kind === "file", args, expected);
     } else if (known && name === "bookmarks") {
       actual = await bookmarks(api, environment, kind === "file", args);
+    } else if (known && name === "fields") {
+      actual = await fields(api, environment, kind === "file", args, expected);
+    } else if (known && name === "signatures") {
+      actual = await signatures(api, environment, kind === "file", args, expected);
     } else if (known && name === "insert_pages") {
       actual = await insertPages(api, environment, kind === "file", args);
     } else if (known && name === "annotate") {
@@ -1831,7 +1861,9 @@ async function check(api, environment, operation, args, expected) {
     } else if (operation === "create") {
       actual = await created(api, args);
     } else if (operation === "draw_image") {
-      actual = await drawn(api, environment, args);
+      actual = await drawn(api, environment, args, expected);
+    } else if (operation === "draw_path" || operation === "draw_text") {
+      actual = await draw(api, environment, operation, args, expected);
     } else if (args.length === 1 && args[0] !== undefined) {
       actual = (await api.headerVersion(await environment.bytes(args[0]))).join(".");
     } else {

@@ -7,6 +7,20 @@ save/protect-*.pdf.
 import base64
 import zlib
 
+from forms import (
+    BTN,
+    CH,
+    COMBO,
+    MULTILINE,
+    TX,
+    Form,
+    Objects,
+    box,
+    refs,
+    resources,
+    states,
+    widget,
+)
 from pdf import BINARY, document, stream, write
 
 TEXT = b"BT /F1 12 Tf 72 712 Td (Seed) Tj ET\n" * 3
@@ -139,12 +153,50 @@ def protect(flags: int, how: int, denied: int, file: bytes) -> bytes:
     return bytes([flags]) + bytes(7) + bytes([how, denied]) + file
 
 
+def save_form() -> bytes:
+    """Return a seed of fuzz target save: a byte picking every option, then a form.
+
+    0x7f picks each option as save_options's does, edits among them, which fill and
+    delete fields. The form, 200 by 200, has Name, a text field; Notes, multiline
+    and of DA size 0; Agree, a checkbox; and Color, a dropdown of r and g (12.7.4.3,
+    12.7.5).
+    """
+    objects = Objects()
+    doc = Form(objects, 1)
+    (page,) = doc.pages
+    entries = resources(objects)
+    on = objects.add(stream("<< /Type /XObject /Subtype /Form /BBox [0 0 20 20] ", b""))
+    fields = [
+        doc.on(page, widget("10 160 190 190", f"{TX} /T (Name) /V (Ada)")),
+        doc.on(
+            page,
+            widget(
+                "10 80 190 150",
+                f"{TX} /T (Notes) /Ff {MULTILINE} /DA (/Box 0 Tf 0 g)",
+            ),
+        ),
+        doc.on(
+            page,
+            widget("10 50 30 70", f"{BTN} /T (Agree) /AS /Off {states('Yes', on, on)}"),
+        ),
+        doc.on(
+            page,
+            widget(
+                "10 10 190 40",
+                f"{CH} /Ff {COMBO} /T (Color) /Opt [(r) (g)] /V (g)",
+            ),
+        ),
+    ]
+    return b"\x7f" + doc.finish(f"/Fields [{refs(fields)}] {entries}", [box(200, 200)])
+
+
 def files() -> dict[str, bytes]:
     """Return each file by its path under tests/corpus."""
     return {
         **filters(),
         "streams/xref-stream-flate.bin": xref_stream(),
         "save/options-every.pdf": save_options(),
+        "save/options-form.pdf": save_form(),
         # An owner password alone, denying printing; packed, strict and edited.
         "save/protect-rc4.pdf": protect(0xEF, 4, 0x20, two_pages()),
         # A user password alone, denying filling forms; not packed.

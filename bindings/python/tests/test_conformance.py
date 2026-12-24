@@ -13,12 +13,15 @@ from typing import TYPE_CHECKING
 
 import starlightpdf
 from conformance import (
+    EDITS,
     IMAGE_READS,
     IMPOSE,
     IMPOSE_KIND,
     IMPOSED,
+    INFO,
     OPEN,
     READS,
+    ROOT,
     SAVE,
     SPLIT,
     SUITE_DIR,
@@ -26,7 +29,6 @@ from conformance import (
     boxes,
     combine,
     created,
-    drawn,
     header_version,
     imposed,
     inserted,
@@ -44,10 +46,13 @@ from conformance import (
     twice,
 )
 from conformance.bookmarks import bookmarks
+from conformance.draw import draw, drawn
+from conformance.forms import fields
 from conformance.insert import insert_pages
-from conformance.optimize import layout, size
+from conformance.optimize import layout, size, update
 from conformance.redact import annotate, redact
 from conformance.render import render, within_render
+from conformance.signatures import signatures
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -58,8 +63,9 @@ if TYPE_CHECKING:
 def family_given(family: str, options: list[str]) -> dict[str, str]:
     """Return the keys and values of `options` that `family` takes."""
     if family == "save":
-        reads = {"read": one_of({"layout", "size", "warnings"})}
-        return parse(options, OPEN | SAVE | {"closed", "read"}, set(), reads)
+        reads = {"read": one_of({"layout", "size", "update", "warnings"})}
+        edits = EDITS | {f"set_{key}" for key in INFO}
+        return parse(options, OPEN | SAVE | edits | {"closed", "read"}, set(), reads)
     if family == "split":
         return parse(options, OPEN | SPLIT | {"closed"}, set())
     if family == "impose":
@@ -90,7 +96,7 @@ def perform(family: str, kind: str, args: list[str], expected: str = "") -> str:
     if family in {"save", "split"} and "closed" in given:
         document.close()
     if family == "save" and "read" in given:
-        return save_read(document, given, expected, made)
+        return save_read(document, given, expected, (made, path))
     if family == "save":
         report = save(document, starlightpdf.Sink.in_memory(), given)
         return ",".join(report.broken_signatures) or "ok"
@@ -128,13 +134,16 @@ def save_read(
     document: starlightpdf.Document,
     given: dict[str, str],
     expected: str,
-    made: starlightpdf.Source,
+    origin: tuple[starlightpdf.Source, str],
 ) -> str:
-    """Read what a save with `given` does as `read=` says, `made` the source."""
+    """Read what a save with `given` does as `read=` says, of the source and path."""
+    made, path = origin
     if given["read"] == "size":
         return size(document, given, expected)
     if given["read"] == "layout":
         return layout(twice(document, given))
+    if given["read"] == "update":
+        return update((ROOT / path).read_bytes(), twice(document, given))
     if given["read"] == "warnings":
         return within_render(document, open_document(made, given), given, expected)
     msg = f"save cannot read {given['read']}"
@@ -145,7 +154,6 @@ OPERATIONS: dict[str, Callable[[list[str]], str]] = {
     "header_version": lambda args: header_version(*args),
     "insert_blank_page": inserted,
     "create": created,
-    "draw_image": drawn,
     **{
         f"annotate_{kind}": functools.partial(annotate, kind)
         for kind in ("bytes", "file")
@@ -156,6 +164,10 @@ OPERATIONS: dict[str, Callable[[list[str]], str]] = {
     },
     **{
         f"insert_pages_{kind}": functools.partial(insert_pages, kind)
+        for kind in ("bytes", "file")
+    },
+    **{
+        f"signatures_{kind}": functools.partial(signatures, kind)
         for kind in ("bytes", "file")
     },
     **{
@@ -171,6 +183,14 @@ RENDERS = {"render_bytes": "bytes", "render_file": "file"}
 SAVES = {"save_bytes": "bytes", "save_file": "file"}
 # So does a redaction, whose read=render looks at pixels too.
 REDACTIONS = {"redact_bytes": "bytes", "redact_file": "file"}
+# So do the fields cases, whose render= looks at pixels too.
+FIELDS = {"fields_bytes": "bytes", "fields_file": "file"}
+# So does a draw: its read=render, and an error leaving the document unchanged.
+DRAWS: dict[str, Callable[[list[str], str], str]] = {
+    "draw_image": drawn,
+    "draw_path": functools.partial(draw, "draw_path"),
+    "draw_text": functools.partial(draw, "draw_text"),
+}
 
 
 class SuiteError(Exception):
@@ -189,13 +209,24 @@ def failed(error: starlightpdf.PdfError, expected: str) -> str:
 
 def check(operation: str, args: list[str], expected: str) -> str | None:
     """Return why `operation` on `args` does not give `expected`, or None."""
-    if not {operation} & (OPERATIONS.keys() | RENDERS.keys() | REDACTIONS.keys()):
+    known = (
+        OPERATIONS.keys()
+        | RENDERS.keys()
+        | REDACTIONS.keys()
+        | FIELDS.keys()
+        | DRAWS.keys()
+    )
+    if operation not in known:
         return f"unknown operation {operation!r}"
     try:
         if operation in RENDERS:
             actual = render(RENDERS[operation], args, expected)
         elif operation in REDACTIONS:
             actual = redact(REDACTIONS[operation], args, expected)
+        elif operation in FIELDS:
+            actual = fields(FIELDS[operation], args, expected)
+        elif operation in DRAWS:
+            actual = DRAWS[operation](args, expected)
         elif operation in SAVES:
             actual = perform("save", SAVES[operation], args, expected)
         else:

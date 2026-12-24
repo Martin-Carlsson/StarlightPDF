@@ -145,23 +145,23 @@ def draw_image(
 | `ignore_orientation` | boolean                                            | `false`                    | Draw the pixels as stored, ignoring the Exif orientation. |
 | `format`             | [`ImageFormat`](/docs/reference/types#imageformat) | detected                   | `Jpeg` or `Png`.                                          |
 | `frame`              | integer                                            | 0                          | Must be 0.                                                |
-| `opacity`            | number                                             | 1                          | Must be unset.                                            |
+| `opacity`            | number                                             | 1                          | 0 to 1.                                                   |
 
 The image keeps its ICC profile, and a PNG's alpha channel becomes a soft mask.
 
 Fails with:
 
 - `InvalidArgument` for a size that is not positive and finite, an `x` or `y` that is not finite or out of range,
-  or a `frame` other than 0.
-- `NotImplemented` for a `mask`, a `layer` or an `opacity`.
+  an `opacity` outside 0 to 1, or a `frame` other than 0.
+- `NotImplemented` for a `mask` or a `layer`.
 - `Unsupported` for a format other than JPEG and PNG, or a feature of the file it does not read.
-- `Malformed` for a damaged image file, or one that is not the `format` given.
+- `Malformed` for a damaged image file, one that is not the `format` given, a damaged page, or one whose content ends
+  inside a string, array, dictionary or inline image.
 - `NotSeekable` for a forward-only source.
 
 ## Limits
 
 - Only JPEG and PNG are read. `ImageFormat` names 37 formats; the others fail `Unsupported`.
-- `mask`, `layer` and `opacity` fail `NotImplemented`; `frame` must be 0.
-- `Page.draw_text`, `Page.draw_path`, `Page.draw_barcode`, `Page.draw_chart`, `Page.images` and
-  `Document.add_font` exist in Rust only and fail `NotImplemented`. See
+- `mask` and `layer` fail `NotImplemented`; `frame` must be 0.
+- `Page.images` exists in Rust only and fails `NotImplemented`. See
   [Not yet implemented](/docs/reference/unimplemented).

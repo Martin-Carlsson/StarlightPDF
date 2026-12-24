@@ -88,9 +88,9 @@ Design decisions are recorded in [`.architecture-decisions/`](.architecture-deci
 
 ### Creating content
 
-- 💤 **Text:** fonts, sizes, colors, alignment, wrapping, right-to-left and vertical scripts, CJK
-- 💤 **Fonts:** standard fonts, TrueType and OpenType embedding, subsetting, fallback
-- 💤 **Graphics:** lines, shapes, paths, curves, fills, gradients, patterns, transparency, blend modes, clipping
+- 👨‍💻 **Text:** fonts, sizes, colors, alignment, wrapping, right-to-left and vertical scripts, CJK
+- 👨‍💻 **Fonts:** standard fonts, TrueType and OpenType embedding, subsetting, fallback
+- 👨‍💻 **Graphics:** lines, shapes, paths, curves, fills, gradients, patterns, transparency, blend modes, clipping
 - 👨‍💻 **Images:** masks and transparency, and these formats:
   - 👨‍💻 Common raster: JPEG, PNG, GIF, BMP, TIFF
   - 💤 Modern raster: WebP, HEIC/HEIF, AVIF, JPEG XL, JPEG 2000
@@ -145,10 +145,11 @@ Design decisions are recorded in [`.architecture-decisions/`](.architecture-deci
 
 ### Digital signatures
 
-- 💤 **Sign:** certificate signatures, visible or invisible, multiple signatures, incremental saves
+- 💤 **Sign:** certificate signatures, visible or invisible, multiple signatures
+  - 👨‍💻 incremental saves that keep signatures valid
 - 💤 **Advanced:** timestamps, long-term validation, PAdES levels, certification signatures
 - 💤 **Hardware:** smart cards, HSMs, remote signing services
-- 💤 **Verify:** validate signatures, certificate chains, revocation, detect changes after signing
+- 👨‍💻 **Verify:** validate signatures, certificate chains, revocation, detect changes after signing
 
 ### Standards and compliance
 
@@ -185,7 +186,8 @@ Design decisions are recorded in [`.architecture-decisions/`](.architecture-deci
 
 ### Engineering properties
 
-- 💤 **Performance:** streaming, low memory use, incremental updates, thread safety, async, batch processing
+- 💤 **Performance:** streaming, low memory use, thread safety, async, batch processing
+  - 👨‍💻 incremental updates
 - 💤 **Deployment:** minimal, audited dependencies, cross-platform, WebAssembly, command-line tool
 - 💤 **Robustness:** tolerance of malformed files, safe handling of untrusted input
 

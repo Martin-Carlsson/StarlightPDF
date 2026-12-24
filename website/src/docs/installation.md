@@ -62,7 +62,7 @@ The result is one `abi3` wheel for every CPython from 3.11, typed (`py.typed`).
 
 ## Rendering
 
-Rendering is the only optional capability. It holds the rasterizer, the JPEG, CCITT, JBIG2 and JPEG 2000 decoders, font programs and the bundled fallback fonts.
+Rendering and signing are the optional capabilities. Rendering holds the rasterizer, the JPEG, CCITT, JBIG2 and JPEG 2000 decoders, font programs and the bundled fallback fonts; signing holds signature verification. Builds without rendering below have no signing either; in Rust it is the default feature `signing`.
 
 | Language   | With rendering                 | Without rendering                                |
 | ---------- | ------------------------------ | ------------------------------------------------ |
@@ -79,8 +79,10 @@ The two JavaScript entry points have the same API; the one without rendering dow
 
 - `Page.render`
 - `Page.blocks`
+- `Page.draw_text`
 - `Document.apply_redactions` when a page in scope has a redaction mark
 - `Document.save` with `color_space`, `image_quality`, `image_resolution` or the `SubsetFonts` optimization
+- `Signature.verify`, without signing
 
 Check at run time with [`capabilities`](/docs/features/library#capabilities).
 

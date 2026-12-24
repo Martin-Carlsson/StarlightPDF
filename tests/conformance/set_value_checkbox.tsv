@@ -1,0 +1,25 @@
+# operation	path	argument…	expected
+# fields_bytes, fields_file: the steps, reads and results fields.tsv describes.
+# Without rendering, set= on a Text, Dropdown or List field must fail CapabilityMissing, and so must render=; the case
+#   then gives its expected value.
+# buttons.pdf: 200 by 200; on states green, Off red. Before: Agree off, Done on, and radio group Size's M on
+render_bytes	tests/corpus/forms/buttons.pdf	strict	200x200 39,30=ff0000 39,80=ff0000 39,130=00ff00 119,30=ff0000 119,80=00ff00 119,130=ff0000
+render_file	tests/corpus/forms/buttons.pdf	strict	200x200 39,30=ff0000 39,80=ff0000 39,130=00ff00 119,30=ff0000 119,80=00ff00 119,130=ff0000
+# ISO 32000-2:2020, 12.7.5.2.3: the on state named in the widgets' appearances, Agreed: V and each widget's AS
+fields_bytes	tests/corpus/forms/buttons.pdf	set=Agree=Agreed	object=AcroForm/Fields/0/V	/Agreed
+fields_file	tests/corpus/forms/buttons.pdf	set=Agree=Agreed	object=AcroForm/Fields/0/V	/Agreed
+fields_bytes	tests/corpus/forms/buttons.pdf	set=Agree=Agreed	object=AcroForm/Fields/0/Kids/0/AS	/Agreed
+fields_file	tests/corpus/forms/buttons.pdf	set=Agree=Agreed	object=AcroForm/Fields/0/Kids/0/AS	/Agreed
+fields_bytes	tests/corpus/forms/buttons.pdf	set=Agree=Agreed	object=AcroForm/Fields/0/Kids/1/AS	/Agreed
+fields_file	tests/corpus/forms/buttons.pdf	set=Agree=Agreed	object=AcroForm/Fields/0/Kids/1/AS	/Agreed
+fields_bytes	tests/corpus/forms/buttons.pdf	set=Agree=Agreed	show=value	Agree value=Agreed | Size value=M | Done value=Yes
+fields_file	tests/corpus/forms/buttons.pdf	set=Agree=Agreed	show=value	Agree value=Agreed | Size value=M | Done value=Yes
+fields_bytes	tests/corpus/forms/buttons.pdf	set=Agree=Agreed	render=0	200x200 39,30=00ff00 39,80=00ff00
+fields_file	tests/corpus/forms/buttons.pdf	set=Agree=Agreed	render=0	200x200 39,30=00ff00 39,80=00ff00
+# 12.7.5.2.3: Off
+fields_bytes	tests/corpus/forms/buttons.pdf	set=Done=Off	object=AcroForm/Fields/2/V	/Off
+fields_file	tests/corpus/forms/buttons.pdf	set=Done=Off	object=AcroForm/Fields/2/V	/Off
+fields_bytes	tests/corpus/forms/buttons.pdf	set=Done=Off	object=AcroForm/Fields/2/AS	/Off
+fields_file	tests/corpus/forms/buttons.pdf	set=Done=Off	object=AcroForm/Fields/2/AS	/Off
+fields_bytes	tests/corpus/forms/buttons.pdf	set=Done=Off	render=0	200x200 39,130=ff0000
+fields_file	tests/corpus/forms/buttons.pdf	set=Done=Off	render=0	200x200 39,130=ff0000

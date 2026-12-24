@@ -74,6 +74,10 @@ impl Chain {
 /// 7.5.8).
 pub(crate) type Damaged = (Option<u32>, Option<u64>);
 
+/// A section's trailer and where its `XRefStm` and `Prev` lead (ISO 32000-2:2020, 7.5.5, 7.5.8.4).
+#[cfg(feature = "signing")]
+pub(crate) type Linked = (At, Option<u64>, Option<u64>);
+
 /// What a section holds for a request.
 enum Lookup {
     /// The entry asked for.
@@ -224,7 +228,7 @@ pub(crate) fn is_section(objects: Objects<'_>, offset: u64) -> Result<bool, PdfE
 /// # Errors
 ///
 /// [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] out of work, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
-fn is_table(objects: Objects<'_>, offset: u64) -> Result<bool, PdfError> {
+pub(crate) fn is_table(objects: Objects<'_>, offset: u64) -> Result<bool, PdfError> {
     let mut keyword = [0; XREF.len()];
     let read = objects
         .source()
@@ -559,6 +563,38 @@ pub(crate) fn startxref(objects: Objects<'_>) -> Result<u64, PdfError> {
     u64::try_from(newest).ok().ok_or_else(malformed)
 }
 
+/// The offset of the newest section of the file's first `size` bytes, the digits after the last
+/// `startxref` in their last 1 KiB (ISO 32000-2:2020, 7.5.5).
+///
+/// # Errors
+///
+/// [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for no `startxref` in that KiB or no offset after it, [`ErrorCode::LimitExceeded`] out of work.
+#[cfg(feature = "signing")]
+pub(crate) fn startxref_before(objects: Objects<'_>, size: u64) -> Result<u64, PdfError> {
+    let tail_start = size.saturating_sub(TAIL_LEN);
+    let mut tail = [0; 1024];
+    let read = objects
+        .source()
+        .read(tail_start, &mut tail, objects.operation())?;
+    let within = usize::try_from(size.saturating_sub(tail_start)).unwrap_or(usize::MAX);
+    let bytes = tail.get(..read.min(within)).unwrap_or_default();
+    bytes
+        .windows(STARTXREF.len())
+        .rposition(|window| window == STARTXREF)
+        .and_then(|index| bytes.get(index.saturating_add(STARTXREF.len())..))
+        .and_then(|after| {
+            let rest = after.get(
+                after
+                    .iter()
+                    .take_while(|&&byte| is_white_space(byte))
+                    .count()..,
+            )?;
+            decimal(rest.get(..rest.iter().take_while(|byte| byte.is_ascii_digit()).count())?)
+                .filter(|_| rest.first().is_some_and(u8::is_ascii_digit))
+        })
+        .ok_or_else(|| objects.malformed())
+}
+
 /// What the cross-reference stream at `offset` holds for `want`, or for an entry, its section
 /// held and the object number (ISO 32000-2:2020, 7.5.8).
 ///
@@ -691,6 +727,101 @@ fn stride(bytes: &[u8; 21], read: usize, alone: bool) -> Option<u64> {
     ]
     .into_iter()
     .find(|&step| fits(bytes, read, step) && (step > ENTRY_LEN || next(step)))
+}
+
+/// The trailer of the section at `offset` and where its `XRefStm` and `Prev` lead
+/// (ISO 32000-2:2020, 7.5.4, 7.5.5 and 7.5.8).
+///
+/// Calls `each` with the first object number and count of each subsection it declares, its
+/// entries left unread.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged section or trailer, or one no `XRef` stream, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed; as `each`.
+#[cfg(feature = "signing")]
+pub(crate) fn subsections(
+    objects: Objects<'_>,
+    offset: u64,
+    each: &mut dyn FnMut(u64, u64) -> Result<(), PdfError>,
+) -> Result<Linked, PdfError> {
+    let malformed = || objects.malformed();
+    let mut keyword = [0; XREF.len() + 1];
+    let read = objects
+        .source()
+        .read(offset, &mut keyword, objects.operation())?;
+    let at_xref = read == keyword.len()
+        && keyword
+            .split_last()
+            .is_some_and(|(last, start)| start == XREF && is_white_space(*last));
+    let trailer = if at_xref {
+        let mut reader = Reader::new(
+            objects.source(),
+            offset.saturating_add(u64::try_from(XREF.len()).unwrap_or_default()),
+            objects.operation(),
+        );
+        let mut leading = Some(offset);
+        loop {
+            objects.charge(&mut reader)?;
+            let listed = match reader.token()? {
+                Token::Keyword(Keyword::Trailer) => {
+                    let trailer = reader
+                        .head(objects.depth_limit())?
+                        .dictionary()
+                        .ok_or_else(malformed)?;
+                    objects.charge(&mut reader)?;
+                    break trailer;
+                }
+                Token::Integer(first) => u64::try_from(first).ok().ok_or_else(malformed)?,
+                Token::ArrayEnd
+                | Token::ArrayStart
+                | Token::DictionaryEnd
+                | Token::DictionaryStart
+                | Token::Keyword(_)
+                | Token::Name(_)
+                | Token::Real(_)
+                | Token::Reference(_)
+                | Token::String(_) => return Err(malformed()),
+            };
+            let Token::Integer(count) = reader.token()? else {
+                return Err(malformed());
+            };
+            let entries = u64::try_from(count).ok().ok_or_else(malformed)?;
+            reader.skip_white_space()?;
+            let start = reader.position();
+            let first = numbered(objects, (listed, start), leading.take(), Want::Count)?;
+            let step = measure(objects, start, entries)?;
+            let end = entries
+                .checked_mul(step)
+                .and_then(|len| start.checked_add(len))
+                .ok_or_else(malformed)?;
+            each(first, entries)?;
+            reader.seek(end);
+        }
+    } else {
+        let mut reader = Reader::new(objects.source(), offset, objects.operation());
+        if object_header(&mut reader, objects)?.is_none() {
+            return Err(malformed());
+        }
+        let dictionary = reader
+            .value(objects.depth_limit())
+            .map_err(|error| malformed_unless_io(error, objects))?
+            .dictionary()
+            .ok_or_else(malformed)?;
+        objects.charge(&mut reader)?;
+        if !objects
+            .get(dictionary, b"Type")?
+            .is_some_and(|kind| kind.is_name(b"XRef"))
+        {
+            return Err(malformed());
+        }
+        xref_stream::subsections(objects, dictionary, each)?;
+        dictionary
+    };
+    Ok((
+        trailer,
+        offset_at(objects, (trailer, None), b"XRefStm")?,
+        offset_at(objects, (trailer, None), b"Prev")?,
+    ))
 }
 
 /// The entry of object `number` in the table at `offset`, else its trailer.

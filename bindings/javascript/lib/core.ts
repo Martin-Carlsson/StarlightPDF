@@ -11,7 +11,10 @@ import type {
   CreateOptions,
   Deviation,
   DrawImageOptions,
+  DrawPathOptions,
+  DrawTextOptions,
   Encryption,
+  FieldInfo,
   ImposeOptions,
   InfoDictionary,
   InsertBlankPageOptions,
@@ -25,7 +28,10 @@ import type {
   SaveOptions,
   SaveReport,
   SetBoundaryOptions,
+  SignatureInfo,
   SplitOptions,
+  Verification,
+  VerifyOptions,
 } from "./index.js";
 import init, {
   Annotation,
@@ -36,8 +42,12 @@ import init, {
   Deviations,
   Document,
   Documents,
+  Field,
+  Fields,
   Page,
   ResourcePolicy,
+  Signature,
+  Signatures as SignatureList,
   Sink,
   Source,
   capabilities,
@@ -68,9 +78,14 @@ export interface Signatures {
   close: [number, undefined];
   create: [{ cmaps: number[]; options: Omit<CreateOptions, "cmaps">; policy: number | null }, number];
   deleteAnnotation: [number, undefined];
+  deleteField: [number, undefined];
   drawImage: [{ image: number; mask: number | null; options: DrawImageOptions; page: number }, undefined];
+  drawPath: [{ options: DrawPathOptions; page: number }, undefined];
+  drawText: [{ options: DrawTextOptions; page: number }, undefined];
   droppedWarnings: [number, number];
   encryption: [number, Encryption];
+  fieldInfo: [number, FieldInfo];
+  fields: [number, number];
   free: [number, undefined];
   hasChanges: [number, boolean];
   headerVersion: [Uint8Array, [number, number]];
@@ -82,7 +97,9 @@ export interface Signatures {
   nextAnnotation: [number, number | null];
   nextBlock: [number, Block | null];
   nextBookmark: [number, number | null];
+  nextField: [number, number | null];
   nextPart: [number, number | null];
+  nextSignature: [number, number | null];
   nextWarning: [number, Deviation | null];
   object: [{ document: number; id: ObjectId }, string];
   open: [{ cmaps: number[]; options: Omit<OpenOptions, "cmaps">; policy: number | null; source: number }, number];
@@ -104,6 +121,9 @@ export interface Signatures {
   setBoundary: [{ options: SetBoundaryOptions; page: number }, undefined];
   setInfoDictionary: [{ document: number; options: { readonly [K in keyof InfoDictionary]?: string } }, undefined];
   setRotation: [{ options: { readonly degrees: number }; page: number }, undefined];
+  setValue: [{ field: number; options: { readonly value: string } }, undefined];
+  signatureInfo: [number, SignatureInfo];
+  signatures: [number, number];
   sink: [undefined, number];
   source: [Blob | Uint8Array, number];
   split: [{ document: number; options: SplitOptions }, number];
@@ -111,6 +131,7 @@ export interface Signatures {
   takeBytes: [number, Uint8Array];
   unsupported: [{ message: string; operation: string }, never];
   userSpaceMatrix: [number, Matrix];
+  verify: [{ options: VerifyOptions; signature: number }, Verification];
   version: [number, [number, number]];
   warnings: [number, number];
 }
@@ -136,6 +157,10 @@ const listings = new Map<number, Annotations>();
 const bookmarks = new Map<number, Bookmark>();
 const levels = new Map<number, Bookmarks>();
 const blocks = new Map<number, Blocks>();
+const fields = new Map<number, Field>();
+const forms = new Map<number, Fields>();
+const signatures = new Map<number, Signature>();
+const signatureLists = new Map<number, SignatureList>();
 const held: Map<number, { free(): void }>[] = [
   sources,
   documents,
@@ -149,6 +174,10 @@ const held: Map<number, { free(): void }>[] = [
   bookmarks,
   levels,
   blocks,
+  fields,
+  forms,
+  signatures,
+  signatureLists,
 ];
 let last = 0;
 
@@ -223,15 +252,30 @@ const operations: { [K in Name]: (arg: Signatures[K][0]) => Signatures[K][1] } =
   deleteAnnotation(annotation) {
     get(annotations, annotation).delete();
   },
+  deleteField(field) {
+    get(fields, field).delete();
+  },
   drawImage({ image, mask, options, page }) {
     const shared = mask === null ? undefined : get(sources, mask).share();
     get(pages, page).drawImage(get(sources, image), shared, options);
+  },
+  drawPath({ options, page }) {
+    get(pages, page).drawPath(options);
+  },
+  drawText({ options, page }) {
+    get(pages, page).drawText(options);
   },
   droppedWarnings(document) {
     return Number(get(documents, document).droppedWarnings());
   },
   encryption(document) {
     return get(documents, document).encryption();
+  },
+  fieldInfo(field) {
+    return get(fields, field).info();
+  },
+  fields(document) {
+    return hold(forms, get(documents, document).fields());
   },
   free(handle) {
     for (const kind of held) {
@@ -274,9 +318,17 @@ const operations: { [K in Name]: (arg: Signatures[K][0]) => Signatures[K][1] } =
     const bookmark = get(levels, cursor).next();
     return bookmark === undefined ? null : hold(bookmarks, bookmark);
   },
+  nextField(cursor) {
+    const field = get(forms, cursor).next();
+    return field === undefined ? null : hold(fields, field);
+  },
   nextPart(cursor) {
     const part = get(parts, cursor).next();
     return part === undefined ? null : hold(documents, part);
+  },
+  nextSignature(cursor) {
+    const signature = get(signatureLists, cursor).next();
+    return signature === undefined ? null : hold(signatures, signature);
   },
   nextWarning(cursor) {
     const deviation = get(cursors, cursor).next();
@@ -343,6 +395,15 @@ const operations: { [K in Name]: (arg: Signatures[K][0]) => Signatures[K][1] } =
   setRotation({ options, page }) {
     get(pages, page).setRotation(options);
   },
+  setValue({ field, options }) {
+    get(fields, field).setValue(options);
+  },
+  signatureInfo(signature) {
+    return get(signatures, signature).info();
+  },
+  signatures(document) {
+    return hold(signatureLists, get(documents, document).signatures());
+  },
   sink() {
     return hold(sinks, Sink.inMemory());
   },
@@ -364,6 +425,9 @@ const operations: { [K in Name]: (arg: Signatures[K][0]) => Signatures[K][1] } =
   },
   userSpaceMatrix(page) {
     return get(pages, page).userSpaceMatrix();
+  },
+  verify({ options, signature }) {
+    return get(signatures, signature).verify(options);
   },
   version(document) {
     const [major = 0, minor = 0] = get(documents, document).version();

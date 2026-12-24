@@ -52,9 +52,10 @@ use starlightpdf::arrange::{
     ImposeOptions, InsertBlankPageOptions, InsertPagesOptions, SplitOptions,
 };
 use starlightpdf::document::{CreateOptions, OpenOptions, PageOptions, SaveOptions};
-use starlightpdf::drawing::DrawImageOptions;
+use starlightpdf::drawing::{DrawImageOptions, DrawPathOptions, DrawTextOptions};
 use starlightpdf::edit::ApplyRedactionsOptions;
 use starlightpdf::extract::BlocksOptions;
+use starlightpdf::forms::{DeleteFieldOptions, SetValueOptions};
 use starlightpdf::input::{FileSourceOptions, ReadAt, ReadAtSourceOptions};
 use starlightpdf::limits::ResourcePolicyOptions;
 use starlightpdf::metadata::SetInfoDictionaryOptions;
@@ -66,9 +67,10 @@ use starlightpdf::page::{
 };
 use starlightpdf::progress::Progress;
 use starlightpdf::rendering::RenderOptions;
+use starlightpdf::signatures::VerifyOptions;
 use starlightpdf::{
-    Capability, ErrorCode, Version, annotations, compliance, document, extract, input, limits,
-    navigation, objects, output, page,
+    Capability, ErrorCode, Version, annotations, compliance, document, extract, forms, input,
+    limits, navigation, objects, output, page, signatures,
 };
 
 create_exception!(
@@ -88,6 +90,23 @@ const DEVIATION: &[&str] = &["clause", "message", "object_number", "offset", "pa
 const INFO: &[&str] = &[
     "title", "author", "subject", "keywords", "creator", "producer", "created", "modified",
 ];
+
+/// A [`SignatureInfo`]'s fields.
+const SIGNATURE_INFO: &[&str] = &[
+    "field",
+    "signer",
+    "kind",
+    "digest",
+    "reason",
+    "location",
+    "contact",
+    "signing_time",
+    "timestamp_time",
+    "certificates",
+];
+
+/// A [`Verification`]'s fields.
+const VERIFICATION: &[&str] = &["intact", "trusted", "changes", "revocation"];
 
 /// Bytes a [`Reader`] asks for at least and keeps at once, so the core's many small reads seldom call into Python.
 const WINDOW: usize = 0x4000;
@@ -743,6 +762,19 @@ impl Document {
         })
     }
 
+    /// The terminal form fields, in field tree order.
+    ///
+    /// # Errors
+    ///
+    /// A `PdfError` from [`document::Document::fields`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::Unsupported`].
+    #[getter]
+    fn fields(slf: &Bound<'_, Self>, py: Python<'_>) -> PyResult<Fields> {
+        let document = &slf.get().inner;
+        py.detach(|| document.fields())
+            .map(|found| Fields(found, slf.clone().unbind()))
+            .into_py_result()
+    }
+
     /// Whether the document differs from its source: an edit, or made by `create` or `split`.
     ///
     /// # Errors
@@ -1039,6 +1071,19 @@ impl Document {
             .into_py_result()
     }
 
+    /// The signatures: the signed signature fields in field tree order.
+    ///
+    /// # Errors
+    ///
+    /// A `PdfError` from [`document::Document::signatures`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
+    #[getter]
+    fn signatures(slf: &Bound<'_, Self>, py: Python<'_>) -> PyResult<Signatures> {
+        let document = &slf.get().inner;
+        py.detach(|| document.signatures())
+            .map(|found| Signatures(found, slf.clone().unbind()))
+            .into_py_result()
+    }
+
     /// The parts: `by` `"Pages"`, `count` each, or `"Ranges"`, one from each of `starts`; after
     /// this document's next edit, they and the iterator fail `StaleHandle`.
     ///
@@ -1193,6 +1238,180 @@ impl Encryption {
             "Encryption",
             &["cipher", "certificate", "restrictions"],
         )
+    }
+}
+
+/// A form field, and its document.
+#[pyclass(frozen, module = "starlightpdf")]
+struct Field {
+    /// Its document, kept.
+    _document: Py<Document>,
+    /// The field.
+    field: forms::Field,
+}
+
+#[pymethods]
+impl Field {
+    /// Removes the field, its widgets from their pages and it from the form's calculation order.
+    ///
+    /// # Errors
+    ///
+    /// A `PdfError` from [`forms::Field::delete`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
+    fn delete(&self, py: Python<'_>) -> PyResult<()> {
+        py.detach(|| self.field.delete(&DeleteFieldOptions::default()))
+            .into_py_result()
+    }
+
+    /// Its kind, name, value, choices, flags, tooltip, scripts and first widget's page and place.
+    ///
+    /// # Errors
+    ///
+    /// A `PdfError` from [`forms::Field::info`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
+    #[getter]
+    fn info(&self, py: Python<'_>) -> PyResult<FieldInfo> {
+        let found = py.detach(|| self.field.info()).into_py_result()?;
+        Ok(FieldInfo {
+            calculation_script: found.calculation_script,
+            choices: found.choices,
+            format_script: found.format_script,
+            height: found.height,
+            kind: found.kind.name(),
+            name: found.name,
+            page: found.page,
+            read_only: found.read_only,
+            required: found.required,
+            tooltip: found.tooltip,
+            validation_script: found.validation_script,
+            value: found.value,
+            width: found.width,
+            x: found.x,
+            y: found.y,
+        })
+    }
+
+    /// Fills the field with `value`: text, a choice, several of a multi-select list's separated by line feeds, or a
+    /// checkbox's or radio button's export value or `"Off"`.
+    ///
+    /// # Errors
+    ///
+    /// A `TypeError` unless `value` is a string; else a `PdfError` from [`forms::Field::set_value`]: [`ErrorCode::InvalidArgument`] for a value the field cannot take, [`ErrorCode::Unsupported`] for a value or field that cannot be drawn, [`ErrorCode::CapabilityMissing`] for text or a choice without rendering built in, [`ErrorCode::BudgetExceeded`], [`ErrorCode::Busy`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
+    #[pyo3(signature = (*, value))]
+    fn set_value(&self, py: Python<'_>, value: String) -> PyResult<()> {
+        let options = record!(SetValueOptions { value: value });
+        py.detach(|| self.field.set_value(&options))
+            .into_py_result()
+    }
+}
+
+/// A form field's kind, name, value, choices, flags, tooltip, scripts and first widget's page and place in points
+/// from the top-left.
+#[pyclass(eq, frozen, module = "starlightpdf")]
+#[derive(PartialEq)]
+struct FieldInfo {
+    /// JavaScript that computes the value, never run.
+    #[pyo3(get)]
+    calculation_script: String,
+    /// A dropdown's or list's choices.
+    #[pyo3(get)]
+    choices: Vec<String>,
+    /// JavaScript that formats the value, never run.
+    #[pyo3(get)]
+    format_script: String,
+    /// The first widget's height.
+    #[pyo3(get)]
+    height: f64,
+    /// The kind, such as `"Text"`.
+    #[pyo3(get)]
+    kind: &'static str,
+    /// The fully qualified name.
+    #[pyo3(get)]
+    name: String,
+    /// The first widget's page index; `None` for no widget.
+    #[pyo3(get)]
+    page: Option<u32>,
+    /// Not editable.
+    #[pyo3(get)]
+    read_only: bool,
+    /// Must be filled.
+    #[pyo3(get)]
+    required: bool,
+    /// The tooltip.
+    #[pyo3(get)]
+    tooltip: String,
+    /// JavaScript that checks a new value, never run.
+    #[pyo3(get)]
+    validation_script: String,
+    /// The value.
+    #[pyo3(get)]
+    value: String,
+    /// The first widget's width.
+    #[pyo3(get)]
+    width: f64,
+    /// The first widget's left edge.
+    #[pyo3(get)]
+    x: f64,
+    /// The first widget's top edge.
+    #[pyo3(get)]
+    y: f64,
+}
+
+#[pymethods]
+impl FieldInfo {
+    /// `FieldInfo(name=..., ...)`.
+    ///
+    /// # Errors
+    ///
+    /// When getting or showing a field raises.
+    fn __repr__(slf: &Bound<'_, Self>) -> PyResult<String> {
+        shown(
+            slf,
+            "FieldInfo",
+            &[
+                "name",
+                "kind",
+                "value",
+                "choices",
+                "read_only",
+                "required",
+                "tooltip",
+                "calculation_script",
+                "format_script",
+                "validation_script",
+                "page",
+                "x",
+                "y",
+                "width",
+                "height",
+            ],
+        )
+    }
+}
+
+/// A document's form fields, iterated, and their document.
+#[pyclass(frozen, module = "starlightpdf")]
+struct Fields(forms::Fields, Py<Document>);
+
+#[pymethods]
+impl Fields {
+    /// Itself.
+    const fn __iter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
+        slf
+    }
+
+    /// The next field.
+    ///
+    /// # Errors
+    ///
+    /// A `PdfError` from [`forms::Fields::next`]: [`ErrorCode::DocumentClosed`].
+    fn __next__(&self, py: Python<'_>) -> PyResult<Option<Field>> {
+        py.detach(|| self.0.next())
+            .map(|found| {
+                found.map(|each| Field {
+                    _document: self.1.clone_ref(py),
+                    field: each,
+                })
+            })
+            .into_py_result()
     }
 }
 
@@ -1456,11 +1675,11 @@ impl Page {
             .into_py_result()
     }
 
-    /// The blocks of `unit`: `"Character"`, `"Column"`, `"Line"`, `"Paragraph"` or `"Word"`.
+    /// The blocks of `unit`: `"Character"`, `"Column"`, `"Line"`, `"Paragraph"` or `"Word"`; characters in content order, the others in reading order.
     ///
     /// # Errors
     ///
-    /// A `ValueError` for an unknown `unit`; else a `PdfError` from [`page::Page::blocks`]: [`ErrorCode::NotImplemented`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
+    /// A `ValueError` for an unknown `unit`; else a `PdfError` from [`page::Page::blocks`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     #[pyo3(signature = (*, unit = "Paragraph"))]
     fn blocks(&self, py: Python<'_>, unit: &str) -> PyResult<Blocks> {
         let options = record!(BlocksOptions { unit: value(unit)? });
@@ -1492,7 +1711,7 @@ impl Page {
     ///
     /// # Errors
     ///
-    /// A `TypeError` for an unknown keyword or a value of the wrong type; a `ValueError` for an unknown name; else a `PdfError` from [`page::Page::draw_image`]: [`ErrorCode::NotImplemented`] for `mask` or `opacity`, [`ErrorCode::InvalidArgument`] for a size or place not valid, a `frame` other than 0 or an integer out of range, [`ErrorCode::BudgetExceeded`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
+    /// A `TypeError` for an unknown keyword or a value of the wrong type; a `ValueError` for an unknown name; else a `PdfError` from [`page::Page::draw_image`]: [`ErrorCode::NotImplemented`] for `mask`, [`ErrorCode::InvalidArgument`] for a size, place or opacity not valid, a `frame` other than 0 or an integer out of range, [`ErrorCode::BudgetExceeded`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     #[pyo3(signature = (image, mask = None, layer = None, **keywords))]
     fn draw_image(
         &self,
@@ -1528,6 +1747,68 @@ impl Page {
             .unwrap_or_else(PoisonError::into_inner)
             .push(image.clone().into_any().unbind());
         result.into_py_result()
+    }
+
+    /// Draws `path`, SVG path data in points from the top-left, in `layer`, of which none can exist yet.
+    ///
+    /// # Errors
+    ///
+    /// A `TypeError` for an unknown keyword or a value of the wrong type; a `ValueError` for an unknown name; else a `PdfError` from [`page::Page::draw_path`]: [`ErrorCode::NotImplemented`] for a gradient or `pattern`, [`ErrorCode::InvalidArgument`] for path data, a colour or a number not valid or neither `fill` nor `stroke`, [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
+    #[pyo3(signature = (layer = None, **keywords))]
+    fn draw_path(
+        &self,
+        py: Python<'_>,
+        layer: Option<&Bound<'_, PyNone>>,
+        keywords: Option<Bound<'_, PyDict>>,
+    ) -> PyResult<()> {
+        let _: Option<&Bound<'_, PyNone>> = layer;
+        let options = keywords!(keywords, |given, key| DrawPathOptions {
+            blend_mode: value(&given.get(key, String::from("Normal"))?)?,
+            clip: given.get(key, String::new())?,
+            dash: given.get(key, Vec::new())?,
+            fill: given.get(key, String::new())?,
+            fill_rule: value(&given.get(key, String::from("NonZero"))?)?,
+            opacity: given.get(key, None)?,
+            path: given.get(key, String::new())?,
+            pattern: given.get(key, String::new())?,
+            pattern_size: given.get(key, None)?,
+            stroke: given.get(key, String::new())?,
+            stroke_width: given.get(key, None)?,
+        });
+        py.detach(|| self.0.draw_path(None, &options))
+            .into_py_result()
+    }
+
+    /// Draws `text` in a standard font, `x`, `y` its box's top-left in points from the top-left, in `layer`, of which
+    /// none can exist yet.
+    ///
+    /// # Errors
+    ///
+    /// A `TypeError` for an unknown keyword or a value of the wrong type; a `ValueError` for an unknown name; else a `PdfError` from [`page::Page::draw_text`]: [`ErrorCode::NotImplemented`] for another font, `fallback`, a gradient or text not left to right, [`ErrorCode::InvalidArgument`] for a colour or number not valid, [`ErrorCode::Unsupported`] for a character `WinAnsiEncoding` lacks, [`ErrorCode::CapabilityMissing`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
+    #[pyo3(signature = (layer = None, **keywords))]
+    fn draw_text(
+        &self,
+        py: Python<'_>,
+        layer: Option<&Bound<'_, PyNone>>,
+        keywords: Option<Bound<'_, PyDict>>,
+    ) -> PyResult<()> {
+        let _: Option<&Bound<'_, PyNone>> = layer;
+        let options = keywords!(keywords, |given, key| DrawTextOptions {
+            align: value(&given.get(key, String::from("Start"))?)?,
+            color: given.get(key, String::new())?,
+            direction: value(&given.get(key, String::from("Auto"))?)?,
+            fallback: given.get(key, Vec::new())?,
+            font: given.get(key, String::new())?,
+            font_size: given.get(key, None)?,
+            line_height: given.get(key, None)?,
+            opacity: given.get(key, None)?,
+            text: given.get(key, String::new())?,
+            width: given.get(key, None)?,
+            x: given.get(key, 0.0_f64)?,
+            y: given.get(key, 0.0_f64)?,
+        });
+        py.detach(|| self.0.draw_text(None, &options))
+            .into_py_result()
     }
 
     /// The page object's id.
@@ -1902,6 +2183,160 @@ impl SaveReport {
     }
 }
 
+/// A signature in the document.
+#[pyclass(frozen, module = "starlightpdf")]
+struct Signature {
+    /// Its document, kept.
+    _document: Py<Document>,
+    /// The signature.
+    signature: signatures::Signature,
+}
+
+#[pymethods]
+impl Signature {
+    /// Its field, signer, kind, digest, reason, location, contact, dates and certificates.
+    ///
+    /// # Errors
+    ///
+    /// A `PdfError` from [`signatures::Signature::info`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`] for a digest algorithm it does not name or an unknown filter.
+    #[getter]
+    fn info(&self, py: Python<'_>) -> PyResult<SignatureInfo> {
+        let found = py.detach(|| self.signature.info()).into_py_result()?;
+        Ok(SignatureInfo {
+            certificates: found.certificates,
+            contact: found.contact,
+            digest: found.digest.name(),
+            field: found.field,
+            kind: found.kind.name(),
+            location: found.location,
+            reason: found.reason,
+            signer: found.signer,
+            signing_time: found.signing_time,
+            timestamp_time: found.timestamp_time,
+        })
+    }
+
+    /// Checks the signature against the trusted `roots` at `time`, ISO 8601, empty for now;
+    /// certificates, CRLs and OCSP responses are DER, concatenated.
+    ///
+    /// # Errors
+    ///
+    /// A `TypeError` for an unknown keyword or a value of the wrong type; else a `PdfError` from [`signatures::Signature::verify`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::CapabilityMissing`] without signing built in, [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`] for a `time` it cannot read, [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`] for a `SubFilter`, digest, signature algorithm, key type, curve or key size it cannot check.
+    #[pyo3(signature = (**keywords))]
+    fn verify(
+        &self,
+        py: Python<'_>,
+        keywords: Option<Bound<'_, PyDict>>,
+    ) -> PyResult<Verification> {
+        let options = keywords!(keywords, |given, key| VerifyOptions {
+            crls: given.get(key, Vec::new())?,
+            ocsp: given.get(key, Vec::new())?,
+            roots: given.get(key, Vec::new())?,
+            time: given.get(key, String::new())?,
+        });
+        let found = py
+            .detach(|| self.signature.verify(&options))
+            .into_py_result()?;
+        Ok(Verification {
+            changes: found.changes.name(),
+            intact: found.intact,
+            revocation: found.revocation.name(),
+            trusted: found.trusted,
+        })
+    }
+}
+
+/// A signature's field, signer, kind, digest, reason, location, contact, dates and certificates;
+/// an absent text is empty.
+#[pyclass(eq, frozen, module = "starlightpdf")]
+#[derive(Eq, PartialEq)]
+struct SignatureInfo {
+    /// The signer's certificate chain, signer first, DER, concatenated.
+    certificates: Vec<u8>,
+    /// The signer's contact information.
+    #[pyo3(get)]
+    contact: String,
+    /// The digest algorithm, such as `"Sha256"`.
+    #[pyo3(get)]
+    digest: &'static str,
+    /// The signature field's full name.
+    #[pyo3(get)]
+    field: String,
+    /// The kind, such as `"Approval"`.
+    #[pyo3(get)]
+    kind: &'static str,
+    /// Where it was signed.
+    #[pyo3(get)]
+    location: String,
+    /// Why it was signed.
+    #[pyo3(get)]
+    reason: String,
+    /// The signer certificate's subject.
+    #[pyo3(get)]
+    signer: String,
+    /// When it was signed, ISO 8601.
+    #[pyo3(get)]
+    signing_time: String,
+    /// The timestamp token's date, ISO 8601.
+    #[pyo3(get)]
+    timestamp_time: String,
+}
+
+#[pymethods]
+impl SignatureInfo {
+    /// The hash of its fields.
+    ///
+    /// # Errors
+    ///
+    /// When getting or hashing a field raises.
+    fn __hash__(slf: &Bound<'_, Self>) -> PyResult<isize> {
+        hashed(slf, SIGNATURE_INFO)
+    }
+
+    /// `SignatureInfo(field=..., ...)`.
+    ///
+    /// # Errors
+    ///
+    /// When getting or showing a field raises.
+    fn __repr__(slf: &Bound<'_, Self>) -> PyResult<String> {
+        shown(slf, "SignatureInfo", SIGNATURE_INFO)
+    }
+
+    /// The signer's certificate chain, signer first, DER, concatenated.
+    #[getter]
+    fn certificates<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
+        PyBytes::new(py, &self.certificates)
+    }
+}
+
+/// A document's signatures, iterated, and their document.
+#[pyclass(frozen, module = "starlightpdf")]
+struct Signatures(signatures::Signatures, Py<Document>);
+
+#[pymethods]
+impl Signatures {
+    /// Itself.
+    const fn __iter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
+        slf
+    }
+
+    /// The next signature.
+    ///
+    /// # Errors
+    ///
+    /// A `PdfError` from [`signatures::Signatures::next`]: [`ErrorCode::DocumentClosed`].
+    fn __next__(&self, py: Python<'_>) -> PyResult<Option<Signature>> {
+        py.detach(|| self.0.next())
+            .map(|found| {
+                found.map(|each| Signature {
+                    _document: self.1.clone_ref(py),
+                    signature: each,
+                })
+            })
+            .into_py_result()
+    }
+}
+
 /// Output that only appends.
 #[pyclass(frozen, module = "starlightpdf")]
 struct Sink(Sinking);
@@ -2056,6 +2491,45 @@ impl Source {
     }
 }
 
+/// A signature check.
+#[pyclass(eq, frozen, module = "starlightpdf")]
+#[derive(Eq, PartialEq)]
+struct Verification {
+    /// Changes after signing: `"Allowed"`, `"Disallowed"` or `"Unchanged"`.
+    #[pyo3(get)]
+    changes: &'static str,
+    /// The signed bytes are unchanged.
+    #[pyo3(get)]
+    intact: bool,
+    /// The signer certificate's revocation status, such as `"Unknown"`.
+    #[pyo3(get)]
+    revocation: &'static str,
+    /// The chain reaches a trusted root.
+    #[pyo3(get)]
+    trusted: bool,
+}
+
+#[pymethods]
+impl Verification {
+    /// The hash of its fields.
+    ///
+    /// # Errors
+    ///
+    /// When getting or hashing a field raises.
+    fn __hash__(slf: &Bound<'_, Self>) -> PyResult<isize> {
+        hashed(slf, VERIFICATION)
+    }
+
+    /// `Verification(intact=..., ...)`.
+    ///
+    /// # Errors
+    ///
+    /// When getting or showing a field raises.
+    fn __repr__(slf: &Bound<'_, Self>) -> PyResult<String> {
+        shown(slf, "Verification", VERIFICATION)
+    }
+}
+
 /// A sink over `callable`, and the callback keeping what it raises.
 ///
 /// # Errors
@@ -2148,6 +2622,9 @@ fn init(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<Document>()?;
     module.add_class::<Documents>()?;
     module.add_class::<Encryption>()?;
+    module.add_class::<Field>()?;
+    module.add_class::<FieldInfo>()?;
+    module.add_class::<Fields>()?;
     module.add_class::<InfoDictionary>()?;
     module.add_class::<Matrix>()?;
     module.add_class::<ObjectId>()?;
@@ -2156,8 +2633,12 @@ fn init(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<Rect>()?;
     module.add_class::<ResourcePolicy>()?;
     module.add_class::<SaveReport>()?;
+    module.add_class::<Signature>()?;
+    module.add_class::<SignatureInfo>()?;
+    module.add_class::<Signatures>()?;
     module.add_class::<Sink>()?;
     module.add_class::<Source>()?;
+    module.add_class::<Verification>()?;
     module.add_function(wrap_pyfunction!(capabilities, module)?)?;
     module.add_function(wrap_pyfunction!(header_version, module)?)?;
     module.add_function(wrap_pyfunction!(library_version, module)?)

@@ -33,9 +33,6 @@ if TYPE_CHECKING:
         _ColorSpace as ColorSpace,
     )
     from starlightpdf import (
-        _ImageFormat as ImageFormat,
-    )
-    from starlightpdf import (
         _Imposition as Imposition,
     )
     from starlightpdf import (
@@ -89,7 +86,6 @@ UNITS = {"Character", "Column", "Line", "Paragraph", "Word"}
 SPLITS = {"Bookmarks", "Pages", "Ranges", "Size"}
 CIPHERS = {"Aes128", "Aes256", "Rc4", "Unencrypted"}
 COLOR_SPACES = {"Cmyk", "Gray", "Rgb"}
-FORMATS = {"Gif", "Jpeg", "Png"}  # Of draw_image.
 IMPOSITIONS = {"Booklet", "NUp", "Poster", "Tile"}
 MODES = {"InPlace", "Incremental", "Rewrite"}
 OPTIMIZATIONS = {
@@ -148,25 +144,6 @@ IMPOSED = IMPOSE | {"imposed"}  # The keys reading an imposed result.
 # Page edits: `rotate_by=I@D`, `scale_by=I@S`, `set_boundary=I@Kind@x,y,w,h`,
 # `set_rotation=I@D`.
 EDITS = {"rotate_by", "scale_by", "set_boundary", "set_rotation"}
-DRAW = {
-    "decoded_limit",
-    "draws",
-    "format",
-    "frame",
-    "height",
-    "ignore_orientation",
-    "index",
-    "mask",
-    "on",
-    "opacity",
-    "page_height",
-    "page_width",
-    "read",
-    "strict",
-    "width",
-    "x",
-    "y",
-}
 WHITE = "\0\t\n\f\r "
 DELIMITERS = "()<>[]{}/%"
 
@@ -318,13 +295,19 @@ def boundary(
 def blocks(document: starlightpdf.Document, given: dict[str, str], close: Close) -> str:
     """Give each block of the page in `unit=` as `TEXT X Y WIDTH HEIGHT`, or `none`.
 
-    TEXT is its code points as `U+XXXX` joined by `+`, each number rounded to 4
-    fraction digits, then ` heading=N` unless its heading is 0; `close` before.
+    Without `unit=`, in the default unit. TEXT is its code points as `U+XXXX`
+    joined by `+`, each number rounded to 4 fraction digits, then ` heading=N`
+    unless its heading is 0; `close` before.
     """
     shown = page(document, given)
     close()
     found = []
-    for block in shown.blocks(unit=cast("BlockUnit", given["unit"])):
+    listed = (
+        shown.blocks(unit=cast("BlockUnit", given["unit"]))
+        if "unit" in given
+        else shown.blocks()
+    )
+    for block in listed:
         text = "+".join(f"U+{ord(character):04X}" for character in block.text)
         numbers = (block.x, block.y, block.width, block.height)
         heading = f" heading={block.heading}" if block.heading else ""
@@ -611,7 +594,7 @@ READS: dict[
     ),
     "image": ({"index", "name", "path", "read"}, {"read"}, read_image),
     "page": ({"closed", "counted", "index"}, {"index"}, read_page),
-    "blocks": ({"index", "unit"}, {"index", "unit"}, blocks),
+    "blocks": ({"index", "unit"}, {"index"}, blocks),
     "boundary": (
         {"box", "closed", "counted", "index", *EDITS},
         {"index", "box"},
@@ -703,6 +686,12 @@ def real_number(text: str) -> float:
         msg = f"bad number {text!r}"
         raise ValueError(msg)
     return value
+
+
+def any_real(text: str) -> float:
+    """Read the case value `text`, as `real_number` or one that is not finite."""
+    named = text in {"-Infinity", "Infinity", "NaN"}
+    return float(text) if named else real_number(text)
 
 
 def extended(text: str) -> float:
@@ -842,9 +831,10 @@ VALUES: dict[str, Callable[[str], object]] = {
         functools.partial(integer, most=U32),
     ),
     **dict.fromkeys(
-        ("height", "opacity", "page_height", "page_width", "width", "x", "y"),
+        ("height", "page_height", "page_width", "width", "x", "y"),
         real_number,
     ),
+    "opacity": any_real,
     **dict.fromkeys(("margin", "sheet_height", "sheet_width"), extended),
 }
 
@@ -1266,9 +1256,12 @@ def inserted(args: list[str]) -> str:
 def created(args: list[str]) -> str:
     """Create a document of `version=`, insert each `page=[WxH][@I]`: its version.
 
-    With `saved`, it is saved twice and reopened first.
+    With `saved`, it is saved twice with its `mode=` and reopened first.
     """
-    found, given = sheets(args, {"saved", "version"})
+    found, given = sheets(args, {"mode", "saved", "version"})
+    if "mode" in given and "saved" not in given:
+        msg = "mode= needs saved"
+        raise ValueError(msg)
     document = (
         starlightpdf.Document.create(version=pair(given["version"], ".", (U8, U8)))
         if "version" in given
@@ -1277,7 +1270,8 @@ def created(args: list[str]) -> str:
     for options in found:
         document.insert_blank_page(**options)
     if "saved" in given:
-        document = reopen(twice(document, {}), {})
+        saving = {key: value for key, value in given.items() if key == "mode"}
+        document = reopen(twice(document, saving), {})
     return version(document)
 
 
@@ -1599,63 +1593,6 @@ IMAGE_READS = {
     "samples_sha256",
     "size",
 }
-
-
-class DrawOptions(TypedDict, total=False):
-    """The draw options a case gives; the others keep the binding's defaults."""
-
-    x: float
-    y: float
-    width: float
-    height: float
-    ignore_orientation: bool
-    format: ImageFormat
-    frame: int
-    opacity: float
-
-
-# Each draw option's value from its case value.
-DRAW_VALUES: dict[str, Callable[[str], object]] = {
-    "x": real_number,
-    "y": real_number,
-    "width": real_number,
-    "height": real_number,
-    "ignore_orientation": flag,
-    "format": str,
-    "frame": integer,
-    "opacity": real_number,
-}
-
-
-def drawn(args: list[str]) -> str:
-    """Draw the image first in `args` `draws=` times on a page; save, reopen, read."""
-    path, *options = args
-    values = {"format": one_of(FORMATS), "read": one_of(IMAGE_READS)}
-    given = parse(options, DRAW | EDITS, {"read"}, values)
-    index = integer(given.get("index", "0"))
-    if "on" in given:
-        document = open_document(source("bytes", given["on"]), given)
-        turned(document, options)
-        new = document.page(index=index)
-    else:
-        document = starlightpdf.Document.create(policy_of(given))
-        size = {"page_width": real_number, "page_height": real_number}
-        found = chosen(given, size)
-        new = document.insert_blank_page(
-            **cast(
-                "Sheet",
-                {key.removeprefix("page_"): value for key, value in found.items()},
-            )
-        )
-        turned(document, options)
-    image = source("bytes", path)
-    drawing = cast("DrawOptions", chosen(given, DRAW_VALUES))
-    for _ in range(max(integer(given.get("draws", "1")), 1)):
-        if "mask" in given:
-            new.draw_image(image, source("bytes", given["mask"]), **drawing)
-        else:
-            new.draw_image(image, **drawing)
-    return image_read(reopen(twice(document, {}), given), index, given["read"])
 
 
 PLACE = 4  # Numbers of x,y,w,h.

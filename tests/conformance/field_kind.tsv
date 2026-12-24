@@ -1,0 +1,7 @@
+# operation	path	argument…	expected
+# fields_bytes, fields_file: the steps, reads and results fields.tsv describes.
+# ISO 32000-2:2020, 12.7.5: FT Tx is Text; Btn a Checkbox, a Radio with Ff bit 16, a Button with bit 17; Ch a List,
+#   a Dropdown with bit 18; Sig a Signature. 12.7.4.1: FT and Ff inherited from the parent, a kid's own Ff first;
+#   either by reference (7.3.10)
+fields_bytes	tests/corpus/forms/kinds.pdf	show=kind	text kind=Text | check kind=Checkbox | radio kind=Radio | push kind=Button | combo kind=Dropdown | list kind=List | sig kind=Signature | group.a kind=Radio | group.b kind=Checkbox | chosen.c kind=Dropdown | indirect kind=Dropdown
+fields_file	tests/corpus/forms/kinds.pdf	show=kind	text kind=Text | check kind=Checkbox | radio kind=Radio | push kind=Button | combo kind=Dropdown | list kind=List | sig kind=Signature | group.a kind=Radio | group.b kind=Checkbox | chosen.c kind=Dropdown | indirect kind=Dropdown

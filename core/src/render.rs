@@ -8,9 +8,11 @@ mod codec;
 mod colour;
 mod coverage;
 mod data;
+pub(crate) mod fill;
 pub(crate) mod fixed;
 mod function;
 mod geometry;
+mod grouping;
 mod image;
 mod interpret;
 mod job;
@@ -26,6 +28,8 @@ mod stroke;
 mod surface;
 mod text;
 mod tiling;
+
+pub(crate) use text::font::latin;
 
 use alloc::sync::Arc;
 use core::cell::{Cell, RefCell};

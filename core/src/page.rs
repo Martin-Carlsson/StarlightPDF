@@ -6,10 +6,14 @@
 //! [`Page::user_space_matrix`] maps them to user space. Page boundaries are in default user space
 //! (ISO 32000-2:2020, 14.11.2).
 
+mod append;
 mod boundary;
 pub(crate) mod display;
 mod image;
+mod path;
 mod scale;
+#[cfg(feature = "rendering")]
+mod text;
 pub(crate) mod tree;
 
 use alloc::collections::BTreeMap;
@@ -20,9 +24,7 @@ use crate::annotations::{self, AddAnnotationOptions, Annotation, Annotations};
 use crate::drawing::{
     DrawBarcodeOptions, DrawChartOptions, DrawImageOptions, DrawPathOptions, DrawTextOptions,
 };
-use crate::extract::{
-    BlockUnit, Blocks, BlocksOptions, Tables, TablesOptions, TextOptions, TextSpans,
-};
+use crate::extract::{Blocks, BlocksOptions, Tables, TablesOptions, TextOptions, TextSpans};
 use crate::forms::{AddFieldOptions, Field};
 use crate::images::Images;
 use crate::input::Source;
@@ -399,19 +401,16 @@ impl Page {
         annotations::list(self.id, (&self.store, &self.overlay))
     }
 
-    /// Characters, words, lines, paragraphs or columns, with headings. Only characters are
-    /// implemented: each with its Unicode text and its box, on every layer and in form `XObjects`
-    /// where drawn (ISO 32000-2:2020, 8.10, 9.4.3, 9.10).
+    /// Characters, words, lines, paragraphs or columns, each with its Unicode text and its box, on
+    /// every layer and in form `XObjects` where drawn (ISO 32000-2:2020, 8.10, 9.4.3, 9.10); all
+    /// but characters in reading order.
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::NotImplemented`] for a unit other than characters, [`ErrorCode::BudgetExceeded`], [`ErrorCode::CapabilityMissing`] without rendering built in, [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`] also past the work limit, [`ErrorCode::Malformed`] also for a warning under strict, [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`] for a Type 3 font's code without a width, vertical writing, and under strict text that makes [`Page::render`] fail so.
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::CapabilityMissing`] without rendering built in, [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`] also past the work limit, [`ErrorCode::Malformed`] also for a warning under strict, [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`] for a Type 3 font's code without a width, vertical writing, and under strict text that makes [`Page::render`] fail so.
     pub fn blocks(&self, options: &BlocksOptions) -> Result<Blocks, PdfError> {
         /// The operation.
         const BLOCKS: &str = "Page::blocks";
-        if options.unit != BlockUnit::Character {
-            return Err(PdfError::new(ErrorCode::NotImplemented, BLOCKS));
-        }
         self.overlay.ensure_open(BLOCKS)?;
         #[cfg(feature = "rendering")]
         {
@@ -421,11 +420,14 @@ impl Page {
                 overlay: &self.overlay,
                 store: &self.store,
             };
-            let found = render::characters::list(&target, &mut held)?;
+            let found = render::characters::list(&target, options.unit, &mut held)?;
             Ok(Blocks::new(found, held, Arc::clone(&self.overlay)))
         }
         #[cfg(not(feature = "rendering"))]
-        Err(PdfError::new(ErrorCode::CapabilityMissing, BLOCKS))
+        {
+            let _: &BlocksOptions = options;
+            Err(PdfError::new(ErrorCode::CapabilityMissing, BLOCKS))
+        }
     }
 
     /// A page boundary, in default user space: `MediaBox` and `CropBox` inherited, `CropBox`
@@ -515,8 +517,8 @@ impl Page {
 
     /// Draws a JPEG or PNG image with its top-left corner at `x`, `y`, at `width` × `height`
     /// points, one given keeping the ratio, none at 72 DPI, as its Exif orientation shows it
-    /// unless ignored; the file is read again at save (ISO 32000-2:2020, 8.9). `mask`, `layer`
-    /// and `opacity` are not implemented; a `frame` other than 0 is invalid.
+    /// unless ignored; the file is read again at save (ISO 32000-2:2020, 8.9). `mask` and `layer`
+    /// are not implemented; a `frame` other than 0 is invalid.
     ///
     /// # Errors
     ///
@@ -528,44 +530,58 @@ impl Page {
         layer: Option<&Layer>,
         options: &DrawImageOptions,
     ) -> Result<(), PdfError> {
-        if mask.is_some() || layer.is_some() || options.opacity.is_some() {
+        if mask.is_some() || layer.is_some() {
             return Err(PdfError::new(ErrorCode::NotImplemented, "Page::draw_image"));
         }
         image::draw(self, image, options)
     }
 
-    /// Draws lines, shapes and curves.
-    ///
-    /// Not implemented: fails with [`ErrorCode::NotImplemented`].
+    /// Draws lines, shapes and curves, numbers at most 1,000,000 (ISO 32000-2:2020, 8.5).
+    /// Gradients, `pattern` and `layer` are not implemented; over 64 `dash` lengths are invalid.
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::NotImplemented`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
+    /// [`ErrorCode::NotImplemented`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     pub fn draw_path(
         &self,
         layer: Option<&Layer>,
         options: &DrawPathOptions,
     ) -> Result<(), PdfError> {
-        let _: Option<&Layer> = layer;
-        let _: &DrawPathOptions = options;
-        Err(PdfError::new(ErrorCode::NotImplemented, "Page::draw_path"))
+        self.overlay.ensure_open("Page::draw_path")?;
+        if layer.is_some() {
+            return Err(PdfError::new(ErrorCode::NotImplemented, "Page::draw_path"));
+        }
+        path::draw(self, options)
     }
 
-    /// Draws text.
-    ///
-    /// Not implemented: fails with [`ErrorCode::NotImplemented`].
+    /// Draws left-to-right text of `WinAnsiEncoding` in a standard font, not embedded, its lines
+    /// starting and numbers at most 1,000,000 (ISO 32000-2:2020, 9.4, 9.6.2.2). Other fonts,
+    /// `fallback`, gradients and `layer` are not implemented.
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::NotImplemented`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
+    /// [`ErrorCode::NotImplemented`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::CapabilityMissing`] without rendering built in, [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
     pub fn draw_text(
         &self,
         layer: Option<&Layer>,
         options: &DrawTextOptions,
     ) -> Result<(), PdfError> {
-        let _: Option<&Layer> = layer;
-        let _: &DrawTextOptions = options;
-        Err(PdfError::new(ErrorCode::NotImplemented, "Page::draw_text"))
+        /// The operation.
+        const DRAW: &str = "Page::draw_text";
+        self.overlay.ensure_open(DRAW)?;
+        #[cfg(feature = "rendering")]
+        {
+            if layer.is_some() {
+                return Err(PdfError::new(ErrorCode::NotImplemented, DRAW));
+            }
+            text::draw(self, options)
+        }
+        #[cfg(not(feature = "rendering"))]
+        {
+            let _: Option<&Layer> = layer;
+            let _: &DrawTextOptions = options;
+            Err(PdfError::new(ErrorCode::CapabilityMissing, DRAW))
+        }
     }
 
     /// Writes the page as SVG or PostScript.

@@ -580,22 +580,18 @@ impl Handler {
         self.encryption.clone()
     }
 
-    /// What encrypts object `number`'s data with `method` as a save writes it, of generation 0;
-    /// none for Identity (ISO 32000-2:2020, 7.6.3.2 and 7.6.3.3, Algorithms 1 and 1.A).
+    /// What encrypts object `id`'s data with `method` as a save writes it; none for Identity
+    /// (ISO 32000-2:2020, 7.6.3.2 and 7.6.3.3, Algorithms 1 and 1.A).
     ///
     /// # Errors
     ///
     /// [`ErrorCode::Malformed`] for a key the cipher does not take.
     fn encryptor<'pool>(
         &self,
-        (number, ivs): (u32, &'pool RefCell<Vec<u8>>),
+        (id, ivs): (ObjectId, &'pool RefCell<Vec<u8>>),
         method: Method,
         operation: &'static str,
     ) -> Result<Option<Encryptor<'pool>>, PdfError> {
-        let id = ObjectId {
-            generation: 0,
-            number,
-        };
         let malformed = || PdfError::new(ErrorCode::Malformed, operation);
         let (aes, rc4) = match method {
             Method::Identity => return Ok(None),
@@ -718,7 +714,7 @@ impl Handler {
         Ok((self.decrypt(id, used, data, objects.operation())?, used))
     }
 
-    /// What encrypts the data of stream `number`, dictionary `entries`, as a save writes it, as
+    /// What encrypts the data of stream `id`, dictionary `entries`, as a save writes it, as
     /// [`Handler::stream`] decrypts it, `embedded` where it is an embedded file; none where it is
     /// not encrypted.
     ///
@@ -728,14 +724,14 @@ impl Handler {
     pub(crate) fn stream_encryptor<'pool>(
         &self,
         objects: Objects<'_>,
-        (number, ivs): (u32, &'pool RefCell<Vec<u8>>),
+        (id, ivs): (ObjectId, &'pool RefCell<Vec<u8>>),
         entries: &[(Vec<u8>, Object)],
         (crypt, embedded): (Option<&[u8]>, bool),
     ) -> Result<Option<Encryptor<'pool>>, PdfError> {
         let is = |name: &[u8]| typed(entries, name);
         let kind = entries.iter().any(|entry| entry.0 == b"Type");
         let used = self.chosen(objects, &is, (kind, crypt), || Ok(embedded))?;
-        self.encryptor((number, ivs), used, objects.operation())
+        self.encryptor((id, ivs), used, objects.operation())
     }
 
     /// String `bytes` of object `id`, decrypted with `StrF` (ISO 32000-2:2020, 7.6.3.1).
@@ -761,7 +757,7 @@ impl Handler {
         }
     }
 
-    /// What encrypts the strings of object `number` with `StrF` as a save writes them; none for
+    /// What encrypts the strings of object `id` with `StrF` as a save writes them; none for
     /// Identity (ISO 32000-2:2020, 7.6.3.1).
     ///
     /// # Errors
@@ -769,10 +765,10 @@ impl Handler {
     /// [`ErrorCode::Malformed`] for a key the cipher does not take.
     pub(crate) fn string_encryptor<'pool>(
         &self,
-        (number, ivs): (u32, &'pool RefCell<Vec<u8>>),
+        (id, ivs): (ObjectId, &'pool RefCell<Vec<u8>>),
         operation: &'static str,
     ) -> Result<Option<Encryptor<'pool>>, PdfError> {
-        self.encryptor((number, ivs), self.string, operation)
+        self.encryptor((id, ivs), self.string, operation)
     }
 }
 
