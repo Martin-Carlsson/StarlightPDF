@@ -99,24 +99,32 @@ async function evaluate(send: Send, expression: string): Promise<unknown> {
   }
 }
 
-/** What `use` gives, given the DevTools of the page at `url` and of its browser; `heard` gets the events of both. */
+/**
+ * What `use` gives, given the DevTools of the page at `url` and of its browser; `heard` gets the events of both. `stuck` is
+ * as for `withChrome`.
+ */
 async function withPage<T>(
   url: string,
   use: (page: SendTo, browser: Send) => Promise<T>,
   heard?: (event: Event) => void,
+  stuck?: () => Promise<string>,
 ): Promise<T> {
-  return await withChrome("--remote-debugging-port=0", async (devtools) => {
-    const address = await devtools;
-    return connected(
-      address,
-      async (browser) => {
-        const { targetId } = await browser("Target.createTarget", { url });
-        const page = new URL(`/devtools/page/${targetId}`, address).href;
-        return connected(page, (send) => use(send, browser), heard);
-      },
-      heard,
-    );
-  });
+  return await withChrome(
+    "--remote-debugging-port=0",
+    async (devtools) => {
+      const address = await devtools;
+      return connected(
+        address,
+        async (browser) => {
+          const { targetId } = await browser("Target.createTarget", { url });
+          const page = new URL(`/devtools/page/${targetId}`, address).href;
+          return connected(page, (send) => use(send, browser), heard);
+        },
+        heard,
+      );
+    },
+    stuck,
+  );
 }
 
 /** What `run` (page script, inside an async function) returns at `url`, given `library` and `pdf`, PDF opened with it. */

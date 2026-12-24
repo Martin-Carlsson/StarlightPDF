@@ -59,6 +59,19 @@ it("dropped on a file's pages, images join it and PDFs do not; its end takes bot
   });
 });
 
+it("files let go of as something else comes under them are taken, not opened by the browser", {
+  timeout: LIMIT,
+}, async () => {
+  await onTool(async (page) => {
+    await page.choose(TARGET);
+    assert.deepEqual(...(await page.desk(TWO)));
+    // Chrome then tells the page of no dragover there, only of a dragenter.
+    await page.dragOver([LINKS], pageOf("target.pdf", 1));
+    await page.letGo([LINKS], pageOf("target.pdf", 2));
+    assert.deepEqual(...(await page.desk(TWO, THREE)));
+  });
+});
+
 it("clicks select a page, a range or one more, over files too", { timeout: LIMIT }, async () => {
   await onTool(async (page) => {
     await page.choose(TARGET, LINKS);

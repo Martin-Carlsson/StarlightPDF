@@ -1,5 +1,5 @@
 // The root page's tool in headless Chrome, driven through DevTools, for its tests.
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { extname, join, resolve } from "node:path";
 import { crc32 } from "node:zlib";
@@ -159,17 +159,57 @@ function unzip(bytes: Uint8Array): Map<string, Uint8Array> {
   return files;
 }
 
+/** Page script: what the page shows, for a test that is stuck. */
+const SHOWN = `const text = (found) => found?.textContent.trim().replace(/\\s+/gu, " ");
+return {
+  address: location.href,
+  dialogs: [...document.querySelectorAll("[role=dialog], [role=alertdialog], [data-slot=toast]")].map(text),
+  display: text(document.querySelector(".display")),
+  trays: [...document.querySelectorAll(".tray")].map((tray) => [tray, ...tray.querySelectorAll("[role=option]")].map(nameOf)),
+  visibility: document.visibilityState,
+};`;
+/** In milliseconds: how long a page that is stuck may take to say what it shows. */
+const STUCK = 3000;
+
 class ToolPage {
   readonly #directory: string;
   readonly #downloads: AsyncIterator<string>;
   readonly #send: SendTo;
   readonly #workers: readonly string[];
+  /** What was asked of the page last: a DevTools command, or page script. */
+  #last = "";
 
   constructor(send: SendTo, directory: string, downloads: AsyncIterator<string>, workers: readonly string[]) {
-    this.#send = send;
+    this.#send = async (method, params, sessionId) => {
+      this.#last = method === "Runtime.evaluate" ? this.#last : `${method} ${JSON.stringify(params)}`;
+      return await send(method, params, sessionId);
+    };
     this.#workers = workers;
     this.#directory = directory;
     this.#downloads = downloads;
+  }
+
+  /** Where a test is that takes too long: what it waits for, what the page shows, and the path of a picture of that. */
+  async stuck(): Promise<string> {
+    const last = this.#last;
+    const picture = join(tmpdir(), `starlightpdf-stuck-${crypto.randomUUID()}.png`);
+    const silent = new Promise<string>((done) => {
+      setTimeout(() => {
+        done("no answer");
+      }, STUCK);
+    });
+    const shown = this.run(SHOWN).then((found) => JSON.stringify(found), String);
+    // A page behind another draws nothing.
+    const drawn = this.#send("Page.captureScreenshot", {}).then(async (found) => {
+      const { data = "" } = found as { data?: string };
+      await writeFile(
+        picture,
+        Uint8Array.from(atob(data), (byte) => byte.charCodeAt(0)),
+      );
+      return picture;
+    }, String);
+    const [page, path] = await Promise.all([Promise.race([shown, silent]), Promise.race([drawn, silent])]);
+    return `it waits for:\n${last}\nthe page: ${page}\na picture: ${path}`;
   }
 
   /** Loads the page again, after `first`, page script that runs before its own; its library too if that `works`. */
@@ -216,6 +256,7 @@ await started({ contentWindow: window });`);
 
   /** Runs page script, which may use `until` and `named`. */
   async run(script: string): Promise<unknown> {
+    this.#last = script;
     return await evaluate(this.#send, `(async () => {\n${UNTIL}\n${NAMED}\n${script}\n})()`);
   }
 
@@ -242,6 +283,11 @@ return found;`);
   async drop(files: readonly string[], target = 'document.querySelector("main")'): Promise<void> {
     await this.run('await until("a file input", () => document.querySelector("input[type=file]"));');
     await this.dragOver(files, target);
+    await this.letGo(files, target);
+  }
+
+  /** Lets go of the files at `files`, which `dragOver` holds, over what page expression `target` gives. */
+  async letGo(files: readonly string[], target: string): Promise<void> {
     const data = { dragOperationsMask: 1, files, items: [] };
     await this.#send("Input.dispatchDragEvent", { ...(await this.#point(target)), data, type: "drop" });
   }
@@ -674,6 +720,7 @@ async function onToolAt(url: string, use: (page: ToolPage) => Promise<void>, ask
   const problems: string[] = [];
   const workers: string[] = [];
   let agree: (() => Promise<unknown>) | undefined;
+  let stuck: (() => Promise<string>) | undefined;
   let listen: ((sessionId?: string) => Promise<unknown>) | undefined;
   try {
     await withPage(
@@ -702,6 +749,12 @@ async function onToolAt(url: string, use: (page: ToolPage) => Promise<void>, ask
           await browser("Target.setDiscoverTargets", { discover: true });
         }
         const page = new ToolPage(send, directory, readable.values(), workers);
+        stuck = async () => {
+          const { targetInfos = [] } = (await browser("Target.getTargets", {})) as {
+            targetInfos?: { type: string; url: string }[];
+          };
+          return `${await page.stuck()}\nits tabs: ${targetInfos.flatMap(({ type, url: open }) => (type === "page" ? [open] : [])).join(", ")}`;
+        };
         await page.run(`await started({ contentWindow: window });
 await until("globalThis.starlightpdf", () => globalThis.starlightpdf);
 await until("it is ready", () => !document.querySelector(".display")?.textContent.includes("Loading"));`);
@@ -730,6 +783,7 @@ await until("it is ready", () => !document.querySelector(".display")?.textConten
           problems.push(problem);
         }
       },
+      async () => (await stuck?.()) ?? "the page was not there yet",
     );
   } finally {
     await rm(directory, { force: true, maxRetries: 10, recursive: true });

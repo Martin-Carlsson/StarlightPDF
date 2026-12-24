@@ -21,6 +21,11 @@ function dragOver(event: DragEvent): void {
   if (types.length === 0) {
     return;
   }
+  if (event.type === "dragenter" && event.dataTransfer) {
+    // UI SDK does so for a dragover only; if files are let go of before one comes, the browser would open them.
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+  }
   const point = { x: event.clientX, y: event.clientY };
   // A type that the browser does not know is empty.
   if (types.every((type) => type !== "" && !TYPES.has(type))) {

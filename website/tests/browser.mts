@@ -19,7 +19,9 @@ const DEVTOOLS = /DevTools listening on (?<address>ws:\/\/\S+)\s/u;
 
 /** Page script: `until`, which waits for what `check` finds, and `started`, which waits for a frame to hydrate. */
 const UNTIL = `const until = async (what, check) => {
-  for (let i = 0; i < 200; i += 1) {
+  // By the clock too: in a page behind another, 200 turns take minutes.
+  const end = performance.now() + 20_000;
+  for (let i = 0; i < 200 && performance.now() < end; i += 1) {
     const found = check();
     if (found) {
       return found;
@@ -228,8 +230,15 @@ async function serve(run: string) {
   };
 }
 
-/** What `use` gives beside a new headless Chrome started with `arg`; `use` gets its DevTools address, if it has one. */
-async function withChrome<T>(arg: string, use: (devtools: Promise<string>) => Promise<T>): Promise<T> {
+/**
+ * What `use` gives beside a new headless Chrome started with `arg`; `use` gets its DevTools address, if it has one. If it
+ * takes too long, the error has what `stuck` gives.
+ */
+async function withChrome<T>(
+  arg: string,
+  use: (devtools: Promise<string>) => Promise<T>,
+  stuck: () => Promise<string> = async () => "",
+): Promise<T> {
   const profile = await mkdtemp(join(tmpdir(), "starlightpdf-site-"));
   const browser = spawn(chrome(), [...SWITCHES, `--user-data-dir=${profile}`, arg], {
     stdio: ["ignore", "ignore", "pipe"],
@@ -252,8 +261,9 @@ async function withChrome<T>(arg: string, use: (devtools: Promise<string>) => Pr
   });
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<never>((_, fail) => {
-    timer = setTimeout(() => {
-      fail(new Error(`no report in ${REPORT_LIMIT} ms; the end of Chrome's stderr:\n${stderr}`));
+    timer = setTimeout(async () => {
+      const where = await stuck().catch(String);
+      fail(new Error(`no report in ${REPORT_LIMIT} ms; ${where}\nthe end of Chrome's stderr:\n${stderr}`));
     }, REPORT_LIMIT);
   });
   try {
