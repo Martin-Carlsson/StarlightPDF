@@ -1,7 +1,7 @@
 # Text
 
-Read a page's text as characters, words, lines, paragraphs or columns, with their positions, or convert a document's
-text to plain text, Markdown or HTML.
+Read a page's text as characters, words, lines, paragraphs or columns, with their positions, find text in a document,
+or convert a document's text to plain text, Markdown or HTML.
 
 ```rust
 use std::io::{self, Write as _};
@@ -107,6 +107,31 @@ from starlightpdf import Sink
 markdown = Sink.in_memory()
 document.convert_to(markdown, format="Markdown")
 sys.stdout.write(markdown.take_bytes().decode())  # AB
+```
+
+### Find text
+
+```rust
+use starlightpdf::extract::SearchOptions;
+
+let mut options = SearchOptions::default();
+options.query = "B".into();
+let hits = document.search(&options)?;
+while let Some(hit) = hits.next()? {
+    let at = format!("{}, {}: {} x {}", hit.x, hit.y, hit.width, hit.height);
+    writeln!(io::stdout(), "page {}: {} at {at}", hit.page, hit.text)?;
+}
+```
+```ts
+for await (const hit of document.search({ query: "B" })) {
+  console.log(`page ${hit.page}: ${hit.text} at ${hit.x}, ${hit.y}: ${hit.width} x ${hit.height}`);
+}
+```
+```python
+for hit in document.search(query="B"):
+    sys.stdout.write(
+        f"page {hit.page}: {hit.text} at {hit.x}, {hit.y}: {hit.width} x {hit.height}\n"
+    )
 ```
 
 ## API reference
@@ -229,6 +254,66 @@ Fails with:
 - `Busy` while another operation writes to the sink.
 - `LimitExceeded` and `Unsupported` as `Page.blocks`.
 
+### `Document.search`
+
+The hits of `query` in the pages' text.
+
+```rust
+pub fn search(&self, options: &SearchOptions) -> Result<Hits, PdfError>
+```
+```ts
+search(options: {
+  readonly caseSensitive?: boolean;
+  readonly pages?: readonly number[];
+  readonly query: string;
+  readonly regex?: boolean;
+  readonly wholeWords?: boolean;
+}): AsyncIterable<Hit>
+```
+```python
+def search(
+    self,
+    *,
+    query: str,
+    case_sensitive: bool = False,
+    pages: list[int] | None = None,
+    regex: bool = False,
+    whole_words: bool = False,
+) -> Hits
+```
+
+| Option           | Type         | Default   | Description                                                                             |
+| ---------------- | ------------ | --------- | --------------------------------------------------------------------------------------- |
+| `query`          | string       | required  | What to find.                                                                           |
+| `case_sensitive` | boolean      | `false`   | Letters match only in the same case.                                                    |
+| `pages`          | integer list | all pages | Indexes of the pages to search, in ascending order, each once; empty searches none.     |
+| `regex`          | boolean      | `false`   | `query` is a regular expression ([syntax](https://docs.rs/regex/1.13.2/regex/#syntax)). |
+| `whole_words`    | boolean      | `false`   | A match counts only from a word's start to a word's end.                                |
+
+A page's text is its lines as `Page.blocks` gives them with unit `Line`, joined by one U+0020; words are cut as
+`Word` blocks are. The text, and a `query` that is no regular expression, are compared in Unicode Normalization Form
+KC: `fi` finds the ligature U+FB01.
+
+Returns a [cursor](/docs/concepts/api-model) of [`Hit`](/docs/reference/types#hit) records, by page, then in reading
+order: `Hits::next` in Rust, an async iterable in JavaScript, an iterator in Python. A match gives a hit per line it
+runs over, and none if it holds no characters. A hit's text is the page's own characters, U+FB01 for `fi`; its box is
+the smallest rectangle around them. The cursor reads no page after the one its hit is on; after a page fails, it goes
+on with the next.
+
+| Field             | Type    | Description                 |
+| ----------------- | ------- | --------------------------- |
+| `page`            | integer | The page index.             |
+| `text`            | string  | The matched characters.     |
+| `x`, `y`          | number  | Top-left corner, in points. |
+| `width`, `height` | number  | Size in points.             |
+
+Fails with:
+
+- `InvalidArgument` for a `query` empty or past 1,024 bytes, a regular expression that does not parse, compiles past
+  1 MiB or has more than 32 capture groups, and a page past the last.
+- From the cursor, `LimitExceeded` past the page's [work limit](/docs/concepts/resource-limits) whatever the pattern,
+  and what `Page.blocks` fails with for the page it reads.
+
 ## Limits
 
 - Order comes from layout alone, not the structure tree or `ActualText`; right-to-left text stays in display order;
@@ -238,5 +323,6 @@ Fails with:
   the line, is left out with a warning.
 - `convert_to` writes paragraphs and headings only: no images, tables, lists, links, bold or italic. Heading levels
   are per page, as `Page.blocks` gives them. Word, Excel, JSON and XML fail `NotImplemented`.
-- `Page.text`, `Page.tables`, `Document.search` and `Document.recognize` (OCR) exist in Rust only and fail
-  `NotImplemented`. See [Not yet implemented](/docs/reference/unimplemented).
+- A search match stays within a page, and accents count.
+- `Page.text`, `Page.tables` and `Document.recognize` (OCR) exist in Rust only and fail `NotImplemented`. See
+  [Not yet implemented](/docs/reference/unimplemented).

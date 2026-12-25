@@ -30,6 +30,8 @@ __all__ = [
     "Field",
     "FieldInfo",
     "Fields",
+    "Hit",
+    "Hits",
     "InfoDictionary",
     "Matrix",
     "ObjectId",
@@ -715,6 +717,28 @@ class PendingSignature:
     def to_sign(self) -> bytes: ...
 
 @final
+class Hit:
+    @override
+    def __eq__(self, other: object, /) -> bool: ...
+    @property
+    def height(self) -> float: ...
+    @property
+    def page(self) -> int: ...
+    @property
+    def text(self) -> str: ...
+    @property
+    def width(self) -> float: ...
+    @property
+    def x(self) -> float: ...
+    @property
+    def y(self) -> float: ...
+
+@final
+class Hits:
+    def __iter__(self) -> Self: ...
+    def __next__(self) -> Hit: ...
+
+@final
 class Documents:
     def __iter__(self) -> Self: ...
     def __next__(self) -> Document: ...
@@ -871,6 +895,15 @@ class Document:
         user_password: str = "",
         version: tuple[int, int] | None = None,
     ) -> SaveReport: ...
+    def search(
+        self,
+        *,
+        query: str,
+        case_sensitive: bool = False,
+        pages: list[int] | None = None,
+        regex: bool = False,
+        whole_words: bool = False,
+    ) -> Hits: ...
     @property
     def signatures(self) -> Signatures: ...
     def split(

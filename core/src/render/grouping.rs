@@ -38,6 +38,17 @@ struct Column {
     rank: usize,
 }
 
+/// Where a character stands in the text of its line.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) enum Edge {
+    /// It starts the line.
+    Line,
+    /// It continues a word.
+    Within,
+    /// It starts a word after the line's first.
+    Word,
+}
+
 /// A character as shown.
 pub(crate) struct Glyph {
     /// Its box in glyph space: left, bottom, right and top.
@@ -48,6 +59,39 @@ pub(crate) struct Glyph {
     pub shape: Matrix,
     /// The text.
     pub text: String,
+}
+
+/// Characters grouped into blocks.
+struct Grouped {
+    /// The lines.
+    lines: Vec<Line>,
+    /// The characters, sorted by line, then along it.
+    placed: Vec<Placed>,
+    /// The blocks' words in order.
+    sequence: Vec<usize>,
+    /// The blocks.
+    spans: Vec<Span>,
+    /// The words.
+    words: Vec<Word>,
+}
+
+impl Grouped {
+    /// The glyphs of `word`, in order.
+    fn glyphs(&self, word: Word) -> impl Iterator<Item = usize> {
+        let [first, past] = word.glyphs;
+        let items = self.placed.get(first..past).unwrap_or_default();
+        items.iter().map(|item| item.glyph)
+    }
+
+    /// The words of the block at `position`.
+    fn members(&self, position: usize) -> &[usize] {
+        let past = self
+            .spans
+            .get(position.saturating_add(1))
+            .map_or(self.sequence.len(), |next| next.first);
+        let first = self.spans.get(position).map_or(past, |span| span.first);
+        self.sequence.get(first..past).unwrap_or_default()
+    }
 }
 
 /// Words along one baseline.
@@ -161,49 +205,9 @@ pub(crate) fn blocks(
     (unit, apart): (BlockUnit, bool),
     (scratch, held): (&mut Held, &mut Held),
 ) -> Result<Vec<Block>, PdfError> {
-    let mut placed = directed(job, glyphs, scratch)?;
-    lined(job, &mut placed, scratch)?;
-    let (words, mut lines) = split(job, glyphs, &mut placed, scratch)?;
-    let mut sizes = Vec::new();
-    scratch.reserve(&mut sizes, placed.len(), job.objects.operation())?;
-    spend(job, placed.len())?;
-    sizes.extend(
-        placed
-            .iter()
-            .filter(|item| !item.space)
-            .map(|item| item.size),
-    );
-    let usual = common(job, &mut sizes)?;
-    sizes.clear();
-    spend(job, lines.len())?;
-    sizes.extend(
-        lines
-            .iter()
-            .map(|line| line.size)
-            .filter(|&size| size > usual && !same(size, usual)),
-    );
-    sort(job, &mut sizes, |&size| Reverse(size))?;
-    spend(job, sizes.len())?;
-    sizes.dedup_by(|size, kept| same(*size, *kept));
-    let mut paragraphs = paragraphs(job, &mut lines, scratch)?;
-    let mut columns = columns(job, &mut paragraphs, scratch)?;
-    ranked(job, &mut columns, scratch)?;
-    let order = ordered(job, (&lines, &paragraphs, &columns), scratch)?;
-    let (spans, sequence) = spanned(
-        job,
-        (unit, &order),
-        (&lines, &paragraphs),
-        (usual, &sizes),
-        scratch,
-    )?;
-    let starts = apart.then_some(lines.as_slice());
-    emitted(
-        job,
-        (&spans, &sequence),
-        (&words, &placed, glyphs),
-        starts,
-        held,
-    )
+    let found = grouped(job, glyphs, unit, scratch)?;
+    let starts = apart.then_some(found.lines.as_slice());
+    emitted(job, &found, glyphs, starts, held)
 }
 
 /// Adds `word`, where there is one, to `words`.
@@ -375,36 +379,31 @@ fn dot(point: Point, axis: Point) -> Fixed {
         .plus(point.down.times(axis.down))
 }
 
-/// Blocks of the words `sequence` in `spans`, of characters `placed` of `glyphs`, their bytes in
-/// `held`; where `lines` are given, as [`blocks`] does where `apart`.
+/// The blocks `found` of `glyphs`, their bytes in `held`; where `lines` are given, as [`blocks`]
+/// does where `apart`.
 ///
 /// # Errors
 ///
 /// As [`blocks`].
 fn emitted(
     job: &Job<'_>,
-    (spans, sequence): (&[Span], &[usize]),
-    (words, placed, glyphs): (&[Word], &[Placed], &[Glyph]),
+    found: &Grouped,
+    glyphs: &[Glyph],
     lines: Option<&[Line]>,
     held: &mut Held,
 ) -> Result<Vec<Block>, PdfError> {
     let texts = |word: &Word| {
-        let [first, past] = word.glyphs;
-        placed
-            .get(first..past)
-            .unwrap_or_default()
-            .iter()
-            .filter_map(|item| glyphs.get(item.glyph))
+        found
+            .glyphs(*word)
+            .filter_map(|index| glyphs.get(index))
             .map(|glyph| glyph.text.as_str())
     };
+    let words = &found.words;
     let operation = job.objects.operation();
-    let mut found = Vec::new();
-    held.reserve(&mut found, spans.len(), operation)?;
-    for (position, span) in spans.iter().enumerate() {
-        let past = spans
-            .get(position.saturating_add(1))
-            .map_or(sequence.len(), |next| next.first);
-        let members = sequence.get(span.first..past).unwrap_or_default();
+    let mut made = Vec::new();
+    held.reserve(&mut made, found.spans.len(), operation)?;
+    for (position, span) in found.spans.iter().enumerate() {
+        let members = found.members(position);
         let mut length = members.len().saturating_sub(1);
         let mut bounds = None;
         for word in members.iter().filter_map(|&index| words.get(index)) {
@@ -446,7 +445,7 @@ fn emitted(
                 }
             }
         }
-        found.push(Block {
+        made.push(Block {
             heading: span.heading,
             height: real(bottom.minus(top)),
             text,
@@ -455,7 +454,7 @@ fn emitted(
             y: real(top),
         });
     }
-    Ok(found)
+    Ok(made)
 }
 
 /// The direction of `glyph`'s baseline, one long; across where it has none.
@@ -466,6 +465,61 @@ fn forward(glyph: &Glyph) -> Point {
         down: bb,
     })
     .unwrap_or(EAST)
+}
+
+/// The blocks of `glyphs` in `unit`, in reading order, what grouping holds in `scratch`.
+///
+/// # Errors
+///
+/// As [`blocks`].
+fn grouped(
+    job: &Job<'_>,
+    glyphs: &[Glyph],
+    unit: BlockUnit,
+    scratch: &mut Held,
+) -> Result<Grouped, PdfError> {
+    let mut placed = directed(job, glyphs, scratch)?;
+    lined(job, &mut placed, scratch)?;
+    let (words, mut lines) = split(job, glyphs, &mut placed, scratch)?;
+    let mut sizes = Vec::new();
+    scratch.reserve(&mut sizes, placed.len(), job.objects.operation())?;
+    spend(job, placed.len())?;
+    sizes.extend(
+        placed
+            .iter()
+            .filter(|item| !item.space)
+            .map(|item| item.size),
+    );
+    let usual = common(job, &mut sizes)?;
+    sizes.clear();
+    spend(job, lines.len())?;
+    sizes.extend(
+        lines
+            .iter()
+            .map(|line| line.size)
+            .filter(|&size| size > usual && !same(size, usual)),
+    );
+    sort(job, &mut sizes, |&size| Reverse(size))?;
+    spend(job, sizes.len())?;
+    sizes.dedup_by(|size, kept| same(*size, *kept));
+    let mut paragraphs = paragraphs(job, &mut lines, scratch)?;
+    let mut columns = columns(job, &mut paragraphs, scratch)?;
+    ranked(job, &mut columns, scratch)?;
+    let order = ordered(job, (&lines, &paragraphs, &columns), scratch)?;
+    let (spans, sequence) = spanned(
+        job,
+        (unit, &order),
+        (&lines, &paragraphs),
+        (usual, &sizes),
+        scratch,
+    )?;
+    Ok(Grouped {
+        lines,
+        placed,
+        sequence,
+        spans,
+        words,
+    })
 }
 
 /// How often `count` halves before none is left: the comparisons of a binary search.
@@ -569,6 +623,38 @@ fn lined(job: &Job<'_>, placed: &mut [Placed], scratch: &mut Held) -> Result<(),
         }
         if let Some(slot) = placed.get_mut(index) {
             slot.line = line;
+        }
+    }
+    Ok(())
+}
+
+/// Calls `visit` with each of `glyphs` in the lines [`blocks`] gives in unit [`BlockUnit::Line`],
+/// in order, and where it stands, what grouping holds in `scratch`.
+///
+/// # Errors
+///
+/// As [`blocks`], and those of `visit`.
+pub(crate) fn lines<F>(
+    job: &Job<'_>,
+    glyphs: &[Glyph],
+    scratch: &mut Held,
+    mut visit: F,
+) -> Result<(), PdfError>
+where
+    F: FnMut(usize, Edge) -> Result<(), PdfError>,
+{
+    let found = grouped(job, glyphs, BlockUnit::Line, scratch)?;
+    for position in 0..found.spans.len() {
+        let members = found.members(position).iter();
+        for (count, word) in members
+            .filter_map(|&index| found.words.get(index))
+            .enumerate()
+        {
+            let mut edge = if count == 0 { Edge::Line } else { Edge::Word };
+            for glyph in found.glyphs(*word) {
+                visit(glyph, edge)?;
+                edge = Edge::Within;
+            }
         }
     }
     Ok(())
@@ -950,7 +1036,7 @@ fn turn(direction: Point) -> Fixed {
 }
 
 /// The least box around boxes `one` and `other`, each left, top, right and bottom.
-fn union(one: [Fixed; 4], other: [Fixed; 4]) -> [Fixed; 4] {
+pub(crate) fn union(one: [Fixed; 4], other: [Fixed; 4]) -> [Fixed; 4] {
     let [left, top, right, bottom] = one;
     let [other_left, other_top, other_right, other_bottom] = other;
     [

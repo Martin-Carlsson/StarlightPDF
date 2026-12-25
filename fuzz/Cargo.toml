@@ -163,5 +163,10 @@ name = "signatures"
 path = "fuzz_targets/signatures.rs"
 test = false
 
+[[bin]]
+name = "search"
+path = "fuzz_targets/search.rs"
+test = false
+
 [lints]
 workspace = true
