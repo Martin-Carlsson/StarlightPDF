@@ -372,15 +372,11 @@
     }
   }
 
-  /* Wanted, but not so: hollow, and none when off, as colour alone does not tell. */
-  & .keep-key[data-refused]::before {
+  /* Wanted, but not so: hollow, as colour alone does not tell. */
+  & .keep-key[data-pressed][data-refused]::before {
     border: 1px solid var(--warn);
     background: none;
     box-shadow: none;
-  }
-
-  & .keep-key:not([data-pressed])::before {
-    content: none;
   }
 
   /* Fields and tracks: sunken */
