@@ -52,6 +52,7 @@ use starlightpdf::document::{CloseOptions, CreateOptions, OpenOptions, PageOptio
 use starlightpdf::drawing::{DrawImageOptions, DrawPathOptions, DrawTextOptions};
 use starlightpdf::edit::{ApplyRedactionsOptions, StampOptions};
 use starlightpdf::extract::{BlocksOptions, ConvertToOptions, SearchOptions};
+use starlightpdf::fonts::AddFontOptions;
 use starlightpdf::forms::{DeleteFieldOptions, SetValueOptions};
 use starlightpdf::input::{ReadAt, ReadAtSourceOptions};
 use starlightpdf::limits::ResourcePolicyOptions;
@@ -66,7 +67,7 @@ use starlightpdf::progress::Progress;
 use starlightpdf::rendering::RenderOptions;
 use starlightpdf::signatures::{FinalizeSignatureOptions, PrepareSignatureOptions, VerifyOptions};
 use starlightpdf::{
-    ErrorCode, Version, annotations, compliance, document, extract, forms, input, limits,
+    ErrorCode, Version, annotations, compliance, document, extract, fonts, forms, input, limits,
     navigation, output, page, signatures,
 };
 use wasm_bindgen::JsCast as _;
@@ -384,6 +385,22 @@ impl Document {
         self.0
             .add_bookmark(core_parent.as_ref(), &made)
             .map(Bookmark)
+            .map_err(|error| to_js(&error))
+    }
+
+    /// Embeds the TrueType or OpenType font `source` for drawing text: `whole`.
+    ///
+    /// # Errors
+    ///
+    /// The core's, as details; a `TypeError` for a wrong option.
+    #[wasm_bindgen(js_name = addFont)]
+    pub fn add_font(&self, source: &Source, options: &JsValue) -> Result<Font, JsValue> {
+        let made = options!(|key| AddFontOptions {
+            whole: flag(options, key, false)?,
+        });
+        self.0
+            .add_font(&source.0, &made)
+            .map(Font)
             .map_err(|error| to_js(&error))
     }
 
@@ -1038,6 +1055,32 @@ impl Fields {
             .next()
             .map(|found| found.map(Field))
             .map_err(|error| to_js(&error))
+    }
+}
+
+/// A font the document uses.
+#[wasm_bindgen]
+#[derive(Debug)]
+pub struct Font(fonts::Font);
+
+#[wasm_bindgen]
+impl Font {
+    /// Its name, kind and embedding.
+    ///
+    /// # Errors
+    ///
+    /// The core's, as details.
+    #[wasm_bindgen(
+        unchecked_return_type = "{ baseFont: string; embedded: boolean; kind: import(\"../index.js\").FontKind; subset: boolean }"
+    )]
+    pub fn info(&self) -> Result<JsValue, JsValue> {
+        let found = self.0.info().map_err(|error| to_js(&error))?;
+        record([
+            ("baseFont", found.base_font.into()),
+            ("embedded", found.embedded.into()),
+            ("kind", found.kind.name().into()),
+            ("subset", found.subset.into()),
+        ])
     }
 }
 

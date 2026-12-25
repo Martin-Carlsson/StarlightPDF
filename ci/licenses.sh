@@ -24,6 +24,7 @@ ALLOWED = {"Apache-2.0", "BSD-3-Clause", "MIT", "LLVM-exception"}
 # Allowed on these paths only.
 SCOPED = {
     "MPL-2.0": {"supply-chain/imports.lock"},
+    "Unicode-3.0": {"core/data/scripts.bin"},
 }
 # Adobe's AFM licence id, split so that no file names it.
 ADOBE_LICENSE = b"apa" + b"fml"

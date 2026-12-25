@@ -30,6 +30,8 @@ __all__ = [
     "Field",
     "FieldInfo",
     "Fields",
+    "Font",
+    "FontInfo",
     "Hit",
     "Hits",
     "InfoDictionary",
@@ -140,6 +142,7 @@ _FieldKind: TypeAlias = Literal[
     "Button", "Checkbox", "Dropdown", "List", "Radio", "Signature", "Text"
 ]
 _FillRule: TypeAlias = Literal["EvenOdd", "NonZero"]
+_FontKind: TypeAlias = Literal["TrueType", "Type0", "Type1", "Type3"]
 _ImageFormat: TypeAlias = Literal[
     "Arw",
     "Avif",
@@ -480,6 +483,26 @@ class Fields:
     def __next__(self) -> Field: ...
 
 @final
+class FontInfo:
+    @override
+    def __eq__(self, other: object, /) -> bool: ...
+    @override
+    def __hash__(self) -> int: ...
+    @property
+    def base_font(self) -> str: ...
+    @property
+    def embedded(self) -> bool: ...
+    @property
+    def kind(self) -> _FontKind: ...
+    @property
+    def subset(self) -> bool: ...
+
+@final
+class Font:
+    @property
+    def info(self) -> FontInfo: ...
+
+@final
 class Page:
     def add_annotation(
         self,
@@ -795,6 +818,7 @@ class Document:
         italic: bool = False,
         color: str = "",
     ) -> Bookmark: ...
+    def add_font(self, source: Source, *, whole: bool = False) -> Font: ...
     @property
     def bookmarks(self) -> Bookmarks: ...
     @property

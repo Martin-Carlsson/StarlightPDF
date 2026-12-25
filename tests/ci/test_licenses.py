@@ -51,7 +51,7 @@ def disallowed(root: pathlib.Path) -> None:
 CASES: dict[str, Callable[[pathlib.Path], object]] = {
     "license id outside the allow list": disallowed,
     "crate license lacking a license its notices use": lambda r: edit(
-        r / "core/Cargo.toml", ' AND BSD-3-Clause"', '"'
+        r / "core/Cargo.toml", " AND BSD-3-Clause", ""
     ),
     "scoped license id elsewhere": lambda r: edit(
         r / "REUSE.toml",

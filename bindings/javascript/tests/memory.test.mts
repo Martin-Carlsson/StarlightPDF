@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { browse, installed, scenario } from "./harness.mts";
 
 /** Bytes of the data rendering bundles, core/data, which sits in WebAssembly memory. */
-const DATA = 264_741;
+const DATA = 267_243;
 
 /** Most bytes of WebAssembly memory the count may take: the first measurement, 1179648, with headroom, and the data. */
 const BOUND = 2 * 1024 * 1024 + DATA;

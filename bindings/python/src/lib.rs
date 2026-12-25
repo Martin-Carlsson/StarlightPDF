@@ -57,6 +57,7 @@ use starlightpdf::document::{CreateOptions, OpenOptions, PageOptions, SaveOption
 use starlightpdf::drawing::{DrawImageOptions, DrawPathOptions, DrawTextOptions};
 use starlightpdf::edit::{ApplyRedactionsOptions, StampOptions};
 use starlightpdf::extract::{BlocksOptions, ConvertToOptions, SearchOptions};
+use starlightpdf::fonts::AddFontOptions;
 use starlightpdf::forms::{DeleteFieldOptions, SetValueOptions};
 use starlightpdf::input::{FileSourceOptions, ReadAt, ReadAtSourceOptions};
 use starlightpdf::limits::ResourcePolicyOptions;
@@ -71,8 +72,8 @@ use starlightpdf::progress::Progress;
 use starlightpdf::rendering::RenderOptions;
 use starlightpdf::signatures::{FinalizeSignatureOptions, PrepareSignatureOptions, VerifyOptions};
 use starlightpdf::{
-    Capability, ErrorCode, Version, annotations, compliance, document, extract, forms, input,
-    limits, navigation, objects, output, page, signatures,
+    Capability, ErrorCode, Version, annotations, compliance, document, extract, fonts, forms,
+    input, limits, navigation, objects, output, page, signatures,
 };
 
 create_exception!(
@@ -87,6 +88,9 @@ const BOOKMARK_INFO: &[&str] = &["title", "target", "open", "bold", "italic", "c
 
 /// A [`Deviation`]'s fields.
 const DEVIATION: &[&str] = &["clause", "message", "object_number", "offset", "page"];
+
+/// A [`FontInfo`]'s fields.
+const FONT_INFO: &[&str] = &["base_font", "kind", "embedded", "subset"];
 
 /// An [`InfoDictionary`]'s entries.
 const INFO: &[&str] = &[
@@ -705,6 +709,35 @@ impl Document {
         let document = &slf.get().inner;
         py.detach(|| document.add_bookmark(parent.map(|each| &each.0), &options))
             .map(|found| Bookmark(found, slf.clone().unbind()))
+            .into_py_result()
+    }
+
+    /// Embeds the TrueType or OpenType font `source` for `Page.draw_text`; only the glyphs used unless `whole`.
+    ///
+    /// # Errors
+    ///
+    /// A `PdfError` from [`document::Document::add_font`]: [`ErrorCode::InvalidArgument`] for another font of an added one's name, [`ErrorCode::Unsupported`] for a font of another format or that forbids embedding, [`ErrorCode::CapabilityMissing`] without rendering built in, [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`].
+    #[pyo3(signature = (source, *, whole = false))]
+    fn add_font(
+        slf: &Bound<'_, Self>,
+        py: Python<'_>,
+        source: &Bound<'_, Source>,
+        whole: bool,
+    ) -> PyResult<Font> {
+        let options = record!(AddFontOptions { whole: whole });
+        let document = slf.get();
+        let font = &source.get().0;
+        let result = py.detach(|| document.inner.add_font(font, &options));
+        document
+            .kept
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(source.clone().into_any().unbind());
+        result
+            .map(|found| Font {
+                _document: slf.clone().unbind(),
+                font: found,
+            })
             .into_py_result()
     }
 
@@ -1652,6 +1685,73 @@ impl Fields {
     }
 }
 
+/// An added font, and its document.
+#[pyclass(frozen, module = "starlightpdf")]
+struct Font {
+    /// Its document, kept.
+    _document: Py<Document>,
+    /// The font.
+    font: fonts::Font,
+}
+
+#[pymethods]
+impl Font {
+    /// Its name, kind and how it is embedded.
+    ///
+    /// # Errors
+    ///
+    /// A `PdfError` from [`fonts::Font::info`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
+    #[getter]
+    fn info(&self, py: Python<'_>) -> PyResult<FontInfo> {
+        let found = py.detach(|| self.font.info()).into_py_result()?;
+        Ok(FontInfo {
+            base_font: found.base_font,
+            embedded: found.embedded,
+            kind: found.kind.name(),
+            subset: found.subset,
+        })
+    }
+}
+
+/// A font's name, kind and how it is embedded.
+#[pyclass(eq, frozen, module = "starlightpdf")]
+#[derive(Eq, PartialEq)]
+struct FontInfo {
+    /// The PostScript name.
+    #[pyo3(get)]
+    base_font: String,
+    /// The program is embedded.
+    #[pyo3(get)]
+    embedded: bool,
+    /// The kind, such as `"Type0"`.
+    #[pyo3(get)]
+    kind: &'static str,
+    /// Only the glyphs used are embedded.
+    #[pyo3(get)]
+    subset: bool,
+}
+
+#[pymethods]
+impl FontInfo {
+    /// The hash of its fields.
+    ///
+    /// # Errors
+    ///
+    /// When getting or hashing a field raises.
+    fn __hash__(slf: &Bound<'_, Self>) -> PyResult<isize> {
+        hashed(slf, FONT_INFO)
+    }
+
+    /// `FontInfo(base_font=..., ...)`.
+    ///
+    /// # Errors
+    ///
+    /// When getting or showing a field raises.
+    fn __repr__(slf: &Bound<'_, Self>) -> PyResult<String> {
+        shown(slf, "FontInfo", FONT_INFO)
+    }
+}
+
 /// A search hit on one line: its page, text and place in points from the top-left.
 #[pyclass(eq, frozen, module = "starlightpdf")]
 #[derive(PartialEq)]
@@ -2093,12 +2193,12 @@ impl Page {
             .into_py_result()
     }
 
-    /// Draws `text` in a standard font, `x`, `y` its box's top-left in points from the top-left, in `layer`, of which
-    /// none can exist yet.
+    /// Draws `text` in standard or added fonts, `x`, `y` its box's top-left in points from the top-left, in `layer`, of
+    /// which none can exist yet.
     ///
     /// # Errors
     ///
-    /// A `TypeError` for an unknown keyword or a value of the wrong type; a `ValueError` for an unknown name; else a `PdfError` from [`page::Page::draw_text`]: [`ErrorCode::NotImplemented`] for another font, `fallback`, a gradient or text not left to right, [`ErrorCode::InvalidArgument`] for a colour or number not valid, [`ErrorCode::Unsupported`] for a character `WinAnsiEncoding` lacks, [`ErrorCode::CapabilityMissing`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
+    /// A `TypeError` for an unknown keyword or a value of the wrong type; a `ValueError` for an unknown name; else a `PdfError` from [`page::Page::draw_text`]: [`ErrorCode::NotImplemented`] for another font, a gradient or text not left to right, [`ErrorCode::InvalidArgument`] for a colour or number not valid, [`ErrorCode::Unsupported`] for a character the fonts lack or that needs shaping, [`ErrorCode::CapabilityMissing`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
     #[pyo3(signature = (layer = None, **keywords))]
     fn draw_text(
         &self,
@@ -2973,6 +3073,8 @@ fn init(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<Field>()?;
     module.add_class::<FieldInfo>()?;
     module.add_class::<Fields>()?;
+    module.add_class::<Font>()?;
+    module.add_class::<FontInfo>()?;
     module.add_class::<Hit>()?;
     module.add_class::<Hits>()?;
     module.add_class::<InfoDictionary>()?;

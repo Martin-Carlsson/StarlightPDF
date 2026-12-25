@@ -78,6 +78,7 @@ function unloaded<K extends Name>(name: K, arg: Signatures[K][0], why: string): 
   const operations: Record<Name, string> = {
     addAnnotation: "Page.addAnnotation",
     addBookmark: "Document.addBookmark",
+    addFont: "Document.addFont",
     annotationInfo: "Annotation.info",
     annotations: "Page.annotations",
     appendSink: "Sink.fromAppend",
@@ -102,6 +103,7 @@ function unloaded<K extends Name>(name: K, arg: Signatures[K][0], why: string): 
     fieldInfo: "Field.info",
     fields: "Document.fields",
     finalize: "PendingSignature.finalize",
+    fontInfo: "Font.info",
     free: "free",
     hasChanges: "Document.hasChanges",
     headerVersion: "headerVersion",
@@ -573,6 +575,9 @@ export type Digest = "Sha1" | "Sha256" | "Sha384" | "Sha512";
 /** Which areas a fill paints (ISO 32000-2:2020, 8.5.3.3). */
 export type FillRule = "EvenOdd" | "NonZero";
 
+/** A font's kind (ISO 32000-2:2020, 9.5). */
+export type FontKind = "TrueType" | "Type0" | "Type1" | "Type3";
+
 /** An image file format. */
 export type ImageFormat =
   | "Arw"
@@ -833,9 +838,9 @@ export interface DrawTextOptions {
   readonly color?: string;
   /** Unset: `Auto`. `RightToLeft` and `Vertical` fail with `NotImplemented`. */
   readonly direction?: TextDirection;
-  /** Must be empty: not implemented. */
+  /** Fonts, named as `font`, tried in order for characters `font` lacks. */
   readonly fallback?: readonly string[];
-  /** A standard Latin font (ISO 32000-2:2020, 9.6.2.2); unset or empty Helvetica. */
+  /** A standard Latin font (ISO 32000-2:2020, 9.6.2.2) or an added one's `FontInfo.baseFont`; unset or empty Helvetica. */
   readonly font?: string;
   /** Unset: 12. */
   readonly fontSize?: number;
@@ -1160,6 +1165,33 @@ export class Bookmark {
   }
 }
 
+/** A font's name, kind and embedding (ISO 32000-2:2020, 9.5). */
+export interface FontInfo {
+  /** The PostScript name. */
+  readonly baseFont: string;
+  readonly embedded: boolean;
+  readonly kind: FontKind;
+  /** Only the glyphs used are embedded. */
+  readonly subset: boolean;
+}
+
+/** A font holding `handle`; set by `Font`, whose constructor is private. */
+let newFont: (handle: number) => Font;
+
+/** A font the document uses. */
+export class Font {
+  static {
+    newFont = (handle) => hold(new Font(), handle);
+  }
+
+  private constructor() {}
+
+  /** Its name, kind and embedding. */
+  async info(): Promise<FontInfo> {
+    return call("fontInfo", handles.get(this) ?? 0);
+  }
+}
+
 /**
  * A signature's field, signer and properties (ISO 32000-2:2020, 12.8.1); an absent entry empty, dates ISO 8601.
  * Certificates are DER, concatenated.
@@ -1413,6 +1445,15 @@ export class Document {
       parent: parent === null ? null : (handles.get(parent) ?? 0),
     };
     return newBookmark(await call("addBookmark", arg));
+  }
+
+  /**
+   * Embeds a TrueType or OpenType font for `Page.drawText`: the glyphs used, or with `whole` all. Without rendering
+   * fails `CapabilityMissing`.
+   */
+  async addFont(source: Source, options: { readonly whole?: boolean } = {}): Promise<Font> {
+    const arg = { document: handles.get(this) ?? 0, options, source: handles.get(source) ?? 0 };
+    return newFont(await call("addFont", arg));
   }
 
   /**

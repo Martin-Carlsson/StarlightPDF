@@ -9,6 +9,7 @@ use super::path::{FARTHEST, coloured, is_gradient, measured};
 use crate::drawing::{Align, BlendMode, DrawTextOptions, TextDirection};
 use crate::font_program::Program;
 use crate::font_program::encoding::{Base, ansi_code};
+use crate::font_program::script;
 use crate::overlay::Object;
 use crate::render::latin;
 use crate::syntax::write_string;
@@ -69,14 +70,15 @@ impl Metrics {
         self.advances.get(usize::from(code)).copied().flatten()
     }
 
-    /// The codes of `text` in `WinAnsiEncoding`, and its line feeds; none for another character.
+    /// The codes of `text` in `WinAnsiEncoding`, and its line feeds; none for another character or one [`script::refused`].
     fn codes(&self, text: &str) -> Option<Vec<u8>> {
         text.chars()
             .map(|character| {
                 if character == '\n' {
                     return Some(FEED);
                 }
-                ansi_code(character).filter(|code| self.advance(*code).is_some())
+                ansi_code(character)
+                    .filter(|code| !script::refused(character) && self.advance(*code).is_some())
             })
             .collect()
     }
