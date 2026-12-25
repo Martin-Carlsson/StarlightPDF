@@ -8,6 +8,11 @@ fields_file	tests/corpus/forms/buttons.pdf	set=Agree=Yes	InvalidArgument
 # 12.7.5.2.4: a state no radio button has
 fields_bytes	tests/corpus/forms/buttons.pdf	set=Size=XL	InvalidArgument
 fields_file	tests/corpus/forms/buttons.pdf	set=Size=XL	InvalidArgument
+# 12.7.5.2.3: an Opt text is no state; nor is any but Off without another appearance
+fields_bytes	tests/corpus/forms/on-states.pdf	set=Plan=Plus	InvalidArgument
+fields_file	tests/corpus/forms/on-states.pdf	set=Plan=Plus	InvalidArgument
+fields_bytes	tests/corpus/forms/on-states.pdf	set=Bare=Yes	InvalidArgument
+fields_file	tests/corpus/forms/on-states.pdf	set=Bare=Yes	InvalidArgument
 # 12.7.5.4: text not among the choices of a dropdown not editable, or of a list; several values for a list not
 #   multi-select
 fields_bytes	tests/corpus/forms/choices.pdf	set=Color=Teal	InvalidArgument

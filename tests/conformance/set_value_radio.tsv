@@ -21,3 +21,33 @@ fields_bytes	tests/corpus/forms/buttons.pdf	set=Size=Off	object=AcroForm/Fields/
 fields_file	tests/corpus/forms/buttons.pdf	set=Size=Off	object=AcroForm/Fields/1/Kids/1/AS	/Off
 fields_bytes	tests/corpus/forms/buttons.pdf	set=Size=Off	render=0	200x200 119,30=ff0000 119,80=ff0000 119,130=ff0000
 fields_file	tests/corpus/forms/buttons.pdf	set=Size=Off	render=0	200x200 119,30=ff0000 119,80=ff0000 119,130=ff0000
+# 12.7.5.2.4: Size lists its one widget, of on states 0 to 19999, 20,000 times
+fields_bytes	tests/corpus/forms/many-states.pdf	set=Size=19999	object=AcroForm/Fields/0/V	/19999
+fields_file	tests/corpus/forms/many-states.pdf	set=Size=19999	object=AcroForm/Fields/0/V	/19999
+fields_bytes	tests/corpus/forms/many-states.pdf	set=Size=19999	object=AcroForm/Fields/0/Kids/19999/AS	/19999
+fields_file	tests/corpus/forms/many-states.pdf	set=Size=19999	object=AcroForm/Fields/0/Kids/19999/AS	/19999
+# 12.7.5.2.4: each state of widgets that share appearances, two an AP of S and two an N of L and M: each widget's AS
+fields_bytes	tests/corpus/forms/shared-appearances.pdf	set=Size=S	object=AcroForm/Fields/0/Kids/0/AS	/S
+fields_file	tests/corpus/forms/shared-appearances.pdf	set=Size=S	object=AcroForm/Fields/0/Kids/0/AS	/S
+fields_bytes	tests/corpus/forms/shared-appearances.pdf	set=Size=S	object=AcroForm/Fields/0/Kids/1/AS	/S
+fields_file	tests/corpus/forms/shared-appearances.pdf	set=Size=S	object=AcroForm/Fields/0/Kids/1/AS	/S
+fields_bytes	tests/corpus/forms/shared-appearances.pdf	set=Size=S	object=AcroForm/Fields/0/Kids/2/AS	/Off
+fields_file	tests/corpus/forms/shared-appearances.pdf	set=Size=S	object=AcroForm/Fields/0/Kids/2/AS	/Off
+fields_bytes	tests/corpus/forms/shared-appearances.pdf	set=Size=S	object=AcroForm/Fields/0/Kids/3/AS	/Off
+fields_file	tests/corpus/forms/shared-appearances.pdf	set=Size=S	object=AcroForm/Fields/0/Kids/3/AS	/Off
+fields_bytes	tests/corpus/forms/shared-appearances.pdf	set=Size=L	object=AcroForm/Fields/0/Kids/0/AS	/Off
+fields_file	tests/corpus/forms/shared-appearances.pdf	set=Size=L	object=AcroForm/Fields/0/Kids/0/AS	/Off
+fields_bytes	tests/corpus/forms/shared-appearances.pdf	set=Size=L	object=AcroForm/Fields/0/Kids/1/AS	/Off
+fields_file	tests/corpus/forms/shared-appearances.pdf	set=Size=L	object=AcroForm/Fields/0/Kids/1/AS	/Off
+fields_bytes	tests/corpus/forms/shared-appearances.pdf	set=Size=L	object=AcroForm/Fields/0/Kids/2/AS	/L
+fields_file	tests/corpus/forms/shared-appearances.pdf	set=Size=L	object=AcroForm/Fields/0/Kids/2/AS	/L
+fields_bytes	tests/corpus/forms/shared-appearances.pdf	set=Size=L	object=AcroForm/Fields/0/Kids/3/AS	/L
+fields_file	tests/corpus/forms/shared-appearances.pdf	set=Size=L	object=AcroForm/Fields/0/Kids/3/AS	/L
+fields_bytes	tests/corpus/forms/shared-appearances.pdf	set=Size=M	object=AcroForm/Fields/0/Kids/0/AS	/Off
+fields_file	tests/corpus/forms/shared-appearances.pdf	set=Size=M	object=AcroForm/Fields/0/Kids/0/AS	/Off
+fields_bytes	tests/corpus/forms/shared-appearances.pdf	set=Size=M	object=AcroForm/Fields/0/Kids/1/AS	/Off
+fields_file	tests/corpus/forms/shared-appearances.pdf	set=Size=M	object=AcroForm/Fields/0/Kids/1/AS	/Off
+fields_bytes	tests/corpus/forms/shared-appearances.pdf	set=Size=M	object=AcroForm/Fields/0/Kids/2/AS	/M
+fields_file	tests/corpus/forms/shared-appearances.pdf	set=Size=M	object=AcroForm/Fields/0/Kids/2/AS	/M
+fields_bytes	tests/corpus/forms/shared-appearances.pdf	set=Size=M	object=AcroForm/Fields/0/Kids/3/AS	/M
+fields_file	tests/corpus/forms/shared-appearances.pdf	set=Size=M	object=AcroForm/Fields/0/Kids/3/AS	/M

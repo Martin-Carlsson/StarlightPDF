@@ -37,6 +37,11 @@ pub(crate) struct Charge<'policy> {
 }
 
 impl Charge<'_> {
+    /// The memory budget it is charged to.
+    pub(crate) fn budget(&self) -> u64 {
+        self.policy.budget().0
+    }
+
     /// Stops giving back `bytes` of those taken, for their holder to give back; returns them.
     pub(crate) const fn keep(&mut self, bytes: u64) -> u64 {
         let left = self.bytes.saturating_sub(bytes);
@@ -365,8 +370,9 @@ pub struct ResourcePolicyOptions {
     /// Nesting depth of objects, at most 1,024; `None`: 256.
     pub depth_limit: Option<u32>,
     /// Bytes of held work (overlay, bookkeeping, buffers) before spilling or failing; `None`:
-    /// 1 GiB. So far, per-object bookkeeping and object reads outside saves, renders and page
-    /// lookups count.
+    /// 1 GiB. So far, per-object bookkeeping and object reads outside saves, renders, page lookups
+    /// and form fields count. What form fields share is kept beside it, per document at most a
+    /// quarter of it and 32 MiB.
     pub memory_budget: Option<u64>,
     /// Objects in use per document; `None`: 16,777,216.
     pub object_limit: Option<u64>,

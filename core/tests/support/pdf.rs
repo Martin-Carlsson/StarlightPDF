@@ -37,6 +37,57 @@ where
     (file, offsets)
 }
 
+/// A PDF 1.7 file of `objects`, numbered from 1, the first the catalog, then of `members`, all in one
+/// object stream, each `apart` bytes after the last (ISO 32000-2:2020, 7.5.7, 7.5.8).
+#[must_use]
+pub fn packed(objects: &[String], members: &[String], apart: usize) -> Vec<u8> {
+    let first = objects.len().saturating_add(1);
+    let holder = objects
+        .len()
+        .saturating_add(members.len())
+        .saturating_add(1);
+    let table = holder.saturating_add(1);
+    let pairs: Vec<_> = (first..holder)
+        .zip(0_usize..)
+        .map(|(number, at)| format!("{number:010} {:010} ", at.saturating_mul(apart)))
+        .collect();
+    let bodies: Vec<_> = members
+        .iter()
+        .map(|member| format!("{member:apart$}"))
+        .collect();
+    let (index, data) = (pairs.concat(), bodies.concat());
+    let held = stream(
+        &format!("/Type /ObjStm /N {} /First {}", members.len(), index.len()),
+        format!("{index}{data}").as_bytes(),
+    );
+    let mut file = b"%PDF-1.7\n".to_vec();
+    let mut add = |number: usize, body: &[u8]| {
+        let offset = file.len();
+        file.extend_from_slice(format!("{number} 0 obj\n").as_bytes());
+        file.extend_from_slice(body);
+        file.extend_from_slice(b"\nendobj\n");
+        offset
+    };
+    // Each a type, an offset or object stream, and a generation or index, in hexadecimal.
+    let mut rows = vec![String::from("0000000000FFFF")];
+    for (number, object) in (1_usize..).zip(objects) {
+        rows.push(format!("01{:08X}0000", add(number, object.as_bytes())));
+    }
+    rows.extend((0..members.len()).map(|at| format!("02{holder:08X}{at:04X}")));
+    rows.push(format!("01{:08X}0000", add(holder, &held)));
+    let size = table.saturating_add(1);
+    // Its own entry, free, as nothing refers to it.
+    rows.push(String::from("0000000000FFFF"));
+    let entries =
+        format!("/Type /XRef /Size {size} /W [1 4 2] /Root 1 0 R /Filter /ASCIIHexDecode");
+    let start = add(
+        table,
+        &stream(&entries, format!("{}>", rows.concat()).as_bytes()),
+    );
+    file.extend_from_slice(format!("startxref\n{start}\n%%EOF\n").as_bytes());
+    file
+}
+
 /// A stream object of `data` with `entries` beside its Length (ISO 32000-2:2020, 7.3.8).
 #[must_use]
 pub fn stream(entries: &str, data: &[u8]) -> Vec<u8> {

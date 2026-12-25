@@ -5,8 +5,10 @@ import { type DeskFile, pristine } from "../desk/file.ts";
 import { FORM, openSource, type PdfSource } from "../desk/source.ts";
 import { loadLibrary, plainly } from "../library.ts";
 import { named, refusedOf } from "../tools/characters.ts";
-import { UNFIT, whyNever } from "./fillable.ts";
+import { isButton, UNFIT, whyEmpty, whyNever } from "./fillable.ts";
 
+/** The value of a checkbox or a radio group with none on (ISO 32000-2:2020, 12.7.5.2.3). */
+const OFF = "Off";
 const UNFILLED: ReadonlySet<PdfError["code"]> = new Set(["CapabilityMissing", "NotImplemented", "Unsupported"]);
 
 export interface SourceField {
@@ -36,6 +38,21 @@ export function lostForm(file: DeskFile): boolean {
   return (
     pristine(file) === null && file.pages.some(({ source }) => source.kind === "pdf" && source.loses.includes(FORM))
   );
+}
+
+/** Whether `value` has the checkbox or radio group `field` on; none is off, but for a state of the empty name. */
+export function isOn({ choices }: SourceField, value: string): boolean {
+  return value !== OFF && (value !== "" || choices.includes(value));
+}
+
+/** What to call the state `name` of a checkbox or a radio button, which may be empty. */
+export function stateOf(name: string): string {
+  return name || "No name";
+}
+
+/** The value that turns `field` off: its own if it is. */
+export function offOf(field: SourceField): string {
+  return isOn(field, field.value) ? OFF : field.value;
 }
 
 /** `text` with its line breaks as a browser has them. */
@@ -77,7 +94,8 @@ async function takenBy(field: Field, info: FieldInfo): Promise<Pick<SourceField,
   }
   const [first, second] = choices;
   if (first === undefined) {
-    return { free: false, many: false, why: "It has no choices" };
+    const refused = isButton(kind) ? await tried(field, "Yes") : null;
+    return { free: false, many: false, why: whyEmpty(kind, refused?.code ?? null) };
   }
   const refused = await tried(field, first);
   return {

@@ -364,6 +364,14 @@ pub struct PdfError {
 }
 
 impl PdfError {
+    /// The same error, for a result kept.
+    pub(crate) fn again(&self) -> Self {
+        Self {
+            message: self.message.clone(),
+            ..*self
+        }
+    }
+
     /// The stable code.
     #[must_use]
     pub const fn code(&self) -> ErrorCode {

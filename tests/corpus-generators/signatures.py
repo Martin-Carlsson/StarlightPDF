@@ -993,6 +993,17 @@ def locked() -> bytes:
     )
 
 
+def ticked() -> bytes:
+    """Return form() with a checkbox Agree, off, on state Yes, for Name (12.7.5.2.3)."""
+    shown = "/AP << /N << /Off 9 0 R /Yes 9 0 R >> >> /V /Off /AS /Off"
+    return replaced(
+        {
+            6: "<< /FT /Btn /T (Agree) /Type /Annot /Subtype /Widget "
+            f"/Rect [20 150 40 170] /F 4 /P 3 0 R {shown} >>"
+        }
+    )
+
+
 def unsealed() -> bytes:
     """Return form() encrypted as encrypted_page(), but for what Name has.
 
@@ -1199,6 +1210,7 @@ def files() -> dict[str, bytes]:
             replaced({9: appearance("Ada Lovelace")}), rsa.cms
         )[0],
         "signatures/approval-form-locked.pdf": seal(locked(), rsa.cms)[0],
+        "signatures/approval-form-ticks.pdf": seal(ticked(), rsa.cms)[0],
         "signatures/approval-form-unsealed.pdf": seal(unsealed(), rsa.cms)[0],
         "signatures/approval-twice.pdf": seal(
             update(worded, {**later, 11: approver}), rsa.cms

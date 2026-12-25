@@ -34,6 +34,7 @@ MULTILINE = 1 << 12
 RADIO, PUSHBUTTON = 1 << 15, 1 << 16
 COMBO, EDIT, MULTI_SELECT = 1 << 17, 1 << 18, 1 << 21
 COMB, RICH_TEXT = 1 << 24, 1 << 25
+UNISON = 1 << 25
 XDP = b'<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"/>'
 
 
@@ -307,6 +308,290 @@ def buttons() -> bytes:
         ),
     )
     return doc.finish(f"/Fields [{refs([agree, size, done])}]", [box(200, 200)])
+
+
+def on_states() -> bytes:
+    """Return button fields, off, 200 by 200, each widget 40 square (12.7.5.2).
+
+    Plan, radio buttons in unison of on states 1, 0 and 1, their Opt Plus, Basic and
+    Plus, at 100 150, 100 100 and 100 50. Checkboxes at x 20: Escaped, on state
+    Café (#) in UTF-8, at y 150; Latin, on state Jä in ISO Latin-1, at y 100; Bare,
+    with only Off, at y 50; Loop, its AP a reference to itself (7.3.10), at y 0.
+    """
+    objects = Objects()
+    doc = Form(objects, 1)
+    (page,) = doc.pages
+    green = painted(objects, "0 1 0 rg 0 0 40 40 re f", 40, 40)
+    red = painted(objects, "1 0 0 rg 0 0 40 40 re f", 40, 40)
+    plan = objects.new()
+    kids = [
+        doc.on(
+            page,
+            widget(
+                f"100 {y} 140 {y + 40}",
+                f"/Parent {plan} 0 R /AS /Off {states(on, green, red)}",
+            ),
+        )
+        for on, y in (("1", 150), ("0", 100), ("1", 50))
+    ]
+    objects.put(
+        plan,
+        f"<< {BTN} /Ff {RADIO | UNISON} /T (Plan) /Opt [(Plus) (Basic) (Plus)] "
+        f"/V /Off /Kids [{refs(kids)}] >>",
+    )
+    itself = objects.new()
+    objects.put(itself, f"{itself} 0 R")
+    rest = [
+        ("Escaped", 150, states("Caf#C3#A9#20#28#23#29", green, red)),
+        ("Latin", 100, states("J#E4", green, red)),
+        ("Bare", 50, f"/AP << /N << /Off {red} 0 R >> >>"),
+        ("Loop", 0, f"/AP {itself} 0 R"),
+    ]
+    fields = [
+        doc.on(
+            page,
+            widget(
+                f"20 {y} 60 {y + 40}", f"{BTN} /T ({name}) /V /Off /AS /Off {shown}"
+            ),
+        )
+        for name, y, shown in rest
+    ]
+    return doc.finish(f"/Fields [{refs([plan, *fields])}]", [box(200, 200)])
+
+
+def many_states() -> bytes:
+    """Return Size, a radio group, off, that lists its one widget 20,000 times.
+
+    The widget's normal appearances are Off and the on states 0 to 19999; read once per
+    listing, they are 400 million (12.7.5.2.4).
+    """
+    objects = Objects()
+    doc = Form(objects, 1)
+    (page,) = doc.pages
+    red = painted(objects, "1 0 0 rg 0 0 40 40 re f", 40, 40)
+    names = "".join(f"/{state} {red} 0 R" for state in range(20_000))
+    normal = objects.add(f"<< /Off {red} 0 R{names} >>")
+    size = objects.new()
+    kid = doc.on(
+        page,
+        widget("20 150 60 190", f"/Parent {size} 0 R /AS /Off {shows(normal)}"),
+    )
+    kids = refs([kid] * 20_000)
+    objects.put(size, f"<< {BTN} /Ff {RADIO} /T (Size) /V /Off /Kids [{kids}] >>")
+    return doc.finish(f"/Fields [{size} 0 R]", [box(200, 200)])
+
+
+def shared_appearances() -> bytes:
+    """Return Size, a radio group, off, whose widgets share appearances (12.5.5).
+
+    Buttons 40 square at x 20: at y 150 and 100 by one AP, whose N of S is an object;
+    at y 50 and 0 by an AP of their own, whose N, of L and M, is one object.
+    """
+    objects = Objects()
+    doc = Form(objects, 1)
+    (page,) = doc.pages
+    green = painted(objects, "0 1 0 rg 0 0 40 40 re f", 40, 40)
+    red = painted(objects, "1 0 0 rg 0 0 40 40 re f", 40, 40)
+    small = objects.add(f"<< /Off {red} 0 R /S {green} 0 R >>")
+    large = objects.add(f"<< /L {green} 0 R /Off {red} 0 R /M {green} 0 R >>")
+    both = objects.add(f"<< /N {small} 0 R >>")
+    size = objects.new()
+    kids = [
+        doc.on(
+            page,
+            widget(f"20 {y} 60 {y + 40}", f"/Parent {size} 0 R /AS /Off {shown}"),
+        )
+        for y, shown in (
+            (150, f"/AP {both} 0 R"),
+            (100, f"/AP {both} 0 R"),
+            (50, shows(large)),
+            (0, shows(large)),
+        )
+    ]
+    objects.put(size, f"<< {BTN} /Ff {RADIO} /T (Size) /V /Off /Kids [{refs(kids)}] >>")
+    return doc.finish(f"/Fields [{size} 0 R]", [box(200, 200)])
+
+
+def shared_lists() -> bytes:
+    """Return 1,000 checkboxes and 1,000 dropdowns, each on no page.
+
+    The checkboxes share one N of the on states 0 to 4999, the dropdowns one Opt of
+    the texts 0 to 4999; read once per field, they are 10 million (12.5.5, 12.7.5.4).
+    """
+    objects = Objects()
+    doc = Form(objects, 1)
+    red = painted(objects, "1 0 0 rg 0 0 40 40 re f", 40, 40)
+    names = "".join(f"/{state} {red} 0 R" for state in range(5000))
+    normal = objects.add(f"<< {names} >>")
+    listed = objects.add(f"[{''.join(f'({text})' for text in range(5000))}]")
+    fields = [
+        objects.add(f"<< {BTN} /T (c{at}) {shows(normal)} >>") for at in range(1000)
+    ]
+    fields += [
+        objects.add(f"<< {CH} /Ff {COMBO} /T (d{at}) /Opt {listed} 0 R >>")
+        for at in range(1000)
+    ]
+    return doc.finish(f"/Fields [{refs(fields)}]", [box(200, 200)])
+
+
+def shared_xfa() -> bytes:
+    """Return 2,000 checkboxes, each on no page, under an XFA of 40,000 items (12.7.9).
+
+    XFA is an object, read once per field 80 million items.
+    """
+    objects = Objects()
+    doc = Form(objects, 1)
+    red = painted(objects, "1 0 0 rg 0 0 40 40 re f", 40, 40)
+    xfa = objects.add(f"[{'0 ' * 40_000}]")
+    yes = f"/AP << /N << /Yes {red} 0 R >> >>"
+    fields = [objects.add(f"<< {BTN} /T (c{at}) {yes} >>") for at in range(2000)]
+    return doc.finish(f"/Fields [{refs(fields)}] /XFA {xfa} 0 R", [box(200, 200)])
+
+
+def chained() -> bytes:
+    """Return Pick, a dropdown on no page, whose Opt ends in damage (7.3.10, 12.7.5.4).
+
+    Opt leads through 17 references, each an object, to a dictionary cut short.
+    """
+    objects = Objects()
+    doc = Form(objects, 1)
+    found = objects.add("<< /A")
+    for _ in range(17):
+        found = objects.add(f"{found} 0 R")
+    pick = objects.add(f"<< {CH} /Ff {COMBO} /T (Pick) /Opt {found} 0 R >>")
+    return doc.finish(f"/Fields [{pick} 0 R]", [box(200, 200)])
+
+
+def absent_states() -> bytes:
+    """Return Gone, a checkbox, off, at 20 150 of 200 by 200, 40 square (7.3.7, 7.3.10).
+
+    Its normal appearances are A, null, B, an object that is missing, C, D, an object
+    that is null, E, one that is a reference to D's, and Off.
+    """
+    objects = Objects()
+    doc = Form(objects, 1)
+    (page,) = doc.pages
+    green = painted(objects, "0 1 0 rg 0 0 40 40 re f", 40, 40)
+    red = painted(objects, "1 0 0 rg 0 0 40 40 re f", 40, 40)
+    null = objects.add("null")
+    leads = objects.add(f"{null} 0 R")
+    normal = (
+        f"<< /A null /B 9999 0 R /C {green} 0 R /D {null} 0 R /E {leads} 0 R "
+        f"/Off {red} 0 R >>"
+    )
+    gone = doc.on(
+        page,
+        widget(
+            "20 150 60 190",
+            f"{BTN} /T (Gone) /V /Off /AS /Off /AP << /N {normal} >>",
+        ),
+    )
+    return doc.finish(f"/Fields [{gone} 0 R]", [box(200, 200)])
+
+
+def damaged_states() -> bytes:
+    """Return Marred, a radio group, off, 200 by 200, each widget 40 square (7.3.10).
+
+    The normal appearances of its widget at 20 150 are Good, Loop, a reference to an
+    object that is one to itself, Marred, one that is no object, and Off; of that at
+    100 150 Good, the damaged one, Other and Off.
+    """
+    objects = Objects()
+    doc = Form(objects, 1)
+    (page,) = doc.pages
+    green = painted(objects, "0 1 0 rg 0 0 40 40 re f", 40, 40)
+    red = painted(objects, "1 0 0 rg 0 0 40 40 re f", 40, 40)
+    loop = objects.new()
+    objects.put(loop, f"{loop} 0 R")
+    damaged = objects.add(">>")
+    marred = objects.new()
+    kids = [
+        doc.on(
+            page,
+            widget(
+                f"{x} 150 {x + 40} 190",
+                f"/Parent {marred} 0 R /AS /Off /AP << /N << {on} /Off {red} 0 R >> >>",
+            ),
+        )
+        for x, on in (
+            (20, f"/Good {green} 0 R /Loop {loop} 0 R /Marred {damaged} 0 R"),
+            (100, f"/Good {damaged} 0 R /Other {green} 0 R"),
+        )
+    ]
+    objects.put(
+        marred, f"<< {BTN} /Ff {RADIO} /T (Marred) /V /Off /Kids [{refs(kids)}] >>"
+    )
+    return doc.finish(f"/Fields [{marred} 0 R]", [box(200, 200)])
+
+
+def odd_states() -> bytes:
+    """Return button fields 200 by 200, each widget 40 square, off (12.7.5.2).
+
+    Checkboxes: Answer, its value Weird, of on states Yes and No at 20 150 and
+    100 150; Sole, its value Odd, of on state On, at 20 100; Blank, of an on state of
+    the empty name (7.3.5), at 20 50. Bare, a radio button with only Off, at 100 50.
+    """
+    objects = Objects()
+    doc = Form(objects, 1)
+    (page,) = doc.pages
+    green = painted(objects, "0 1 0 rg 0 0 40 40 re f", 40, 40)
+    red = painted(objects, "1 0 0 rg 0 0 40 40 re f", 40, 40)
+    answer = objects.new()
+    kids = [
+        doc.on(
+            page,
+            widget(
+                f"{x} 150 {x + 40} 190",
+                f"/Parent {answer} 0 R /AS /Off {states(on, green, red)}",
+            ),
+        )
+        for on, x in (("Yes", 20), ("No", 100))
+    ]
+    objects.put(answer, f"<< {BTN} /T (Answer) /V /Weird /Kids [{refs(kids)}] >>")
+    bare = f"/AP << /N << /Off {red} 0 R >> >>"
+    rest = [
+        doc.on(page, widget(rect, f"{BTN} {entries} /AS /Off {shown}"))
+        for rect, entries, shown in (
+            ("20 100 60 140", "/T (Sole) /V /Odd", states("On", green, red)),
+            ("20 50 60 90", "/T (Blank) /V /Off", states("", green, red)),
+            ("100 50 140 90", f"/Ff {RADIO} /T (Bare) /V /Off", bare),
+        )
+    ]
+    return doc.finish(f"/Fields [{refs([answer, *rest])}]", [box(200, 200)])
+
+
+def ticks() -> bytes:
+    """Return checkboxes, off, 200 by 200, each widget 40 square (12.7.5.2.3).
+
+    Answer: widgets of on states Yes and No at 20 150 and 100 150. Fixed, read-only,
+    of on state Yes, at 20 50.
+    """
+    objects = Objects()
+    doc = Form(objects, 1)
+    (page,) = doc.pages
+    green = painted(objects, "0 1 0 rg 0 0 40 40 re f", 40, 40)
+    red = painted(objects, "1 0 0 rg 0 0 40 40 re f", 40, 40)
+    answer = objects.new()
+    kids = [
+        doc.on(
+            page,
+            widget(
+                f"{x} 150 {x + 40} 190",
+                f"/Parent {answer} 0 R /AS /Off {states(on, green, red)}",
+            ),
+        )
+        for on, x in (("Yes", 20), ("No", 100))
+    ]
+    objects.put(answer, f"<< {BTN} /T (Answer) /V /Off /Kids [{refs(kids)}] >>")
+    fixed = doc.on(
+        page,
+        widget(
+            "20 50 60 90",
+            f"{BTN} /Ff {READ_ONLY} /T (Fixed) /V /Off /AS /Off "
+            + states("Yes", green, red),
+        ),
+    )
+    return doc.finish(f"/Fields [{refs([answer, fixed])}]", [box(200, 200)])
 
 
 def choices() -> bytes:
@@ -684,16 +969,26 @@ def calculated() -> bytes:
 def files() -> dict[str, bytes]:
     """Return each file by its path under tests/corpus."""
     return {
+        "forms/absent-states.pdf": absent_states(),
         "forms/buttons.pdf": buttons(),
         "forms/calculated.pdf": calculated(),
+        "forms/chained.pdf": chained(),
         "forms/choices.pdf": choices(),
+        "forms/damaged-states.pdf": damaged_states(),
         "forms/deep.pdf": deep(),
         "forms/delete.pdf": delete(),
         "forms/info.pdf": info(),
         "forms/kinds.pdf": kinds(),
         "forms/loop.pdf": loop(),
+        "forms/many-states.pdf": many_states(),
+        "forms/odd-states.pdf": odd_states(),
+        "forms/on-states.pdf": on_states(),
+        "forms/shared-appearances.pdf": shared_appearances(),
+        "forms/shared-lists.pdf": shared_lists(),
+        "forms/shared-xfa.pdf": shared_xfa(),
         "forms/stream-value.pdf": streamed(),
         "forms/text.pdf": text(),
+        "forms/ticks.pdf": ticks(),
         "forms/tree.pdf": tree(),
         "forms/unsupported.pdf": unsupported(),
         "forms/xfa-field.pdf": xfa_field(),

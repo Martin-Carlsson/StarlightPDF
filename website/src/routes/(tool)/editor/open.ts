@@ -2,6 +2,7 @@ import { createDialogController } from "@ui-sdk/svelte/dialog";
 import { desk } from "../desk/desk.svelte.ts";
 import { type DeskFile, pristine } from "../desk/file.ts";
 import { stillThere } from "../desk/focus.ts";
+import { isFillable } from "../desk/forms.svelte.ts";
 import { FORM } from "../desk/source.ts";
 import type { Edit } from "./edits.ts";
 import { lostForm } from "./fields.ts";
@@ -14,7 +15,8 @@ let opener: HTMLElement | undefined;
 
 /** Whether `file` has a form with fields of a kind that can be filled, as far as is known without reading it. */
 export function hasForm(file: DeskFile): boolean {
-  return pristine(file)?.fillable === true;
+  const source = pristine(file);
+  return source !== null && isFillable(source);
 }
 
 /** Why no form can be filled in what the keys act on; null if one may be: which fields can be, reading it tells. */

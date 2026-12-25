@@ -2,6 +2,7 @@
 import type { Optimization } from "starlightpdf";
 import { keepReport, keptReports } from "../tools/repair/reports.svelte.ts";
 import { type DeskFile, type Sealed, sourcesOf } from "./file.ts";
+import { toldForms } from "./forms.svelte.ts";
 import type { Bookmark } from "./outline.ts";
 import { FORM, type PdfSource, type Source } from "./source.ts";
 
@@ -97,7 +98,8 @@ const isSource = either(
       asks: flag,
       broken: flag,
       encrypted: flag,
-      fillable: either(flag, missing),
+      // Earlier `fillable`, which did not count tick boxes and radio buttons.
+      fills: either(flag, missing),
       kind: word("pdf"),
       loses: list(text),
       moreProblems: whole,
@@ -168,7 +170,7 @@ function packSource(source: Source): StoredSource {
     asks,
     broken,
     encrypted,
-    fillable,
+    fills: toldForms().get(id) ?? fillable ?? undefined,
     id,
     kind: "pdf",
     loses,
@@ -275,13 +277,13 @@ async function revive(stored: StoredSource, get: (id: string) => Promise<Blob | 
   if (source.kind === "image") {
     return { ...source, blob: bytes };
   }
-  const { report, seal, ...pdf } = source;
+  const { fills, report, seal, ...pdf } = source;
   const copy = seal && (await get(seal.id));
   const revived = {
     ...pdf,
     addable: pdf.addable ?? false,
     blob: bytes,
-    fillable: pdf.fillable ?? pdf.loses.includes(FORM),
+    fillable: fills ?? (pdf.loses.includes(FORM) ? null : false),
     password: undefined,
     // One that is gone is told of once it is to be opened.
     seal: seal && { blob: copy ?? new Blob(), id: seal.id, text: null },

@@ -9,6 +9,9 @@ fields_bytes	tests/corpus/forms/buttons.pdf	set=Agree=Agreed	set=Size=L	set=Done
 fields_file	tests/corpus/forms/buttons.pdf	set=Agree=Agreed	set=Size=L	set=Done=Off	saved	strict	show=value	Agree value=Agreed | Size value=L | Done value=Off
 fields_bytes	tests/corpus/forms/choices.pdf	set=Color=g	set=Edit=Teal	set=Fruits=Apple\nCherry	saved	strict	show=value	Color value=g | Edit value=Teal | Fruits value=Apple\nCherry | Single value=
 fields_file	tests/corpus/forms/choices.pdf	set=Color=g	set=Edit=Teal	set=Fruits=Apple\nCherry	saved	strict	show=value	Color value=g | Edit value=Teal | Fruits value=Apple\nCherry | Single value=
+# 7.3.5: a state whose name needs escapes; 12.7.5.2.4: one two radio buttons share
+fields_bytes	tests/corpus/forms/on-states.pdf	set=Escaped=Café (#)	set=Plan=1	saved	show=value	Plan value=1 | Escaped value=Café (#) | Latin value=Off | Bare value=Off | Loop value=Off
+fields_file	tests/corpus/forms/on-states.pdf	set=Escaped=Café (#)	set=Plan=1	saved	show=value	Plan value=1 | Escaped value=Café (#) | Latin value=Off | Bare value=Off | Loop value=Off
 # 12.5.5: its appearances render strict as before the save (text.pdf as in set_value_text.tsv, buttons.pdf as in
 #   set_value_radio.tsv)
 fields_bytes	tests/corpus/forms/text.pdf	set=Left=A	saved	strict	render=0	200x400 30,40=ff0000 100,40=ffffff
