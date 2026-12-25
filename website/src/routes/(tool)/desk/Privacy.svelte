@@ -13,11 +13,7 @@ import RemoveAll from "./RemoveAll.svelte";
 
 <div class="privacy" data-keeping={keeper.state}>
   <Popover presentation="auto">
-    <PopoverTrigger class="promise-key">
-      <Icon name="device" />
-      Your files stay on your device
-      <Icon name="chevron" />
-    </PopoverTrigger>
+    <PopoverTrigger class="promise-key">Your files stay on your device</PopoverTrigger>
     <PopoverContent class="panel">
       <header class="panel-header">
         <PopoverTitle>Your files stay on your device</PopoverTitle>
