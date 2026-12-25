@@ -703,9 +703,14 @@ const pdf = await Document.open(await Source.fromBytes(new Uint8Array([${bytes}]
 ${script}`);
   }
 
-  /** Opens the document that page script makes as `pdf`, as the file `name`; gives its size in bytes. */
+  /**
+   * Opens the document that page script makes as `pdf`, as the file `name`, until its tray is there or its password is asked
+   * for; gives its size in bytes.
+   */
   async give(name: string, script: string): Promise<number> {
     return (await this.run(`const { Document, Sink, Source } = globalThis.starlightpdf;
+const trays = () => document.querySelectorAll(".tray").length;
+const before = trays();
 ${script}
 const sink = await Sink.inMemory();
 await pdf.save(sink);
@@ -715,6 +720,8 @@ files.items.add(new File([bytes], ${JSON.stringify(name)}));
 const input = await until("a file input", () => document.querySelector("input[type=file]"));
 input.files = files.files;
 input.dispatchEvent(new Event("change", { bubbles: true }));
+await until("the file to open", () =>
+  (trays() > before && !document.querySelector(".opening")) || document.querySelector("[role=dialog] input[type=password]"));
 return bytes.length;`)) as number;
   }
 }
