@@ -3,6 +3,7 @@
 use core::cmp::Reverse;
 
 use crate::extract::{Block, BlockUnit};
+use crate::render::bidi::{self, Class, Reading};
 use crate::render::characters::real;
 use crate::render::fixed::Fixed;
 use crate::render::geometry::{Matrix, Point};
@@ -65,7 +66,7 @@ pub(crate) struct Glyph {
 struct Grouped {
     /// The lines.
     lines: Vec<Line>,
-    /// The characters, sorted by line, then along it.
+    /// The characters by line, those of words in the order read.
     placed: Vec<Placed>,
     /// The blocks' words in order.
     sequence: Vec<usize>,
@@ -176,6 +177,26 @@ struct Word {
     bounds: [Fixed; 4],
     /// Its characters, first and past the last.
     glyphs: [usize; 2],
+}
+
+impl Word {
+    /// Adds the character `item` with box `extent`, at `index`.
+    fn add(&mut self, item: &Placed, extent: [Fixed; 4], index: usize) {
+        let [start, end] = item.along;
+        let [least, most] = self.along;
+        self.along = [least.min(start), most.max(end)];
+        self.bounds = union(self.bounds, extent);
+        self.glyphs[1] = index.saturating_add(1);
+    }
+
+    /// The word of the character `item` with box `extent`, at `index`.
+    const fn new(item: &Placed, extent: [Fixed; 4], index: usize) -> Self {
+        Self {
+            along: item.along,
+            bounds: extent,
+            glyphs: [index, index.saturating_add(1)],
+        }
+    }
 }
 
 /// Whether `one` lies above `other` and overlaps it horizontally.
@@ -848,6 +869,87 @@ fn ranked(job: &Job<'_>, columns: &mut [Column], scratch: &mut Held) -> Result<(
     Ok(())
 }
 
+/// Puts the characters of the line `chunk`, which starts at `base`, in the order read (UAX #9), and
+/// cuts its words, those from `first` on, anew; `moved` and `reading` are reused.
+///
+/// A line without a character of class R or AL stays.
+///
+/// # Errors
+///
+/// As [`blocks`].
+fn read(
+    job: &Job<'_>,
+    glyphs: &[Glyph],
+    (base, chunk): (usize, &mut [Placed]),
+    (first, words): (usize, &mut Vec<Word>),
+    (moved, reading): (&mut Vec<Option<Placed>>, &mut Reading),
+    scratch: &mut Held,
+) -> Result<(), PdfError> {
+    let (mut backward, mut strong) = (0_usize, 0_usize);
+    for item in &*chunk {
+        let text = glyphs.get(item.glyph).map_or("", |glyph| &glyph.text);
+        spend(job, text.len())?;
+        for class in text.chars().map(bidi::class) {
+            backward = backward.saturating_add(usize::from(bidi::backward(class)));
+            strong = strong.saturating_add(usize::from(bidi::strong(class)));
+        }
+    }
+    if backward == 0 {
+        return Ok(());
+    }
+    moved.clear();
+    reading.clear();
+    for (count, word) in words.drain(first..).enumerate() {
+        if count > 0 {
+            reading.add(job, scratch, Class::WhiteSpace)?;
+            push(job, scratch, moved, None)?;
+        }
+        let [start, past] = word.glyphs.map(|index| index.saturating_sub(base));
+        for &item in chunk.get(start..past).unwrap_or_default() {
+            job.spend(1)?;
+            let head = glyphs
+                .get(item.glyph)
+                .and_then(|glyph| glyph.text.chars().next());
+            let class = head.map_or(Class::OtherNeutral, bidi::class);
+            reading.add(job, scratch, class)?;
+            push(job, scratch, moved, Some(item))?;
+        }
+    }
+    let units = moved.len();
+    spend(job, chunk.len())?;
+    for &item in chunk.iter().filter(|item| item.space) {
+        push(job, scratch, moved, Some(item))?;
+    }
+    let order = reading.order(job, scratch, backward > strong.saturating_sub(backward))?;
+    spend(job, moved.len())?;
+    let mut slots = (base..).zip(chunk);
+    let mut word: Option<Word> = None;
+    for unit in order.iter().filter_map(|&unit| moved.get(unit)) {
+        let Some(item) = unit.as_ref() else {
+            close(job, scratch, words, word.take())?;
+            continue;
+        };
+        let Some((index, slot)) = slots.next() else {
+            break;
+        };
+        *slot = *item;
+        let extent = glyphs
+            .get(item.glyph)
+            .map_or_else(Default::default, |glyph| glyph.extent);
+        if let Some(open) = word.as_mut() {
+            open.add(item, extent, index);
+        } else {
+            word = Some(Word::new(item, extent, index));
+        }
+    }
+    close(job, scratch, words, word)?;
+    let spaces = moved.get(units..).unwrap_or_default();
+    for ((_, slot), item) in slots.zip(spaces.iter().flatten()) {
+        *slot = *item;
+    }
+    Ok(())
+}
+
 /// Whether sizes `one` and `other` are the same.
 fn same(one: Fixed, other: Fixed) -> bool {
     one.minus(other).bits().unsigned_abs() <= one.max(other).bits().unsigned_abs() >> SIZE_SHIFT
@@ -934,7 +1036,7 @@ fn spend(job: &Job<'_>, units: usize) -> Result<(), PdfError> {
 }
 
 /// The words and lines of `placed` of `glyphs`: a line is cut at each space and each gap wider than
-/// 0.25 × the larger size; a line without words is none.
+/// 0.25 × the larger size, then put in the order read; a line without words is none.
 ///
 /// # Errors
 ///
@@ -947,8 +1049,9 @@ fn split(
 ) -> Result<(Vec<Word>, Vec<Line>), PdfError> {
     sort(job, placed, |item| (item.line, item.along, item.glyph))?;
     let (mut words, mut lines, mut sizes) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut moved, mut reading) = (Vec::new(), Reading::new(job));
     let mut base = 0_usize;
-    for chunk in placed.chunk_by(|one, other| one.line == other.line) {
+    for chunk in placed.chunk_by_mut(|one, other| one.line == other.line) {
         let first = words.len();
         let mut word: Option<Word> = None;
         let mut last = Fixed::default();
@@ -964,26 +1067,21 @@ fn split(
             let extent = glyphs
                 .get(item.glyph)
                 .map_or_else(Default::default, |glyph| glyph.extent);
-            let [start, end] = item.along;
+            let [start, _] = item.along;
             let larger = last.max(item.size);
             let gap = Fixed::from_bits(larger.bits() >> 2_u32);
             if let Some(open) = word.as_mut()
                 && start.minus(open.along[1]) <= gap
             {
-                open.along[1] = open.along[1].max(end);
-                open.bounds = union(open.bounds, extent);
-                open.glyphs[1] = index.saturating_add(1);
+                open.add(item, extent, index);
             } else {
                 close(job, scratch, &mut words, word.take())?;
-                word = Some(Word {
-                    along: item.along,
-                    bounds: extent,
-                    glyphs: [index, index.saturating_add(1)],
-                });
+                word = Some(Word::new(item, extent, index));
             }
             last = item.size;
         }
         close(job, scratch, &mut words, word.take())?;
+        let start = base;
         base = base.saturating_add(chunk.len());
         let made = words.get(first..).unwrap_or_default();
         let (Some(head), Some(class)) = (made.first(), chunk.first().map(|item| item.class)) else {
@@ -1011,6 +1109,15 @@ fn split(
         {
             line.baseline = item.baseline;
         }
+        read(
+            job,
+            glyphs,
+            (start, chunk),
+            (first, &mut words),
+            (&mut moved, &mut reading),
+            scratch,
+        )?;
+        line.words[1] = words.len();
         push(job, scratch, &mut lines, line)?;
     }
     Ok((words, lines))

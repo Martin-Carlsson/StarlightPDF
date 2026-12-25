@@ -56,6 +56,9 @@ text_bytes	tests/corpus/blocks/lower-first.pdf	index=0	reading_order	U+0041+U+00
 text_file	tests/corpus/blocks/lower-first.pdf	index=0	reading_order	U+0041+U+0042 [SLSans] 10 [#000000] 1 20 42 10 10;U+0043+U+0044 [SLSans] 10 [#000000] 1 20 142 10 10
 text_bytes	tests/corpus/blocks/lower-first.pdf	index=0	U+0043+U+0044 [SLSans] 10 [#000000] 1 20 142 10 10;U+0041+U+0042 [SLSans] 10 [#000000] 1 20 42 10 10
 text_file	tests/corpus/blocks/lower-first.pdf	index=0	U+0043+U+0044 [SLSans] 10 [#000000] 1 20 142 10 10;U+0041+U+0042 [SLSans] 10 [#000000] 1 20 42 10 10
+# UAX #9 (Unicode 16.0), L2: rtl-word.pdf shows a Hebrew word, its last letter at 20; its span's text is as read.
+text_bytes	tests/corpus/blocks/rtl-word.pdf	index=0	U+05E9+U+05DC+U+05D5+U+05DD [SLSans] 10 [#000000] 1 20 92 20 10
+text_file	tests/corpus/blocks/rtl-word.pdf	index=0	U+05E9+U+05DC+U+05D5+U+05DD [SLSans] 10 [#000000] 1 20 92 20 10
 # ISO 32000-2:2020, 7.8.2: a page without text has no spans.
 text_bytes	tests/corpus/render/output-blank.pdf	index=0	none
 text_file	tests/corpus/render/output-blank.pdf	index=0	none

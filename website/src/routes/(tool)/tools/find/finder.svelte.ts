@@ -6,7 +6,7 @@ import type { DeskFile, PageRef } from "../../desk/file.ts";
 import { openSource, type PdfSource } from "../../desk/source.ts";
 import type { Job } from "../../job.svelte.ts";
 import { plainly } from "../../library.ts";
-import { hasGaps, isMixed, type Match, matchesOf, type PageText, textOf, wantedBy } from "./text.ts";
+import { hasGaps, type Match, matchesOf, type PageText, textOf, wantedBy } from "./text.ts";
 
 /** In milliseconds: how often what is found shows while pages are read. */
 const SHOWN = 250;
@@ -95,7 +95,7 @@ class Finder {
   readonly mixed: boolean = $derived(
     this.#pages.some(({ page }) => {
       const text = this.textOf(page);
-      return text !== null && typeof text !== "string" && isMixed(text);
+      return text !== null && typeof text !== "string" && text.mixed;
     }),
   );
   /** The pages that may show text but have none; a blank one shows nothing. */

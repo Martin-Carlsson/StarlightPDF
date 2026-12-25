@@ -150,7 +150,30 @@ it("text that reads from right to left is found, shown and saved as it reads, wi
     assert.equal(...(await find(page, `${HEBREW} 123`, ONE)));
     await redact(page, "1 match");
     assert.equal(await page.settled(FOUND, NONE), NONE);
-    assert.deepEqual(await page.read("hebrew.pdf", WORDS), [["nd", [...HEBREW].toReversed().join("")]]);
+    assert.deepEqual(await page.read("hebrew.pdf", WORDS), [["nd", HEBREW]]);
+  });
+});
+
+it("brackets beside text that reads from right to left are found as they are typed, and a match goes alone", {
+  timeout: LIMIT,
+}, async () => {
+  await onTool(async (page) => {
+    // The first line reads to the left, the second to the right.
+    await add(page, {
+      "hebrew.pdf": [
+        [
+          ["~123 (ABCD)", 50, 300],
+          ["~GHGHGH (ABCD)", 50, 250],
+        ],
+      ],
+    });
+    assert.equal(...(await find(page, `(${HEBREW})`, "2 matches on 1 page in 1 file")));
+    const text = new TextDecoder().decode(await page.download("Save text"));
+    assert.equal(text, `(${HEBREW}) 123\nndndnd (${HEBREW})\n`);
+    assert.equal(...(await find(page, "123", ONE)));
+    await redact(page, "1 match");
+    // The library gives brackets as they show.
+    assert.deepEqual(await page.read("hebrew.pdf", WORDS), [[`(${HEBREW})`, `)${HEBREW}(`, "ndndnd"]]);
   });
 });
 

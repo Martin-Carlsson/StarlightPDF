@@ -40,3 +40,8 @@ SPDX-License-Identifier = "Apache-2.0"
 path = "core/data/fonts/**"
 SPDX-FileCopyrightText = ["Copyright 2014 The PDFium Authors", "Copyright 2014 Foxit Software Inc."]
 SPDX-License-Identifier = "BSD-3-Clause"
+
+[[annotations]]
+path = "core/data/unicode/**"
+SPDX-FileCopyrightText = "Copyright 1991-2026 Unicode, Inc."
+SPDX-License-Identifier = "Unicode-3.0"

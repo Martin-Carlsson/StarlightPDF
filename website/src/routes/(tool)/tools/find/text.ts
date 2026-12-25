@@ -1,28 +1,23 @@
 // The text of a page, and what is found in it.
 import type { Page } from "starlightpdf";
 import type { Edit } from "../../editor/session.svelte.ts";
-import { asRead, inOrder, type Piece, piecesOf, plain, readsLeft } from "./reading.ts";
+import { asTyped, plain, readsLeft } from "./reading.ts";
 
 type Box = Edit["box"];
 
-/** A way the lines of a page may read. */
-interface Reading {
-  /** Where each character of `text` is in the page's `shown`; null if at the same place. */
-  readonly at: readonly number[] | null;
-  /** `text` as it is compared, as long; its lines are one if what is found may go on on the next. */
-  readonly key: string;
-  readonly text: string;
-}
-
 export interface PageText {
+  /** `text` as it is compared, as long; its lines are one, as what is found may go on on the next. */
+  readonly key: string;
   /** What the library says of text that it leaves out; null if it does not. */
   readonly lost: string | null;
+  /** Whether some of it reads to the left. */
+  readonly mixed: boolean;
   /** Its lines, as they read. */
   readonly raw: string;
-  /** Two where some of it reads to the left, as how a line reads that is mixed does not follow from how it shows. */
-  readonly readings: readonly Reading[];
-  /** Its words as they show, from left to right, with one character between two: a space, or a line break. */
+  /** `text`, as long, with its brackets as they show. */
   readonly shown: string;
+  /** Its words as they read, with one character between two: a space, or a line break. */
+  readonly text: string;
 }
 
 /** What the library gives for a character that the font does not tell. */
@@ -36,11 +31,6 @@ export function hasUnknown({ raw }: PageText): boolean {
 /** Whether some of its text cannot be read. */
 export function hasGaps(text: PageText): boolean {
   return text.lost !== null || hasUnknown(text);
-}
-
-/** Whether some of it reads to the left. */
-export function isMixed({ readings }: PageText): boolean {
-  return readings.length > 1;
 }
 
 /** What typing does not tell apart. */
@@ -70,103 +60,37 @@ export function wantedBy(typed: string): string {
   return keyOf(plain(typed));
 }
 
-function readingOf(text: string, at: readonly number[] | null = null, across = true): Reading {
-  const key = keyOf(text);
-  return { at, key: across ? key.replaceAll("\n", " ") : key, text };
-}
-
-/** Where each character of `pieces` is, of a line that starts at `start`. */
-function placesOf(pieces: readonly Piece[], start: number): number[] {
-  return pieces.flatMap(({ at, text }) => Array.from({ length: text.length }, (_, index) => start + at + index));
-}
-
-/** The pieces of `line`: of itself, so that its ligatures stay in order, if that comes to the same text. */
-function plainPiecesOf(line: string): Piece[] {
-  const whole = plain(line);
-  const pieces = piecesOf(line, true);
-  return pieces.map(({ text }) => text).join("") === whole ? pieces : piecesOf(whole, true);
-}
-
-/** How `lines` read, as is `likely` or not where some of one reads to the left; if not, none goes on on the next. */
-function readAs(lines: readonly string[], likely: boolean): Reading {
-  const at: number[][] = [];
-  const texts: string[] = [];
-  let start = 0;
-  for (const line of lines) {
-    const whole = plain(line);
-    const pieces = readsLeft(whole) ? inOrder(plainPiecesOf(line), likely) : [{ at: 0, kind: "L", text: whole }];
-    texts.push(pieces.map(({ text }) => text).join(""));
-    // The last is the line break.
-    at.push(placesOf(pieces, start), [start + whole.length]);
-    start += whole.length + 1;
-  }
-  return readingOf(texts.join("\n"), at.flat(), likely);
-}
-
 /** The text of `page`; `lostOf` tells once it is read what the library left out. */
 export async function textOf(page: Page, lostOf: () => Promise<string | null>): Promise<PageText> {
-  const all = (await Array.fromAsync(page.blocks({ unit: "Line" }))).map(({ text }) => text);
-  const lines = all.map((line) => line.trim()).filter((line) => plain(line) !== "");
-  const shown = lines.map(plain).join("\n");
+  const all = (await Array.fromAsync(page.blocks({ unit: "Line" }))).map((line) => line.text);
+  const lines = all.map(plain).filter((line) => line !== "");
+  const shown = lines.join("\n");
+  const text = lines.map(asTyped).join("\n");
   return {
+    key: keyOf(text).replaceAll("\n", " "),
     lost: await lostOf(),
-    raw: all.map(asRead).join("\n"),
-    readings: readsLeft(shown) ? [readAs(lines, true), readAs(lines, false)] : [readingOf(shown)],
+    mixed: readsLeft(shown),
+    raw: all.map(asTyped).join("\n"),
     shown,
+    text,
   };
 }
 
-/** Where something starts and ends in a text's `shown`. */
-interface Part {
-  readonly end: number;
-  readonly start: number;
-}
-
-/** What is found once. */
+/** Where something is in a page's `text`. */
 export interface Match {
   readonly end: number;
-  /** Unique in its page; without spaces. */
-  readonly id: string;
-  /** Where it is in the text's `shown`, from its start on: more than one on several lines. */
-  readonly parts: readonly Part[];
-  /** In which it goes from `start` to `end`. */
-  readonly reading: Reading;
   readonly start: number;
-}
-
-/** Where `reading` has what is from `start` to `end` in it, line breaks aside. */
-function partsOf({ at, text }: Reading, start: number, end: number): Part[] {
-  const places = Array.from({ length: end - start }, (_, index) => start + index)
-    .filter((index) => text[index] !== "\n")
-    .map((index) => at?.[index] ?? index)
-    .toSorted((one, other) => one - other);
-  const parts: { end: number; start: number }[] = [];
-  for (const place of places) {
-    const last = parts.at(-1);
-    if (last?.end === place) {
-      last.end += 1;
-    } else {
-      parts.push({ end: place + 1, start: place });
-    }
-  }
-  return parts;
 }
 
 /** Where `wanted` is in a text, each clear of the one before; it may go on on the next lines. */
-export function matchesOf({ readings }: PageText, wanted: string): Match[] {
-  const found = new Map<string, Match>();
-  for (const reading of readings) {
-    for (let start = reading.key.indexOf(wanted); wanted !== "" && start !== -1; ) {
-      const end = start + wanted.length;
-      const parts = partsOf(reading, start, end);
-      const id = parts.map((part) => `${part.start}-${part.end}`).join();
-      if (!found.has(id)) {
-        found.set(id, { end, id, parts, reading, start });
-      }
-      start = reading.key.indexOf(wanted, end);
-    }
+export function matchesOf({ key }: PageText, wanted: string): Match[] {
+  const found: Match[] = [];
+  for (let start = key.indexOf(wanted); wanted !== "" && start !== -1; ) {
+    const end = start + wanted.length;
+    found.push({ end, start });
+    start = key.indexOf(wanted, end);
   }
-  return [...found.values()].toSorted((one, other) => (one.parts[0]?.start ?? 0) - (other.parts[0]?.start ?? 0));
+  return found;
 }
 
 /** What is found, with what is around it on its lines. */
@@ -176,7 +100,7 @@ export interface Snippet {
   readonly found: string;
 }
 
-export function snippetOf({ end, reading: { text }, start }: Match): Snippet {
+export function snippetOf({ text }: PageText, { end, start }: Match): Snippet {
   const line = text.lastIndexOf("\n", start) + 1;
   const past = text.indexOf("\n", end);
   // From the start of a word.
@@ -189,7 +113,7 @@ export function snippetOf({ end, reading: { text }, start }: Match): Snippet {
 }
 
 /** A word of a page, in points from the top-left of the page as its PDF displays it. */
-export interface Word extends Part {
+export interface Word extends Match {
   readonly box: Box;
 }
 
@@ -212,16 +136,15 @@ export async function wordsOf(page: Page, { shown }: PageText): Promise<Word[]> 
   return words;
 }
 
-/** Those of `words` that have something of any of `matches`. */
+/** Those of `words` that have something of any of `matches`, which go up. */
 export function wordsAt(words: readonly Word[], matches: readonly Match[]): Word[] {
-  const parts = matches.flatMap((match) => match.parts).toSorted((one, other) => one.start - other.start);
   const found: Word[] = [];
   let next = 0;
   for (const word of words) {
-    while ((parts[next]?.end ?? Number.POSITIVE_INFINITY) <= word.start) {
+    while ((matches[next]?.end ?? Number.POSITIVE_INFINITY) <= word.start) {
       next += 1;
     }
-    if ((parts[next]?.start ?? Number.POSITIVE_INFINITY) < word.end) {
+    if ((matches[next]?.start ?? Number.POSITIVE_INFINITY) < word.end) {
       found.push(word);
     }
   }
