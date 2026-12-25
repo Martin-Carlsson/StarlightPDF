@@ -423,9 +423,15 @@ impl Pages {
             return Ok(found);
         }
         let mut found = (Dictionary::new(), None);
-        let all = nearest_each(objects, overlay, parent, INHERITED, true)?;
+        let all = nearest_each(
+            objects,
+            overlay,
+            parent,
+            (INHERITED, true),
+            |(written, _, holder)| (written, holder),
+        )?;
         for (key, nearest) in INHERITED.into_iter().zip(all) {
-            if let Some((written, _, holder)) = nearest {
+            if let Some((written, holder)) = nearest {
                 if key == b"Resources" && matches!(written, Object::Dictionary(_)) {
                     found.1 = holder;
                 }

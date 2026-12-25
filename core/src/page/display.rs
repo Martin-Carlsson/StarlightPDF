@@ -282,23 +282,24 @@ pub(crate) fn nearest(
     key: &[u8],
     inherit: bool,
 ) -> Result<Option<Found>, PdfError> {
-    let [found] = nearest_each(objects, overlay, node, [key], inherit)?;
+    let [found] = nearest_each(objects, overlay, node, ([key], inherit), |found| found)?;
     Ok(found)
 }
 
 /// [`nearest`] for each of `keys`, in one walk up that reads a node for all of them at once: a
-/// split asks four of every parent of its pages.
+/// split asks four of every parent of its pages. Each is held as what `keep` makes of it: resolved,
+/// it may be large.
 ///
 /// # Errors
 ///
 /// As [`nearest`]: [`ErrorCode::Malformed`] for a `Parent` neither null nor a dictionary, a damaged object or, under strict, a node its own ancestor, [`ErrorCode::LimitExceeded`] past a limit or out of work, under strict also for a tree deeper than the depth limit, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
-pub(crate) fn nearest_each<const KEYS: usize>(
+pub(crate) fn nearest_each<Kept, const KEYS: usize>(
     objects: Objects<'_>,
     overlay: &Overlay,
     node: &Object,
-    keys: [&[u8]; KEYS],
-    inherit: bool,
-) -> Result<[Option<Found>; KEYS], PdfError> {
+    (keys, inherit): ([&[u8]; KEYS], bool),
+    keep: impl Fn(Found) -> Kept,
+) -> Result<[Option<Kept>; KEYS], PdfError> {
     let mut all = [const { None }; KEYS];
     let mut link = if let Object::Reference(id) = *node {
         Object::Reference(id)
@@ -306,7 +307,7 @@ pub(crate) fn nearest_each<const KEYS: usize>(
         for (key, found) in keys.into_iter().zip(&mut all) {
             let written = node.get(key).unwrap_or(Object::Null);
             *found = present(objects, overlay, written)?
-                .map(|(value, resolved)| (value, resolved, None));
+                .map(|(value, resolved)| keep((value, resolved, None)));
         }
         if !inherit || all.iter().all(Option::is_some) {
             return Ok(all);
@@ -359,7 +360,7 @@ pub(crate) fn nearest_each<const KEYS: usize>(
             };
             *found = present(objects, overlay, value.unwrap_or(Object::Null))
                 .map_err(|error| numbered(error, number))?
-                .map(|(written, resolved)| (written, resolved, holder));
+                .map(|(written, resolved)| keep((written, resolved, holder)));
             above = parent.unwrap_or(Object::Null);
         }
         if !inherit || all.iter().all(Option::is_some) {
