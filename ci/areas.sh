@@ -22,7 +22,8 @@ select_docs() {
 # Selects the areas that test the JavaScript package.
 select_javascript() {
   select_areas javascript javascript-join javascript-main-thread javascript-main-thread-firefox \
-    javascript-main-thread-safari javascript-node javascript-worker javascript-worker-firefox javascript-worker-safari
+    javascript-main-thread-safari javascript-node javascript-split javascript-worker javascript-worker-firefox \
+    javascript-worker-safari
 }
 # Saves the area list once.
 list_areas() {
