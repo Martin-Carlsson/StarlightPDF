@@ -16,7 +16,8 @@ publish = false
 crate-type = ["cdylib"]
 
 [features]
-default = ["rendering", "signing"]
+default = ["conversion", "rendering", "signing"]
+conversion = ["starlightpdf/conversion"]
 rendering = ["starlightpdf/rendering"]
 signing = ["starlightpdf/signing"]
 

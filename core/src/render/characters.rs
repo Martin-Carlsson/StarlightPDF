@@ -31,7 +31,7 @@ use crate::store::{Bounds, Held, Objects, work_limit};
 /// Work of a character.
 const GLYPH_WORK: u64 = 256;
 
-/// The operation errors name.
+/// The operation [`list`] names in errors.
 const OPERATION: &str = "Page::blocks";
 
 /// The characters found, charged to the memory budget.
@@ -241,19 +241,39 @@ pub(crate) fn list(
     unit: BlockUnit,
     held: &mut Held,
 ) -> Result<Vec<Block>, PdfError> {
+    let bounds = Bounds::default();
+    let start = work_limit(target.store.objects(OPERATION), 0);
+    let pace = Pace::new(&bounds, target.overlay, None, (start, OPERATION));
+    paced(target, (&bounds, &pace), (unit, false), held)
+}
+
+/// [`list`] within `bounds` at `pace`, whose operation errors name; where `apart`, a paragraph's
+/// lines apart by U+000A and each U+0009 to U+000D within them a space.
+///
+/// # Errors
+///
+/// As [`list`].
+pub(crate) fn paced(
+    target: &Subject<'_>,
+    (bounds, pace): (&Bounds, &Pace<'_>),
+    (unit, apart): (BlockUnit, bool),
+    held: &mut Held,
+) -> Result<Vec<Block>, PdfError> {
     if unit == BlockUnit::Character {
         return walked(
             target,
-            (OPERATION, held, false),
+            (bounds, pace),
+            (held, false),
             |_job, blocks, _glyphs, _held| Ok(blocks),
         );
     }
     // Holds the characters while they are grouped.
-    let mut scratch = held.hold(0, OPERATION)?;
+    let mut scratch = held.hold(0, pace.operation)?;
     walked(
         target,
-        (OPERATION, &mut scratch, true),
-        |job, _blocks, glyphs, kept| grouping::blocks(job, glyphs, unit, (kept, held)),
+        (bounds, pace),
+        (&mut scratch, true),
+        |job, _blocks, glyphs, kept| grouping::blocks(job, glyphs, (unit, apart), (kept, held)),
     )
 }
 
@@ -296,7 +316,7 @@ where
         overlay: reading,
         pace,
         page: Area::default(),
-        planes: Planes::new(true, found.operation),
+        planes: Planes::new(true, pace.operation),
         refused: Cell::new(false),
         sharing: Cell::new(false),
         usage: RenderUsage::Display,
@@ -477,26 +497,26 @@ fn walk(
     content::drive(run, &mut operations, &mut *frame)
 }
 
-/// Walks the page `target` for `operation`, its characters held in `held` and grouped where
-/// `grouped` asks, else each a block, then gives `then` the job, the blocks, the characters and
-/// `held`.
+/// Walks the page `target` within `bounds` at `pace`, then gives `then` the job, the blocks, the
+/// characters and `held`.
+///
+/// The operation of `pace` names errors; the characters are held in `held` and grouped where
+/// `grouped` asks, else each a block.
 ///
 /// # Errors
 ///
 /// As [`list`], and those of `then`.
 pub(crate) fn walked<T, F>(
     target: &Subject<'_>,
-    (operation, held, grouped): (&'static str, &mut Held, bool),
+    (bounds, pace): (&Bounds, &Pace<'_>),
+    (held, grouped): (&mut Held, bool),
     then: F,
 ) -> Result<T, PdfError>
 where
     F: FnOnce(&Job<'_>, Vec<Block>, &[Glyph], &mut Held) -> Result<T, PdfError>,
 {
-    let bounds = Bounds::default();
-    let unbounded = target.store.objects(operation);
-    let start = work_limit(unbounded, 0);
-    let pace = Pace::new(&bounds, target.overlay, None, (start, operation));
-    let objects = unbounded.within(&bounds).paced(&pace);
+    let operation = pace.operation;
+    let objects = target.store.objects(operation).within(bounds).paced(pace);
     let mut found = Found {
         blocks: Vec::new(),
         glyphs: Vec::new(),
@@ -504,13 +524,13 @@ where
         held,
         operation,
     };
-    let listed = page(target, objects, &pace, (&mut found, then));
+    let listed = page(target, objects, pace, (&mut found, then));
     // Its page found once, within the work left, for a walk that kept a deviation.
     if !bounds.noted.borrow().is_empty()
         && let Ok(Some(index)) = tree::index(objects, target.overlay, target.id)
         && let Ok(page) = u32::try_from(index)
     {
-        target.store.paged(&bounds, page);
+        target.store.paged(bounds, page);
     }
     listed
 }

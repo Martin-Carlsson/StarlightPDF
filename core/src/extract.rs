@@ -130,7 +130,7 @@ pub struct BlocksOptions {
 pub struct ConvertToOptions {
     /// The format to write.
     pub format: OutputFormat,
-    /// `None`: all pages.
+    /// The pages to write, in this order, one listed twice written twice; `None`: all pages.
     pub pages: Option<Vec<u32>>,
 }
 

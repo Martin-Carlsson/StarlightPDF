@@ -63,6 +63,8 @@ pub(crate) struct Glyph {
 
 /// Characters grouped into blocks.
 struct Grouped {
+    /// The lines.
+    lines: Vec<Line>,
     /// The characters, sorted by line, then along it.
     placed: Vec<Placed>,
     /// The blocks' words in order.
@@ -191,17 +193,21 @@ const fn absolute(value: Fixed) -> Fixed {
 /// The blocks of `glyphs` in `unit`, in reading order, their bytes in `held`, what grouping holds
 /// meanwhile in `scratch`.
 ///
+/// Where `apart`, a paragraph's lines are apart by U+000A and each U+0009 to U+000D within them is
+/// a space.
+///
 /// # Errors
 ///
 /// [`ErrorCode::LimitExceeded`] past the work, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] or [`ErrorCode::StaleHandle`] as `Job::spend`.
 pub(crate) fn blocks(
     job: &Job<'_>,
     glyphs: &[Glyph],
-    unit: BlockUnit,
+    (unit, apart): (BlockUnit, bool),
     (scratch, held): (&mut Held, &mut Held),
 ) -> Result<Vec<Block>, PdfError> {
     let found = grouped(job, glyphs, unit, scratch)?;
-    emitted(job, &found, glyphs, held)
+    let starts = apart.then_some(found.lines.as_slice());
+    emitted(job, &found, glyphs, starts, held)
 }
 
 /// Adds `word`, where there is one, to `words`.
@@ -373,7 +379,8 @@ fn dot(point: Point, axis: Point) -> Fixed {
         .plus(point.down.times(axis.down))
 }
 
-/// The blocks `found` of `glyphs`, their bytes in `held`.
+/// The blocks `found` of `glyphs`, their bytes in `held`; where `lines` are given, as [`blocks`]
+/// does where `apart`.
 ///
 /// # Errors
 ///
@@ -382,6 +389,7 @@ fn emitted(
     job: &Job<'_>,
     found: &Grouped,
     glyphs: &[Glyph],
+    lines: Option<&[Line]>,
     held: &mut Held,
 ) -> Result<Vec<Block>, PdfError> {
     let texts = |word: &Word| {
@@ -391,8 +399,9 @@ fn emitted(
             .map(|glyph| glyph.text.as_str())
     };
     let words = &found.words;
+    let operation = job.objects.operation();
     let mut made = Vec::new();
-    held.reserve(&mut made, found.spans.len(), job.objects.operation())?;
+    held.reserve(&mut made, found.spans.len(), operation)?;
     for (position, span) in found.spans.iter().enumerate() {
         let members = found.members(position);
         let mut length = members.len().saturating_sub(1);
@@ -407,29 +416,33 @@ fn emitted(
         let Some([left, top, right, bottom]) = bounds else {
             continue;
         };
-        held.take(
-            u64::try_from(length).unwrap_or(u64::MAX),
-            job.objects.operation(),
-        )?;
+        held.take(u64::try_from(length).unwrap_or(u64::MAX), operation)?;
         let mut text = String::new();
         text.try_reserve_exact(length)
-            .map_err(|_error| PdfError::new(ErrorCode::BudgetExceeded, job.objects.operation()))?;
+            .map_err(|_error| PdfError::new(ErrorCode::BudgetExceeded, operation))?;
         let more = text.capacity().saturating_sub(length);
-        held.take(
-            u64::try_from(more).unwrap_or(u64::MAX),
-            job.objects.operation(),
-        )?;
-        for (count, word) in members
+        held.take(u64::try_from(more).unwrap_or(u64::MAX), operation)?;
+        let present = members
             .iter()
-            .filter_map(|&index| words.get(index))
-            .enumerate()
-        {
+            .filter_map(|&index| Some((index, words.get(index)?)));
+        for (count, (index, word)) in present.enumerate() {
             if count > 0 {
-                text.push(' ');
+                let starts = if let Some(all) = lines {
+                    spend(job, halvings(all.len()))?;
+                    all.binary_search_by_key(&index, |line| line.words[0])
+                        .is_ok()
+                } else {
+                    false
+                };
+                text.push(if starts { '\n' } else { ' ' });
             }
             for part in texts(word) {
                 job.spend(1)?;
-                text.push_str(part);
+                if lines.is_some() {
+                    text.extend(part.chars().map(spaced));
+                } else {
+                    text.push_str(part);
+                }
             }
         }
         made.push(Block {
@@ -501,6 +514,7 @@ fn grouped(
         scratch,
     )?;
     Ok(Grouped {
+        lines,
         placed,
         sequence,
         spans,
@@ -851,6 +865,15 @@ where
     spend(job, items.len().saturating_mul(halvings(items.len())))?;
     items.sort_unstable_by_key(key);
     Ok(())
+}
+
+/// `character`, but a space for U+0009 to U+000D, which would break converted text's lines.
+pub(crate) const fn spaced(character: char) -> char {
+    if matches!(character, '\t'..='\r') {
+        ' '
+    } else {
+        character
+    }
 }
 
 /// The blocks in `unit` of the lines in `order`, each its words in the sequence, with headings by

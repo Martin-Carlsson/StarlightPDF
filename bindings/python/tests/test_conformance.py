@@ -49,6 +49,7 @@ from conformance import (
 )
 from conformance.annotation import annotation
 from conformance.bookmarks import bookmarks
+from conformance.convert import convert_to
 from conformance.draw import draw, drawn
 from conformance.forms import fields
 from conformance.insert import insert_pages
@@ -210,6 +211,11 @@ DRAWS: dict[str, Callable[[list[str], str], str]] = {
     "draw_image": drawn,
     "draw_path": functools.partial(draw, "draw_path"),
     "draw_text": functools.partial(draw, "draw_text"),
+    # And a conversion, whose output is escaped text.
+    **{
+        f"convert_to_{kind}": functools.partial(convert_to, kind)
+        for kind in ("bytes", "file")
+    },
 }
 
 

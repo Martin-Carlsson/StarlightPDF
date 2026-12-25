@@ -21,6 +21,7 @@ Needs Rust 1.100.1 or newer; your crate may use any edition. The crate forbids `
 | Feature      | Default | What it adds                                                                                                                                                                                       |
 | ------------ | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `rendering`  | Yes     | Rendering, text blocks, drawing text, applying redactions, image and colour work and font subsetting on save; the JPEG, CCITT, JBIG2 and JPEG 2000 decoders; font programs; bundled fallback fonts |
+| `conversion` | Yes     | `Document::convert_to`; needs `rendering`                                                                                                                                                          |
 | `work-count` | No      | `work_spent`, `compress_steps`, `ResourcePolicyOptions::work_limit`. Tests only, outside semver                                                                                                    |
 
 ```toml
@@ -126,11 +127,11 @@ match "redact".parse::<AnnotationKind>() {
 
 Implement these to bring your own input, output or progress.
 
-| Trait                 | Module     | Method                                                                                                  | Used by                              |
-| --------------------- | ---------- | ------------------------------------------------------------------------------------------------------- | ------------------------------------ |
-| `ReadAt: Send + Sync` | `input`    | `read_at(&self, offset: u64, buffer: &mut [u8]) -> io::Result<usize>`, `size(&self) -> io::Result<u64>` | `Source::from_read_at`               |
-| `Append: Send + Sync` | `output`   | `append(&self, bytes: &[u8]) -> io::Result<()>`                                                         | `Sink::from_append`                  |
-| `Progress: Sync`      | `progress` | `update(&self, done: u64, total: u64) -> bool`                                                          | `save`, `render`, `apply_redactions` |
+| Trait                 | Module     | Method                                                                                                  | Used by                                            |
+| --------------------- | ---------- | ------------------------------------------------------------------------------------------------------- | -------------------------------------------------- |
+| `ReadAt: Send + Sync` | `input`    | `read_at(&self, offset: u64, buffer: &mut [u8]) -> io::Result<usize>`, `size(&self) -> io::Result<u64>` | `Source::from_read_at`                             |
+| `Append: Send + Sync` | `output`   | `append(&self, bytes: &[u8]) -> io::Result<()>`                                                         | `Sink::from_append`                                |
+| `Progress: Sync`      | `progress` | `update(&self, done: u64, total: u64) -> bool`                                                          | `save`, `render`, `apply_redactions`, `convert_to` |
 
 `read_at` returns the count read, 0 at the end. An `io::Error`'s kind becomes the `PdfError`'s `io_cause`. `update` returning `false` cancels; a `total` of 0 means not yet known.
 

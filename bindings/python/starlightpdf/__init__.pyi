@@ -173,6 +173,9 @@ _LineEnding: TypeAlias = Literal["ClosedArrow", "OpenArrow", "Plain"]
 _Optimization: TypeAlias = Literal[
     "CompressStreams", "Deduplicate", "Linearize", "ObjectStreams", "SubsetFonts"
 ]
+_OutputFormat: TypeAlias = Literal[
+    "Docx", "Html", "Json", "Markdown", "Text", "Xlsx", "Xml"
+]
 _Permission: TypeAlias = Literal[
     "Annotate", "Assemble", "Copy", "Edit", "FillForms", "Print", "PrintHighQuality"
 ]
@@ -849,6 +852,14 @@ class Document:
         self,
         progress: Callable[[int, int], bool] | None = None,
         *,
+        pages: list[int] | None = None,
+    ) -> None: ...
+    def convert_to(
+        self,
+        sink: Sink,
+        progress: Callable[[int, int], bool] | None = None,
+        *,
+        format: _OutputFormat = "Text",  # noqa: A002 runtime keyword name
         pages: list[int] | None = None,
     ) -> None: ...
     def prepare_signature(

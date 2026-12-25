@@ -8,6 +8,7 @@ import type {
   BookmarkInfo,
   Boundary,
   Capability,
+  ConvertToOptions,
   CreateOptions,
   Deviation,
   DrawImageOptions,
@@ -82,6 +83,10 @@ export interface Signatures {
   catalog: [number, ObjectId];
   children: [number, number];
   close: [number, undefined];
+  convertTo: [
+    { document: number; options: ConvertToOptions; progress: Callback<[number, number]> | null; sink: number },
+    undefined,
+  ];
   create: [{ cmaps: number[]; options: Omit<CreateOptions, "cmaps">; policy: number | null }, number];
   deleteAnnotation: [number, undefined];
   deleteField: [number, undefined];
@@ -279,6 +284,11 @@ const operations: { [K in Name]: (arg: Signatures[K][0]) => Signatures[K][1] } =
   },
   close(document) {
     get(documents, document).close();
+  },
+  convertTo({ document, options, progress, sink }) {
+    const [converted, into] = [get(documents, document), get(sinks, sink)];
+    // Added last, as the core forgets it whatever then fails.
+    converted.convertTo(into, progress === null ? undefined : add(updates, progress), options);
   },
   create({ cmaps, options, policy }) {
     const taken = cmaps.map((cmap) => get(sources, cmap).share());

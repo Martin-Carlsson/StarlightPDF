@@ -21,7 +21,9 @@ use crate::compliance::{
 };
 use crate::decryption::Protection;
 use crate::edit::{ApplyRedactionsOptions, FlattenOptions, ReplaceTextOptions, StampOptions};
-use crate::extract::{ConvertToOptions, Hits, RecognizeOptions, SEARCH, SearchOptions};
+use crate::extract::{
+    ConvertToOptions, Hits, OutputFormat, RecognizeOptions, SEARCH, SearchOptions,
+};
 use crate::fonts::{AddFontOptions, Font, Fonts};
 use crate::forms::{self, ExportDataOptions, Fields, ImportDataOptions, SetXfaOptions, XfaOptions};
 use crate::impose::{self, Grid};
@@ -445,26 +447,66 @@ impl Document {
         ))
     }
 
-    /// Writes the document as another format.
-    ///
-    /// Not implemented: fails with [`ErrorCode::NotImplemented`].
+    /// Writes the text of the pages as plain text, Markdown (`CommonMark` 0.31.2) or HTML, a page
+    /// at a time: the paragraphs and headings [`Page::blocks`] gives in
+    /// [`BlockUnit::Paragraph`](crate::extract::BlockUnit::Paragraph). Progress counts pages.
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::NotImplemented`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`], [`ErrorCode::CapabilityMissing`], [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`].
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::Busy`] while another operation has `sink`, [`ErrorCode::Cancelled`], [`ErrorCode::CapabilityMissing`] without conversion built in, [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`] for a page past the last, [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::NotImplemented`] for Word, Excel, JSON and XML, [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`] as [`Page::blocks`].
     pub fn convert_to(
         &self,
         sink: &Sink,
         progress: Option<&dyn Progress>,
         options: &ConvertToOptions,
     ) -> Result<(), PdfError> {
-        let _: &Sink = sink;
-        let _: Option<&dyn Progress> = progress;
-        let _: &ConvertToOptions = options;
-        Err(PdfError::new(
-            ErrorCode::NotImplemented,
-            "Document::convert_to",
-        ))
+        /// The operation.
+        const CONVERT: &str = "Document::convert_to";
+        self.overlay.ensure_open(CONVERT)?;
+        let count = self.page_count()?;
+        let pages = options.pages.as_deref();
+        if pages.is_some_and(|listed| listed.iter().any(|index| *index >= count)) {
+            return Err(PdfError::new(ErrorCode::InvalidArgument, CONVERT));
+        }
+        let format = options.format;
+        if !matches!(
+            format,
+            OutputFormat::Html | OutputFormat::Markdown | OutputFormat::Text
+        ) {
+            return Err(PdfError::new(ErrorCode::NotImplemented, CONVERT));
+        }
+        #[cfg(feature = "conversion")]
+        {
+            let _in_use = sink.take(CONVERT)?;
+            let objects = self.store.objects(CONVERT);
+            let title = if format == OutputFormat::Html {
+                self.info(objects)
+                    .and_then(|(.., info)| self.overlay.entry(objects, &info, b"Title"))
+                    .map(|found| {
+                        if let Object::String(bytes) = found {
+                            text(&bytes)
+                        } else {
+                            String::new()
+                        }
+                    })
+            } else {
+                Ok(String::new())
+            };
+            let written = title.and_then(|found| {
+                render::convert::write(
+                    (&self.store, &self.overlay),
+                    (sink, progress),
+                    (format, &found),
+                    (pages, count),
+                )
+            });
+            sink.finish(written, CONVERT)
+        }
+        #[cfg(not(feature = "conversion"))]
+        {
+            let _: (&Sink, Option<&dyn Progress>) = (sink, progress);
+            Err(PdfError::new(ErrorCode::CapabilityMissing, CONVERT))
+        }
     }
 
     /// A new document with no pages.

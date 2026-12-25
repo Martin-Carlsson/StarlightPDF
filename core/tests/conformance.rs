@@ -8,6 +8,8 @@ mod annotation;
 mod blocks;
 #[path = "conformance/bookmarks.rs"]
 mod bookmarks;
+#[path = "conformance/convert.rs"]
+mod convert;
 #[path = "conformance/decode.rs"]
 mod decode;
 #[path = "conformance/draw.rs"]
@@ -230,6 +232,21 @@ const OPTIMIZATIONS: [(Optimization, &str); 5] = [
     (Optimization::Linearize, "Linearize"),
     (Optimization::ObjectStreams, "ObjectStreams"),
     (Optimization::SubsetFonts, "SubsetFonts"),
+];
+
+/// The families whose module's `call` takes the operation, `_file` or not, the path, the arguments after it and the
+/// expected value.
+const PATHED: [(&str, Pathed); 10] = [
+    ("annotation", annotation::call),
+    ("blocks", blocks::call),
+    ("bookmarks", bookmarks::call),
+    ("convert_to", convert::call),
+    ("fields", forms::call),
+    ("insert_pages", insert::call),
+    ("render", render::call),
+    ("search", search::call),
+    ("sign", sign::call),
+    ("signatures", signatures::call),
 ];
 
 /// Each permission's name.
@@ -496,9 +513,6 @@ struct Case {
     strict: bool,
 }
 
-/// A family's `call`: operation, whether from a file, path, arguments and expected outcome.
-type Delegate = fn(&str, bool, &str, &[&str], &str) -> Result<String, String>;
-
 /// Why a case gives no value: a library error, whose code is the value, or a fault of the case.
 #[derive(Debug)]
 enum Failure {
@@ -528,6 +542,9 @@ enum Object {
     /// An indirect reference.
     Reference(ObjectId),
 }
+
+/// A family module's `call`, as [`PATHED`] lists them.
+type Pathed = fn(&str, bool, &str, &[&str], &str) -> Result<String, String>;
 
 /// A page edit of a case.
 #[derive(Clone, Debug)]
@@ -612,23 +629,13 @@ fn call(operation: &str, args: &[&str], expected: &str) -> Result<String, String
         }
         found
     };
-    let family_call: Option<Delegate> = match family {
-        "annotation" => Some(annotation::call),
-        "render" => Some(render::call),
-        "blocks" => Some(blocks::call),
-        "bookmarks" => Some(bookmarks::call),
-        "fields" => Some(forms::call),
-        "search" => Some(search::call),
-        "sign" => Some(sign::call),
-        "signatures" => Some(signatures::call),
-        "insert_pages" => Some(insert::call),
-        _ => None,
-    };
-    if let Some(delegate) = family_call.filter(|_| operation != family) {
+    if operation != family
+        && let Some(&(_, pathed)) = PATHED.iter().find(|&&(name, _)| name == family)
+    {
         let (&relative, rest) = args
             .split_first()
             .ok_or_else(|| format!("{operation} takes a path"))?;
-        return delegate(operation, file, relative, rest, expected);
+        return pathed(operation, file, relative, rest, expected);
     }
     if matches!(family, "annotate" | "redact") && operation != family {
         let (&relative, rest) = args

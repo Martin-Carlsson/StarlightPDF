@@ -15,8 +15,8 @@ use crate::render::Subject;
 use crate::render::characters::{self, real};
 use crate::render::fixed::Fixed;
 use crate::render::grouping::{self, Edge, Glyph, union};
-use crate::render::job::Job;
-use crate::store::{Held, Store};
+use crate::render::job::{Job, Pace};
+use crate::store::{Bounds, Held, Store, work_limit};
 use crate::{ErrorCode, PdfError};
 
 /// Work of a character read, normalized, mapped back or put in a hit.
@@ -214,9 +214,13 @@ pub(crate) fn hits(
     let target = Subject { id, overlay, store };
     let mut held = store.hold(0, SEARCH)?;
     let mut scratch = held.hold(0, SEARCH)?;
+    let bounds = Bounds::default();
+    let start = work_limit(store.objects(SEARCH), 0);
+    let pacing = Pace::new(&bounds, overlay, None, (start, SEARCH));
     let found = characters::walked(
         &target,
-        (SEARCH, &mut scratch, true),
+        (&bounds, &pacing),
+        (&mut scratch, true),
         |job, _blocks, glyphs, kept| {
             let mut holding = kept.hold(0, SEARCH)?;
             let read = text(job, glyphs, (kept, &mut holding))?;

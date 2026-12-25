@@ -51,7 +51,7 @@ use starlightpdf::arrange::{
 use starlightpdf::document::{CloseOptions, CreateOptions, OpenOptions, PageOptions, SaveOptions};
 use starlightpdf::drawing::{DrawImageOptions, DrawPathOptions, DrawTextOptions};
 use starlightpdf::edit::ApplyRedactionsOptions;
-use starlightpdf::extract::{BlocksOptions, SearchOptions};
+use starlightpdf::extract::{BlocksOptions, ConvertToOptions, SearchOptions};
 use starlightpdf::forms::{DeleteFieldOptions, SetValueOptions};
 use starlightpdf::input::{ReadAt, ReadAtSourceOptions};
 use starlightpdf::limits::ResourcePolicyOptions;
@@ -455,6 +455,44 @@ impl Document {
     pub fn close(&self) -> Result<(), JsValue> {
         self.0
             .close(&CloseOptions::default())
+            .map_err(|error| to_js(&error))
+    }
+
+    /// Writes the text to `sink` in `format` of `options`, reporting to callback `progress` of the JavaScript table;
+    /// `pages` unset is all, empty none.
+    ///
+    /// # Errors
+    ///
+    /// The core's, as details; `InvalidArgument` for an integer out of range; a `TypeError` for a wrong option.
+    #[wasm_bindgen(js_name = convertTo)]
+    pub fn convert_to(
+        &self,
+        sink: &Sink,
+        progress: Option<u32>,
+        options: &JsValue,
+    ) -> Result<(), JsValue> {
+        // First, so the table forgets the callback whatever fails.
+        let callback = progress.map(|id| Callback { id });
+        let made = options!(|key| ConvertToOptions {
+            format: choice(options, key)?.unwrap_or_default(),
+            pages: if field(options, key)?.is_some() {
+                let items = list(options, key)?;
+                Some(
+                    items
+                        .iter()
+                        .map(|page| integer(page, key, "Document.convertTo"))
+                        .collect::<Result<_, _>>()?,
+                )
+            } else {
+                None
+            },
+        });
+        self.0
+            .convert_to(
+                &sink.0,
+                callback.as_ref().map::<&dyn Progress, _>(|held| held),
+                &made,
+            )
             .map_err(|error| to_js(&error))
     }
 

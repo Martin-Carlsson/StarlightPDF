@@ -16,7 +16,6 @@ Each table lists methods that always fail. A cursor or item type you can only ge
 | `Page.tables`           | Tables                                                             |
 | `Document.recognize`    | OCR                                                                |
 | `Document.replace_text` | Replacing text                                                     |
-| `Document.convert_to`   | Export to text, Markdown, HTML, JSON, XML, DOCX, XLSX              |
 | `Document.convert_from` | A document from HTML, Markdown, images, Office files or a template |
 
 ### Pages
@@ -124,6 +123,7 @@ These operations work, but the listed values fail `NotImplemented`. Columns JS a
 | `Page.add_annotation`        | `kind` `FreeText`, `RubberStamp`, `FileAttachment`, `Media` or `Model3d`                      | Yes    | Yes    |
 |                              | `kind` `Popup`, `Widget` or `Other`; a `javascript:` `target`                                 | Yes    | Yes    |
 | `Annotation.set_info`        | a `javascript:` `target`                                                                      | Yes    | Yes    |
+| `Document.convert_to`        | `format` `Docx`, `Xlsx`, `Json` or `Xml`                                                      | Yes    | Yes    |
 | `Page.draw_image`            | `mask` or `layer` set                                                                         | `mask` | `mask` |
 | `Page.draw_path`             | `fill` or `stroke` a gradient; `pattern` set                                                  | Yes    | Yes    |
 |                              | `layer` set                                                                                   | No     | No     |

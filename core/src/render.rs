@@ -6,6 +6,8 @@ mod blend;
 pub(crate) mod characters;
 mod codec;
 mod colour;
+#[cfg(feature = "conversion")]
+pub(crate) mod convert;
 mod coverage;
 mod data;
 pub(crate) mod fill;
