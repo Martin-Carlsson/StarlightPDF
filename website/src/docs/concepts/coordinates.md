@@ -92,6 +92,7 @@ These use displayed coordinates:
 
 - `x`, `y`, `width`, `height` and `quads` of [`Page.add_annotation`](/docs/features/annotations) and [`AnnotationInfo`](/docs/reference/types#annotationinfo).
 - [`Block`](/docs/reference/types#block) from [`Page.blocks`](/docs/features/text).
+- [`TextSpan`](/docs/reference/types#textspan) from [`Page.text`](/docs/features/text).
 - `x`, `y`, `width`, `height` of [`Page.draw_image`](/docs/features/images).
 - The path data and lengths of [`Page.draw_path`](/docs/features/drawing).
 - `x`, `y`, `width` and the sizes of [`Page.draw_text`](/docs/features/drawing).

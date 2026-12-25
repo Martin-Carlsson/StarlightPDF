@@ -51,7 +51,7 @@ use starlightpdf::arrange::{
 use starlightpdf::document::{CloseOptions, CreateOptions, OpenOptions, PageOptions, SaveOptions};
 use starlightpdf::drawing::{DrawImageOptions, DrawPathOptions, DrawTextOptions};
 use starlightpdf::edit::{ApplyRedactionsOptions, StampOptions};
-use starlightpdf::extract::{BlocksOptions, ConvertToOptions, SearchOptions};
+use starlightpdf::extract::{BlocksOptions, ConvertToOptions, SearchOptions, TextOptions};
 use starlightpdf::forms::{DeleteFieldOptions, SetValueOptions};
 use starlightpdf::input::{ReadAt, ReadAtSourceOptions};
 use starlightpdf::limits::ResourcePolicyOptions;
@@ -1412,6 +1412,21 @@ impl Page {
         self.0.set_rotation(&made).map_err(|error| to_js(&error))
     }
 
+    /// The text spans, in reading order when `reading_order`.
+    ///
+    /// # Errors
+    ///
+    /// The core's, as details.
+    pub fn text(&self, reading_order: bool) -> Result<TextSpans, JsValue> {
+        let options = record!(TextOptions {
+            reading_order: reading_order,
+        });
+        self.0
+            .text(&options)
+            .map(TextSpans)
+            .map_err(|error| to_js(&error))
+    }
+
     /// The matrix from displayed coordinates to default user space.
     ///
     /// # Errors
@@ -1652,6 +1667,42 @@ impl Source {
     #[must_use]
     pub fn share(&self) -> Self {
         Self(self.0.clone())
+    }
+}
+
+/// A cursor over a page's text spans.
+#[wasm_bindgen]
+#[derive(Debug)]
+pub struct TextSpans(extract::TextSpans);
+
+#[wasm_bindgen]
+impl TextSpans {
+    /// The next span; `undefined` after the last.
+    ///
+    /// # Errors
+    ///
+    /// The core's, as details.
+    #[wasm_bindgen(
+        unchecked_return_type = "{ color: string; font: string; fontSize: number; height: number; layer: null; opacity: number; text: string; width: number; x: number; y: number } | undefined"
+    )]
+    pub fn next(&self) -> Result<JsValue, JsValue> {
+        self.0
+            .next()
+            .map_err(|error| to_js(&error))?
+            .map_or(Ok(JsValue::UNDEFINED), |span| {
+                record([
+                    ("color", span.color.into()),
+                    ("font", span.font.into()),
+                    ("fontSize", span.font_size.into()),
+                    ("height", span.height.into()),
+                    ("layer", JsValue::NULL),
+                    ("opacity", span.opacity.into()),
+                    ("text", span.text.into()),
+                    ("width", span.width.into()),
+                    ("x", span.x.into()),
+                    ("y", span.y.into()),
+                ])
+            })
     }
 }
 

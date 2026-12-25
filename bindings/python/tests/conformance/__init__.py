@@ -329,7 +329,8 @@ def spans(document: starlightpdf.Document, given: dict[str, str], close: Close) 
     close()
     found = []
     for span in shown.text(reading_order="reading_order" in given):
-        if span.layer is not None:
+        layer: object = span.layer
+        if layer is not None:
             msg = "a span with a layer"
             raise ValueError(msg)
         characters = "+".join(f"U+{ord(character):04X}" for character in span.text)

@@ -40,8 +40,8 @@ use std::sync::{Mutex, PoisonError};
 use pyo3::create_exception;
 use pyo3::exceptions::{PyException, PyOverflowError, PyTypeError, PyValueError};
 use pyo3::prelude::{
-    Bound, FromPyObjectOwned, Py, PyAny, PyAnyMethods as _, PyBytesMethods as _, PyDictMethods,
-    PyErr, PyListMethods as _, PyModule, PyModuleMethods as _, PyRef, PyResult,
+    Borrowed, Bound, FromPyObjectOwned, Py, PyAny, PyAnyMethods as _, PyBytesMethods as _,
+    PyDictMethods, PyErr, PyListMethods as _, PyModule, PyModuleMethods as _, PyRef, PyResult,
     PyTupleMethods as _, Python, pyclass, pyfunction, pymethods, pymodule, wrap_pyfunction,
 };
 use pyo3::pybacked::PyBackedBytes;
@@ -56,7 +56,7 @@ use starlightpdf::arrange::{
 use starlightpdf::document::{CreateOptions, OpenOptions, PageOptions, SaveOptions};
 use starlightpdf::drawing::{DrawImageOptions, DrawPathOptions, DrawTextOptions};
 use starlightpdf::edit::{ApplyRedactionsOptions, StampOptions};
-use starlightpdf::extract::{BlocksOptions, ConvertToOptions, SearchOptions};
+use starlightpdf::extract::{BlocksOptions, ConvertToOptions, SearchOptions, TextOptions};
 use starlightpdf::forms::{DeleteFieldOptions, SetValueOptions};
 use starlightpdf::input::{FileSourceOptions, ReadAt, ReadAtSourceOptions};
 use starlightpdf::limits::ResourcePolicyOptions;
@@ -2246,6 +2246,21 @@ impl Page {
         py.detach(|| self.0.set_rotation(&options)).into_py_result()
     }
 
+    /// The text as spans of one font, size, color and opacity; by line with `reading_order`, else in content order.
+    ///
+    /// # Errors
+    ///
+    /// A `PdfError` from [`page::Page::text`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::CapabilityMissing`] without rendering built in, [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`] also past the work limit, [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
+    #[pyo3(signature = (*, reading_order = false))]
+    fn text(&self, py: Python<'_>, reading_order: bool) -> PyResult<TextSpans> {
+        let options = record!(TextOptions {
+            reading_order: reading_order,
+        });
+        py.detach(|| self.0.text(&options))
+            .map(TextSpans)
+            .into_py_result()
+    }
+
     /// Maps displayed coordinates, from the displayed top-left, to default user space.
     ///
     /// # Errors
@@ -2839,6 +2854,107 @@ impl Source {
     }
 }
 
+/// Text in one font and color, its place in points from the top-left.
+#[pyclass(eq, frozen, module = "starlightpdf")]
+#[derive(PartialEq)]
+struct TextSpan {
+    /// The color.
+    #[pyo3(get)]
+    color: String,
+    /// The font name.
+    #[pyo3(get)]
+    font: String,
+    /// The font size in points.
+    #[pyo3(get)]
+    font_size: f64,
+    /// The height.
+    #[pyo3(get)]
+    height: f64,
+    /// The opacity.
+    #[pyo3(get)]
+    opacity: f64,
+    /// The text.
+    #[pyo3(get)]
+    text: String,
+    /// The width.
+    #[pyo3(get)]
+    width: f64,
+    /// The left edge.
+    #[pyo3(get)]
+    x: f64,
+    /// The top edge.
+    #[pyo3(get)]
+    y: f64,
+}
+
+#[pymethods]
+impl TextSpan {
+    /// `TextSpan(text=..., ...)`.
+    ///
+    /// # Errors
+    ///
+    /// When getting or showing a field raises.
+    fn __repr__(slf: &Bound<'_, Self>) -> PyResult<String> {
+        shown(
+            slf,
+            "TextSpan",
+            &[
+                "text",
+                "font",
+                "font_size",
+                "color",
+                "opacity",
+                "layer",
+                "x",
+                "y",
+                "width",
+                "height",
+            ],
+        )
+    }
+
+    /// The layer it is drawn on: `None`, as not yet read.
+    #[getter]
+    fn layer<'py>(slf: &Bound<'py, Self>) -> Borrowed<'py, 'py, PyNone> {
+        PyNone::get(slf.py())
+    }
+}
+
+/// A page's text spans, iterated.
+#[pyclass(frozen, module = "starlightpdf")]
+struct TextSpans(extract::TextSpans);
+
+#[pymethods]
+impl TextSpans {
+    /// Itself.
+    const fn __iter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
+        slf
+    }
+
+    /// The next span.
+    ///
+    /// # Errors
+    ///
+    /// A `PdfError` from [`extract::TextSpans::next`]: [`ErrorCode::DocumentClosed`].
+    fn __next__(&self, py: Python<'_>) -> PyResult<Option<TextSpan>> {
+        py.detach(|| self.0.next())
+            .map(|found| {
+                found.map(|span| TextSpan {
+                    color: span.color,
+                    font: span.font,
+                    font_size: span.font_size,
+                    height: span.height,
+                    opacity: span.opacity,
+                    text: span.text,
+                    width: span.width,
+                    x: span.x,
+                    y: span.y,
+                })
+            })
+            .into_py_result()
+    }
+}
+
 /// A signature check.
 #[pyclass(eq, frozen, module = "starlightpdf")]
 #[derive(Eq, PartialEq)]
@@ -2989,6 +3105,8 @@ fn init(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<Signatures>()?;
     module.add_class::<Sink>()?;
     module.add_class::<Source>()?;
+    module.add_class::<TextSpan>()?;
+    module.add_class::<TextSpans>()?;
     module.add_class::<Verification>()?;
     module.add_function(wrap_pyfunction!(capabilities, module)?)?;
     module.add_function(wrap_pyfunction!(header_version, module)?)?;
