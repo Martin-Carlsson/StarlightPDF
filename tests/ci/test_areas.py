@@ -54,6 +54,7 @@ JAVASCRIPT = {
     "javascript-main-thread-firefox",
     "javascript-main-thread-safari",
     "javascript-node",
+    "javascript-split",
     "javascript-worker",
     "javascript-worker-firefox",
     "javascript-worker-safari",
