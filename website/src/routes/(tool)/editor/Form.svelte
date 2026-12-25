@@ -16,6 +16,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Textarea } from "@ui-sdk/svelte/textarea";
 import Icon from "../parts/Icon.svelte";
 import { asking } from "./asking.ts";
+import { isOn, offOf } from "./fields.ts";
 import type { HeldField, Session } from "./session.svelte.ts";
 import Told from "./Told.svelte";
 
@@ -46,9 +47,12 @@ function choicesOf({ change, field: { choices, value } }: HeldField): readonly s
   return choices.includes(now) || now === "" ? choices : [now, ...choices];
 }
 
-/** Whether a checkbox or a radio group with `value` has one on (ISO 32000-2:2020, 12.7.5.2.3). */
-function isOn(value: string): boolean {
-  return value !== "" && value !== "Off";
+/** Changes which boxes of a field are ticked: of a checkbox, whose boxes look on in ways of their own, one at most. */
+function tick(one: HeldField, was: readonly string[], next: readonly string[]): void {
+  const { field } = one;
+  const value =
+    field.kind === "Checkbox" ? (next.find((choice) => !was.includes(choice)) ?? offOf(field)) : next.join("\n");
+  session.amend(one, value);
 }
 
 /** Points out the field that has the focus. */
@@ -61,14 +65,43 @@ function point({ id, page }: HeldField): void {
   {const { free, kind, many, why } = $derived(one.field)}
   {const value = $derived(one.change ?? one.field.value)}
   {const disabled = $derived((why ?? busy) !== null)}
-  {#if kind === "Checkbox"}
-    <Checkbox checked={isOn(value)} {disabled} onfocus={() => point(one)}><CheckboxIndicator /></Checkbox>
+  {const [first, second] = $derived(one.field.choices)}
+  {#if kind === "Checkbox" && second === undefined}
+    <Checkbox
+      checked={isOn(value)}
+      {disabled}
+      onfocus={() => point(one)}
+      onCheckedChange={(next) => session.amend(one, next && first !== undefined ? first : offOf(one.field))}
+      {@attach asking(session, one.id)}
+    >
+      <CheckboxIndicator><Icon name="check" /></CheckboxIndicator>
+    </Checkbox>
+  {:else if kind === "Checkbox" || (kind === "List" && many)}
+    {const ticked = $derived(kind === "Checkbox" ? [value].filter(isOn) : value === "" ? [] : value.split("\n"))}
+    <CheckboxGroup {disabled} value={ticked} onValueChange={(next) => tick(one, ticked, next)}>
+      {#each one.field.choices as choice, index (choice)}
+        <Label>
+          <Checkbox value={choice} onfocus={() => point(one)} {@attach index === 0 && asking(session, one.id)}>
+            <CheckboxIndicator><Icon name="check" /></CheckboxIndicator>
+          </Checkbox>
+          {choice}
+        </Label>
+      {/each}
+    </CheckboxGroup>
   {:else if kind === "Radio"}
-    <RadioGroup {disabled} value={isOn(value) ? value : null}>
-      {#each choicesOf(one).filter(isOn) as choice (choice)}
-        <Label
-          ><Radio value={choice}><RadioIndicator /></Radio>{choice}</Label
-        >
+    <RadioGroup
+      {disabled}
+      value={isOn(value) ? value : null}
+      onValueChange={(next) => next !== null && session.amend(one, next)}
+    >
+      {#each choicesOf(one).filter(isOn) as choice, index (choice)}
+        {const asked = $derived(isOn(value) ? choice === value : index === 0)}
+        <Label>
+          <Radio value={choice} onfocus={() => point(one)} {@attach asked && asking(session, one.id)}>
+            <RadioIndicator />
+          </Radio>
+          {choice}
+        </Label>
       {:else}
         <Radio aria-label={one.name} value=""><RadioIndicator /></Radio>
       {/each}
@@ -113,21 +146,6 @@ function point({ id, page }: HeldField): void {
         </AutocompleteList>
       </AutocompleteContent>
     </Autocomplete>
-  {:else if many}
-    <CheckboxGroup
-      {disabled}
-      value={value === "" ? [] : value.split("\n")}
-      onValueChange={(next) => session.amend(one, next.join("\n"))}
-    >
-      {#each one.field.choices as choice, index (choice)}
-        <Label>
-          <Checkbox value={choice} onfocus={() => point(one)} {@attach index === 0 && asking(session, one.id)}>
-            <CheckboxIndicator />
-          </Checkbox>
-          {choice}
-        </Label>
-      {/each}
-    </CheckboxGroup>
   {:else}
     <Select
       items={choicesOf(one).map((choice) => ({ label: choice, value: choice }))}

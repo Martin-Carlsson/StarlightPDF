@@ -5,8 +5,10 @@ import { type DeskFile, pristine } from "../desk/file.ts";
 import { FORM, openSource, type PdfSource } from "../desk/source.ts";
 import { loadLibrary, plainly } from "../library.ts";
 import { named, refusedOf } from "../tools/characters.ts";
-import { UNFIT, whyNever } from "./fillable.ts";
+import { isButton, UNFIT, whyEmpty, whyNever } from "./fillable.ts";
 
+/** The value of a checkbox or a radio group with none on (ISO 32000-2:2020, 12.7.5.2.3). */
+const OFF = "Off";
 const UNFILLED: ReadonlySet<PdfError["code"]> = new Set(["CapabilityMissing", "NotImplemented", "Unsupported"]);
 
 export interface SourceField {
@@ -36,6 +38,16 @@ export function lostForm(file: DeskFile): boolean {
   return (
     pristine(file) === null && file.pages.some(({ source }) => source.kind === "pdf" && source.loses.includes(FORM))
   );
+}
+
+/** Whether a checkbox or a radio group with `value` has one on. */
+export function isOn(value: string): boolean {
+  return value !== "" && value !== OFF;
+}
+
+/** The value that turns `field` off: its own if it is. */
+export function offOf({ value }: SourceField): string {
+  return isOn(value) ? OFF : value;
 }
 
 /** `text` with its line breaks as a browser has them. */
@@ -77,7 +89,9 @@ async function takenBy(field: Field, info: FieldInfo): Promise<Pick<SourceField,
   }
   const [first, second] = choices;
   if (first === undefined) {
-    return { free: false, many: false, why: "It has no choices" };
+    // Else the library has any of these off (ISO 32000-2:2020, 12.7.9).
+    const xfa = isButton(kind) && (await tried(field, OFF))?.code === "Unsupported";
+    return { free: false, many: false, why: whyEmpty(kind, xfa) };
   }
   const refused = await tried(field, first);
   return {

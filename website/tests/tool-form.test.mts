@@ -1,7 +1,7 @@
 // Filling in forms in the page editor. The files are described in tests/corpus-generators/forms.py.
 import assert from "node:assert/strict";
 import { it } from "node:test";
-import { corpus, LIMIT, onTool, pageOf, type ToolPage } from "./tool.mts";
+import { corpus, fileName, LIMIT, onTool, pageOf, type ToolPage } from "./tool.mts";
 
 const SAID = 'document.querySelector(".editor-said").textContent';
 const FOCUSED = "document.activeElement && nameOf(document.activeElement)";
@@ -15,14 +15,31 @@ for await (const field of pdf.fields()) {
   found[name] = value;
 }
 return found;`;
+/** Page script: the state each widget of page 1 of \`pdf\` shows, in the order of the page (12.5.5). */
+const STATES = `const { number } = await (await pdf.page({ index: 0 })).id();
+const read = async (of) => await pdf.object({ id: { generation: 0, number: of } });
+const [, listed] = /\\/Annots ?\\[(.*?)\\]/su.exec(await read(number));
+const found = [];
+for (const [, widget] of listed.matchAll(/(\\d+) 0 R/gu)) {
+  found.push(/\\/AS ?\\/([^\\s/<>[\\]()]+)/u.exec(await read(Number(widget)))?.[1]);
+}
+return found;`;
+/** Page expression: what the entries under Changes say. */
+const CHANGES =
+  '[...document.querySelectorAll("[role=dialog] .edits .edit-row")].map((row) => [...row.children].map((part) => part.textContent).join(": "))';
 
-/** Opens the form of \`file\` in the editor. */
+/** What the library cannot draw, as an appearance of it leads to itself (12.5.5). */
+const UNDRAWN: ReadonlySet<string> = new Set(["on-states.pdf"]);
+
+/** Opens the form of `file` in the editor. */
 async function open(page: ToolPage, path: string, file: string, number = 1): Promise<void> {
   await page.choose(path);
   await page.run(`await until("the page", () => ${pageOf(file, number)});`);
   await page.doubleClick(pageOf(file, number));
-  await page.shown(number);
-  await page.run(`document.querySelector("[role=dialog] [aria-label='Fill form']").click();
+  if (!UNDRAWN.has(file)) {
+    await page.shown(number);
+  }
+  await page.run(`(await until("the tool", () => document.querySelector("[role=dialog] [aria-label='Fill form']"))).click();
 await until("the fields", () => document.querySelector("[role=dialog] .fields"));`);
 }
 
@@ -93,13 +110,102 @@ it("chooses one or several, and types besides the choices where the form lets on
   });
 });
 
+it("ticks, unticks and chooses as one step", { timeout: LIMIT }, async () => {
+  await onTool(async (page) => {
+    await open(page, corpus("forms", "buttons.pdf"), "buttons.pdf");
+    await page.run(`await until("the outlines", () => ${BOARD}.querySelector("[aria-label=Size]"));`);
+    const middle = { x: 0.5, y: 0.5 };
+    await page.sweep(`${BOARD}.querySelector("[aria-label=Size]")`, middle, middle);
+    assert.equal(await page.settled(FOCUSED, "M"), "M");
+    await page.click("Agree", "checkbox");
+    await page.check("S");
+    await page.click("Done", "checkbox");
+    const changes = ["Page 1, Agree: Ticked", "Page 1, Size: S", "Page 1, Done: Unticked"];
+    assert.deepEqual(await page.settled(CHANGES, changes), changes);
+    // An entry leads to the button that is on.
+    await page.run('document.querySelectorAll("[role=dialog] .edits .edit-row")[1].click();');
+    assert.equal(await page.settled(FOCUSED, "S"), "S");
+    await apply(page);
+    assert.deepEqual(await page.read("buttons.pdf", VALUES), { Agree: "Agreed", Done: "Off", Size: "S" });
+    // Both boxes of Agree, the buttons S, M and L, then Done.
+    assert.deepEqual(await page.read("buttons.pdf", STATES), ["Agreed", "Agreed", "S", "Off", "Off", "Off"]);
+    await page.click("Undo");
+    assert.deepEqual(await page.read("buttons.pdf", STATES), ["Off", "Off", "Off", "M", "Off", "Yes"]);
+  });
+});
+
+it("ticks with Space and chooses with the arrows, buttons of one state together", { timeout: LIMIT }, async () => {
+  await onTool(async (page) => {
+    await open(page, corpus("forms", "on-states.pdf"), "on-states.pdf");
+    await page.reach("1");
+    await page.press("down");
+    const [zero, one] = [["Page 1, Plan: 0"], ["Page 1, Plan: 1"]];
+    assert.deepEqual(await page.settled(CHANGES, zero), zero);
+    await page.press("down");
+    assert.deepEqual(await page.settled(CHANGES, one), one);
+    // One stop of Tab each.
+    await page.press("tab");
+    await page.reach("Escaped");
+    await page.press("space");
+    const both = [...one, "Page 1, Escaped: Ticked"];
+    assert.deepEqual(await page.settled(CHANGES, both), both);
+    await page.press("space");
+    assert.deepEqual(await page.settled(CHANGES, one), one);
+    await page.press("space");
+    // Its appearance leads to itself, which a strict reader refuses.
+    await page.click("Delete field Loop");
+    await apply(page);
+    const values = (await page.read("on-states.pdf", VALUES)) as Record<string, string>;
+    assert.deepEqual([values["Plan"], values["Escaped"]], ["1", "Café (#)"]);
+    // Café (#) as a name (7.3.5), in upper or lower case.
+    const [first, second, third, escaped] = (await page.read("on-states.pdf", STATES)) as string[];
+    assert.deepEqual(
+      [first, second, third, decodeURIComponent(escaped?.replaceAll("#", "%") ?? "")],
+      ["1", "Off", "1", "Café (#)"],
+    );
+  });
+});
+
+it("ticks one of the boxes of a field that are on in ways of their own", { timeout: LIMIT }, async () => {
+  await onTool(async (page) => {
+    await open(page, corpus("forms", "ticks.pdf"), "ticks.pdf");
+    await page.click("Yes", "checkbox");
+    await page.click("No", "checkbox");
+    const no = ["Page 1, Answer: Ticked No"];
+    assert.deepEqual(await page.settled(CHANGES, no), no);
+    await page.click("No", "checkbox");
+    assert.deepEqual(await page.settled(CHANGES, []), []);
+    await page.click("No", "checkbox");
+    await apply(page);
+    assert.deepEqual(await page.read("ticks.pdf", STATES), ["Off", "No", "Off"]);
+  });
+});
+
+it("chooses for all buttons that share appearances, and puts back a group that was to go", {
+  timeout: LIMIT,
+}, async () => {
+  await onTool(async (page) => {
+    await open(page, corpus("forms", "shared-appearances.pdf"), "shared-appearances.pdf");
+    await page.click("Delete field Size");
+    const deleted = ["Page 1, Size: Deleted"];
+    assert.deepEqual(await page.settled(CHANGES, deleted), deleted);
+    assert.equal(await page.settled(`${BOARD}.querySelectorAll(".going").length`, 1), 1);
+    await page.click("Put back Size on page 1");
+    await page.check("S");
+    await apply(page);
+    assert.deepEqual(await page.read("shared-appearances.pdf", VALUES), { Size: "S" });
+    assert.deepEqual(await page.read("shared-appearances.pdf", STATES), ["S", "S", "Off", "Off"]);
+  });
+});
+
 it("goes to a field pressed on the page, and deletes one", { timeout: LIMIT }, async () => {
   await onTool(async (page) => {
     await open(page, corpus("forms", "text.pdf"), "text.pdf");
     await page.run(`await until("the outlines", () => ${BOARD}.querySelector("[aria-label=Right]"));`);
     const middle = { x: 0.5, y: 0.5 };
     await page.sweep(`${BOARD}.querySelector("[aria-label=Right]")`, middle, middle);
-    assert.equal(await page.settled(FOCUSED, "Right"), "Right");
+    const typed = `document.activeElement.localName + " " + (${FOCUSED})`;
+    assert.equal(await page.settled(typed, "input Right"), "input Right");
     await page.click("Delete field Right");
     assert.equal(await page.settled(`${BOARD}.querySelectorAll(".going").length`, 1), 1);
     await page.fill("Left", "Ada");
@@ -124,38 +230,69 @@ const FIXED = `[...document.querySelectorAll("[role=dialog] .fields > li")].map(
       control.ariaChecked ?? control.value ?? "",
       control.matches(":disabled, [aria-disabled=true]"),
     ].join()).join(),
-    why.textContent,
-    why.getBoundingClientRect().height > 2,
+    why && why.textContent,
+    why && why.getBoundingClientRect().height > 2,
   ];
 })`;
-const TICKS = "Ticking boxes is not implemented yet";
-const CHOOSES = "Choosing one of these is not implemented yet";
+const UNSEEN = "How it looks when on cannot be read";
 const OTHER = "Filling this kind of field is not implemented yet";
 
-it("shows fields that cannot be filled as what they are, and why", { timeout: LIMIT }, async () => {
-  await onTool(async (page) => {
-    // What each is: tests/corpus-generators/forms.py.
-    await open(page, corpus("forms", "buttons.pdf"), "buttons.pdf");
-    const expected = [
-      ["Agree", "checkbox,false,true", TICKS, true],
-      ["Size", "radio,true,true", CHOOSES, true],
-      ["Done", "checkbox,true,true", TICKS, true],
-    ];
-    assert.deepEqual(await page.settled(FIXED, expected), expected);
-  });
+it("shows fields as what they are, and why some cannot be filled", { timeout: LIMIT }, async () => {
+  // What each is: tests/corpus-generators/forms.py. Those that can be filled have no reason.
+  const can = [null, null] as const;
+  for (const [path, expected] of [
+    [
+      corpus("forms", "buttons.pdf"),
+      [
+        ["Agree", "checkbox,false,false", ...can],
+        ["Size", "radio,false,false,radio,true,false,radio,false,false", ...can],
+        ["Done", "checkbox,true,false", ...can],
+      ],
+    ],
+    [
+      corpus("forms", "on-states.pdf"),
+      [
+        // Its first and last buttons share a state.
+        ["Plan", "radio,false,false,radio,false,false", ...can],
+        ["Escaped", "checkbox,false,false", ...can],
+        ["Latin", "checkbox,false,true", UNSEEN, true],
+        ["Bare", "checkbox,false,true", UNSEEN, false],
+        ["Loop", "checkbox,false,true", UNSEEN, false],
+      ],
+    ],
+    [
+      corpus("forms", "ticks.pdf"),
+      [
+        ["Answer", "checkbox,false,false,checkbox,false,false", ...can],
+        ["Fixed", "checkbox,false,true", "The form keeps it as it is", true],
+      ],
+    ],
+    [
+      corpus("forms", "xfa-field.pdf"),
+      [
+        ["Name", "input,Z,true", OTHER, true],
+        ["Check", "checkbox,false,true", "Filling an XFA form is not implemented yet", true],
+      ],
+    ],
+  ] as const) {
+    await onTool(async (page) => {
+      await open(page, path, fileName(path));
+      assert.deepEqual(await page.settled(FIXED, expected), expected);
+    });
+  }
   await onTool(async (page) => {
     await open(page, corpus("forms", "kinds.pdf"), "kinds.pdf");
     const kinds = [
       ["text", "input,,true", OTHER, true],
-      ["check", "checkbox,false,true", TICKS, true],
-      ["radio", "radio,false,true", CHOOSES, true],
+      ["check", "checkbox,false,true", UNSEEN, true],
+      // Not said twice in a row, but to a screen reader.
+      ["radio", "radio,false,true", UNSEEN, false],
       ["push", "button,,true", "A button has nothing to fill", true],
       ["combo", "combobox,,true", "It has no choices", true],
-      // Not said twice in a row, but to a screen reader.
       ["list", "combobox,,true", "It has no choices", false],
       ["sig", "input,,true", "Signing is not implemented yet", true],
-      ["group.a", "radio,false,true", CHOOSES, true],
-      ["group.b", "checkbox,false,true", TICKS, true],
+      ["group.a", "radio,false,true", UNSEEN, true],
+      ["group.b", "checkbox,false,true", UNSEEN, false],
       ["chosen.c", "combobox,,true", "It has no choices", true],
       ["indirect", "combobox,,true", "It has no choices", false],
     ];

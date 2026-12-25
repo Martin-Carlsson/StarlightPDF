@@ -202,14 +202,12 @@ function restarted(_page: PageRef, _whole: Size | null): () => void {
   }}
   onNudge={(id: string, by: Point, shift: boolean) => session.nudge(id, by.x + by.y, shift)}
   {onOpen}
+  onPress={(id: string) => session.mode === "forms" && onOpen(id)}
   onTap={(at: Point) => session.tap(at)}
   selected={session.selected}
-  onSelectedChange={(selected: string | null, { reason }: ChangeDetails) => {
+  onSelectedChange={(selected: string | null) => {
     session.selected = selected;
     session.marked = null;
-    if (selected !== null && reason === "item-press" && session.mode === "forms") {
-      onOpen(selected);
-    }
   }}
   {onRemove}
   {onZoom}

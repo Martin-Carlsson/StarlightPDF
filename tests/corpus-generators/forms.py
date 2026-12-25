@@ -462,6 +462,40 @@ def chained() -> bytes:
     return doc.finish(f"/Fields [{pick} 0 R]", [box(200, 200)])
 
 
+def ticks() -> bytes:
+    """Return checkboxes, off, 200 by 200, each widget 40 square (12.7.5.2.3).
+
+    Answer: widgets of on states Yes and No at 20 150 and 100 150. Fixed, read-only,
+    of on state Yes, at 20 50.
+    """
+    objects = Objects()
+    doc = Form(objects, 1)
+    (page,) = doc.pages
+    green = painted(objects, "0 1 0 rg 0 0 40 40 re f", 40, 40)
+    red = painted(objects, "1 0 0 rg 0 0 40 40 re f", 40, 40)
+    answer = objects.new()
+    kids = [
+        doc.on(
+            page,
+            widget(
+                f"{x} 150 {x + 40} 190",
+                f"/Parent {answer} 0 R /AS /Off {states(on, green, red)}",
+            ),
+        )
+        for on, x in (("Yes", 20), ("No", 100))
+    ]
+    objects.put(answer, f"<< {BTN} /T (Answer) /V /Off /Kids [{refs(kids)}] >>")
+    fixed = doc.on(
+        page,
+        widget(
+            "20 50 60 90",
+            f"{BTN} /Ff {READ_ONLY} /T (Fixed) /V /Off /AS /Off "
+            + states("Yes", green, red),
+        ),
+    )
+    return doc.finish(f"/Fields [{refs([answer, fixed])}]", [box(200, 200)])
+
+
 def choices() -> bytes:
     """Return choice fields over old green appearances, 200 by 300, DA red at 20.
 
@@ -853,6 +887,7 @@ def files() -> dict[str, bytes]:
         "forms/shared-xfa.pdf": shared_xfa(),
         "forms/stream-value.pdf": streamed(),
         "forms/text.pdf": text(),
+        "forms/ticks.pdf": ticks(),
         "forms/tree.pdf": tree(),
         "forms/unsupported.pdf": unsupported(),
         "forms/xfa-field.pdf": xfa_field(),
