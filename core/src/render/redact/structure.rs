@@ -4,6 +4,7 @@
 use alloc::collections::{BTreeMap, BTreeSet};
 
 use crate::PdfError;
+use crate::metadata;
 use crate::objects::ObjectId;
 use crate::overlay::Object;
 use crate::render::data::{self, Category, Resolved};
@@ -11,21 +12,35 @@ use crate::render::interpret::Run;
 use crate::render::job::Job;
 use crate::render::redact::stage::Stage;
 
+/// The attributes that say how far content goes, of an element or an artifact (14.8.2.2.2,
+/// 14.8.5.4).
+const EXTENT: [&[u8]; 3] = [b"BBox", b"Height", b"Width"];
+
 /// Work of a node of the parent tree, or an element.
 const NODE_WORK: u64 = 64;
 
-/// The keys that say what content is: replacement text, alternate description, expansion and
-/// associated files (14.13).
+/// The keys that say what an element's own content is or how far it goes: its attributes, their
+/// classes, its pronunciation and its title (14.7.2, 14.7.6, 14.8.5.4, 14.9.6).
+const OWN: [&[u8]; 4] = [b"A", b"C", b"Phoneme", b"T"];
+
+/// The keys that say what content is: associated files, replacement text, alternate description and
+/// expansion (14.9, 14.13).
 const WORDS: [&[u8]; 4] = [b"AF", b"ActualText", b"Alt", b"E"];
 
 /// A marked-content level open.
 pub(super) struct Level {
+    /// A space after removed glyphs stayed for its replacement text.
+    pub held: bool,
     /// Its `MCID`.
     pub id: Option<i64>,
     /// Its property list's name in `Properties`; none where inline or absent.
     pub name: Option<Vec<u8>>,
-    /// Its property list, where it says in words what the content is.
+    /// Which of the page's it is, as they are walked; 0 in content only measured.
+    pub number: u32,
+    /// Its property list, where [`worded`].
     pub properties: Option<Resolved>,
+    /// Its replacement text is more than white space (14.9.4).
+    pub replaces: bool,
     /// Where its operator is.
     pub span: (u64, u64),
     /// Its tag.
@@ -91,7 +106,8 @@ pub(super) fn clear(
     Ok(())
 }
 
-/// Removes the words of `element` and its ancestors, and `annotation` from its kids.
+/// Removes the words of `element` and its ancestors, what else is its own, of the ancestors'
+/// attributes the extent, and `annotation` from its kids.
 ///
 /// # Errors
 ///
@@ -110,12 +126,16 @@ fn cleared(
         if !matches!(value, Object::Dictionary(_)) {
             return Ok(());
         }
-        let mut changed = false;
-        for key in WORDS {
-            if value.get(key).is_some() {
-                value.set(key, None);
-                changed = true;
-            }
+        let mut changed = without(&mut value, &WORDS);
+        if at == element {
+            changed |= without(&mut value, &OWN);
+        } else if let Some(mut attributes) = value.get(b"A")
+            && shrunk(job, stage, &mut attributes, 0)?
+        {
+            value.set(b"A", Some(attributes));
+            changed = true;
+        } else {
+            // They say nothing of an extent.
         }
         if let Some(removed) = gone.take() {
             changed |= retargeted(job, stage, &mut value, (removed, None))?;
@@ -161,9 +181,12 @@ pub(super) fn level(
     let job = run.job;
     let tag = operands.first().and_then(data::name).unwrap_or_default();
     let mut level = Level {
+        held: false,
         id: None,
         name: None,
+        number: 0,
         properties: None,
+        replaces: false,
         span,
         tag: tag.to_vec(),
         touched: false,
@@ -185,6 +208,9 @@ pub(super) fn level(
     };
     if let Object::Integer(id) = *data::entry(job, list.value(), b"MCID")?.value() {
         level.id = Some(id);
+    }
+    if let Object::String(ref text) = *data::entry(job, list.value(), b"ActualText")?.value() {
+        level.replaces = metadata::text(text).contains(|shown: char| !shown.is_whitespace());
     }
     if worded(list.value()) {
         level.properties = Some(list);
@@ -400,18 +426,74 @@ fn retargeted(
     Ok(changed)
 }
 
-/// `list` without its words.
+/// Removes the extent from `attributes`, a dictionary, a stream or an array of them, staged where
+/// their own objects; whether that changed `attributes` itself (14.7.6).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
+fn shrunk(
+    job: &Job<'_>,
+    stage: &mut Stage,
+    attributes: &mut Object,
+    depth: u8,
+) -> Result<bool, PdfError> {
+    job.spend(NODE_WORK)?;
+    match *attributes {
+        // An array, its items, and what those refer to.
+        Object::Reference(id) if depth < 3 => {
+            let mut held = stage.get(job, id)?;
+            if shrunk(job, stage, &mut held, depth.saturating_add(1))? {
+                stage.set(job, id, held)?;
+            }
+            Ok(false)
+        }
+        Object::Array(ref mut items) if depth < 3 => {
+            let mut changed = false;
+            for item in items {
+                changed |= shrunk(job, stage, item, depth.saturating_add(1))?;
+            }
+            Ok(changed)
+        }
+        Object::Dictionary(_) | Object::Stream(..) => Ok(without(attributes, &EXTENT)),
+        Object::Array(_)
+        | Object::Boolean(_)
+        | Object::Integer(_)
+        | Object::Name(_)
+        | Object::Null
+        | Object::Real(_)
+        | Object::Reference(_)
+        | Object::String(_) => Ok(false),
+    }
+}
+
+/// `list` without its words, pronunciation and extent.
 pub(super) fn stripped(list: &Object) -> Object {
     let mut made = list.clone();
-    for key in WORDS {
-        made.set(key, None);
-    }
+    let _changed = without(&mut made, &told());
     made
 }
 
-/// Whether `list` says in words or files what content is.
+/// The keys of a property list that say what content is or how far it goes.
+fn told() -> Vec<&'static [u8]> {
+    [&WORDS[..], &EXTENT, &[b"Phoneme"]].concat()
+}
+
+/// Removes `keys` from `value`; whether it had any.
+fn without(value: &mut Object, keys: &[&[u8]]) -> bool {
+    let mut changed = false;
+    for key in keys {
+        if value.get(key).is_some() {
+            value.set(key, None);
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// Whether `list` says in words or files what content is, or how far it goes.
 pub(super) fn worded(list: &Object) -> bool {
-    WORDS
+    told()
         .iter()
         .any(|key| !matches!(*data::stored(list, key), Object::Null))
 }

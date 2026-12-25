@@ -28,6 +28,7 @@ const KEYS = {
   space: { code: "Space", key: " ", text: " ", windowsVirtualKeyCode: 32 },
   tab: { code: "Tab", key: "Tab", windowsVirtualKeyCode: 9 },
   up: { code: "ArrowUp", key: "ArrowUp", windowsVirtualKeyCode: 38 },
+  zero: { code: "Digit0", key: "0", text: "0", windowsVirtualKeyCode: 48 },
 };
 type Key = keyof typeof KEYS;
 const TYPES: Readonly<Record<string, string>> = {
@@ -127,9 +128,41 @@ function inTray(file: string, selector: string): string {
 const SWIPE_STEPS = 10;
 const MIDDLE: Point = { x: 0.5, y: 0.5 };
 
+/** The name of the file at `path`. */
+function fileName(path: string): string {
+  return path.slice(path.lastIndexOf("/") + 1);
+}
+
 /** The path of a file of tests/corpus. */
 function corpus(...path: string[]): string {
   return join(CORPUS, ...path);
+}
+
+/**
+ * Page script, to run before the page's own: a stand-in for how Chrome gives a page the files it is opened with. What is
+ * given before the page takes any, such as `globalThis.waiting`, waits. `launch` opens some, by name, all with what the
+ * file at `path` has but `gone.pdf`, which cannot be read.
+ */
+async function launching(path: string): Promise<string> {
+  return `const file = (name) => ({
+  name,
+  getFile: async () => {
+    if (name === "gone.pdf") {
+      throw new DOMException("It is gone", "NotFoundError");
+    }
+    return new File([new Uint8Array([${(await readFile(path)).join(",")}])], name);
+  },
+});
+Object.defineProperty(globalThis, "launchQueue", {
+  value: {
+    setConsumer(consumer) {
+      globalThis.launch = (...names) => consumer({ files: names.map(file) });
+      if (globalThis.waiting) {
+        globalThis.launch(...globalThis.waiting);
+      }
+    },
+  },
+});`;
 }
 
 function expectAt(view: DataView, at: number, value: number): void {
@@ -175,11 +208,13 @@ class ToolPage {
   readonly #directory: string;
   readonly #downloads: AsyncIterator<string>;
   readonly #send: SendTo;
-  readonly #workers: readonly string[];
+  readonly #workers: readonly Worker[];
+  /** Whether it leaves the page when the browser asks first. */
+  leaves = true;
   /** What was asked of the page last: a DevTools command, or page script. */
   #last = "";
 
-  constructor(send: SendTo, directory: string, downloads: AsyncIterator<string>, workers: readonly string[]) {
+  constructor(send: SendTo, directory: string, downloads: AsyncIterator<string>, workers: readonly Worker[]) {
     this.#send = async (method, params, sessionId) => {
       this.#last = method === "Runtime.evaluate" ? this.#last : `${method} ${JSON.stringify(params)}`;
       return await send(method, params, sessionId);
@@ -212,31 +247,42 @@ class ToolPage {
     return `it waits for:\n${last}\nthe page: ${page}\na picture: ${path}`;
   }
 
+  /** Has pages run `script` before their own, until what this gives is called. */
+  async #before(script: string): Promise<() => Promise<void>> {
+    const { identifier } = (await this.#send("Page.addScriptToEvaluateOnNewDocument", { source: script })) as {
+      identifier?: string;
+    };
+    return async () => {
+      await this.#send("Page.removeScriptToEvaluateOnNewDocument", { identifier }).catch((error: unknown) => {
+        // It goes with its process, if the page loaded itself again in another.
+        if (!String(error).includes("Script not found")) {
+          throw error;
+        }
+      });
+    };
+  }
+
   /** Loads the page again, after `first`, page script that runs before its own; its library too if that `works`. */
   async reload(first = "", works = true): Promise<void> {
     await this.#send("Page.enable", {});
-    const { identifier } = (await this.#send("Page.addScriptToEvaluateOnNewDocument", { source: first })) as {
-      identifier?: string;
-    };
+    const remove = await this.#before(first);
     await this.run("globalThis.old = true;");
     await this.#send("Page.reload", {});
     await this.run(`await until("another page", () => !globalThis.old);
 await started({ contentWindow: window });
 ${works ? 'await until("globalThis.starlightpdf", () => globalThis.starlightpdf);' : ""}`);
-    await this.#send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+    await remove();
   }
 
-  /** Goes to `path` of the site as by its address, with `first` run before the page's own script. */
+  /** Goes to `path` of the site, or an address, as by typing it, with `first` run before the page's own script. */
   async visit(path: string, first = ""): Promise<void> {
     await this.#send("Page.enable", {});
-    const { identifier } = (await this.#send("Page.addScriptToEvaluateOnNewDocument", { source: first })) as {
-      identifier?: string;
-    };
+    const remove = await this.#before(first);
     const origin = await this.run("globalThis.old = true;\nreturn location.origin;");
-    await this.#send("Page.navigate", { url: `${origin}${path}` });
+    await this.#send("Page.navigate", { url: URL.canParse(path) ? path : `${origin}${path}` });
     await this.run(`await until("another page", () => !globalThis.old);
 await started({ contentWindow: window });`);
-    await this.#send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+    await remove();
   }
 
   /** Gives the page's site room for `bytes` on the device. */
@@ -245,11 +291,14 @@ await started({ contentWindow: window });`);
     await this.#send("Storage.overrideQuotaForOrigin", { origin, quotaSize: bytes });
   }
 
-  /** Runs `script` in the worker that started last; only if what is asked of a network is listened to. */
-  async runInWorker(script: string): Promise<unknown> {
-    const worker = this.#workers.at(-1);
+  /** Runs `script` in the worker of `type` that started last; only if what is asked of a network is listened to. */
+  async runInWorker(script: string, type: "service_worker" | "worker" = "worker"): Promise<unknown> {
+    const worker = this.#workers.findLast((found) => found.type === type);
+    if (!worker) {
+      throw new Error(`no ${type} is listened to`);
+    }
     return await evaluate(
-      async (method, params) => this.#send(method, params, worker),
+      async (method, params) => worker.send(method, params, worker.session),
       `(async () => {\n${script}\n})()`,
     );
   }
@@ -415,6 +464,8 @@ page.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, ${
   /** Makes the window `width` pixels wide. */
   async resize(width: number, height = WINDOW.height): Promise<void> {
     await this.#send("Emulation.setDeviceMetricsOverride", { ...WINDOW, height, width });
+    // The styles are for it already, but scripts hear of it only as the next frame is drawn (HTML, "update the rendering").
+    await this.run("await new Promise(requestAnimationFrame);");
   }
 
   /** Drags the mouse over what page expression `element` gives; `from` and `to` are fractions of its size. */
@@ -532,12 +583,26 @@ await until("the page to rest", () => {
     await this.#send("Input.insertText", { text });
   }
 
-  /** Replaces the text of the input `name`, once it shows, and keeps the focus on it. */
+  /** Replaces the text of the input or text area `name`, once it shows, and keeps the focus on it. */
   async fill(name: string, text: string): Promise<void> {
     await this.run(`(await until(${JSON.stringify(name)}, () =>
-  [...document.querySelectorAll("input")].find((input) => input.checkVisibility() && nameOf(input) === ${JSON.stringify(name)}),
+  [...document.querySelectorAll("input, textarea")]
+    .find((input) => input.checkVisibility() && nameOf(input) === ${JSON.stringify(name)}),
 )).select();`);
     await this.type(text);
+  }
+
+  /** Chooses `option` in the select of the field `label`. */
+  async select(label: string, option: string): Promise<void> {
+    await this.run(`(await until(${JSON.stringify(label)}, () =>
+  [...document.querySelectorAll("[data-slot=field]")]
+    .find((field) => field.querySelector("[data-slot=field-label]")?.textContent === ${JSON.stringify(label)})
+    ?.querySelector("[role=combobox]"),
+)).click();`);
+    await this.run(`(await until(${JSON.stringify(option)}, () =>
+  [...document.querySelectorAll("[data-slot=select-item]")]
+    .find((item) => item.checkVisibility() && item.textContent.trim() === ${JSON.stringify(option)}),
+)).click();`);
   }
 
   /** Checks the radio `name`, once it shows. */
@@ -638,9 +703,14 @@ const pdf = await Document.open(await Source.fromBytes(new Uint8Array([${bytes}]
 ${script}`);
   }
 
-  /** Opens the document that page script makes as `pdf`, as the file `name`; gives its size in bytes. */
+  /**
+   * Opens the document that page script makes as `pdf`, as the file `name`, until its tray is there or its password is asked
+   * for; gives its size in bytes.
+   */
   async give(name: string, script: string): Promise<number> {
     return (await this.run(`const { Document, Sink, Source } = globalThis.starlightpdf;
+const trays = () => document.querySelectorAll(".tray").length;
+const before = trays();
 ${script}
 const sink = await Sink.inMemory();
 await pdf.save(sink);
@@ -650,6 +720,8 @@ files.items.add(new File([bytes], ${JSON.stringify(name)}));
 const input = await until("a file input", () => document.querySelector("input[type=file]"));
 input.files = files.files;
 input.dispatchEvent(new Event("change", { bubbles: true }));
+await until("the file to open", () =>
+  (trays() > before && !document.querySelector(".opening")) || document.querySelector("[role=dialog] input[type=password]"));
 return bytes.length;`)) as number;
   }
 }
@@ -672,34 +744,58 @@ function problemOf({ method, params }: Event): string | null {
   return null;
 }
 
+/** What DevTools can attach to. */
+interface Target {
+  readonly type: string;
+  readonly url: string;
+}
+
+/** A worker of the page that is listened to. */
+interface Worker {
+  readonly send: SendTo;
+  /** As DevTools names it. */
+  readonly session: string;
+  readonly type: string;
+}
+
 /**
  * What the page or a worker of it asked of a network: `method` is of HTTP, or what is used in its place. A shared or a
- * service worker counts, as what it asks is not heard.
+ * service worker counts too, as it may ask when the page does not; what a shared one asks is not heard. So does what a
+ * CSP refused.
  */
 interface Asked {
   readonly body: boolean;
+  /** Whether the service worker asked, and not for the page. */
+  readonly byService?: boolean;
   readonly method: string;
   readonly url: string;
 }
 
-const UNHEARD = new Set(["service_worker", "shared_worker"]);
+const OUTLIVING = new Set(["service_worker", "shared_worker"]);
+/** What a CSP keeps from being asked is only logged. */
+const REFUSED = /'(?<refused>[a-z]+:[^']+)' violates the following Content Security Policy/u;
 /** Of the extensions that Chrome comes with. */
 const EXTENSION = "chrome-extension:";
 
 /** What a DevTools event says was asked of a network, if so. */
 function askedIn({ method, params }: Event): Asked | null {
-  const { request, targetInfo, url } = (params ?? {}) as {
+  const { entry, request, targetInfo, url } = (params ?? {}) as {
+    entry?: { source: string; text: string };
     request?: { hasPostData?: boolean; method: string; url: string };
-    targetInfo?: { type: string; url: string };
+    targetInfo?: Target;
     url?: string;
   };
   if (
     method === "Target.targetCreated" &&
     targetInfo &&
-    UNHEARD.has(targetInfo.type) &&
+    OUTLIVING.has(targetInfo.type) &&
     !targetInfo.url.startsWith(EXTENSION)
   ) {
     return { body: true, method: targetInfo.type, url: targetInfo.url };
+  }
+  const { refused } = (method === "Log.entryAdded" && REFUSED.exec(entry?.text ?? "")?.groups) || {};
+  if (refused !== undefined) {
+    return { body: true, method: "refused", url: refused };
   }
   if (method === "Network.requestWillBeSent" && request) {
     return { body: request.hasPostData === true, method: request.method, url: request.url };
@@ -718,13 +814,13 @@ async function onToolAt(url: string, use: (page: ToolPage) => Promise<void>, ask
   const { readable, writable } = new TransformStream<string, string>(undefined, undefined, { highWaterMark: 9 });
   const writer = writable.getWriter();
   const problems: string[] = [];
-  const workers: string[] = [];
+  const workers: Worker[] = [];
   let agree: (() => Promise<unknown>) | undefined;
   let stuck: (() => Promise<string>) | undefined;
-  let listen: ((sessionId?: string) => Promise<unknown>) | undefined;
+  let hear: ((session: string, target: Target) => Promise<unknown>) | undefined;
   try {
     await withPage(
-      url,
+      asked ? "about:blank" : url,
       async (send, browser) => {
         // Names each download by its guid.
         await browser("Browser.setDownloadBehavior", {
@@ -739,19 +835,35 @@ async function onToolAt(url: string, use: (page: ToolPage) => Promise<void>, ask
         if (asked) {
           // Workers wait until they are listened to.
           const attached = { autoAttach: true, flatten: true, waitForDebuggerOnStart: true };
-          listen = async (sessionId) =>
-            Promise.all([
-              send("Network.enable", {}, sessionId),
-              send("Target.setAutoAttach", attached, sessionId),
-              send("Runtime.runIfWaitingForDebugger", {}, sessionId),
+          const others = { ...attached, filter: [{ exclude: true, type: "service_worker" }, {}] };
+          async function listen(to: SendTo, session?: string): Promise<void> {
+            await Promise.all([
+              to("Network.enable", {}, session),
+              to("Log.enable", {}, session),
+              to("Target.setAutoAttach", others, session),
+              to("Runtime.runIfWaitingForDebugger", {}, session),
             ]);
-          await listen();
+          }
+          hear = async (session, { type, url: from }) => {
+            if (from.startsWith(EXTENSION)) {
+              await browser("Runtime.runIfWaitingForDebugger", {}, session);
+              return;
+            }
+            const to = type === "service_worker" ? browser : send;
+            workers.push({ send: to, session, type });
+            await listen(to, session);
+          };
+          await listen(send);
           await browser("Target.setDiscoverTargets", { discover: true });
+          // By the browser, as a service worker may start while the page is going.
+          await browser("Target.setAutoAttach", { ...attached, filter: [{ type: "service_worker" }] });
+          await send("Page.navigate", { url });
         }
         const page = new ToolPage(send, directory, readable.values(), workers);
+        agree = async () => send("Page.handleJavaScriptDialog", { accept: page.leaves });
         stuck = async () => {
           const { targetInfos = [] } = (await browser("Target.getTargets", {})) as {
-            targetInfos?: { type: string; url: string }[];
+            targetInfos?: Target[];
           };
           return `${await page.stuck()}\nits tabs: ${targetInfos.flatMap(({ type, url: open }) => (type === "page" ? [open] : [])).join(", ")}`;
         };
@@ -765,15 +877,17 @@ await until("it is ready", () => !document.querySelector(".display")?.textConten
         if (event.method === "Page.javascriptDialogOpening") {
           agree?.().catch(() => undefined);
         }
-        const { guid, sessionId, state } = event.params ?? {};
+        const { guid, sessionId, state, targetInfo } = event.params ?? {};
         if (event.method === "Target.attachedToTarget") {
-          workers.push(String(sessionId));
           // One that ends at once needs none.
-          listen?.(String(sessionId)).catch(() => undefined);
+          hear?.(String(sessionId), targetInfo as Target).catch(() => undefined);
         }
         const found = askedIn(event);
         if (found) {
-          asked?.push(found);
+          const byService = workers.some(
+            ({ session, type }) => session === event.sessionId && type === "service_worker",
+          );
+          asked?.push({ ...found, byService });
         }
         if (event.method === "Browser.downloadProgress" && state === "completed") {
           writer.write(String(guid)).catch(() => undefined);
@@ -811,17 +925,27 @@ async function onTool(
   }
 }
 
+/** Page script: opens `objects`, numbered from 1, as a file; the library makes the table they lack. */
+function raw(...objects: readonly string[]): string {
+  const numbered = objects.map((object, index) => `${index + 1} 0 obj ${object} endobj`).join("\n");
+  const text = `%PDF-1.7\n${numbered}\ntrailer << /Root 1 0 R >>\n`;
+  return `const pdf = await Document.open(await Source.fromBytes(new TextEncoder().encode(${JSON.stringify(text)})), null, { strict: false });`;
+}
+
 export {
   type Asked,
   corpus,
+  fileName,
   inTray,
   LIMIT,
+  launching,
   onTool,
   onToolAt,
   type PdfPage,
   type Point,
   pageOf,
   placesOf,
+  raw,
   ToolPage,
   unzip,
 };

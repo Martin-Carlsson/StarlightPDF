@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import contextlib
 import functools
 import io
@@ -29,6 +30,7 @@ from conformance import (
     boxes,
     combine,
     created,
+    decode,
     header_version,
     imposed,
     inserted,
@@ -52,7 +54,7 @@ from conformance.forms import fields
 from conformance.insert import insert_pages
 from conformance.optimize import layout, size, update
 from conformance.redact import annotate, redact
-from conformance.render import render, within_render
+from conformance.render import page_faults, render, within_render
 from conformance.search import search
 from conformance.sign import sign
 from conformance.signatures import signatures
@@ -249,14 +251,28 @@ def check(operation: str, args: list[str], expected: str) -> str | None:
     return None
 
 
+def tried(case: tuple[str, str, list[str], str]) -> str | None:
+    """Write the case's position, then return why it fails, or None."""
+    position, operation, args, expected = case
+    sys.stderr.write(f"{position}\n")
+    sys.stderr.flush()
+    try:
+        error = check(operation, args, expected)
+    except BaseException as unexpected:
+        unexpected.add_note(position)
+        raise
+    return f"{position}: {error}" if error else None
+
+
 def run(suites: list[tuple[str, str]], only: str | None = None) -> None:
     """Run every case, or only those `only` names by `file:line` or path.
 
-    Write each position first.
+    Write each position first. Run cases on every core, or in order given `only`.
 
     Fail naming each bad case and disagreeing pair by `file:line`.
     """
     errors = []
+    cases = []
     first: dict[tuple[str, ...], tuple[str, str]] = {}
     found = False
     for name, suite in suites:
@@ -271,8 +287,6 @@ def run(suites: list[tuple[str, str]], only: str | None = None) -> None:
             ):
                 continue
             found = True
-            sys.stderr.write(f"{position}\n")
-            sys.stderr.flush()
             *head, expected = line.split("\t")
             if not head:
                 errors.append(f"{position}: malformed line {line!r}")
@@ -284,9 +298,11 @@ def run(suites: list[tuple[str, str]], only: str | None = None) -> None:
                 errors.append(
                     f"{position}: expects {expected!r}, {earlier} expects {wanted!r}"
                 )
-            error = check(operation, args, expected)
-            if error:
-                errors.append(f"{position}: {error}")
+            cases.append((position, operation, args, expected))
+    # Threads, as the library releases the GIL.
+    workers = (os.cpu_count() or 1) if only is None else 1
+    with concurrent.futures.ThreadPoolExecutor(workers) as pool:
+        errors += [error for error in pool.map(tried, cases) if error]
     if not found:
         errors.append("no cases" if only is None else f"no case matches {only}")
     if errors:
@@ -385,6 +401,32 @@ class Conformance(unittest.TestCase):
         self.assertSetEqual(
             failures([("a.tsv", a), ("b.tsv", b)]), {"a.tsv:3", "b.tsv:1"}
         )
+
+    def test_unexpected_error_names_its_case(self) -> None:
+        """An error no case expects names its case by file and line."""
+
+        def broken(_: list[str]) -> str:
+            raise KeyError
+
+        text = (
+            "open_bytes\ttests/corpus/header/version-1.7.pdf\tok\n"
+            "header_version\ttests/corpus/header/version-1.7.pdf\t1.7\n"
+        )
+        name = "header_version"
+        self.addCleanup(OPERATIONS.__setitem__, name, OPERATIONS[name])
+        OPERATIONS[name] = broken
+        with self.assertRaises(KeyError) as caught:
+            run([("s.tsv", text)])
+        self.assertEqual(" ".join(caught.exception.__notes__), "s.tsv:2")
+
+    def test_comparing_images_that_miss_pixels_fails(self) -> None:
+        """Comparing images whose samples end early fails, though they are equal."""
+        short = decode.Image(2, 2, 3, jpeg=False, samples=bytes(9))
+        with self.assertRaises(ValueError):
+            list(short.differing(short))
+        for grey in (False, True):
+            with self.subTest(grey=grey), self.assertRaises(ValueError):
+                page_faults("page 0", short, short, 0, grey=grey)
 
     def test_rejects_expectations_that_differ_by_source(self) -> None:
         """Bytes and file expectations for one corpus file must agree."""

@@ -15,6 +15,7 @@ import { baseName } from "../library.ts";
 import Icon from "../parts/Icon.svelte";
 import { pickFiles } from "../parts/picker.ts";
 import Tip from "../parts/Tip.svelte";
+import { changeText } from "../parts/text.ts";
 import { desk } from "./desk.svelte.ts";
 import { bytesOf, type DeskFile } from "./file.ts";
 import { focusPage } from "./focus.ts";
@@ -226,14 +227,7 @@ async function cut(): Promise<void> {
         <p class="tray-readout">
           {counted(file.pages.length, "page")}
           {#if bytes !== null}
-            <span class="tray-size">
-              ·
-              {#if file.before !== null}
-                {formatFileSize(file.before)}
-                →
-              {/if}
-              {formatFileSize(bytes)}
-            </span>
+            <span class="tray-size"> · {changeText(formatFileSize(file.before ?? bytes), formatFileSize(bytes))} </span>
           {/if}
         </p>
         <Marks {file} />

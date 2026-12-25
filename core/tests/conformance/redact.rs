@@ -4,7 +4,9 @@ use std::fs;
 
 use starlightpdf::annotations::{AddAnnotationOptions, AnnotationKind, DeleteAnnotationOptions};
 use starlightpdf::document::{CloseOptions, Document, PageOptions, SaveOptions};
+use starlightpdf::drawing::DrawTextOptions;
 use starlightpdf::edit::ApplyRedactionsOptions;
+use starlightpdf::extract::{BlockUnit, BlocksOptions};
 use starlightpdf::objects::ObjectId;
 use starlightpdf::output::{MemorySinkOptions, Sink};
 use starlightpdf::page::{Boundary, BoundaryOptions, Rect};
@@ -14,7 +16,7 @@ use starlightpdf::{ErrorCode, PdfError};
 
 use crate::decode::{Image, inflate};
 use crate::optimize;
-use crate::render::{is_code, matched, pixels};
+use crate::render::{is_code, matched, pixels, without_rendering};
 use crate::{
     After, CIPHERS, Case, EDITS, Failure, MODES, OPEN, Object, ROOT, decimal, entry, failed,
     filter, hex, integer, lookup, name, number, object_at, open, parse, parse_object, reopen,
@@ -60,8 +62,9 @@ pub(crate) const KINDS: [(AnnotationKind, &str); 21] = [
 ];
 
 /// Each `read=` of a redact case, and whether it takes `index=`.
-const READS: [(&str, bool); 11] = [
+const READS: [(&str, bool); 14] = [
     ("annotations", true),
+    ("content", true),
     ("image_raw", false),
     ("image_samples", false),
     ("mask_samples", false),
@@ -71,13 +74,15 @@ const READS: [(&str, bool); 11] = [
     ("points", true),
     ("render", true),
     ("text", false),
+    ("text_objects", true),
     ("thumb", true),
+    ("words", true),
 ];
 
 /// The keys of a redact case besides those of open.
-const REDACT: [&str; 11] = [
-    "bytes", "cancel", "cipher", "closed", "do", "except", "index", "marks", "mode", "pages",
-    "read",
+const REDACT: [&str; 12] = [
+    "bytes", "cancel", "cipher", "closed", "do", "drawn", "except", "index", "marks", "mode",
+    "pages", "read",
 ];
 
 /// White-space bytes (ISO 32000-2:2020, 7.2.3).
@@ -155,6 +160,8 @@ struct Request {
     closed: bool,
     /// `delete=`.
     delete: Vec<usize>,
+    /// `drawn=`: x, y and text.
+    drawn: Option<DrawTextOptions>,
     /// `except=`.
     except: Vec<Area>,
     /// `do=`.
@@ -249,6 +256,14 @@ impl Request {
                     .filter(|_found| pairs && text.bytes().all(|byte| byte.is_ascii_hexdigit()))?;
             }
             ("do", Some(at)) => self.image = integer(at)?,
+            ("drawn", Some(given)) => {
+                let (x, rest) = given.split_once(',')?;
+                let (y, text) = rest.split_once(',')?;
+                let mut options = DrawTextOptions::default();
+                (options.x, options.y) = (real(x)?, real(y)?);
+                text.clone_into(&mut options.text);
+                self.drawn = Some(options);
+            }
             ("except", Some(text)) => {
                 self.except = text
                     .split(';')
@@ -840,6 +855,34 @@ fn numbers(operands: &[String], count: usize) -> Result<Vec<f64>, Failure> {
         .collect()
 }
 
+/// The tokens of page `index`'s content, or without `whole` of its text objects, strings as hexadecimal and numbers rounded, or `none` (ISO 32000-2:2020, 7.8.2, 9.4.1).
+///
+/// # Errors
+///
+/// The failure of the first call that fails, or a case failure for content or a string the runner cannot read.
+fn page_tokens(document: &Document, index: u32, whole: bool) -> Result<String, Failure> {
+    let content = contents(document, entry(kid(document, index)?, "Contents"))?;
+    let mut found = Vec::new();
+    let mut inside = false;
+    for token in content_tokens(&content) {
+        inside |= token == "BT";
+        if !inside && !whole {
+            continue;
+        }
+        inside &= token != "ET";
+        found.push(if is_string(&token) {
+            format!("<{}>", hex(&string_bytes(&token)?))
+        } else {
+            real(&token).map_or(token, round)
+        });
+    }
+    Ok(if found.is_empty() {
+        String::from("none")
+    } else {
+        found.join(" ")
+    })
+}
+
 /// The image `XObject`s each `Do` of page `index`'s content paints, in order, and how many inline images it has
 /// (ISO 32000-2:2020, 8.8, 8.9.7).
 ///
@@ -958,6 +1001,9 @@ fn read(
     match request.read.as_str() {
         "ok" => Ok(String::from("ok")),
         "text" => found(saved, &request.bytes),
+        "content" => page_tokens(document, index, true),
+        "text_objects" => page_tokens(document, index, false),
+        "words" => words(document, index),
         "annotations" => Ok(listing(document, index)?.0),
         "thumb" => Ok(String::from(
             if entry(kid(document, index)?, "Thumb").is_some() {
@@ -1023,7 +1069,8 @@ fn real(token: &str) -> Result<f64, Failure> {
 /// Adds `request`'s marks to `document`, applies them, saves, reopens and reads; a failed apply gives its code, with
 /// `changed` unless the document is as before.
 ///
-/// With `closed`, closes it before applying and gives `ok` or the code.
+/// With `closed`, closes it before applying and gives `ok` or the code. Without rendering, `drawn=` passes on
+/// `CapabilityMissing`.
 ///
 /// # Errors
 ///
@@ -1034,6 +1081,15 @@ fn redacted(
     case: &Case,
     expected: &str,
 ) -> Result<String, Failure> {
+    if let Some(ref options) = request.drawn {
+        let mut at = PageOptions::default();
+        at.index = request.index;
+        let done = document.page(&at)?.draw_text(None, options);
+        if !cfg!(feature = "rendering") {
+            return without_rendering("the draw", done.err(), expected).map_err(Failure::Case);
+        }
+        done?;
+    }
     for added in &request.marks {
         let mut at = PageOptions::default();
         at.index = added.page;
@@ -1337,4 +1393,26 @@ fn unfiltered(names: &str, raw: Vec<u8>) -> Result<Vec<u8>, Failure> {
         "FlateDecode" => inflate(&raw).map_err(|why| Failure::Case(String::from(why))),
         other => Err(Failure::Case(format!("a stream filtered by {other}"))),
     }
+}
+
+/// The text of each word of page `index`, `;`-separated, or `none`.
+///
+/// # Errors
+///
+/// The failure of the first call that fails.
+fn words(document: &Document, index: u32) -> Result<String, Failure> {
+    let mut at = PageOptions::default();
+    at.index = index;
+    let mut options = BlocksOptions::default();
+    options.unit = BlockUnit::Word;
+    let blocks = document.page(&at)?.blocks(&options)?;
+    let mut found = Vec::new();
+    while let Some(block) = blocks.next()? {
+        found.push(block.text);
+    }
+    Ok(if found.is_empty() {
+        String::from("none")
+    } else {
+        found.join(";")
+    })
 }

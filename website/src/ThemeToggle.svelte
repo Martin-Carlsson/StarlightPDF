@@ -19,6 +19,11 @@ function show(): void {
   const { resolved, value } = scheme.get();
   document.documentElement.setAttribute(scheme.attribute, value);
   dark = resolved === "dark";
+  // The colour of the window's bar, one for each scheme (app.html).
+  for (const meta of document.querySelectorAll<HTMLMetaElement>("meta[name=theme-color]")) {
+    const of = meta.dataset["scheme"];
+    meta.media = value === "system" ? `(prefers-color-scheme: ${of})` : of === value ? "all" : "not all";
+  }
 }
 
 // Follows the system, and a choice made in another tab.

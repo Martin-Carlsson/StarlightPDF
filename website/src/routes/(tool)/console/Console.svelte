@@ -8,26 +8,15 @@ import { keepFocus } from "../desk/focus.ts";
 import { openEditor } from "../editor/open.ts";
 import { pickFiles } from "../parts/picker.ts";
 import { TOOLS, type Tool } from "../tools.ts";
-import {
-  type Action,
-  DELETE,
-  DOWNLOAD,
-  MERGE,
-  PAGE_ACTIONS,
-  REDO,
-  ROTATE,
-  UNDO,
-  UNLOCK,
-  withoutFiles,
-  withoutPages,
-} from "./actions.ts";
+import { type Action, DELETE, DOWNLOAD, MERGE, PAGE_ACTIONS, REDO, ROTATE, UNDO, withoutPages } from "./actions.ts";
 import Display from "./Display.svelte";
+import { GROUPS, whyNot } from "./groups.ts";
 import Key from "./Key.svelte";
 import LaterMenu from "./LaterMenu.svelte";
 import More from "./More.svelte";
 import MoveMenu from "./MoveMenu.svelte";
 import Panels from "./Panels.svelte";
-import { popover } from "./panels.ts";
+import { holdPress, popover } from "./panels.ts";
 import { ready } from "./ready.svelte.ts";
 import { titleOf } from "./target.ts";
 
@@ -77,20 +66,21 @@ function tell({ target }: MouseEvent): void {
 {#snippet toolKey(tool: Tool)}
   {#if tool.surface === "editor"}
     <Key
-      blocked={withoutFiles()}
+      blocked={whyNot(tool)}
       hint={titleOf(tool)}
       icon={tool.icon}
       label={tool.label}
       legend={tool.label}
-      onclick={() => openEditor("redact")}
+      onclick={() => openEditor(tool.mode)}
     />
   {:else}
-    <Key blocked={withoutFiles()} hint={titleOf(tool)} icon={tool.icon} label={tool.label} legend={tool.label}>
+    <Key blocked={whyNot(tool)} hint={titleOf(tool)} icon={tool.icon} label={tool.label} legend={tool.label}>
       {#snippet trigger(props, face)}
         <PopoverTrigger
           {...props}
           controller={popover}
-          disabled={withoutFiles() !== null}
+          data-tool={tool.id}
+          disabled={whyNot(tool) !== null}
           focusableWhenDisabled
           payload={tool}
         >
@@ -106,7 +96,10 @@ function tell({ target }: MouseEvent): void {
   aria-label="Console"
   data-picked={picked && !working ? "" : undefined}
   data-layout={wide.current ? "bar" : "dock"}
-  onclickcapture={tell}
+  onclickcapture={(event: MouseEvent) => {
+    tell(event);
+    holdPress(event);
+  }}
   {@attach keepFocus(".add-key", ".console .key:not([aria-disabled=true])")}
 >
   <Display />
@@ -118,25 +111,29 @@ function tell({ target }: MouseEvent): void {
       {/each}
       {@render move()}
     </ToolbarGroup>
-    <ToolbarGroup aria-label="Files" class="key-group">
-      {@render key(MERGE)}
-      {#each TOOLS as tool (tool.id)}
-        {@render toolKey(tool)}
-      {/each}
-      {@render key(UNLOCK)}
-      <LaterMenu>
-        <Key hint="Tools that are not implemented yet" icon="planned" label="Later" legend="Later">
-          {#snippet trigger(props, face)}
-            <MenuTrigger {...props}>{@render face()}</MenuTrigger>
-          {/snippet}
-        </Key>
-      </LaterMenu>
-    </ToolbarGroup>
     <ToolbarGroup aria-label="History" class="key-group">
       {@render key(UNDO)}
       {@render key(REDO)}
     </ToolbarGroup>
     {@render key(DOWNLOAD)}
+    {#each GROUPS as { keys, title } (title)}
+      <ToolbarGroup aria-label={title} class="key-group tool-keys">
+        {#each keys as each (each.id)}
+          {#if "surface" in each}
+            {@render toolKey(each)}
+          {:else}
+            {@render key(each)}
+          {/if}
+        {/each}
+      </ToolbarGroup>
+    {/each}
+    <LaterMenu>
+      <Key hint="Tools that are not implemented yet" icon="planned" label="Later" legend="Later">
+        {#snippet trigger(props, face)}
+          <MenuTrigger {...props}>{@render face()}</MenuTrigger>
+        {/snippet}
+      </Key>
+    </LaterMenu>
   {:else}
     {#if picked && !working}
       {@render move()}

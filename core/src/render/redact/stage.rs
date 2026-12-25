@@ -9,6 +9,9 @@ use crate::overlay::{Data, Object, Overlay, Reading};
 use crate::render::data;
 use crate::render::job::Job;
 
+/// The bytes held, and by number objects as they were, none where not staged.
+type Past = (u64, BTreeMap<u32, Option<(u16, Object)>>);
+
 /// Objects changed and added, not yet in the overlay.
 #[derive(Default)]
 pub(super) struct Stage {
@@ -18,6 +21,8 @@ pub(super) struct Stage {
     made: BTreeMap<(String, Arc<[u8]>), ObjectId>,
     /// They, by number.
     objects: BTreeMap<u32, (u16, Object)>,
+    /// What [`Self::undo`] sets: the bytes then, and by number each object set since, as it was.
+    past: Option<Past>,
 }
 
 impl Stage {
@@ -68,6 +73,11 @@ impl Stage {
         }
     }
 
+    /// [`Self::undo`] is not needed any more.
+    pub(super) fn keep(&mut self) {
+        self.past = None;
+    }
+
     /// The bytes more that fit within the decoded limit.
     pub(super) fn room(&self, job: &Job<'_>) -> u64 {
         job.objects.decoded_limit().saturating_sub(self.bytes)
@@ -105,8 +115,33 @@ impl Stage {
             return Err(job.limit());
         }
         self.bytes = bytes;
-        drop(self.objects.insert(id.number, (id.generation, object)));
+        let old = self.objects.insert(id.number, (id.generation, object));
+        if let Some((_, ref mut past)) = self.past {
+            let _first: &mut Option<(u16, Object)> = past.entry(id.number).or_insert(old);
+        }
         Ok(())
+    }
+
+    /// [`Self::undo`] goes back to here.
+    pub(super) fn start(&mut self) {
+        self.past = Some((self.bytes, BTreeMap::new()));
+    }
+
+    /// Nothing was staged since [`Self::start`].
+    pub(super) fn undo(&mut self) {
+        let Some((bytes, past)) = self.past.take() else {
+            return;
+        };
+        self.bytes = bytes;
+        for (number, old) in past {
+            if let Some(entry) = old {
+                drop(self.objects.insert(number, entry));
+            } else {
+                drop(self.objects.remove(&number));
+            }
+        }
+        let objects = &self.objects;
+        self.made.retain(|_, id| objects.contains_key(&id.number));
     }
 }
 

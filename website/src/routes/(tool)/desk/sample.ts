@@ -19,6 +19,28 @@ const COLOURS = [
   ["#cdb4db", "#3a0ca3"],
 ] as const;
 
+/** Of the last page, line by line: something to find, highlight and redact. */
+const TEXT = [
+  "O Romeo, Romeo, wherefore art thou Romeo?",
+  "Deny thy father and refuse thy name.",
+  "Or if thou wilt not, be but sworn my love",
+  "And I’ll no longer be a Capulet.",
+  "‘Tis but thy name that is my enemy:",
+  "Thou art thyself, though not a Montague.",
+  "What’s Montague? It is nor hand nor foot",
+  "Nor arm nor face nor any other part",
+  "Belonging to a man. O be some other name.",
+  "What’s in a name? That which we call a rose",
+  "By any other name would smell as sweet;",
+  "So Romeo would, were he not Romeo call’d,",
+  "Retain that dear perfection which he owes",
+  "Without that title. Romeo, doff thy name,",
+  "And for that name, which is no part of thee,",
+  "Take all myself.",
+];
+/** In points, how that is set; the longest line is 318 wide. */
+const SET = { font: "Times-Roman", fontSize: 17, lineHeight: 26, x: 48, y: 88 };
+
 /** A page of dots in a spiral with its number, as a PNG. */
 async function draw(number: number, [ground, ink]: readonly [string, string]): Promise<Blob> {
   const canvas = new OffscreenCanvas(PAGE.width * SCALE, PAGE.height * SCALE);
@@ -48,10 +70,12 @@ export async function makeSample(job: Job): Promise<File> {
   const pdf = await Document.create();
   try {
     for (const [index, colours] of COLOURS.entries()) {
-      job.step(index, COLOURS.length);
+      job.step(index, COLOURS.length + 1);
       const page = await pdf.insertBlankPage(PAGE);
       await page.drawImage(await Source.fromBlob(await draw(index + 1, colours)), null, null, { ...PAGE, x: 0, y: 0 });
     }
+    job.step(COLOURS.length, COLOURS.length + 1);
+    await (await pdf.insertBlankPage(PAGE)).drawText(null, { ...SET, text: TEXT.join("\n") });
     await pdf.setInfoDictionary({ title: "Sample" });
     return new File([await saveDocument(pdf, null, { optimizations: ["CompressStreams"] })], "sample.pdf", {
       type: "application/pdf",

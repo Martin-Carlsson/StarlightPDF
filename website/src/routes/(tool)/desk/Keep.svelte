@@ -7,29 +7,28 @@ import {
   AlertDialogDescription,
   AlertDialogTitle,
 } from "@ui-sdk/svelte/alert-dialog";
-import { Label } from "@ui-sdk/svelte/label";
-import { Switch, SwitchThumb } from "@ui-sdk/svelte/switch";
+import { Toggle } from "@ui-sdk/svelte/toggle";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@ui-sdk/svelte/tooltip";
 import { onMount, tick } from "svelte";
 import { editor } from "../editor/open.ts";
+import Icon from "../parts/Icon.svelte";
 import { keptReports } from "../tools/repair/reports.svelte.ts";
 import { desk } from "./desk.svelte.ts";
 import { keeper } from "./keep.svelte.ts";
 import { removal } from "./remove-all.ts";
 
-// Switches whether the browser remembers the files, says why if it cannot, and removes them all.
+// The key that switches whether the browser remembers the files, and says why if it cannot; and what removes them all.
 
-/** The id of what the switch is about. */
-const { about }: { about: string } = $props();
-const uid = $props.id();
+const LABEL = "Remember my files in this browser";
 const remembers = $derived(keeper.wanted && keeper.state !== "none");
-const note = $derived(keeper.refusal ?? (remembers ? null : "Files are gone once you close this page."));
 
-// Prerendered, the switch's hidden input has a style attribute, which the CSP blocks.
-let mounted = $state(false);
-onMount(() => {
-  mounted = true;
-  keeper.start();
-});
+onMount(() => keeper.start());
+
+function turn(on: boolean): void {
+  keeper.turn(on);
+  // A finger gets no tooltip.
+  desk.note = on ? "Files are remembered in this browser" : "Files are gone once you close this page";
+}
 
 $effect(() => {
   // Read here, so that a change of any runs this again.
@@ -49,31 +48,31 @@ async function removeAll(): Promise<void> {
 
 <svelte:window
   onbeforeunload={(event) => {
-    if (keeper.loses || (editor.getPayload()?.edits.length ?? 0) > 0) {
+    if (keeper.loses || (editor.getPayload()?.count ?? 0) > 0) {
       event.preventDefault();
     }
   }}
 />
 
-<Label class="keep-switch">
-  {#if mounted}
-    <Switch
-      aria-describedby={note === null ? about : `${uid}-note`}
-      checked={remembers}
-      disabled={keeper.state === "none"}
-      onCheckedChange={(on: boolean) => keeper.turn(on)}
-    >
-      <SwitchThumb />
-    </Switch>
-  {:else}
-    <!-- As large, so that nothing moves. -->
-    <span data-slot="switch"></span>
-  {/if}
-  Remember my files in this browser
-</Label>
-{#if note !== null}
-  <p id={`${uid}-note`} class="keep-note" data-refused={keeper.refusal === null ? undefined : ""}>{note}</p>
-{/if}
+<Tooltip type="description">
+  <TooltipTrigger aria-label={LABEL}>
+    {#snippet render({ props })}
+      <Toggle
+        {...props}
+        class={["keep-key", keeper.keeps && "kept"]}
+        data-refused={keeper.refusal === null ? undefined : ""}
+        data-slot="toggle"
+        disabled={keeper.state === "none"}
+        focusableWhenDisabled
+        pressed={remembers}
+        onPressedChange={turn}
+      >
+        <Icon name={remembers && keeper.refusal === null ? "pin" : "unpin"} />
+      </Toggle>
+    {/snippet}
+  </TooltipTrigger>
+  <TooltipContent>{LABEL}: {remembers ? "on" : "off"}. {keeper.status}</TooltipContent>
+</Tooltip>
 
 <AlertDialog
   controller={removal}

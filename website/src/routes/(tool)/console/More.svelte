@@ -13,25 +13,14 @@ import { desk } from "../desk/desk.svelte.ts";
 import Icon from "../parts/Icon.svelte";
 import Scroll from "../parts/Scroll.svelte";
 import Tip from "../parts/Tip.svelte";
-import { PLANNED, TOOLS, type Tool } from "../tools.ts";
-import {
-  type Action,
-  CLIPBOARD_ACTIONS,
-  DOWNLOAD,
-  MERGE,
-  PAGE_ACTIONS,
-  PASTE,
-  REDO,
-  UNLOCK,
-  withoutFiles,
-  withoutPages,
-} from "./actions.ts";
+import { PLANNED, type Tool } from "../tools.ts";
+import { type Action, CLIPBOARD_ACTIONS, DOWNLOAD, PAGE_ACTIONS, PASTE, REDO, withoutPages } from "./actions.ts";
+import { GROUPS, whyNot } from "./groups.ts";
 import Key from "./Key.svelte";
 import MoveMenu from "./MoveMenu.svelte";
 import { openTool } from "./panels.ts";
 
 const drawer = createDrawerController();
-let more: HTMLElement | undefined;
 
 /** Closes the drawer, then runs what its key does. */
 function run(action: Action["run"]): void {
@@ -41,9 +30,7 @@ function run(action: Action["run"]): void {
 
 function open(tool: Tool): void {
   drawer.close();
-  if (more) {
-    openTool(tool, more);
-  }
+  openTool(tool);
 }
 </script>
 
@@ -67,15 +54,7 @@ function open(tool: Tool): void {
   </Button>
 {/snippet}
 
-<Key
-  icon="more"
-  label="More"
-  legend="More"
-  onclick={({ currentTarget }) => {
-    more = currentTarget as HTMLElement;
-    drawer.open();
-  }}
-/>
+<Key icon="more" label="More" legend="More" onclick={() => drawer.open()} />
 <Drawer controller={drawer}>
   <DrawerBackdrop />
   <DrawerContent class="more">
@@ -108,18 +87,22 @@ function open(tool: Tool): void {
           </MenuTrigger>
         </MoveMenu>
       </div>
-      <h3 class="legend">Files</h3>
-      <div class="more-keys">
-        {@render key(MERGE)}
-        {#each TOOLS as tool (tool.id)}
-          {@render key({ blocked: withoutFiles, icon: tool.icon, label: tool.label, run: () => open(tool) })}
-        {/each}
-        {@render key(UNLOCK)}
-        {@render key(DOWNLOAD)}
-      </div>
-      <h3 class="legend">Changes</h3>
+      {#each GROUPS as { keys, title } (title)}
+        <h3 class="legend">{title}</h3>
+        <div class="more-keys">
+          {#each keys as each (each.id)}
+            {#if "surface" in each}
+              {@render key({ blocked: () => whyNot(each), icon: each.icon, label: each.label, run: () => open(each) })}
+            {:else}
+              {@render key(each)}
+            {/if}
+          {/each}
+        </div>
+      {/each}
+      <h3 class="legend">Changes and download</h3>
       <div class="more-keys">
         {@render key(REDO)}
+        {@render key(DOWNLOAD)}
       </div>
       <h3 class="legend">Not implemented yet</h3>
       <div class="more-keys">

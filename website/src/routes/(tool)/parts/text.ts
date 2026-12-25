@@ -10,6 +10,11 @@ export function namesOf(files: readonly { readonly name: string }[]): string {
   return LIST.format(files.length > NAMED ? [...names, `${files.length - NAMED} more`] : names);
 }
 
+/** `before` and `after`, or that alone if they read the same. */
+export function changeText(before: string, after: string): string {
+  return before === after ? after : `${before} → ${after}`;
+}
+
 /** `names`, each once. */
 export function listed(names: readonly string[]): string {
   return LIST.format(new Set(names));

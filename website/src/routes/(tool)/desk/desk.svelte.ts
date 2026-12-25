@@ -208,6 +208,8 @@ class Desk {
   marks: ReadonlyMap<string, string> = $state.raw(new Map());
   /** The ids of the pages that such a cut leaves out. */
   leftOut: ReadonlySet<string> = $state.raw(new Set());
+  /** How many matches of what Find looks for each page has, by its id. */
+  found: ReadonlyMap<string, number> = $state.raw(new Map());
   #note = $state("");
   /** How often `note` was set. */
   notes = $state(0);
