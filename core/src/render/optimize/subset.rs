@@ -445,7 +445,7 @@ impl Subset {
                 smaller(
                     &program,
                     &used,
-                    &|_tag| true,
+                    (&|_tag| true, false),
                     (&|steps| job.spend(steps), &rebuilt),
                 )
             })?;

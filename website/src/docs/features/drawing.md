@@ -359,7 +359,7 @@ def add_font(self, source: Source, *, whole: bool = False) -> Font
 | Option   | Type                             | Default  | Description                                                                                                                |
 | -------- | -------------------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------- |
 | `source` | [source](/docs/features/sources) | required | A TrueType or OpenType file with `glyf` or `CFF` outlines, read whole at once. A variable font draws its default instance. |
-| `whole`  | boolean                          | `false`  | Embed every glyph, not only those drawn. A font whose `fsType` forbids subsetting is always whole.                         |
+| `whole`  | boolean                          | `false`  | Embed every glyph, not only those drawn, as of any font whose `fsType` forbids subsetting.                                 |
 
 The document keeps the file in memory, counted against the [memory budget](/docs/concepts/resource-limits). The same
 file added again is the same font, whole if either call asks.

@@ -7,7 +7,7 @@ use core::fmt::{self, Debug, Formatter};
 use core::iter::once;
 
 use crate::crypto::md5::Md5;
-use crate::font_program::subset::{measured, smaller};
+use crate::font_program::subset::{is_separable, measured, smaller};
 use crate::font_program::truetype::facts::{self, Facts, Refusal};
 use crate::font_program::{Fault, Ignored, Program, Table};
 use crate::input::{Reads, Source};
@@ -133,8 +133,8 @@ impl Added {
         &self.file
     }
 
-    /// The numbers of its objects, none until drawn, that of the Type 0 font first and of its
-    /// `CIDFont` second.
+    /// The numbers of its objects, none until drawn, that of the Type 0 font first, of its `CIDFont`
+    /// second and of its program fourth.
     pub(crate) fn ids(&self) -> &[ObjectId] {
         &self.ids
     }
@@ -271,7 +271,7 @@ impl Added {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::LimitExceeded`] out of work.
+    /// [`ErrorCode::LimitExceeded`] out of work or past what a font read back may hold.
     fn program(&self, objects: Objects<'_>, glyphs: BTreeSet<u32>) -> Result<Object, PdfError> {
         let program = &self.file.program;
         let smaller = if self.whole {
@@ -280,6 +280,9 @@ impl Added {
             measured(program, &glyphs, &kept, &|steps| spend(objects, steps))?
         };
         let length = size(smaller.unwrap_or_else(|| program.bytes().len()));
+        if length > most(objects) {
+            return Err(faulty(objects, &Fault::Limit));
+        }
         let entry = if self.file.is_compact() {
             ("Subtype", named("OpenType"))
         } else {
@@ -342,7 +345,7 @@ impl Produce for Embedded {
         let made = smaller(
             program,
             glyphs,
-            &kept,
+            (&kept, true),
             (&|steps| spend(asking, steps), &room),
         )?;
         Ok(match made {
@@ -478,9 +481,13 @@ impl File {
         })?;
         let mut spent = 0;
         let parsed = Program::parse(bytes, None, &mut spent);
-        spend(objects, spent)?;
+        // Whether it is separable takes as much again at most.
+        spend(objects, spent.saturating_mul(2))?;
         let program = parsed.map_err(|fault| faulty(objects, &fault))?;
-        if program.is_damaged() || !program.is_whole() {
+        if program.is_damaged()
+            || !program.is_whole()
+            || !is_separable(&program, &|steps| spend(objects, steps))?
+        {
             return Err(faulty(objects, &Fault::Broken));
         }
         let cids = program.cids();
@@ -569,7 +576,7 @@ fn all(
 ) -> Result<Vec<u8>, PdfError> {
     let operation = objects.operation();
     let past = || PdfError::new(ErrorCode::LimitExceeded, operation);
-    let most = usize::try_from(objects.decoded_limit().min(FONTS)).unwrap_or(usize::MAX);
+    let most = usize::try_from(most(objects)).unwrap_or(usize::MAX);
     // A byte more tells the end.
     let mut more = if source.forward_only() {
         STEP
@@ -649,6 +656,11 @@ const fn kept(tag: &[u8]) -> bool {
             | b"post"
             | b"prep"
     )
+}
+
+/// The most bytes a font read back may hold.
+fn most(objects: Objects<'_>) -> u64 {
+    objects.decoded_limit().min(FONTS)
 }
 
 /// The name `text`.

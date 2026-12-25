@@ -16,6 +16,9 @@ Glyphs = Sequence[tuple[str, int, int, int]]
 Tables = dict[bytes, bytes]
 # The last character a format 4 subtable maps, 0xFFFF ending it.
 BASIC = 0xFFFE
+# The largest operands of 1 and 2 bytes (Adobe TN 5176, 4).
+ONE_BYTE = 107
+TWO_BYTES = 1131
 WINDOWS = 3
 
 LATIN: Glyphs = [(" ", 0, 0, 250), ("A", 500, 700, 600), ("B", 300, 700, 400)]
@@ -200,21 +203,36 @@ def operand(value: int) -> bytes:
     return struct.pack(">Bh", 28, value)
 
 
-def cff(font: Font, cids: Sequence[int] = ()) -> bytes:
+def brief(value: int) -> bytes:
+    """Return `value` as an operand of as few bytes as it takes (Adobe TN 5176, 4)."""
+    if abs(value) <= ONE_BYTE:
+        return bytes([139 + value])
+    if abs(value) <= TWO_BYTES:
+        high, low = divmod(abs(value) - ONE_BYTE - 1, 256)
+        return bytes([(247 if value > 0 else 251) + high, low])
+    return operand(value)
+
+
+def cff(
+    font: Font, cids: Sequence[int] = (), *, short: bool = False, names: int = 1
+) -> bytes:
     """Return a CFF table (Adobe TN 5176), CID-keyed if `cids` gives its glyphs' CIDs.
 
     Its charstrings (Adobe TN 5177) leave out the width, so give 0, not hmtx's advance.
+    `short`: their operands and the DICTs' offsets take as few bytes as they can.
+    Its Name INDEX lists it `names` times.
     """
+    own = brief if short else operand
     charstrings = fallback.index(
         [
             # 0 hmoveto, height vlineto, width hlineto, -height vlineto, endchar.
-            operand(0)
+            own(0)
             + b"\x16"
-            + operand(high)
+            + own(high)
             + b"\x07"
-            + operand(width)
+            + own(width)
             + b"\x06"
-            + operand(-high)
+            + own(-high)
             + b"\x07\x0e"
             if width
             else b"\x0e"
@@ -227,14 +245,14 @@ def cff(font: Font, cids: Sequence[int] = ()) -> bytes:
         for number in cids or [ord(first[0]) - 31 for first, _, _, _ in font.glyphs]
     )
     private = operand(0) + b"\x14"  # defaultWidthX.
-    head = b"\x01\x00\x04\x04" + fallback.index([font.postscript.encode()])
+    head = b"\x01\x00\x04\x04" + fallback.index([font.postscript.encode()] * names)
     strings = fallback.index([b"Adobe", b"Identity"] if cids else [])
 
     def topped(start: int) -> bytes:
         """Return the Top DICT INDEX of a font whose charset is at `start`."""
         glyphs = start + len(charset)
         after = glyphs + len(charstrings)
-        number = fallback.integer
+        number = brief if short else fallback.integer
         # FontBBox, charset and CharStrings.
         top = b"".join(map(operand, font.bounds())) + b"\x05"
         top += number(start) + b"\x0f" + number(glyphs) + b"\x11"
@@ -245,12 +263,15 @@ def cff(font: Font, cids: Sequence[int] = ()) -> bytes:
             top += number(after + len(private)) + b"\x0c\x25"
             top += number(after + len(private) + len(select)) + b"\x0c\x24"
         else:
-            top += operand(len(private)) + number(after) + b"\x12"
+            top += own(len(private)) + number(after) + b"\x12"
         return fallback.index([top])
 
     # Format 0, each glyph of Font DICT 0.
     select = bytes(1 + len(font.boxes()))
-    start = len(head) + len(topped(0)) + len(strings) + 2
+    start, last = 0, -1
+    # Until the offsets' lengths settle.
+    while start != last:
+        start, last = len(head) + len(topped(start)) + len(strings) + 2, start
     # No global subroutines.
     out = head + topped(start) + strings + b"\0\0" + charset + charstrings + private
     if cids:
@@ -260,10 +281,10 @@ def cff(font: Font, cids: Sequence[int] = ()) -> bytes:
     return out
 
 
-def compact(font: Font, cids: Sequence[int] = ()) -> Tables:
+def compact(font: Font, cids: Sequence[int] = (), *, short: bool = False) -> Tables:
     """Return the tables of `font` with CFF outlines, as `cff` says."""
     return metrics(font) | {
-        b"CFF ": cff(font, cids),
+        b"CFF ": cff(font, cids, short=short),
         b"maxp": struct.pack(">IH", 0x5000, len(font.boxes())),
     }
 
@@ -327,6 +348,29 @@ def woff(data: bytes) -> bytes:
     return head + entries + body
 
 
+def long(tables: Tables) -> bytes:
+    """Return a font file of `tables` of 4096 records, past what searchRange counts."""
+    fillers = {b"%04d" % number: b"" for number in range(4095 - len(tables))}
+    # The last record is the first table's data: a tag, a checksum, offset and length 0.
+    data = file(tables | fillers | {b"0000": bytes(16)})
+    return data[:4] + struct.pack(">H", 4096) + data[6:]
+
+
+def composite(tables: Tables) -> bytes:
+    """Return a font file of `tables`, its .notdef a composite glyph of a cut record."""
+    loca = tables[b"loca"]
+    ends = [int.from_bytes(loca[at : at + 4]) for at in range(4, len(loca), 4)]
+    data = struct.pack(">5hH", -1, 0, 0, 100, 100, 0)
+    moved = [end + len(data) - ends[0] for end in ends]
+    return file(
+        tables
+        | {
+            b"glyf": data + tables[b"glyf"][ends[0] :],
+            b"loca": struct.pack(f">{len(ends) + 1}I", 0, *moved),
+        }
+    )
+
+
 def binary(text: bytes) -> bytes:
     """Return the start of the Type 1 font `text` as a PFB, in one text segment."""
     return b"\x80\x01" + struct.pack("<I", len(text)) + text + b"\x80\x03"
@@ -386,11 +430,13 @@ def malformed() -> dict[str, bytes]:
     return {
         # Its last INDEX of glyphs runs past the table.
         "cff-cut.otf": file(compacted | {b"CFF ": compacted[b"CFF "][:-24]}),
+        "cff-names.otf": file(compacted | {b"CFF ": cff(SLCFF, names=2)}),
         # Its subtable starts past the table.
         "cmap-past.ttf": file(
             sans | {b"cmap": struct.pack(">4HI", 0, 1, 3, 1, 0x10000)}
         ),
         "directory-cut.ttf": whole[:100],
+        "directory-long.ttf": long(sans),
         "head-em-zero.ttf": file(
             sans | {b"head": sans[b"head"][:18] + b"\0\0" + sans[b"head"][20:]}
         ),
@@ -401,6 +447,7 @@ def malformed() -> dict[str, bytes]:
         ),
         "loca-past.ttf": file(sans | {b"loca": loca[:-4] + struct.pack(">I", 0x10000)}),
         "name-unnamed.ttf": file(sans | {b"name": name(SLSANS, (1, 2, 4))}),
+        "notdef-cut.ttf": composite(sans),
         "no-cmap.ttf": without(sans, b"cmap"),
         "no-head.ttf": without(sans, b"head"),
         "no-hhea.ttf": without(sans, b"hhea"),
@@ -419,6 +466,16 @@ def files() -> dict[str, bytes]:
     scripts = [*DRAWN, *((letter, 700, 500, 800) for letter in REFUSED)]
     found = {
         "cff.otf": file(compact(SLCFF)),
+        # Its DICTs as short as can be: offsets of 5 bytes take more than its full stop.
+        "cff-short.otf": file(
+            compact(
+                Font(
+                    postscript="SLShort-Regular",
+                    glyphs=[*LATIN[1:], (".", 60, 60, 160)],
+                ),
+                short=True,
+            )
+        ),
         "cid.otf": file(compact(SLCID, (10, 20, 30))),
         # Bit 8: no subsetting.
         "embedding-whole.ttf": file(

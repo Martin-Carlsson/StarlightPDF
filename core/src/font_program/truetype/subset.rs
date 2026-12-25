@@ -96,7 +96,7 @@ fn checksum(data: &[u8]) -> u32 {
 /// # Errors
 ///
 /// What `spend` fails with: [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) once the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
-fn closure(
+pub(crate) fn closure(
     font: &Font,
     bytes: &[u8],
     used: &BTreeSet<u32>,
@@ -214,16 +214,21 @@ fn laid(
 }
 
 /// The bytes the sfnt `bytes` takes with the tables `made` makes in place of those of their tags
-/// and the others `keeps` is true of, each aligned; none when it is broken or would take more than
-/// `bytes`.
-pub(crate) fn length(bytes: &[u8], made: &dyn Tables, keeps: &Keeps<'_>) -> Option<usize> {
+/// and the others `keeps` is true of, each aligned.
+///
+/// None when it is broken or would take more than `bytes`, unless it `grows`.
+pub(crate) fn length(
+    bytes: &[u8],
+    made: &dyn Tables,
+    (keeps, grows): (&Keeps<'_>, bool),
+) -> Option<usize> {
     let records = records(bytes, made, keeps)?;
     let mut end = records.len().checked_mul(RECORD)?.checked_add(HEADER)?;
     for index in records {
         let (_, part) = table(bytes, made, index)?;
         // Records may share bytes, which apart take more.
         end = end.checked_add(part.length())?.checked_add(3)? & !3;
-        if end > bytes.len() {
+        if end > bytes.len() && !grows {
             return None;
         }
     }
@@ -270,17 +275,17 @@ fn records(bytes: &[u8], made: &dyn Tables, keeps: &Keeps<'_>) -> Option<Vec<usi
 /// The sfnt `bytes` with the tables `made` makes in place of those of their tags and the others
 /// `keeps` is true of, each aligned and summed again, in one buffer `room` gives.
 ///
-/// None when it is broken or would take more than `bytes`.
+/// None when it is broken or would take more than `bytes`, unless it `grows`.
 ///
 /// # Errors
 ///
 /// What `room` fails with: [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the room, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
 pub(crate) fn replaced(
     bytes: &[u8],
-    (made, keeps): (&dyn Tables, &Keeps<'_>),
+    (made, keeps, grows): (&dyn Tables, &Keeps<'_>, bool),
     room: &Room<'_>,
 ) -> Result<Option<Vec<u8>>, PdfError> {
-    let Some(total) = length(bytes, made, keeps) else {
+    let Some(total) = length(bytes, made, (keeps, grows)) else {
         return Ok(None);
     };
     let mut out = room(total)?;

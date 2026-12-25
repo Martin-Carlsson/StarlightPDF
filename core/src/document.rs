@@ -2126,8 +2126,8 @@ pub enum Optimization {
     /// where smaller or encrypted, in PDF 1.5 and later (ISO 32000-2:2020, 7.5.7, 7.5.8).
     ObjectStreams,
     /// Empty the glyphs no content shows from embedded TrueType and CFF programs, each glyph
-    /// keeping its number, and name their fonts as subsets; the fonts of form fields stay whole
-    /// (ISO 32000-2:2020, 9.9, 9.9.2, 12.7.4.3).
+    /// keeping its number, and name their fonts as subsets; the fonts of form fields and those added
+    /// to this document whole stay whole (ISO 32000-2:2020, 9.9, 9.9.2, 12.7.4.3).
     SubsetFonts,
 }
 

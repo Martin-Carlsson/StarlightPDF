@@ -1,5 +1,6 @@
 //! The fonts added to a document.
 
+use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
 
 use crate::embedding::{Added, Codes, File};
@@ -88,4 +89,16 @@ fn keep(edits: &mut Edits, made: Vec<Drawn>) {
         let fonts = &mut edits.extra.get_or_insert_default().fonts;
         let _old = fonts.insert(Arc::clone(added.file().name()), added);
     }
+}
+
+/// The programs, by number, of the fonts embedded whole.
+pub(crate) fn whole(overlay: &Overlay) -> Vec<u32> {
+    let edits = overlay.edits();
+    let added = edits.fonts().into_iter().flat_map(BTreeMap::values);
+    let found = added
+        .filter(|font| font.is_whole())
+        .filter_map(|font| Some(font.ids().get(3)?.number))
+        .collect();
+    drop(edits);
+    found
 }

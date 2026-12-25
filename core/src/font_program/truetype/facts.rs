@@ -147,10 +147,11 @@ pub(crate) fn read(bytes: &[u8]) -> Result<Facts, Refusal> {
     told(bytes, &tables, rights & 0x100 == 0).ok_or(Refusal::Broken)
 }
 
-/// The tags of the table directory of the sfnt `bytes`; none where it is cut or a table lies past the
-/// end (5.2).
+/// The tags of the table directory of the sfnt `bytes`; none where it is cut, a table lies past the
+/// end or it has more than its `searchRange` counts, 16 bytes each (5.2).
 fn tags(bytes: &[u8]) -> Option<Vec<&[u8]>> {
-    (0..usize::from(short(bytes, 4)?))
+    let count = short(bytes, 4).filter(|count| *count < 0x1000)?;
+    (0..usize::from(count))
         .map(|index| {
             let at = index.checked_mul(16)?.checked_add(12)?;
             let first = size(field(bytes, at.checked_add(8)?, 4)?);

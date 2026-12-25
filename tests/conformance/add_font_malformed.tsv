@@ -24,3 +24,8 @@ add_font	tests/corpus/fonts/hmtx-short.ttf	Malformed
 add_font	tests/corpus/fonts/loca-descending.ttf	Malformed
 add_font	tests/corpus/fonts/loca-past.ttf	Malformed
 add_font	tests/corpus/fonts/cff-cut.otf	Malformed
+# Nor can a subset be made of: a CFF table of two names, where OpenType has one, a .notdef whose composite record is cut (glyf), and
+#   a directory of 4096 tables, whose searchRange 16 bits lack
+add_font	tests/corpus/fonts/cff-names.otf	Malformed
+add_font	tests/corpus/fonts/notdef-cut.ttf	Malformed
+add_font	tests/corpus/fonts/directory-long.ttf	Malformed

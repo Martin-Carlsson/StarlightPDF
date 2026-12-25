@@ -7,6 +7,9 @@ draw_text	tests/corpus/stamp/pages.pdf	add=tests/corpus/fonts/sans.ttf	text=A	fo
 # The charstrings of A and B: height vlineto, width hlineto (Adobe TN 5177, 4.1); the CID-keyed font shows B
 draw_text	-	add=tests/corpus/fonts/cff.otf	text=A	font=SLCff-Regular	read=program	find=1c02bc071c01f406,1c02bc071c012c06	present absent
 draw_text	-	add=tests/corpus/fonts/cid.otf	text=B	font=SLCid-Regular	read=program	find=1c02bc071c01f406,1c02bc071c012c06	absent present
+# Nor the full stop, 60 by 60, of a font whose charstrings' and DICTs' operands take 1 or 2 bytes (Adobe TN 5176, 4),
+#   which a program with longer offsets outgrows
+draw_text	-	add=tests/corpus/fonts/cff-short.otf	text=AB	font=SLShort-Regular	read=program	find=f95007f88806,f95007f7c006,c707c7064f070e	present present absent
 # The tag, one in all names: of the font, its CIDFont and its descriptor
 draw_text	-	add=tests/corpus/fonts/sans.ttf	text=A	font=SLSans-Regular	read=font	at=BaseFont,DescendantFonts/0/BaseFont,DescendantFonts/0/FontDescriptor/FontName	TAG+SLSans-Regular TAG+SLSans-Regular TAG+SLSans-Regular
 # Whole: every glyph and no tag; also asked for once A is drawn, and where fsType bit 8 forbids a subset
