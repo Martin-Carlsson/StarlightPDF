@@ -32,4 +32,4 @@ Start with the [Quick start](/docs/quick-start).
 
 ## License
 
-Apache-2.0; the fallback fonts that rendering bundles are BSD-3-Clause. Use it in open-source and closed-source projects, including commercial ones. When you distribute it, include its `THIRD-PARTY-NOTICES.txt`: see [Installation](/docs/installation#third-party-notices).
+Apache-2.0; of the data rendering bundles, the fallback fonts are BSD-3-Clause and the Unicode table is Unicode-3.0. Use it in open-source and closed-source projects, including commercial ones. When you distribute it, include its `THIRD-PARTY-NOTICES.txt`: see [Installation](/docs/installation#third-party-notices).

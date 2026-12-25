@@ -73,3 +73,14 @@ search_file	tests/corpus/blocks/ab.pdf	query=.{5000}	regex	InvalidArgument
 #   9.7.4.3: vertical writing is out of scope). The hit comes first, read before page 1.
 search_bytes	tests/corpus/search/second-page-fails.pdf	query=A	0 U+0041 20 92 5 10;Unsupported
 search_file	tests/corpus/search/second-page-fails.pdf	query=A	0 U+0041 20 92 5 10;Unsupported
+# rtl-word.pdf shows a Hebrew word, its last letter at 20: UAX #9 (L2) reads it from the right. The word as read is found, its
+#   first two letters at 30 to 40; the order shown is not.
+search_bytes	tests/corpus/blocks/rtl-word.pdf	query=\u05e9\u05dc\u05d5\u05dd	0 U+05E9+U+05DC+U+05D5+U+05DD 20 92 20 10
+search_file	tests/corpus/blocks/rtl-word.pdf	query=\u05e9\u05dc\u05d5\u05dd	0 U+05E9+U+05DC+U+05D5+U+05DD 20 92 20 10
+search_bytes	tests/corpus/blocks/rtl-word.pdf	query=\u05e9\u05dc	0 U+05E9+U+05DC 30 92 10 10
+search_file	tests/corpus/blocks/rtl-word.pdf	query=\u05e9\u05dc	0 U+05E9+U+05DC 30 92 10 10
+search_bytes	tests/corpus/blocks/rtl-word.pdf	query=\u05dd\u05d5\u05dc\u05e9	none
+search_file	tests/corpus/blocks/rtl-word.pdf	query=\u05dd\u05d5\u05dc\u05e9	none
+# rtl-forms.pdf: Arabic presentation forms, which NFKC (UAX #15) maps to the letters.
+search_bytes	tests/corpus/blocks/rtl-forms.pdf	query=\u0639\u0631\u0628\u064a	0 U+FECB+U+FEAE+U+FE91+U+FEF2 20 92 20 10
+search_file	tests/corpus/blocks/rtl-forms.pdf	query=\u0639\u0631\u0628\u064a	0 U+FECB+U+FEAE+U+FE91+U+FEF2 20 92 20 10

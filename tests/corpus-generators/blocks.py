@@ -8,6 +8,13 @@ wide and its font 0.8 em above the baseline and 0.2 em below, so each character 
 from pdf import flate, stream, write
 from redact import SANS, type0
 
+# Hebrew and Arabic words, as read.
+SHALOM = "\u05e9\u05dc\u05d5\u05dd"
+OLAM = "\u05e2\u05d5\u05dc\u05dd"
+ARABIC = "\u0639\u0631\u0628\u064a"
+# ARABIC in presentation forms: initial, final, initial, final.
+FORMS = "\ufecb\ufeae\ufe91\ufef2"
+
 CATALOG = "<< /Type /Catalog /Pages 2 0 R >>"
 TREE = "<< /Type /Pages /Kids [3 0 R] /Count 1 >>"
 
@@ -231,6 +238,26 @@ def lines(*rows: tuple[int, float, float, str]) -> bytes:
     )
 
 
+def mapped(*rows: tuple[int, str]) -> bytes:
+    """Return a page showing each row: its baseline y and characters, left to right.
+
+    ToUnicode maps codes from 65, at most 26, to the characters.
+    """
+    characters = sorted({ord(character) for _, text in rows for character in text})
+    codes = {character: 65 + index for index, character in enumerate(characters)}
+    pairs = [f"<{code:02X}> <{character:04X}>" for character, code in codes.items()]
+    return single(
+        "/MediaBox [0 0 200 200] /Resources << /Font << /F 5 0 R >> >>",
+        b" ".join(
+            f"BT /F 10 Tf 20 {y} Td ({text.translate(codes)}) Tj ET".encode()
+            for y, text in rows
+        ),
+        sans(65, 64 + len(codes), "/ToUnicode 7 0 R "),
+        SANS,
+        stream("<< ", to_unicode(*pairs, last="FF")),
+    )
+
+
 def many() -> bytes:
     """Return a page of 64 lines of 64 A in 2 points, 3 apart, compressed."""
     data = b"BT /F 2 Tf 3 TL 10 195 Td" + (b" (" + b"A" * 64 + b") '") * 64 + b" ET"
@@ -338,6 +365,22 @@ def files() -> dict[str, bytes]:
             (10, 10, 10, "BBB"),
         ),
         "blocks/many.pdf": many(),
+        # Right-to-left words, written as read, reversed to be shown left to right.
+        "blocks/rtl-word.pdf": mapped((100, SHALOM[::-1])),
+        "blocks/rtl-mixed.pdf": mapped(
+            (150, f"abc {SHALOM[::-1]} def"),
+            (100, f"123 {SHALOM[::-1]}"),
+        ),
+        "blocks/rtl-order.pdf": mapped(
+            (150, f"{OLAM[::-1]} abc 123 {SHALOM[::-1]}"),
+            (100, f"2-1 {ARABIC[::-1]}"),
+            (50, f"ab {SHALOM[::-1]} cd"),
+        ),
+        "blocks/rtl-lines.pdf": mapped(
+            (150, f"{OLAM[::-1]} {SHALOM[::-1]}"),
+            (135, f"{SHALOM[::-1]} {OLAM[::-1]}"),
+        ),
+        "blocks/rtl-forms.pdf": mapped((100, FORMS[::-1])),
         "blocks/unheld-invisible.pdf": single(
             "/MediaBox [0 0 200 200] /Resources << /Font << /F 5 0 R >> >>",
             b"BT /F 10 Tf 3 Tr 20 100 Td (A) Tj ET",

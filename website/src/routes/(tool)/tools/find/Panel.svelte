@@ -141,7 +141,7 @@ $effect(() => {
 async function show(value: string): Promise<void> {
   const [id, place] = value.split(" ");
   const found = finder.found.find(({ page }) => page.id === id);
-  const match = found?.matches.find((one) => one.id === place);
+  const match = found?.matches.find((one) => String(one.start) === place);
   if (found && match) {
     try {
       const boxes = await boxesAt(found, match);
@@ -173,10 +173,10 @@ async function show(value: string): Promise<void> {
       {#each results as { file, items } (file.id)}
         <CommandGroup>
           <CommandGroupLabel>{file.name}</CommandGroupLabel>
-          {#each items as { found, match } (`${found.page.id} ${match.id}`)}
-            {const snippet = $derived(snippetOf(match))}
+          {#each items as { found, match } (`${found.page.id} ${match.start}`)}
+            {const snippet = $derived(snippetOf(found.text, match))}
             <CommandItem
-              value={`${found.page.id} ${match.id}`}
+              value={`${found.page.id} ${match.start}`}
               label={`Page ${found.index + 1}: ${snippet.before}${snippet.found}${snippet.after}`}
             >
               <span class="find-text">{snippet.before}<mark>{snippet.found}</mark>{snippet.after}</span>

@@ -20,7 +20,7 @@ import zlib
 from typing import cast
 
 KEYS = {"path", "precedence", "SPDX-FileCopyrightText", "SPDX-License-Identifier"}
-ALLOWED = {"Apache-2.0", "BSD-3-Clause", "MIT", "LLVM-exception"}
+ALLOWED = {"Apache-2.0", "BSD-3-Clause", "LLVM-exception", "MIT", "Unicode-3.0"}
 # Allowed on these paths only.
 SCOPED = {
     "MPL-2.0": {"supply-chain/imports.lock"},

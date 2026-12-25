@@ -168,8 +168,10 @@ The other units group characters, size meaning a character's font size as displa
 - `Column`: paragraphs one below another whose horizontal extents overlap by more than half the wider.
 
 A line's text is its words joined by one U+0020, a paragraph's its lines, a column's its paragraphs; a space character
-belongs to no block. Blocks come in reading order, not the content's: a block above another it overlaps horizontally
-first; of two side by side, the left one. A block's box is the smallest rectangle around its characters' boxes.
+belongs to no block. A line with right-to-left characters, such as Hebrew or Arabic, gives its words and text as read
+([UAX #9](https://www.unicode.org/reports/tr9/)), right to left if more than half of its letters are. Blocks come in
+reading order, not the content's: a block above another it overlaps horizontally first; of two side by side, the left
+one. A block's box is the smallest rectangle around its characters' boxes.
 
 Returns a [cursor](/docs/concepts/api-model) of [`Block`](/docs/reference/types#block) records: `Blocks::next` in
 Rust, an async iterable in JavaScript, an iterator in Python.
@@ -316,8 +318,8 @@ Fails with:
 
 ## Limits
 
-- Order comes from layout alone, not the structure tree or `ActualText`; right-to-left text stays in display order;
-  hyphenated words stay split.
+- Order comes from layout alone, not the structure tree or `ActualText`; a bracket mirrored in
+  right-to-left text stays as shown; hyphenated words stay split.
 - Vertical writing fails `Unsupported`.
 - Text in a predefined CMap other than Identity that you did not [supply](/docs/features/open), and what follows it on
   the line, is left out with a warning.
