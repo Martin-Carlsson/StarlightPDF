@@ -429,3 +429,7 @@ blocks_file	tests/corpus/blocks/rtl-lines.pdf	index=0	unit=Column	U+05E9+U+05DC+
 # rtl-forms.pdf: Arabic presentation forms, AL, reversed, keep the characters ToUnicode maps (ISO 32000-2:2020, 9.10.3).
 blocks_bytes	tests/corpus/blocks/rtl-forms.pdf	index=0	unit=Line	U+FECB+U+FEAE+U+FE91+U+FEF2 20 92 20 10
 blocks_file	tests/corpus/blocks/rtl-forms.pdf	index=0	unit=Line	U+FECB+U+FEAE+U+FE91+U+FEF2 20 92 20 10
+# rtl-solve.pdf: 2 L, 2 R, left-to-right: the only order UAX #9 (W1 to W7, N1, N2, I1, L2) displays as shown, found by trying
+#   every level of every character.
+blocks_bytes	tests/corpus/blocks/rtl-solve.pdf	index=0	unit=Line	U+0061+U+002C+U+0024+U+0024+U+05B0+U+0024+U+05B0+U+05B0+U+002C+U+002B+U+0024+U+05D0+U+0024+U+0661+U+002C+U+0031+U+05B0+U+0661+U+0024+U+05B0+U+05B0+U+0024+U+05B0+U+05B0+U+002C+U+05D0+U+0061 20 92 135 10
+blocks_file	tests/corpus/blocks/rtl-solve.pdf	index=0	unit=Line	U+0061+U+002C+U+0024+U+0024+U+05B0+U+0024+U+05B0+U+05B0+U+002C+U+002B+U+0024+U+05D0+U+0024+U+0661+U+002C+U+0031+U+05B0+U+0661+U+0024+U+05B0+U+05B0+U+0024+U+05B0+U+05B0+U+002C+U+05D0+U+0061 20 92 135 10

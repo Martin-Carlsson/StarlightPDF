@@ -81,6 +81,9 @@ search_bytes	tests/corpus/blocks/rtl-word.pdf	query=\u05e9\u05dc	0 U+05E9+U+05DC
 search_file	tests/corpus/blocks/rtl-word.pdf	query=\u05e9\u05dc	0 U+05E9+U+05DC 30 92 10 10
 search_bytes	tests/corpus/blocks/rtl-word.pdf	query=\u05dd\u05d5\u05dc\u05e9	none
 search_file	tests/corpus/blocks/rtl-word.pdf	query=\u05dd\u05d5\u05dc\u05e9	none
+# rtl-costly.pdf: 300 lines whose order as read (UAX #9) takes a long search, none with a b: within the work limit.
+search_bytes	tests/corpus/blocks/rtl-costly.pdf	query=b	none
+search_file	tests/corpus/blocks/rtl-costly.pdf	query=b	none
 # rtl-forms.pdf: Arabic presentation forms, which NFKC (UAX #15) maps to the letters.
 search_bytes	tests/corpus/blocks/rtl-forms.pdf	query=\u0639\u0631\u0628\u064a	0 U+FECB+U+FEAE+U+FE91+U+FEF2 20 92 20 10
 search_file	tests/corpus/blocks/rtl-forms.pdf	query=\u0639\u0631\u0628\u064a	0 U+FECB+U+FEAE+U+FE91+U+FEF2 20 92 20 10

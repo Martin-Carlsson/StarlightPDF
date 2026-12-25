@@ -14,6 +14,11 @@ OLAM = "\u05e2\u05d5\u05dc\u05dd"
 ARABIC = "\u0639\u0631\u0628\u064a"
 # ARABIC in presentation forms: initial, final, initial, final.
 FORMS = "\ufecb\ufeae\ufe91\ufef2"
+# A character of each Bidi_Class: L, R, AN, EN, CS, ES, ET, NSM, ON.
+CLASSES = str.maketrans("LRNECSTMO", "a\u05d0\u06611,+$\u05b0!")
+# Classes shown left to right that take a search to read; SOLVED has one exact order.
+SOLVED = "LCTTMTMMCSTRCMMTMMTEMNCNTRL"
+COSTLY = "TSTMOTEESETORMMMMTNNMMCNENMMENNMECERLL"
 
 CATALOG = "<< /Type /Catalog /Pages 2 0 R >>"
 TREE = "<< /Type /Pages /Kids [3 0 R] /Count 1 >>"
@@ -381,6 +386,10 @@ def files() -> dict[str, bytes]:
             (135, f"{SHALOM[::-1]} {OLAM[::-1]}"),
         ),
         "blocks/rtl-forms.pdf": mapped((100, FORMS[::-1])),
+        "blocks/rtl-solve.pdf": mapped((100, SOLVED.translate(CLASSES))),
+        "blocks/rtl-costly.pdf": mapped(
+            *((30 * row, COSTLY.translate(CLASSES)) for row in range(300))
+        ),
         "blocks/unheld-invisible.pdf": single(
             "/MediaBox [0 0 200 200] /Resources << /Font << /F 5 0 R >> >>",
             b"BT /F 10 Tf 3 Tr 20 100 Td (A) Tj ET",

@@ -1049,7 +1049,7 @@ fn split(
 ) -> Result<(Vec<Word>, Vec<Line>), PdfError> {
     sort(job, placed, |item| (item.line, item.along, item.glyph))?;
     let (mut words, mut lines, mut sizes) = (Vec::new(), Vec::new(), Vec::new());
-    let (mut moved, mut reading) = (Vec::new(), Reading::default());
+    let (mut moved, mut reading) = (Vec::new(), Reading::new(job));
     let mut base = 0_usize;
     for chunk in placed.chunk_by_mut(|one, other| one.line == other.line) {
         let first = words.len();
