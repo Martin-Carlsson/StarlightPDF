@@ -17,8 +17,13 @@ OWN = (
     "ci/setup.sh",
     ".github/workflows/ci.yml",
 )
+CORE = {"core", "core-no-default-features"}
+MEMORY = {"memory", "memory-pages", "memory-save"}
 FUZZ = {
     "fuzz",
+    "fuzz-2",
+    "fuzz-3",
+    "fuzz-4",
     "fuzz-files",
     "fuzz-fonts",
     "fuzz-fonts-2",
@@ -103,7 +108,7 @@ class AreasTest(unittest.TestCase):
             "Cargo.lock": {
                 "advisories",
                 "audits",
-                "core",
+                *CORE,
                 "dependency-licenses",
                 "dependencies",
                 "javascript",
@@ -160,16 +165,19 @@ class AreasTest(unittest.TestCase):
             ".claude-plugin/marketplace.json": {"licenses", "mods"},
             "tests/corpus/fonts/new.pdf": {"core", "corpus", *PDF_FUZZ, "licenses"},
             "tests/corpus/header/empty.pdf": {
-                "core",
-                "memory",
-                "memory-pages",
+                *CORE,
+                *MEMORY,
                 *PDF_FUZZ,
                 "fuzz-files",
                 *JAVASCRIPT,
                 "python",
                 "licenses",
             },
-            "tests/corpus/render/dct-baseline.jpg": {"fuzz", "fuzz-files", "licenses"},
+            "tests/corpus/render/dct-baseline.jpg": {
+                "fuzz-2",
+                "fuzz-files",
+                "licenses",
+            },
             "tests/corpus/blocks/ab.pdf": {*DOCS, "core", "python"},
             "tests/conformance/open.tsv": {"core", *JAVASCRIPT, "python", "licenses"},
             "tests/corpus/optimize/gray-fn-domain-defect.pdf": {"core", "corpus"},
@@ -239,8 +247,7 @@ class AreasTest(unittest.TestCase):
             "ci/memory-tests.sh": {
                 "ci-memory-tests",
                 "licenses",
-                "memory",
-                "memory-pages",
+                *MEMORY,
                 "shell",
             },
             "tests/corpus-generators/generate.py": {"corpus", "licenses", "ruff"},
@@ -258,29 +265,28 @@ class AreasTest(unittest.TestCase):
                 "python",
                 "ruff",
             },
-            "core/tests/open.rs": {"core", "javascript-node", "licenses"},
+            "core/tests/open.rs": {*CORE, "javascript-node", "licenses"},
             "core/tests/conformance/inflate.rs": {
-                "core",
+                *CORE,
                 "fuzz",
                 "fuzz-redact",
                 "javascript-node",
                 "licenses",
             },
             "core/tests/support/syntax.rs": {
-                "core",
+                *CORE,
                 "fuzz",
                 "fuzz-redact",
                 "javascript-node",
                 "licenses",
             },
             "core/tests/support/pdf.rs": {
-                "core",
+                *CORE,
                 "javascript-node",
                 "licenses",
-                "memory",
-                "memory-pages",
+                *MEMORY,
             },
-            "tests/memory/src/lib.rs": {"licenses", "memory", "memory-pages"},
+            "tests/memory/src/lib.rs": {"licenses", *MEMORY},
             "supply-chain/audits.toml": {"audits", "licenses"},
             "deny.toml": {
                 "advisories",
@@ -300,10 +306,9 @@ class AreasTest(unittest.TestCase):
             ".claude/skills/build/hook.test.sh": {"hook", "licenses", "shell"},
             ".claude/settings.json": {"hook", "licenses"},
             "core/src/lib.rs": {
-                "core",
+                *CORE,
                 *DOCS,
-                "memory",
-                "memory-pages",
+                *MEMORY,
                 *FUZZ,
                 *JAVASCRIPT,
                 "licenses",
@@ -341,7 +346,7 @@ class AreasTest(unittest.TestCase):
                 "shell",
             },
             "clippy.toml": {
-                "core",
+                *CORE,
                 "docs-rust",
                 "fuzz",
                 "javascript",
@@ -351,9 +356,8 @@ class AreasTest(unittest.TestCase):
                 "python",
             },
             "ci/new.sh": {
-                "core",
-                "memory",
-                "memory-pages",
+                *CORE,
+                *MEMORY,
                 *JAVASCRIPT,
                 "licenses",
                 "python",
@@ -442,7 +446,7 @@ class AreasTest(unittest.TestCase):
     def test_corpus_file_a_fuzz_target_compiles_in(self) -> None:
         """A corpus file a fuzz target compiles in selects the areas building it."""
         cases = {
-            "tests/corpus/render/font-cff.cff": {"fuzz", "fuzz-fonts-2"},
+            "tests/corpus/render/font-cff.cff": {"fuzz", "fuzz-2", "fuzz-fonts-2"},
             "tests/corpus/render/font-truetype.ttf": {
                 "fuzz",
                 "fuzz-fonts",
@@ -483,7 +487,7 @@ class AreasTest(unittest.TestCase):
 
     def test_binding_without_core(self) -> None:
         """A binding alone skips fuzz, the other binding and, for Python, core."""
-        every = {"core", "memory", "memory-pages", *FUZZ, *JAVASCRIPT, "python"}
+        every = {*CORE, *MEMORY, *FUZZ, *JAVASCRIPT, "python"}
         for binding, own in (
             ("javascript", {*JAVASCRIPT, "core"}),
             ("python", {"python"}),

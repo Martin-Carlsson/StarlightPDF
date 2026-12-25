@@ -15,6 +15,14 @@ selected=
 select_areas() {
   for a; do selected=${selected}${a}${nl}; done
 }
+# Selects the areas that test the core.
+select_core() {
+  select_areas core core-no-default-features
+}
+# Selects the areas that test memory use.
+select_memory() {
+  select_areas memory memory-pages memory-save
+}
 # Selects the areas that check the documentation's code.
 select_docs() {
   select_areas docs-javascript docs-python docs-rust
@@ -74,7 +82,8 @@ while IFS= read -r path || [ -n "${path}" ]; do
   esac
   # Corpus files fuzz targets compile in.
   case ${path} in
-    tests/corpus/render/font-cff.cff | tests/corpus/render/font-truetype.ttf) select_areas fuzz ;;
+    tests/corpus/render/font-cff.cff) select_areas fuzz fuzz-2 ;;
+    tests/corpus/render/font-truetype.ttf) select_areas fuzz ;;
     tests/corpus/render/image-grey-alpha.png) select_areas fuzz fuzz-save fuzz-save-2 fuzz-save-3 fuzz-save-4 ;;
     *) ;;
   esac
@@ -132,7 +141,10 @@ while IFS= read -r path || [ -n "${path}" ]; do
     ci/newest.sh) select_areas ci-deploy ;;
     ci/pypi.py) select_areas ci-pypi ;;
     ci/mypy.sh) select_areas corpus docs-python python ;;
-    ci/memory-tests.sh) select_areas ci-memory-tests memory memory-pages ;;
+    ci/memory-tests.sh)
+      select_areas ci-memory-tests
+      select_memory
+      ;;
     ci/shellcheck.sh) select_areas shell workflows ;;
     ci/fuzz.sh)
       select_fuzz
@@ -143,7 +155,10 @@ while IFS= read -r path || [ -n "${path}" ]; do
       select_areas ci-areas ci-deploy
       ;;
     ci/lints.sh) select_areas core fuzz javascript memory python ;;
-    clippy.toml) select_areas core docs-rust fuzz javascript memory python ;;
+    clippy.toml)
+      select_areas docs-rust fuzz javascript memory python
+      select_core
+      ;;
     # The area map, its areas and what every area runs.
     ci/areas.sh | ci/check.sh | ci/lib.sh | ci/setup.sh | .github/workflows/ci.yml) select_every ;;
     # ci-areas checks the area list they make; ci-deploy reads it.
@@ -163,7 +178,9 @@ while IFS= read -r path || [ -n "${path}" ]; do
       fi
       ;;
     Cargo.lock)
-      select_areas advisories audits ci-dependencies core memory memory-pages dependencies dependency-licenses python website
+      select_areas advisories audits ci-dependencies dependencies dependency-licenses python website
+      select_core
+      select_memory
       select_javascript
       select_docs
       select_fuzz
@@ -199,31 +216,45 @@ while IFS= read -r path || [ -n "${path}" ]; do
       select_areas python
       ;;
     tests/ci/* | tests/corpus-generators/*) ;;
-    core/tests/conformance/inflate.rs | core/tests/support/syntax.rs) select_areas core fuzz fuzz-redact ;;
-    core/tests/support/pdf.rs) select_areas core memory memory-pages ;;
-    core/tests/*) select_areas core ;;
-    tests/memory/*) select_areas memory memory-pages ;;
+    core/tests/conformance/inflate.rs | core/tests/support/syntax.rs)
+      select_areas fuzz fuzz-redact
+      select_core
+      ;;
+    core/tests/support/pdf.rs)
+      select_core
+      select_memory
+      ;;
+    core/tests/*) select_core ;;
+    tests/memory/*) select_memory ;;
     core/*)
-      select_areas core memory memory-pages python website
+      select_areas python website
+      select_core
+      select_memory
       select_javascript
       select_docs
       select_fuzz
       ;;
     tests/corpus/*)
-      select_areas core memory memory-pages python
+      select_areas python
+      select_core
+      select_memory
       select_javascript
       printf '0 %s\n' "${path#tests/corpus/}" >>"${tmp}/corpus"
       # A file the examples read.
       if grep -qF "\"${path#tests/corpus/}\"" ci/docs.py; then select_docs; fi
       ;;
     .cargo/*)
-      select_areas audits core memory memory-pages dependency-licenses python website
+      select_areas audits dependency-licenses python website
+      select_core
+      select_memory
       select_javascript
       select_docs
       select_fuzz
       ;;
     tests/* | ci/*)
-      select_areas core memory memory-pages python
+      select_areas python
+      select_core
+      select_memory
       select_javascript
       ;;
     fuzz/*) select_fuzz ;;
@@ -233,7 +264,9 @@ while IFS= read -r path || [ -n "${path}" ]; do
     # Unknown: every area.
     */*) select_every ;;
     *.toml)
-      select_areas core memory memory-pages python website
+      select_areas python website
+      select_core
+      select_memory
       select_javascript
       select_docs
       select_fuzz

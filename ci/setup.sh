@@ -156,8 +156,8 @@ for arg; do
     *) ;;
   esac
   case ${area} in
-    advisories | audits | ci-notices | core | dependencies | dependency-licenses | docs-* | fuzz | javascript | \
-      javascript-* | memory | memory-pages | python | tool-dependencies | website)
+    advisories | audits | ci-notices | core | core-* | dependencies | dependency-licenses | docs-* | fuzz | \
+      javascript | javascript-* | memory | memory-* | python | tool-dependencies | website)
       # rust-toolchain.toml's.
       rustup toolchain install --no-self-update
       cargo fetch --locked
