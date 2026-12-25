@@ -4,7 +4,7 @@
 use alloc::collections::BTreeSet;
 
 use crate::PdfError;
-use crate::font_program::subset::Room;
+use crate::font_program::subset::{Keeps, Room};
 use crate::font_program::truetype::{Font, arguments, scaling};
 use crate::font_program::{GLYPH_WORK, field, put, short, size};
 
@@ -213,12 +213,13 @@ fn laid(
     Some(length)
 }
 
-/// The bytes the sfnt `bytes` takes with the tables `made` makes in place of those of their tags,
-/// each aligned; none when it is broken or would take more than `bytes`.
-fn length(bytes: &[u8], made: &dyn Tables) -> Option<usize> {
-    let count = usize::from(short(bytes, 4)?);
-    let mut end = count.checked_mul(RECORD)?.checked_add(HEADER)?;
-    for index in 0..count {
+/// The bytes the sfnt `bytes` takes with the tables `made` makes in place of those of their tags
+/// and the others `keeps` is true of, each aligned; none when it is broken or would take more than
+/// `bytes`.
+pub(crate) fn length(bytes: &[u8], made: &dyn Tables, keeps: &Keeps<'_>) -> Option<usize> {
+    let records = records(bytes, made, keeps)?;
+    let mut end = records.len().checked_mul(RECORD)?.checked_add(HEADER)?;
+    for index in records {
         let (_, part) = table(bytes, made, index)?;
         // Records may share bytes, which apart take more.
         end = end.checked_add(part.length())?.checked_add(3)? & !3;
@@ -253,23 +254,37 @@ fn record(data: &[u8], at: usize) -> Option<(u32, u16, usize)> {
     Some((component, flags, scaling(data, after, flags)?.1))
 }
 
-/// The sfnt `bytes` with the tables `made` makes in place of those of their tags, each table
-/// aligned and summed again, in one buffer `room` gives; none when it is broken or would take
-/// more than `bytes`.
+/// The records of the sfnt `bytes` of the tables `made` makes or `keeps` is true of.
+fn records(bytes: &[u8], made: &dyn Tables, keeps: &Keeps<'_>) -> Option<Vec<usize>> {
+    let mut records = Vec::new();
+    for index in 0..usize::from(short(bytes, 4)?) {
+        let at = index.checked_mul(RECORD)?.checked_add(HEADER)?;
+        let tag = bytes.get(at..at.checked_add(4)?)?;
+        if keeps(tag) || made.length(tag).is_some() {
+            records.push(index);
+        }
+    }
+    Some(records)
+}
+
+/// The sfnt `bytes` with the tables `made` makes in place of those of their tags and the others
+/// `keeps` is true of, each aligned and summed again, in one buffer `room` gives.
+///
+/// None when it is broken or would take more than `bytes`.
 ///
 /// # Errors
 ///
 /// What `room` fails with: [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the room, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
 pub(crate) fn replaced(
     bytes: &[u8],
-    made: &dyn Tables,
+    (made, keeps): (&dyn Tables, &Keeps<'_>),
     room: &Room<'_>,
 ) -> Result<Option<Vec<u8>>, PdfError> {
-    let Some(total) = length(bytes, made) else {
+    let Some(total) = length(bytes, made, keeps) else {
         return Ok(None);
     };
     let mut out = room(total)?;
-    Ok(written(bytes, made, &mut out).map(|()| out))
+    Ok(written(bytes, (made, keeps), &mut out).map(|()| out))
 }
 
 /// The tag and table of the record `index` of the sfnt `bytes`, made anew where `made` makes it.
@@ -292,13 +307,29 @@ fn table<'source>(
 }
 
 /// Writes in the empty `out` the sfnt `bytes` with the tables `made` makes in place of those of
-/// their tags, each table aligned and summed again; none when it is broken.
-fn written(bytes: &[u8], made: &dyn Tables, out: &mut Vec<u8>) -> Option<()> {
-    let count = usize::from(short(bytes, 4)?);
+/// their tags and the others `keeps` is true of, each aligned and summed again; none when it is
+/// broken.
+fn written(
+    bytes: &[u8],
+    (made, keeps): (&dyn Tables, &Keeps<'_>),
+    out: &mut Vec<u8>,
+) -> Option<()> {
+    let records = records(bytes, made, keeps)?;
+    let count = records.len();
     let mut offset = count.checked_mul(RECORD)?.checked_add(HEADER)?;
     out.extend_from_slice(bytes.get(..HEADER)?);
-    // The records, their checksums summed once their tables are written.
-    for index in 0..count {
+    if count != usize::from(short(bytes, 4)?) {
+        // The count, and what a binary search of the records needs.
+        let step = count.checked_ilog2()?;
+        let range = RECORD.checked_shl(step)?;
+        out.truncate(4);
+        for value in [count, range, usize::try_from(step).ok()?] {
+            put(out, value, 2)?;
+        }
+        put(out, count.checked_mul(RECORD)?.checked_sub(range)?, 2)?;
+    }
+    // Their checksums are summed once their tables are written.
+    for &index in &records {
         let (tag, part) = table(bytes, made, index)?;
         out.extend_from_slice(tag);
         for value in [0, offset, part.length()] {
@@ -307,7 +338,7 @@ fn written(bytes: &[u8], made: &dyn Tables, out: &mut Vec<u8>) -> Option<()> {
         offset = offset.checked_add(part.length())?.checked_add(3)? & !3;
     }
     let mut head = None;
-    for index in 0..count {
+    for (place, index) in records.into_iter().enumerate() {
         let (tag, part) = table(bytes, made, index)?;
         let start = out.len();
         match part {
@@ -326,7 +357,7 @@ fn written(bytes: &[u8], made: &dyn Tables, out: &mut Vec<u8>) -> Option<()> {
         }
         out.resize(out.len().checked_add(3)? & !3, 0);
         let sum = checksum(out.get(start..)?);
-        let record = index.checked_mul(RECORD)?.checked_add(HEADER)?;
+        let record = place.checked_mul(RECORD)?.checked_add(HEADER)?;
         overwrite(out, record.checked_add(4)?, sum)?;
     }
     if let Some(at) = head {

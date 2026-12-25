@@ -560,13 +560,17 @@ impl Page {
         path::draw(self, options)
     }
 
-    /// Draws left-to-right text of `WinAnsiEncoding` in a standard font, not embedded, its lines
-    /// starting and numbers at most 1,000,000 (ISO 32000-2:2020, 9.4, 9.6.2.2). Other fonts,
-    /// `fallback`, gradients and `layer` are not implemented.
+    /// Draws left-to-right text, its lines starting and numbers at most 1,000,000, in fonts added
+    /// with [`Document::add_font`](crate::document::Document::add_font), embedded, or in standard
+    /// ones, not embedded, in `WinAnsiEncoding` (ISO 32000-2:2020, 9.4, 9.6.2.2, 9.7). Other fonts,
+    /// gradients and `layer` are not implemented.
+    ///
+    /// A character no font has, or of a script that needs shaping, which is not done, is
+    /// [`ErrorCode::Unsupported`]; a damaged glyph [`ErrorCode::Malformed`]. A failure changes nothing.
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::NotImplemented`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::CapabilityMissing`] without rendering built in, [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
+    /// [`ErrorCode::NotImplemented`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::CapabilityMissing`] without rendering built in, [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     pub fn draw_text(
         &self,
         layer: Option<&Layer>,

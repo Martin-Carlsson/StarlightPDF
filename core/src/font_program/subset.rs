@@ -20,13 +20,39 @@ impl Tables for Compact<'_, '_> {
     }
 }
 
+/// Whether the table of a tag, of a program in an sfnt, stays beside those of its glyphs.
+pub(crate) type Keeps<'keeping> = dyn Fn(&[u8]) -> bool + 'keeping;
+
 /// Gives an empty buffer that a program rebuilt of so many bytes fits in, charged beside its
 /// source.
 pub(crate) type Room<'room> = dyn Fn(usize) -> Result<Vec<u8>, PdfError> + 'room;
 
+/// The bytes [`smaller`] gives for an sfnt; none where it gives none.
+///
+/// # Errors
+///
+/// What `spend` fails with.
+pub(crate) fn measured(
+    program: &Program,
+    used: &BTreeSet<u32>,
+    keeps: &Keeps<'_>,
+    spend: &dyn Fn(u64) -> Result<(), PdfError>,
+) -> Result<Option<usize>, PdfError> {
+    let bytes = program.bytes.as_slice();
+    Ok(match program.kind {
+        Kind::Sfnt(_, Some(ref compact)) => cff::subset::rebuilt(compact, bytes, used, spend)?
+            .and_then(|made| truetype::subset::length(bytes, &Compact(&made), keeps)),
+        Kind::Sfnt(ref sfnt, None) => truetype::subset::glyphs(sfnt, bytes, used, spend)?
+            .and_then(|made| truetype::subset::length(bytes, &made, keeps)),
+        Kind::Cff(_) | Kind::Type1(_) => None,
+    })
+}
+
 /// The TrueType or CFF `program` keeping the glyphs of `used`, `.notdef` and the parts of
-/// those, the others empty, in one buffer `room` gives, `spend` taking the steps finding the
-/// parts takes.
+/// those, the others empty, in one buffer `room` gives, `spend` taking the steps finding the parts
+/// takes.
+///
+/// Of an sfnt's other tables it keeps those `keeps` is true of.
 ///
 /// None for Type 1, when that empties none or takes more than the source, or when it is broken.
 ///
@@ -36,18 +62,18 @@ pub(crate) type Room<'room> = dyn Fn(usize) -> Result<Vec<u8>, PdfError> + 'room
 pub(crate) fn smaller(
     program: &Program,
     used: &BTreeSet<u32>,
-    spend: &dyn Fn(u64) -> Result<(), PdfError>,
-    room: &Room<'_>,
+    keeps: &Keeps<'_>,
+    (spend, room): (&dyn Fn(u64) -> Result<(), PdfError>, &Room<'_>),
 ) -> Result<Option<Vec<u8>>, PdfError> {
     let bytes = program.bytes.as_slice();
     match program.kind {
         Kind::Sfnt(_, Some(ref compact)) => cff::subset::rebuilt(compact, bytes, used, spend)?
             .map_or(Ok(None), |made| {
-                truetype::subset::replaced(bytes, &Compact(&made), room)
+                truetype::subset::replaced(bytes, (&Compact(&made), keeps), room)
             }),
         Kind::Sfnt(ref sfnt, None) => truetype::subset::glyphs(sfnt, bytes, used, spend)?
             .map_or(Ok(None), |made| {
-                truetype::subset::replaced(bytes, &made, room)
+                truetype::subset::replaced(bytes, (&made, keeps), room)
             }),
         Kind::Cff(ref compact) => {
             let Some(made) = cff::subset::rebuilt(compact, bytes, used, spend)? else {

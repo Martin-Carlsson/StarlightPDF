@@ -114,16 +114,22 @@ impl Picture {
             page,
             self.operation,
             (self.opacity, BlendMode::Normal),
-            (&format!("{} cm /", placed.map(decimal).join(" ")), " Do"),
-            Some(&Resource {
-                category: b"XObject",
-                count: 3,
-                make: &|| {
-                    xobject(&page.overlay, &self.image, self.operation).map(Object::Reference)
-                },
-                prefix: "Im",
-                same: None,
-            }),
+            (
+                &format!("{} cm /", placed.map(decimal).join(" ")),
+                &[(0, " Do".into())],
+            ),
+            (
+                &[Resource {
+                    category: b"XObject",
+                    count: 3,
+                    make: &|| {
+                        xobject(&page.overlay, &self.image, self.operation).map(Object::Reference)
+                    },
+                    prefix: "Im",
+                    same: None,
+                }],
+                &|_edits| Ok(()),
+            ),
             stamp,
         )
     }

@@ -10,7 +10,7 @@ use super::Page;
 use super::display::{Affine, Display, decimal, display, nearest, streams};
 use crate::drawing::BlendMode;
 use crate::limits::{Charge, mapped};
-use crate::overlay::{Data, Dictionary, Object, Overlay};
+use crate::overlay::{Data, Dictionary, Embed, Object, Overlay};
 use crate::store::{Bounds, Objects, allowed, work_limit};
 use crate::{ErrorCode, PdfError};
 
@@ -21,21 +21,22 @@ const DRAWN: &str = "%drawn\n";
 /// that holds them.
 type Holder = (u32, u16, bool);
 
-/// The names a drawing uses: of its graphics state parameters and of its resource.
-type Labels = [Option<String>; 2];
+/// The names a drawing uses: of its graphics state parameters and of its resources.
+type Labels = [Vec<String>; 2];
 
 /// The resources of a page, for a drawing to add to.
 struct Listing {
     /// They.
     entries: Dictionary,
-    /// Where the drawing's resource goes.
-    resource: Option<Place>,
+    /// Where the drawing's resources go.
+    resources: Option<Place>,
     /// Where its graphics state parameters go.
     state: Option<Place>,
 }
 
 impl Listing {
-    /// Adds `value` to `category`, where `place` names no entry it has.
+    /// Adds to `category` the `value` of each name of `place` that no entry it has is of, by the
+    /// name's index.
     ///
     /// # Errors
     ///
@@ -44,12 +45,18 @@ impl Listing {
         &mut self,
         category: &[u8],
         place: Option<Place>,
-        value: impl FnOnce() -> Result<Object, PdfError>,
+        mut value: impl FnMut(usize) -> Result<Object, PdfError>,
     ) -> Result<(), PdfError> {
-        if let Some((mut listed, label)) = place
-            && listed.iter().all(|entry| entry.0 != label.as_bytes())
-        {
-            listed.push((label.into_bytes(), value()?));
+        let Some((mut listed, labels)) = place else {
+            return Ok(());
+        };
+        let before = listed.len();
+        for (index, label) in labels.into_iter().enumerate() {
+            if listed.iter().all(|entry| entry.0 != label.as_bytes()) {
+                listed.push((label.into_bytes(), value(index)?));
+            }
+        }
+        if listed.len() > before {
             self.entries.retain(|entry| entry.0 != category);
             self.entries
                 .push((category.to_vec(), Object::Dictionary(listed)));
@@ -59,11 +66,15 @@ impl Listing {
 
     /// The names.
     fn labels(&self) -> Labels {
-        [&self.state, &self.resource].map(|place| place.as_ref().map(|found| found.1.clone()))
+        [&self.state, &self.resources].map(|place| {
+            place
+                .as_ref()
+                .map_or_else(Vec::new, |found| found.1.clone())
+        })
     }
 
     /// `entries`, a page's resources, for a drawing in `opacity` and `blend`, `stated` where not the
-    /// defaults, that names `resource`.
+    /// defaults, that names `resources`, of one category.
     ///
     /// # Errors
     ///
@@ -72,27 +83,35 @@ impl Listing {
         (objects, overlay): (Objects<'_>, &Overlay),
         entries: Dictionary,
         (opacity, blend, stated): (f64, BlendMode, bool),
-        resource: Option<&Resource<'_>>,
+        resources: &[Resource<'_>],
     ) -> Result<Self, PdfError> {
         let equal = |held: &Object| gives(held, opacity, blend);
-        let free =
-            |category, prefix, same| named(objects, overlay, &entries, (category, prefix, same));
+        let free = |category, wanted: &[_]| named(objects, overlay, &entries, (category, wanted));
         let state = stated
-            .then(|| free(b"ExtGState", "GS", Some(&equal)))
+            .then(|| free(b"ExtGState", &[("GS", Some(&equal))]))
             .transpose()?;
-        let place = resource
-            .map(|given| free(given.category, given.prefix, given.same))
+        let wanted: Vec<_> = resources
+            .iter()
+            .map(|given| (given.prefix, given.same))
+            .collect();
+        let places = resources
+            .first()
+            .map(|given| free(given.category, &wanted))
             .transpose()?;
         Ok(Self {
             entries,
-            resource: place,
+            resources: places,
             state,
         })
     }
 }
 
-/// The entries of a resource category and the name a drawing uses in it.
-type Place = (Dictionary, String);
+/// The operators of a drawing: those before the first name of one of its resources, then the index of
+/// each named and those after it.
+type Operators<'text> = (&'text str, &'text [(usize, String)]);
+
+/// The entries of a resource category and the names a drawing uses in it.
+type Place = (Dictionary, Vec<String>);
 
 /// A resource a drawing names.
 pub(super) struct Resource<'making> {
@@ -115,7 +134,7 @@ type Serves<'making> = &'making dyn Fn(&Object) -> bool;
 pub(super) struct Shared<'doc> {
     /// The memory `resources` takes.
     charge: Charge<'doc>,
-    /// The resource they name, once made.
+    /// The one resource they name, once made.
     made: Option<Object>,
     /// By where pages' resources are, the names stamps use in the copy that has theirs, and it.
     resources: BTreeMap<Holder, (Labels, Object)>,
@@ -142,8 +161,10 @@ pub(super) struct Stamp<'run, 'doc> {
     pub under: bool,
 }
 
-/// Appends to `page` the operators `before`, the name of `resource` where given, and `after`,
-/// painting with `opacity` and `blend`; with `stamp`, an artifact put as it says (14.8.2.2).
+/// Appends to `page` the operators `before`, then those of `after`, painting with `opacity` and
+/// `blend`, once `embed` is done; with `stamp`, an artifact put as it says (14.8.2.2).
+///
+/// `resources`, which `after` names, are of one category.
 ///
 /// Their user space is in points on the page as displayed, from its top-left corner, y down, and
 /// their graphics state otherwise initial, whatever the page's content leaves. A failure leaves
@@ -151,13 +172,13 @@ pub(super) struct Stamp<'run, 'doc> {
 ///
 /// # Errors
 ///
-/// `resource`'s; [`ErrorCode::Malformed`] for a damaged page, resources or object, a page tree node its own ancestor under strict, content that ends in an array, dictionary, string or inline image, or other damaged content under strict, [`ErrorCode::LimitExceeded`] past a limit, out of work or object numbers, for content that leaves too much open, or for a stamp past the fixed-point range, [`ErrorCode::Unsupported`] for content or an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::StaleHandle`] for a part of a document since changed.
+/// `embed`'s and `resources`'; [`ErrorCode::Malformed`] for a damaged page, resources or object, a page tree node its own ancestor under strict, content that ends in an array, dictionary, string or inline image, or other damaged content under strict, [`ErrorCode::LimitExceeded`] past a limit, out of work or object numbers, for content that leaves too much open, or for a stamp past the fixed-point range, [`ErrorCode::Unsupported`] for content or an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::StaleHandle`] for a part of a document since changed.
 pub(super) fn append(
     page: &Page,
     operation: &'static str,
     (opacity, blend): (f64, BlendMode),
-    (before, after): (&str, &str),
-    resource: Option<&Resource<'_>>,
+    (before, after): Operators<'_>,
+    (resources, embed): (&[Resource<'_>], &Embed<'_>),
     mut stamp: Option<Stamp<'_, '_>>,
 ) -> Result<(), PdfError> {
     let objects = page.store.objects(operation);
@@ -169,7 +190,7 @@ pub(super) fn append(
     }
     let shown = display(objects, overlay, &dictionary).map_err(numbered)?;
     let stated = opacity < 1.0_f64 || blend != BlendMode::Normal;
-    let (found, holder) = if stated || resource.is_some() {
+    let (found, holder) = if stated || !resources.is_empty() {
         held(objects, overlay, &dictionary).map_err(numbered)?
     } else {
         (Object::Null, None)
@@ -186,7 +207,7 @@ pub(super) fn append(
             (objects, overlay),
             dictionary_entries(objects, overlay, found).map_err(numbered)?,
             (opacity, blend, stated),
-            resource,
+            resources,
         )?;
         (listing.labels(), Some(listing), None)
     };
@@ -199,12 +220,12 @@ pub(super) fn append(
     };
     let wrapped = open.is_some();
     let (copies, closing) = open.unwrap_or_default();
-    let [state_label, label] = labels.map(Option::unwrap_or_default);
+    let [state_labels, names] = labels;
     let cm = |matrix: Affine| format!("{} cm\n", matrix.map(decimal).join(" "));
     let mut operators = format!("{DRAWN}{closing}q {}", cm(shown.matrix));
-    if stated {
+    for label in state_labels {
         operators.push('/');
-        operators.push_str(&state_label);
+        operators.push_str(&label);
         operators.push_str(" gs\n");
     }
     if let Some(given) = stamp.as_ref() {
@@ -213,17 +234,19 @@ pub(super) fn append(
         operators.push_str("/Artifact BMC\n");
         operators.push_str(&cm(placed));
     }
-    for part in [before, &label, after] {
+    operators.push_str(before);
+    for &(index, ref part) in after {
+        operators.push_str(names.get(index).map_or("", String::as_str));
         operators.push_str(part);
     }
     operators.push_str(if stamp.is_some() { "\nEMC Q\n" } else { " Q\n" });
     // The page and two streams beside, paid first, so that a failure changes nothing.
-    let count = resource.map_or(0, |given| given.count);
+    let count = resources.iter().map(|given| given.count).sum::<usize>();
     overlay.room(
         copies.len().saturating_add(count).saturating_add(3),
         operation,
     )?;
-    overlay.share(copies, &mut existing, operation)?;
+    overlay.share(copies, &mut existing, embed, operation)?;
     let stamped = stamp.is_some();
     // Stamps copy to many pages what one holds.
     let pay = |object: &Object, replaced| {
@@ -238,21 +261,21 @@ pub(super) fn append(
         pay(&stream, None)?;
         overlay.add(stream, operation).map(Object::Reference)
     };
-    let resources = match listing {
+    let completed = match listing {
         Some(listed) => {
             let state = stated.then(|| state(opacity, blend));
             let shared = stamp.as_mut().map(|given| &mut *given.shared);
-            completed(
+            complete(
                 (overlay, operation),
                 listed,
-                (state, resource),
+                (state, resources),
                 (shared, holder),
             )?
         }
         None => copy,
     };
-    if resources.is_some() {
-        dictionary.set(b"Resources", resources);
+    if completed.is_some() {
+        dictionary.set(b"Resources", completed);
     }
     let own = content(operators.into_bytes())?;
     let opening = wrapped.then(|| content(b"q\n".to_vec())).transpose()?;
@@ -262,22 +285,23 @@ pub(super) fn append(
     overlay.set(page.id, dictionary, operation)
 }
 
-/// The resources `listed` with `state` and `resource`, which `shared`, where given, keeps once made,
+/// The resources `listed` with `state` and `resources`, which `shared`, where given, keeps once made,
 /// as it does a copy of those at `holder`; none without any.
 ///
 /// # Errors
 ///
-/// `resource`'s; [`ErrorCode::LimitExceeded`] out of object numbers, [`ErrorCode::BudgetExceeded`] out of memory.
-fn completed(
+/// `resources`'; [`ErrorCode::LimitExceeded`] out of object numbers, [`ErrorCode::BudgetExceeded`] out of memory.
+fn complete(
     (overlay, operation): (&Overlay, &'static str),
     mut listed: Listing,
-    (state, resource): (Option<Object>, Option<&Resource<'_>>),
+    (state, resources): (Option<Object>, &[Resource<'_>]),
     (mut shared, holder): (Option<&mut Shared<'_>>, Option<Holder>),
 ) -> Result<Option<Object>, PdfError> {
     let labels = listed.labels();
-    if let Some(given) = resource {
-        let place = listed.resource.take();
-        listed.add(given.category, place, || {
+    if let Some(first) = resources.first() {
+        let place = listed.resources.take();
+        listed.add(first.category, place, |index| {
+            let given = resources.get(index).unwrap_or(first);
             let Some(run) = shared.as_deref_mut() else {
                 return (given.make)();
             };
@@ -291,7 +315,7 @@ fn completed(
     }
     if let Some(value) = state {
         let place = listed.state.take();
-        listed.add(b"ExtGState", place, || Ok(value))?;
+        listed.add(b"ExtGState", place, |_index| Ok(value.clone()))?;
     }
     if listed.entries.is_empty() {
         return Ok(None);
@@ -404,8 +428,8 @@ fn left(
     Ok(Some((copies, closing)))
 }
 
-/// The entries of `category` in `resources`, and a name starting with `prefix` none has, or that
-/// of an object which is `same`.
+/// The entries of `category` in `resources`, and for each of `wanted`, a prefix and what serves, a
+/// name of its own starting so that none has, or that of an object which serves.
 ///
 /// # Errors
 ///
@@ -414,8 +438,8 @@ fn named(
     objects: Objects<'_>,
     overlay: &Overlay,
     resources: &Dictionary,
-    (category, prefix, same): (&[u8], &str, Option<Serves<'_>>),
-) -> Result<(Dictionary, String), PdfError> {
+    (category, wanted): (&[u8], &[(&str, Option<Serves<'_>>)]),
+) -> Result<Place, PdfError> {
     let held = resources
         .iter()
         .find(|entry| entry.0 == category)
@@ -425,23 +449,29 @@ fn named(
         .iter()
         .map(|entry| (entry.0.as_slice(), &entry.1))
         .collect();
-    let label = (1_usize..=entries.len().saturating_add(1))
-        .map(|number| {
-            let label = format!("{prefix}{number}");
-            let usable = match (taken.get(label.as_bytes()), same) {
-                (None, _) => true,
-                (Some(&&Object::Reference(id)), Some(serves)) => overlay
-                    .get(objects, id.number)?
-                    .is_some_and(|found| found.0 == id.generation && serves(&found.1)),
-                (Some(&found), Some(serves)) => serves(found),
-                (Some(_), None) => false,
-            };
-            Ok(usable.then_some(label))
-        })
-        .find_map(Result::transpose)
-        .transpose()?
-        .ok_or_else(|| PdfError::new(ErrorCode::LimitExceeded, objects.operation()))?;
-    Ok((entries, label))
+    let mut labels: Vec<String> = Vec::new();
+    for &(prefix, same) in wanted {
+        let last = entries.len().saturating_add(labels.len()).saturating_add(1);
+        let own = (1_usize..=last)
+            .map(|number| format!("{prefix}{number}"))
+            .filter(|label| !labels.contains(label))
+            .map(|label| {
+                let usable = match (taken.get(label.as_bytes()), same) {
+                    (None, _) => true,
+                    (Some(&&Object::Reference(id)), Some(serves)) => overlay
+                        .get(objects, id.number)?
+                        .is_some_and(|found| found.0 == id.generation && serves(&found.1)),
+                    (Some(&found), Some(serves)) => serves(found),
+                    (Some(_), None) => false,
+                };
+                Ok(usable.then_some(label))
+            })
+            .find_map(Result::transpose)
+            .transpose()?
+            .ok_or_else(|| PdfError::new(ErrorCode::LimitExceeded, objects.operation()))?;
+        labels.push(own);
+    }
+    Ok((entries, labels))
 }
 
 /// The opacity `given`, 1 by default.

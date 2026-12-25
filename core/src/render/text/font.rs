@@ -4,8 +4,8 @@ mod cache;
 mod composite;
 mod simple;
 
-pub(crate) use cache::Cache;
 pub(super) use cache::load;
+pub(crate) use cache::{Cache, HELD};
 pub(super) use simple::Encoding;
 pub(crate) use simple::latin;
 

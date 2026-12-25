@@ -8,13 +8,15 @@ use super::append::{Shared, Stamp};
 use super::display::{Affine, Display, SCALE, fixed, product, turned};
 use super::image::Picture;
 #[cfg(feature = "rendering")]
-use super::text::Writer;
+use super::text::{Writer, named};
 use super::{Page, find, tree};
 use crate::drawing::DrawImageOptions;
 #[cfg(feature = "rendering")]
 use crate::drawing::DrawTextOptions;
 use crate::edit::{Anchor, StampOptions};
 use crate::input::Source;
+#[cfg(feature = "rendering")]
+use crate::overlay::fonts;
 use crate::overlay::{Overlay, Reading};
 use crate::part::Leaves;
 use crate::progress::Progress;
@@ -39,9 +41,9 @@ impl Content {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::InvalidArgument`] for both text and an image or neither, [`ErrorCode::CapabilityMissing`] for text without rendering built in, else as [`Picture::read`] and [`Writer::new`](super::text::Writer::new).
+    /// [`ErrorCode::InvalidArgument`] for both text and an image or neither, [`ErrorCode::CapabilityMissing`] for text without rendering built in, [`ErrorCode::NotImplemented`] for text in an added font, else as [`Picture::read`] and [`Writer::new`](super::text::Writer::new).
     fn new(
-        objects: Objects<'_>,
+        (objects, overlay): (Objects<'_>, &Overlay),
         image: Option<&Source>,
         options: &StampOptions,
     ) -> Result<Self, PdfError> {
@@ -60,6 +62,9 @@ impl Content {
             (None, false) => {
                 #[cfg(feature = "rendering")]
                 {
+                    if fonts::find(overlay, named(&options.font)).is_some() {
+                        return Err(PdfError::new(ErrorCode::NotImplemented, STAMP));
+                    }
                     let drawn = DrawTextOptions {
                         color: options.color.clone(),
                         font: options.font.clone(),
@@ -68,10 +73,13 @@ impl Content {
                         text: options.text.clone(),
                         ..DrawTextOptions::default()
                     };
-                    Writer::new(&drawn, STAMP).map(|writer| Self::Text(Box::new(writer)))
+                    Writer::new(overlay, &drawn, STAMP).map(|writer| Self::Text(Box::new(writer)))
                 }
                 #[cfg(not(feature = "rendering"))]
-                Err(PdfError::new(ErrorCode::CapabilityMissing, STAMP))
+                {
+                    let _: &Overlay = overlay;
+                    Err(PdfError::new(ErrorCode::CapabilityMissing, STAMP))
+                }
             }
             (Some(_), false) | (None, true) => {
                 Err(PdfError::new(ErrorCode::InvalidArgument, STAMP))
@@ -145,7 +153,7 @@ pub(crate) fn stamp(
 ) -> Result<(), PdfError> {
     let objects = store.objects(STAMP);
     let invalid = || PdfError::new(ErrorCode::InvalidArgument, STAMP);
-    let content = Content::new(objects, image, options)?;
+    let content = Content::new((objects, overlay), image, options)?;
     let [Some(margin), Some(degrees)] = [options.margin, options.degrees].map(fixed) else {
         return Err(invalid());
     };
@@ -211,12 +219,13 @@ pub(crate) fn stamp(
                     .replace("{page}", &index.saturating_add(1).to_string())
                     .replace("{pages}", &count.to_string())
                     .replace("{bates}", &first.saturating_add(before.into()).to_string());
-                let (lines, size) = writer.lines(&text)?;
+                let lines = writer.lines(objects, &text)?;
                 writer.append(
+                    objects,
                     &stamped,
                     &lines,
                     Some(Stamp {
-                        place: &|shown| placing.place(shown, size),
+                        place: &|shown| placing.place(shown, lines.size()),
                         shared: &mut shared,
                         under: options.under,
                     }),

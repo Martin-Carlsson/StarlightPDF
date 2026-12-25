@@ -263,9 +263,10 @@ pub struct DrawTextOptions {
     pub color: String,
     /// Writing direction.
     pub direction: TextDirection,
-    /// [Font names](crate::fonts#font-names) tried in order for glyphs `font` lacks.
+    /// [Font names](crate::fonts#font-names) tried in order for each character `font` lacks.
     pub fallback: Vec<String>,
-    /// A [font name](crate::fonts#font-names); empty: Helvetica.
+    /// A [font name](crate::fonts#font-names), whose ascent places the first baseline; empty:
+    /// Helvetica.
     pub font: String,
     /// Points; `None`: 12.
     pub font_size: Option<f64>,

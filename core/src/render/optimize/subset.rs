@@ -442,7 +442,12 @@ impl Subset {
                     job.fits(held.saturating_add(size(length)))?;
                     allocate::room(length, OPERATION)
                 };
-                smaller(&program, &used, &|steps| job.spend(steps), &rebuilt)
+                smaller(
+                    &program,
+                    &used,
+                    &|_tag| true,
+                    (&|steps| job.spend(steps), &rebuilt),
+                )
             })?;
             let Some(made) = found else {
                 return Ok(None);
@@ -789,7 +794,7 @@ fn read(
 
 /// `name` tagged as a subset by the tag `number`: its six capitals and a plus, in place of a tag
 /// it has (9.9.2).
-fn tagged(name: &[u8], number: u32) -> Vec<u8> {
+pub(crate) fn tagged(name: &[u8], number: u32) -> Vec<u8> {
     let rest = if is_tagged(name) {
         name.get(TAG.saturating_add(1)..).unwrap_or_default()
     } else {

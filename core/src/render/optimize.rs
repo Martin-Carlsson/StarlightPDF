@@ -10,6 +10,8 @@ mod subset;
 mod survey;
 mod walk;
 
+pub(crate) use subset::tagged;
+
 use crate::store::Objects;
 use crate::writer::doubtful;
 use crate::{ErrorCode, PdfError};

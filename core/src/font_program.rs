@@ -5,7 +5,7 @@ mod charstring;
 pub(crate) mod encoding;
 pub(crate) mod script;
 pub(crate) mod subset;
-mod truetype;
+pub(crate) mod truetype;
 mod type1;
 
 use crate::pull::number;
@@ -117,6 +117,11 @@ impl Program {
         self.glyph(found?)
     }
 
+    /// The bytes it was read from, but a Type 1 program's decrypted.
+    pub(crate) fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
     /// Each glyph a viewer may choose for `code`, named `name`, of an sfnt program; none for
     /// another (9.6.5.4).
     pub(crate) fn choices(&self, name: Option<&[u8]>, code: u8) -> Vec<u32> {
@@ -132,6 +137,14 @@ impl Program {
     pub(crate) fn cid(&self, cid: u32) -> Option<u32> {
         let keyed = self.compact().filter(|font| font.is_keyed());
         keyed.map_or_else(|| self.glyph(cid), |font| font.cid(cid))
+    }
+
+    /// The CID of each glyph of a CID-keyed program, 0 for one no CID selects; none for another
+    /// (9.7.4.2).
+    pub(crate) fn cids(&self) -> Option<Vec<u16>> {
+        self.compact()
+            .filter(|font| font.is_keyed())
+            .map(cff::Font::cids)
     }
 
     /// Its CFF data.
@@ -173,9 +186,19 @@ impl Program {
             .saturating_add(BESIDE)
     }
 
+    /// Whether its outlines are of CFF.
+    pub(crate) const fn is_compact(&self) -> bool {
+        self.compact().is_some()
+    }
+
     /// Whether reading it passed over a flaw.
     pub(crate) const fn is_damaged(&self) -> bool {
         self.damaged
+    }
+
+    /// Whether each charstring of a CFF program lies in it.
+    pub(crate) fn is_whole(&self) -> bool {
+        self.compact().is_none_or(|font| font.is_whole(&self.bytes))
     }
 
     /// The glyph of `character` in the `cmap` table `table`.
@@ -197,6 +220,15 @@ impl Program {
             Kind::Type1(ref font) => Some(font.matrix()),
         };
         found.unwrap_or(THOUSANDTH)
+    }
+
+    /// The advance `hmtx` gives `glyph`, in font units (ISO/IEC 14496-22, 5.2.4).
+    pub(crate) fn measured(&self, glyph: u32) -> Option<i64> {
+        let Kind::Sfnt(ref sfnt, _) = self.kind else {
+            return None;
+        };
+        let advance = sfnt.advance(&self.bytes, glyph).ok()?;
+        Some(advance.0 >> 16_u32)
     }
 
     /// Where the table directory of its font lies: past 0 in a collection's.
