@@ -1,0 +1,75 @@
+# operation	arguments	expected
+# Each span as TEXT [FONT] SIZE [COLOR] OPACITY X Y WIDTH HEIGHT, `;`-separated, `none` for no span: TEXT its code
+#   points as U+XXXX joined by +; FONT and COLOR as given, in brackets, empty for none; x, y its left and top edge in
+#   displayed points, origin top-left, y down; each number rounded to 4 fraction digits. A span with a layer fails the
+#   case. With reading_order, spans in the order blocks gives lines; without, in content order. Without rendering every
+#   case fails CapabilityMissing.
+# Unless noted, a 200 by 200 page shows text at 20, 100 in 10 points of a font not embedded, BaseFont SLSans, codes 500
+#   wide, Ascent 800 and Descent -200: each character 5 wide, 10 high, its top 100 + 8 up, at y 200 - 108 = 92. No
+#   color is set, so text is filled in DeviceGray 0, black, #000000 (8.6.4.2), at ca 1, opacity 1 (11.6.4.4).
+# ISO 32000-2:2020, 9.6.2.1, 9.8: AB in Helvetica, then CD in Times-Bold, both 12 points: each character 0.5 x 12 = 6
+#   wide, (0.8 + 0.2) x 12 = 12 high, top 200 - (100 + 9.6) = 90.4; CD follows B at 20 + 12 = 32. A font changes on one
+#   line, two spans. ABCD in Helvetica 50 lower, top 140.4, 24 wide: a line with no change, one span.
+text_bytes	tests/corpus/text/fonts.pdf	index=0	U+0041+U+0042 [Helvetica] 12 [#000000] 1 20 90.4 12 12;U+0043+U+0044 [Times-Bold] 12 [#000000] 1 32 90.4 12 12;U+0041+U+0042+U+0043+U+0044 [Helvetica] 12 [#000000] 1 20 140.4 24 12
+text_file	tests/corpus/text/fonts.pdf	index=0	U+0041+U+0042 [Helvetica] 12 [#000000] 1 20 90.4 12 12;U+0043+U+0044 [Times-Bold] 12 [#000000] 1 32 90.4 12 12;U+0041+U+0042+U+0043+U+0044 [Helvetica] 12 [#000000] 1 20 140.4 24 12
+# ISO 32000-2:2020, 9.6.2.1: AB in SLSans, 20 to 30, then CD in SLSerif from 35: a gap of 5, past 0.25 x 10 but within
+#   2 x 10, so blocks gives one line, AB CD, joined by U+0020 (blocks.tsv, line.pdf). The U+0020 ends the earlier span;
+#   it is no character, so each box is its characters': AB 20 to 30, CD 35 to 45.
+text_bytes	tests/corpus/text/words.pdf	index=0	U+0041+U+0042+U+0020 [SLSans] 10 [#000000] 1 20 92 10 10;U+0043+U+0044 [SLSerif] 10 [#000000] 1 35 92 10 10
+text_file	tests/corpus/text/words.pdf	index=0	U+0041+U+0042+U+0020 [SLSans] 10 [#000000] 1 20 92 10 10;U+0043+U+0044 [SLSerif] 10 [#000000] 1 35 92 10 10
+# ISO 32000-2:2020, 7.7.3.3: ab-rotate-90.pdf's AB in 12 points, widths 600, on a 612 by 792 page turned 90: in
+#   displayed coordinates the box blocks gives its line, 717.6, 72, 12 wide, 14.4 high (blocks.tsv).
+text_bytes	tests/corpus/blocks/ab-rotate-90.pdf	index=0	U+0041+U+0042 [SLSans] 12 [#000000] 1 717.6 72 12 14.4
+text_file	tests/corpus/blocks/ab-rotate-90.pdf	index=0	U+0041+U+0042 [SLSans] 12 [#000000] 1 717.6 72 12 14.4
+# ISO 32000-2:2020, 9.9.2: BaseFont ABCDEF+SLSans keeps its subset tag.
+text_bytes	tests/corpus/text/subset.pdf	index=0	U+0041+U+0042 [ABCDEF+SLSans] 10 [#000000] 1 20 92 10 10
+text_file	tests/corpus/text/subset.pdf	index=0	U+0041+U+0042 [ABCDEF+SLSans] 10 [#000000] 1 20 92 10 10
+# ISO 32000-2:2020, 9.6.4: a Type 3 font has no BaseFont, so an empty font; extent-type3.pdf's A, its box as blocks.tsv
+#   gives it, 1 below to 9 above. Its glyph, by d1, is painted in the fill color (9.6.4).
+text_bytes	tests/corpus/blocks/extent-type3.pdf	index=0	U+0041 [] 10 [#000000] 1 20 91 5 10
+text_file	tests/corpus/blocks/extent-type3.pdf	index=0	U+0041 [] 10 [#000000] 1 20 91 5 10
+# ISO 32000-2:2020, 9.4.4: /F 10 Tf under Tm [2 0 0 2 20 100] shows AB in 20 points: each character 10 wide, 20 high,
+#   top 200 - (100 + 16) = 84.
+text_bytes	tests/corpus/text/scaled.pdf	index=0	U+0041+U+0042 [SLSans] 20 [#000000] 1 20 84 20 20
+text_file	tests/corpus/text/scaled.pdf	index=0	U+0041+U+0042 [SLSans] 20 [#000000] 1 20 84 20 20
+# ISO 32000-2:2020, 8.6.4.4: 0 1 1 0 k fills in DeviceCMYK, written as draw_text takes it, device-cmyk(c m y k).
+text_bytes	tests/corpus/text/cmyk.pdf	index=0	U+0041+U+0042 [SLSans] 10 [device-cmyk(0 1 1 0)] 1 20 92 10 10
+text_file	tests/corpus/text/cmyk.pdf	index=0	U+0041+U+0042 [SLSans] 10 [device-cmyk(0 1 1 0)] 1 20 92 10 10
+# ISO 32000-2:2020, 8.6.4.3: AB after 1 0 0 rg, red, #ff0000; CD after 0 0 1 rg, blue, #0000ff, from 30 on the same
+#   line: the color changes, two spans.
+text_bytes	tests/corpus/text/colour-change.pdf	index=0	U+0041+U+0042 [SLSans] 10 [#ff0000] 1 20 92 10 10;U+0043+U+0044 [SLSans] 10 [#0000ff] 1 30 92 10 10
+text_file	tests/corpus/text/colour-change.pdf	index=0	U+0041+U+0042 [SLSans] 10 [#ff0000] 1 20 92 10 10;U+0043+U+0044 [SLSans] 10 [#0000ff] 1 30 92 10 10
+# ISO 32000-2:2020, 9.3.6: fill red, stroke blue; AB in mode 1, only stroked, gives the stroke color, #0000ff; CD 50
+#   lower, top 142, in mode 3, invisible, the fill color, #ff0000.
+text_bytes	tests/corpus/text/stroked.pdf	index=0	U+0041+U+0042 [SLSans] 10 [#0000ff] 1 20 92 10 10;U+0043+U+0044 [SLSans] 10 [#ff0000] 1 20 142 10 10
+text_file	tests/corpus/text/stroked.pdf	index=0	U+0041+U+0042 [SLSans] 10 [#0000ff] 1 20 92 10 10;U+0043+U+0044 [SLSans] 10 [#ff0000] 1 20 142 10 10
+# ISO 32000-2:2020, 8.7.4: AB filled with a shading pattern is painted in no one color: empty.
+text_bytes	tests/corpus/text/pattern.pdf	index=0	U+0041+U+0042 [SLSans] 10 [] 1 20 92 10 10
+text_file	tests/corpus/text/pattern.pdf	index=0	U+0041+U+0042 [SLSans] 10 [] 1 20 92 10 10
+# ISO 32000-2:2020, 11.6.4.4, 9.3.6: under an ExtGState of ca 0.5 and CA 0.25, AB, filled, has opacity 0.5; CD 50
+#   lower, only stroked, 0.25, in the stroke color, black.
+text_bytes	tests/corpus/text/opacity.pdf	index=0	U+0041+U+0042 [SLSans] 10 [#000000] 0.5 20 92 10 10;U+0043+U+0044 [SLSans] 10 [#000000] 0.25 20 142 10 10
+text_file	tests/corpus/text/opacity.pdf	index=0	U+0041+U+0042 [SLSans] 10 [#000000] 0.5 20 92 10 10;U+0043+U+0044 [SLSans] 10 [#000000] 0.25 20 142 10 10
+# lower-first.pdf draws CD at 20, 50 before AB at 20, 150: with reading_order AB, top 42, first, as blocks gives its
+#   lines (blocks.tsv); without, CD, top 142, first, as the content shows it.
+text_bytes	tests/corpus/blocks/lower-first.pdf	index=0	reading_order	U+0041+U+0042 [SLSans] 10 [#000000] 1 20 42 10 10;U+0043+U+0044 [SLSans] 10 [#000000] 1 20 142 10 10
+text_file	tests/corpus/blocks/lower-first.pdf	index=0	reading_order	U+0041+U+0042 [SLSans] 10 [#000000] 1 20 42 10 10;U+0043+U+0044 [SLSans] 10 [#000000] 1 20 142 10 10
+text_bytes	tests/corpus/blocks/lower-first.pdf	index=0	U+0043+U+0044 [SLSans] 10 [#000000] 1 20 142 10 10;U+0041+U+0042 [SLSans] 10 [#000000] 1 20 42 10 10
+text_file	tests/corpus/blocks/lower-first.pdf	index=0	U+0043+U+0044 [SLSans] 10 [#000000] 1 20 142 10 10;U+0041+U+0042 [SLSans] 10 [#000000] 1 20 42 10 10
+# ISO 32000-2:2020, 7.8.2: a page without text has no spans.
+text_bytes	tests/corpus/render/output-blank.pdf	index=0	none
+text_file	tests/corpus/render/output-blank.pdf	index=0	none
+# A page blocks fails on fails with the same code (blocks.tsv): Identity-V text, out of scope (9.7.4.3); under strict, a
+#   glyph no bundled face holds (9.6.2.2), and an embedded font without Widths (9.6.2.1).
+text_bytes	tests/corpus/render/text-type0-identity-vertical.pdf	index=0	Unsupported
+text_file	tests/corpus/render/text-type0-identity-vertical.pdf	index=0	Unsupported
+text_bytes	tests/corpus/render/fallback-missing-glyph.pdf	strict	index=0	Unsupported
+text_file	tests/corpus/render/fallback-missing-glyph.pdf	strict	index=0	Unsupported
+text_bytes	tests/corpus/redact/text-widths-absent.pdf	strict	index=0	Malformed
+text_file	tests/corpus/redact/text-widths-absent.pdf	strict	index=0	Malformed
+# Spans are charged the page's work and memory, as blocks.tsv's: 900,000 stray ] under a decoded limit of 1,000,000;
+#   many.pdf's 4,096 characters under a budget of 64 KiB, which opening it fits.
+text_bytes	tests/corpus/render/render-stray-brackets.pdf	decoded_limit=1000000	index=0	LimitExceeded
+text_file	tests/corpus/render/render-stray-brackets.pdf	decoded_limit=1000000	index=0	LimitExceeded
+text_bytes	tests/corpus/blocks/many.pdf	memory_budget=65536	index=0	BudgetExceeded
+text_file	tests/corpus/blocks/many.pdf	memory_budget=65536	index=0	BudgetExceeded
