@@ -81,6 +81,7 @@ FLAGS = {
     "strict",
     "under",
     "unlzw",
+    "whole",
 }
 BOXES = {"Art", "Bleed", "Crop", "Media", "Trim"}
 UNITS = {"Character", "Column", "Line", "Paragraph", "Word"}

@@ -69,9 +69,10 @@ draw_text	-	text=A	opacity=-0.1	InvalidArgument
 draw_text	-	text=A	opacity=1.1	InvalidArgument
 draw_text	-	text=A	opacity=NaN	InvalidArgument
 draw_text	-	text=A	color=black	InvalidArgument
-# Not implemented yet: fallback fonts, gradients, text not left to right, asked for or, by default, found by a character of
+# A fallback font draws only what the font lacks: at size 12 Helvetica's A is 8.004 wide, 14.04 high
+draw_text	-	text=A	fallback=Courier	read=blocks	U+0041 0 0 8.004 14.04
+# Not implemented yet: gradients, text not left to right, asked for or, by default, found by a character of
 #   bidirectional class R or AL (UAX #9, 3.2), and fonts but the twelve by their names
-draw_text	-	text=A	fallback=Courier	NotImplemented
 draw_text	-	text=A	color=linear-gradient(#ff0000, #0000ff)	NotImplemented
 draw_text	-	text=A	direction=RightToLeft	NotImplemented
 draw_text	-	text=A	direction=Vertical	NotImplemented

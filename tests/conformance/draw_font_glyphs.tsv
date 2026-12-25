@@ -1,0 +1,25 @@
+# operation	arguments	expected
+# draw_text as draw_text.tsv says, with keys of a draw: add= the font files, a comma list, to add before it, whole that they are added
+#   so, page= the page it draws on, by default the case's. With add= a new document is saved and opened before the draws, and the
+#   case must read the same after a rewrite and an incremental save.
+# read=font at=PATHS gives what each path, of a comma list, reaches from the one font the page's resources name: a value, dictionary
+#   for one or a stream, none; a subset tag (ISO 32000-2:2020, 9.9.2) is TAG+, and two that differ are a fault. read=program
+#   find=HEX,... gives present or absent for each byte string in that font's program. read=fonts lists the file's fonts but
+#   CIDFonts, font descriptors and programs beginning as an OpenType file does, sorted.
+# The fonts, made by tests/corpus-generators/fonts.py, have rectangles standing on the baseline from x 0.
+# OpenType 1.9.1, glyf: A is 500 x 700 of 1,000 units an em, so 10 x 14 at size 20; ascender 800 puts the baseline 16 below y 4, at 20:
+#   it covers x 10 to 19 and y 6 to 19. The same of CFF outlines, by name (Adobe TN 5176); B, 300 wide, of CID-keyed ones
+draw_text	-	page_width=40	page_height=40	add=tests/corpus/fonts/sans.ttf	text=A	font=SLSans-Regular	font_size=20	x=10	y=4	read=render	40x40 10,6=000000 19,6=000000 10,19=000000 19,19=000000 9,12=ffffff 20,12=ffffff 15,5=ffffff 15,20=ffffff
+draw_text	-	page_width=40	page_height=40	add=tests/corpus/fonts/cff.otf	text=A	font=SLCff-Regular	font_size=20	x=10	y=4	read=render	40x40 10,6=000000 19,6=000000 10,19=000000 19,19=000000 9,12=ffffff 20,12=ffffff 15,5=ffffff 15,20=ffffff
+draw_text	-	page_width=40	page_height=40	add=tests/corpus/fonts/cid.otf	text=B	font=SLCid-Regular	font_size=20	x=10	y=4	read=render	40x40 10,6=000000 15,6=000000 10,19=000000 15,19=000000 9,12=ffffff 16,12=ffffff 12,5=ffffff 12,20=ffffff
+# Whole, B again
+draw_text	-	page_width=40	page_height=40	add=tests/corpus/fonts/sans.ttf	whole	text=B	font=SLSans-Regular	font_size=20	x=10	y=4	read=render	40x40 10,6=000000 15,6=000000 10,19=000000 15,19=000000 9,12=ffffff 16,12=ffffff 12,5=ffffff 12,20=ffffff
+# head: A is 1024 x 1536 of 2,048 units an em, its height the ascender: 10 x 15 from y 4 to 18
+draw_text	-	page_width=40	page_height=40	add=tests/corpus/fonts/em.ttf	text=A	font=SLEm-Regular	font_size=20	x=10	y=4	read=render	40x40 10,4=000000 19,4=000000 10,18=000000 19,18=000000 9,12=ffffff 20,12=ffffff 15,3=ffffff 15,19=ffffff
+# cmap, format 12: U+20000 is 900 x 800, so 18 x 16 from y 4; ISO 32000-2:2020, 11.3.3: red at opacity 0.5 over white
+draw_text	-	page_width=40	page_height=40	add=tests/corpus/fonts/sans.ttf	text=𠀀	font=SLSans-Regular	font_size=20	x=10	y=4	color=#ff0000	opacity=0.5	read=render	40x40 10,4=ff7f7f~1 27,4=ff7f7f~1 10,19=ff7f7f~1 27,19=ff7f7f~1 9,12=ffffff 28,12=ffffff 18,3=ffffff 18,20=ffffff
+# A stays when a later draw adds B to the font: 10 to 19 and 30 to 35
+draw_text	-	page_width=40	page_height=40	add=tests/corpus/fonts/sans.ttf	text=A	font=SLSans-Regular	font_size=20	x=10	y=4	then	text=B	font=SLSans-Regular	font_size=20	x=30	y=4	read=render	40x40 10,6=000000 19,19=000000 30,6=000000 35,19=000000 9,12=ffffff 20,12=ffffff 29,12=ffffff 36,12=ffffff
+# Characters the font lacks; one whose only cmap is of symbols, encoding 0 of platform 3, lacks all
+draw_text	-	add=tests/corpus/fonts/sans.ttf	text=AZ	font=SLSans-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/symbol.ttf	text=A	font=SLSymbol-Regular	Unsupported

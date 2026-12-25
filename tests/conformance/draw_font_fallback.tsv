@@ -1,0 +1,18 @@
+# operation	arguments	expected
+# draw_text as draw_font_glyphs.tsv says.
+# At size 20 from 10, 50. SLWorld-Regular lacks B and U+20000 and has A, U+03B1 and U+03BC, 10, 14 and 16 wide, in boxes from 18
+#   above the baseline, 24 high; SLSans-Regular as in draw_font_blocks.tsv, its baseline at 66: U+03B1 is from 48
+draw_text	-	add=tests/corpus/fonts/sans.ttf,tests/corpus/fonts/world.ttf	text=A\u03b1B	font=SLSans-Regular	fallback=SLWorld-Regular	font_size=20	x=10	y=50	read=blocks	U+0041 10 50 12 20;U+03B1 22 48 14 24;U+0042 36 50 8 20
+# An added font for a standard one and the other way round: in Helvetica A and B are 13.34 wide and their boxes from 18.9 above the
+#   baseline, 23.4 high (draw_text.tsv), so the baseline is at 68.9, then at 68
+draw_text	-	add=tests/corpus/fonts/world.ttf	text=A\u03b1	fallback=SLWorld-Regular	font_size=20	x=10	y=50	read=blocks	U+0041 10 50 13.34 23.4;U+03B1 23.34 50.9 14 24
+draw_text	-	add=tests/corpus/fonts/world.ttf	text=AB	font=SLWorld-Regular	fallback=Helvetica	font_size=20	x=10	y=50	read=blocks	U+0041 10 50 10 24;U+0042 20 49.1 13.34 23.4
+# The first that has it: both have U+03BC, 9 wide in SLSans-Regular; only that has U+20000, from 16 above 68.9
+draw_text	-	add=tests/corpus/fonts/sans.ttf,tests/corpus/fonts/world.ttf	text=\u03bc𠀀	fallback=SLWorld-Regular,SLSans-Regular	font_size=20	x=10	y=50	read=blocks	U+03BC 10 50.9 16 24;U+20000 26 52.9 20 20
+# End places A and U+03B1, 26, in 60 from 10
+draw_text	-	add=tests/corpus/fonts/sans.ttf,tests/corpus/fonts/world.ttf	text=A\u03b1	font=SLSans-Regular	fallback=SLWorld-Regular	font_size=20	x=10	y=50	width=60	align=End	read=blocks	U+0041 44 50 12 20;U+03B1 56 48 14 24
+# Justify: Helvetica's space is 5.56 wide; A, it and U+03B1 are 32.9, so it is widened by 12.1 to fill 45
+draw_text	-	add=tests/corpus/fonts/world.ttf	text=A \u03b1 B	fallback=SLWorld-Regular	font_size=20	x=10	y=50	width=45	align=Justify	read=blocks	U+0041 10 50 13.34 23.4;U+0020 23.34 50 5.56 23.4;U+03B1 41 50.9 14 24;U+0042 10 74 13.34 23.4
+# None has U+4E00; a fallback that is neither standard nor added
+draw_text	-	add=tests/corpus/fonts/sans.ttf,tests/corpus/fonts/world.ttf	text=A\u4e00	font=SLSans-Regular	fallback=Helvetica,SLWorld-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/sans.ttf	text=A	font=SLSans-Regular	fallback=SLWorld-Regular	NotImplemented

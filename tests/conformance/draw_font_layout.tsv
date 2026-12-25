@@ -1,0 +1,13 @@
+# operation	arguments	expected
+# draw_text as draw_font_glyphs.tsv says.
+# At size 20 A, B, C and the space advance 12, 8, 7 and 5 (draw_font_blocks.tsv). AB A is 37 wide: it fits 37 and not 36.9, where it
+#   breaks at the space, which is dropped; lines are 1.2 x 20 apart by default
+draw_text	-	add=tests/corpus/fonts/sans.ttf	text=AB A	font=SLSans-Regular	font_size=20	x=10	y=50	width=37	read=blocks	U+0041 10 50 12 20;U+0042 22 50 8 20;U+0020 30 50 5 20;U+0041 35 50 12 20
+draw_text	-	add=tests/corpus/fonts/sans.ttf	text=AB A	font=SLSans-Regular	font_size=20	x=10	y=50	width=36.9	read=blocks	U+0041 10 50 12 20;U+0042 22 50 8 20;U+0041 10 74 12 20
+# Center and End place AB A, 37, and B, 8, in 60 from 10: 11.5 and 26 in, and 23 and 52
+draw_text	-	add=tests/corpus/fonts/sans.ttf	text=AB A\nB	font=SLSans-Regular	font_size=20	x=10	y=50	width=60	align=Center	read=blocks	U+0041 21.5 50 12 20;U+0042 33.5 50 8 20;U+0020 41.5 50 5 20;U+0041 46.5 50 12 20;U+0042 36 74 8 20
+draw_text	-	add=tests/corpus/fonts/sans.ttf	text=AB A\nB	font=SLSans-Regular	font_size=20	x=10	y=50	width=60	align=End	read=blocks	U+0041 33 50 12 20;U+0042 45 50 8 20;U+0020 53 50 5 20;U+0041 58 50 12 20;U+0042 62 74 8 20
+# Justify widens the 2 spaces of A B C, 37, by 10 each to fill 57; the last line stays as it is
+draw_text	-	add=tests/corpus/fonts/sans.ttf	text=A B C AB C	font=SLSans-Regular	font_size=20	x=10	y=50	width=57	align=Justify	read=blocks	U+0041 10 50 12 20;U+0020 22 50 5 20;U+0042 37 50 8 20;U+0020 45 50 5 20;U+0043 60 50 7 20;U+0041 10 74 12 20;U+0042 22 74 8 20;U+0020 30 74 5 20;U+0043 35 74 7 20
+# line_height sets the lines apart
+draw_text	-	add=tests/corpus/fonts/sans.ttf	text=A\nB	font=SLSans-Regular	font_size=20	x=10	y=50	line_height=30	read=blocks	U+0041 10 50 12 20;U+0042 10 80 8 20

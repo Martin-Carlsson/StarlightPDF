@@ -28,6 +28,7 @@ FUZZ = {
     "fuzz-fonts",
     "fuzz-fonts-2",
     "fuzz-fonts-3",
+    "fuzz-fonts-4",
     "fuzz-rebuild",
     "fuzz-redact",
     "fuzz-render",
@@ -414,6 +415,7 @@ class AreasTest(unittest.TestCase):
                 "fuzz-fonts-2",
                 "fuzz-fonts-3",
             },
+            "tests/corpus/fonts/sans.ttf": {"fuzz-fonts-4"},
             "tests/corpus/.gitattributes": set(),
         }
         for path, expected in cases.items():

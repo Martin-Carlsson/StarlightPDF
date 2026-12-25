@@ -1,0 +1,15 @@
+# operation	arguments	expected
+# add_font FONT [whole] [decoded_limit=N] [memory_budget=N] [then FONT [whole]]...: adds each font file to one new document, then
+#   gives each font's Font.info, ;-separated: BASE_FONT KIND embedded|external subset|whole. Without rendering every case passes
+#   when the first fails CapabilityMissing. The limits are the document's.
+# OpenType 1.9.1, name, ID 6 is the PostScript name; ISO 32000-2:2020, 9.7: a Type0 font, embedded as a subset unless whole.
+#   With glyf outlines, with CFF ones by name and by CID
+add_font	tests/corpus/fonts/sans.ttf	SLSans-Regular Type0 embedded subset
+add_font	tests/corpus/fonts/cff.otf	SLCff-Regular Type0 embedded subset
+add_font	tests/corpus/fonts/cid.otf	SLCid-Regular Type0 embedded subset
+add_font	tests/corpus/fonts/sans.ttf	whole	SLSans-Regular Type0 embedded whole
+# OS/2, fsType: 0x0004, preview and print, allows a subset; bit 8, 0x0100, allows none
+add_font	tests/corpus/fonts/world.ttf	SLWorld-Regular Type0 embedded subset
+add_font	tests/corpus/fonts/embedding-whole.ttf	SLWhole-Regular Type0 embedded whole
+# name: the PostScript name of the Macintosh platform alone, in ASCII
+add_font	tests/corpus/fonts/helvetica.ttf	Helvetica Type0 embedded subset

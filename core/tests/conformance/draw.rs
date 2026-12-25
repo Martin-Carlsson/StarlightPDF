@@ -2,15 +2,18 @@
 
 use starlightpdf::PdfError;
 use starlightpdf::arrange::InsertBlankPageOptions;
-use starlightpdf::document::{CreateOptions, Document, OpenOptions, PageOptions, SaveOptions};
+use starlightpdf::document::{
+    CreateOptions, Document, OpenOptions, PageOptions, SaveMode, SaveOptions,
+};
 use starlightpdf::drawing::{DrawPathOptions, DrawTextOptions};
 use starlightpdf::extract::{BlockUnit, BlocksOptions};
+use starlightpdf::input::Source;
 use starlightpdf::page::Page;
 
 use crate::render::{self, is_code};
 use crate::{
-    Case, Failure, blocks, decimal, failed, from_bytes, image_read, integer, reopen, save_bytes,
-    stamp, twice, warnings,
+    Case, Failure, blocks, decimal, failed, fonts, from_bytes, image_read, integer, reopen,
+    save_bytes, stamp, twice, warnings,
 };
 
 /// One draw of a case.
@@ -18,27 +21,64 @@ enum Draw {
     /// `draw_path`.
     Path(DrawPathOptions),
     /// `draw_text`.
-    Text(DrawTextOptions),
+    Text(Text),
 }
 
 impl Draw {
-    /// Draws on `page`.
+    /// Whether it adds fonts first.
+    const fn adds(&self) -> bool {
+        matches!(*self, Self::Text(ref text) if !text.fonts.is_empty())
+    }
+
+    /// Draws on `page` of `document`, or a page of its own, once its fonts are added.
     ///
     /// # Errors
     ///
-    /// As [`Page::draw_path`] and [`Page::draw_text`].
-    fn on(&self, page: &Page) -> Result<(), PdfError> {
-        match *self {
-            Self::Path(ref options) => page.draw_path(None, options),
-            Self::Text(ref options) => page.draw_text(None, options),
-        }
+    /// As [`attempt`], or a case failure if a font file cannot be read.
+    fn on(&self, document: &Document, page: &Page, expected: &str) -> Result<(), Failure> {
+        let text = match *self {
+            Self::Path(ref options) => {
+                return attempt(document, expected, || page.draw_path(None, options));
+            }
+            Self::Text(ref text) => text,
+        };
+        let sources: Vec<Source> = text
+            .fonts
+            .iter()
+            .map(|path| from_bytes(path))
+            .collect::<Result<_, Failure>>()?;
+        let own = text.page.map(|index| paged(document, index)).transpose()?;
+        attempt(document, expected, || {
+            fonts::add(document, &sources, text.whole)?;
+            own.as_ref().unwrap_or(page).draw_text(None, &text.options)
+        })
     }
 
     /// Takes the option `key` with its `value`; `None` when either is bad.
-    fn set(&mut self, key: &str, value: &str) -> Option<()> {
+    fn set(&mut self, key: &str, value: Option<&str>) -> Option<()> {
+        match (self, value) {
+            (&mut Self::Path(ref mut options), Some(given)) => set_path(options, key, given),
+            (&mut Self::Text(ref mut text), None) if key == "whole" => {
+                text.whole = true;
+                Some(())
+            }
+            (&mut Self::Text(ref mut text), Some(given)) => {
+                match key {
+                    "add" => text.fonts = given.split(',').map(String::from).collect(),
+                    "page" => text.page = Some(integer(given)?),
+                    _ => return set_text(&mut text.options, key, given),
+                }
+                Some(())
+            }
+            (&mut (Self::Path(_) | Self::Text(_)), None) => None,
+        }
+    }
+
+    /// Whether `whole` comes with `add=`.
+    const fn sound(&self) -> bool {
         match *self {
-            Self::Path(ref mut options) => set_path(options, key, value),
-            Self::Text(ref mut options) => set_text(options, key, value),
+            Self::Path(_) => true,
+            Self::Text(ref text) => !text.whole || !text.fonts.is_empty(),
         }
     }
 }
@@ -46,8 +86,12 @@ impl Draw {
 /// What a case asks.
 #[derive(Default)]
 struct Request {
+    /// `at=`.
+    at: String,
     /// The draws, in order.
     draws: Vec<Draw>,
+    /// `find=`.
+    find: Vec<Vec<u8>>,
     /// `fit=`.
     fit: Option<u32>,
     /// `index=`.
@@ -67,7 +111,9 @@ impl Request {
             let mut draw = blank();
             let mut own = Vec::new();
             for arg in given {
-                let (key, value) = arg.split_once('=')?;
+                let (key, value) = arg
+                    .split_once('=')
+                    .map_or((*arg, None), |(name, text)| (name, Some(text)));
                 let keys = if request.set(key, value)? {
                     &mut whole
                 } else {
@@ -85,20 +131,38 @@ impl Request {
     }
 
     /// Whether `key` is one of the case rather than of a draw, then taken with its `value`; `None` when that is bad.
-    fn set(&mut self, key: &str, value: &str) -> Option<bool> {
+    fn set(&mut self, key: &str, given: Option<&str>) -> Option<bool> {
+        let Some(value) = given else {
+            return Some(false);
+        };
         match key {
+            "at" => self.at = String::from(value),
+            "find" => self.find = fonts::finds(value)?,
             "fit" => self.fit = Some(integer(value)?),
             "index" => self.index = Some(integer(value)?),
             "page_height" => self.page.height = Some(decimal(value)?),
             "page_width" => self.page.width = Some(decimal(value)?),
             "read" => {
-                matches!(value, "blocks" | "render").then_some(())?;
+                matches!(value, "blocks" | "font" | "fonts" | "program" | "render").then_some(())?;
                 self.read = String::from(value);
             }
             _ => return Some(false),
         }
         Some(true)
     }
+}
+
+/// A `draw_text` of a case.
+#[derive(Default)]
+struct Text {
+    /// `add=`: the paths of the fonts to add first.
+    fonts: Vec<String>,
+    /// The options.
+    options: DrawTextOptions,
+    /// `page=`: the page to draw on, not the case's.
+    page: Option<u32>,
+    /// `whole`: whether to add them so.
+    whole: bool,
 }
 
 /// Runs `draw` on a page of `document`.
@@ -142,7 +206,7 @@ pub(crate) fn call(
 ) -> Result<String, String> {
     let blank = || {
         if operation == "draw_text" {
-            Draw::Text(DrawTextOptions::default())
+            Draw::Text(Text::default())
         } else {
             Draw::Path(DrawPathOptions::default())
         }
@@ -151,6 +215,9 @@ pub(crate) fn call(
         .filter(|request| {
             let sized = request.page.width.is_some() || request.page.height.is_some();
             (request.fit.is_none() || request.read == "render")
+                && request.draws.iter().all(Draw::sound)
+                && request.at.is_empty() == (request.read != "font")
+                && request.find.is_empty() == (request.read != "program")
                 && !(if relative == "-" {
                     request.index.is_some()
                 } else {
@@ -167,25 +234,33 @@ pub(crate) fn call(
 
 /// Draws `request`'s draws in order on its page of the PDF at `relative`, or `-`, and reads as [`read`].
 ///
+/// Where a draw adds fonts, a new document is saved and opened first, and an incremental save must read as a rewrite.
+///
 /// # Errors
 ///
 /// The failure of the first call that fails, or a case failure as [`attempt`] and [`read`] give or, without rendering,
 /// for a text drawn or failing otherwise than `CapabilityMissing`.
 fn drawn(relative: &str, request: &Request, expected: &str) -> Result<String, Failure> {
     let index = request.index.unwrap_or(0);
+    let adds = request.draws.iter().any(Draw::adds);
     let (document, page) = if relative == "-" {
-        let document = Document::create(None, &CreateOptions::default())?;
-        let page = document.insert_blank_page(&request.page)?;
-        (document, page)
+        let blank = Document::create(None, &CreateOptions::default())?;
+        let page = blank.insert_blank_page(&request.page)?;
+        if adds {
+            let bytes = save_bytes(&blank, &SaveOptions::default(), None)?;
+            let document = reopen(bytes, &Case::default())?;
+            let opened = paged(&document, 0)?;
+            (document, opened)
+        } else {
+            (blank, page)
+        }
     } else {
         let document = Document::open(&from_bytes(relative)?, None, &OpenOptions::default())?;
-        let mut options = PageOptions::default();
-        options.index = index;
-        let page = document.page(&options)?;
+        let page = paged(&document, index)?;
         (document, page)
     };
     for draw in &request.draws {
-        let outcome = attempt(&document, expected, || draw.on(&page));
+        let outcome = draw.on(&document, &page, expected);
         if !cfg!(feature = "rendering") && matches!(draw, Draw::Text(_)) {
             let error = match outcome {
                 Ok(()) => None,
@@ -196,7 +271,24 @@ fn drawn(relative: &str, request: &Request, expected: &str) -> Result<String, Fa
         }
         outcome?;
     }
-    read(&document, index, &request.read, request.fit, expected)
+    let seen = |saved: &Document| match request.read.as_str() {
+        "font" => fonts::entries(saved, index, &request.at),
+        "fonts" => fonts::held(saved),
+        "program" => fonts::program(saved, index, &request.find),
+        way => shown(saved, index, way, request.fit, expected),
+    };
+    let mut save = SaveOptions::default();
+    let rewritten = resaved(&document, &save, seen)?;
+    if adds {
+        save.mode = SaveMode::Incremental;
+        let updated = resaved(&document, &save, seen)?;
+        if updated != rewritten {
+            return Err(Failure::Case(format!(
+                "'{rewritten}' of a rewrite, '{updated}' of an incremental save"
+            )));
+        }
+    }
+    Ok(rewritten)
 }
 
 /// A real as [`decimal`] takes, `NaN`, `Infinity` or `-Infinity`.
@@ -209,15 +301,22 @@ pub(crate) fn number(text: &str) -> Option<f64> {
     }
 }
 
-/// Saves `document` twice, reopens it strict and reads `way` of page `index`, which must leave no warning.
-///
-/// `render`, its pixels as [`render::shown_at`] gives them; `blocks`, its characters as a `blocks` case gives them;
-/// `matrix`, as [`image_read`] gives it; `artifact`, as [`stamp::artifact`] does; empty, `ok`.
+/// Page `index` of `document`.
 ///
 /// # Errors
 ///
-/// The failure of the first call that fails, or a case failure if two saves differ, there is a warning, or as
-/// [`render::shown_at`], [`image_read`] and [`stamp::artifact`] give.
+/// As [`Document::page`].
+fn paged(document: &Document, index: u32) -> Result<Page, PdfError> {
+    let mut options = PageOptions::default();
+    options.index = index;
+    document.page(&options)
+}
+
+/// Reads as [`shown`] what [`resaved`] gives of a rewrite of `document`.
+///
+/// # Errors
+///
+/// As [`resaved`] and [`shown`].
 pub(crate) fn read(
     document: &Document,
     index: u32,
@@ -225,23 +324,28 @@ pub(crate) fn read(
     fit: Option<u32>,
     expected: &str,
 ) -> Result<String, Failure> {
+    resaved(document, &SaveOptions::default(), |saved| {
+        shown(saved, index, way, fit, expected)
+    })
+}
+
+/// Saves `document` twice with `options`, reopens it strict and gives what `seen` does, which must leave no warning.
+///
+/// # Errors
+///
+/// The failure of the first call that fails, or a case failure if two saves differ, there is a warning or as `seen`
+/// gives.
+fn resaved(
+    document: &Document,
+    options: &SaveOptions,
+    seen: impl FnOnce(&Document) -> Result<String, Failure>,
+) -> Result<String, Failure> {
     let strict = Case {
         strict: true,
         ..Case::default()
     };
-    let bytes = twice(document, &SaveOptions::default(), None, &strict)?;
-    let saved = reopen(bytes, &strict)?;
-    let value = match way {
-        "render" => render::shown_at(&saved, index, fit, expected)?,
-        "blocks" => {
-            let mut options = BlocksOptions::default();
-            options.unit = BlockUnit::Character;
-            blocks::blocks(&saved, index, options)?
-        }
-        "matrix" => image_read(&saved, index, way)?,
-        "artifact" => stamp::artifact(&saved, index)?,
-        _ => String::from("ok"),
-    };
+    let saved = reopen(twice(document, options, None, &strict)?, &strict)?;
+    let value = seen(&saved)?;
     let found = warnings("warnings", &strict, &saved)?;
     if found == "none" {
         Ok(value)
@@ -288,6 +392,35 @@ fn set_text(options: &mut DrawTextOptions, key: &str, value: &str) -> Option<()>
         _ => return None,
     }
     Some(())
+}
+
+/// `way` of page `index` of `saved`.
+///
+/// `render`, its pixels as [`render::shown_at`] gives them; `blocks`, its characters as a `blocks` case gives them;
+/// `matrix`, as [`image_read`] gives it; `artifact`, as [`stamp::artifact`] does; empty, `ok`.
+///
+/// # Errors
+///
+/// The failure of the first call that fails, or a case failure as [`render::shown_at`], [`image_read`] and
+/// [`stamp::artifact`] give.
+fn shown(
+    saved: &Document,
+    index: u32,
+    way: &str,
+    fit: Option<u32>,
+    expected: &str,
+) -> Result<String, Failure> {
+    match way {
+        "render" => render::shown_at(saved, index, fit, expected),
+        "blocks" => {
+            let mut options = BlocksOptions::default();
+            options.unit = BlockUnit::Character;
+            Ok(blocks::blocks(saved, index, options)?)
+        }
+        "matrix" => image_read(saved, index, way),
+        "artifact" => stamp::artifact(saved, index),
+        _ => Ok(String::from("ok")),
+    }
 }
 
 /// `text` with `\\` as a backslash, `\n` as a line feed and `\uXXXX` as that code point; `None` for another escape.

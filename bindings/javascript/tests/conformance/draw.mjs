@@ -1,5 +1,6 @@
 // Runs `draw_path`, `draw_text` and `stamp` cases, and reads what a page gives after a draw, saved and reopened strict.
 import { listed } from "./blocks.mjs";
+import { entries, finds, held, program } from "./fonts.mjs";
 import { missing, shownAt } from "./render.mjs";
 import {
   FAMILIES,
@@ -23,18 +24,20 @@ import {
 
 /**
  * @import { Environment } from "../runner.mjs"
- * @import { Api, Document, DrawPathOptions, DrawTextOptions, InsertBlankPageOptions, Page, StampOptions } from "../api.mts"
+ * @import { Api, Document, DrawPathOptions, DrawTextOptions, InsertBlankPageOptions, Page, Source, StampOptions } from "../api.mts"
  * @typedef {Map<string, (text: string) => unknown>} Grammar The value each key takes.
  */
 
 /** The keys of the case rather than of a draw. @type {Grammar} */
 const CASE = new Map(
   /** @type {[string, (text: string) => unknown][]} */ ([
+    ["at", String],
+    ["find", finds],
     ["fit", (text) => integer(text, U32)],
     ["index", (text) => integer(text, U32)],
     ["page_height", real],
     ["page_width", real],
-    ["read", oneOf(["blocks", "render"])],
+    ["read", oneOf(["blocks", "font", "fonts", "program", "render"])],
   ]),
 );
 /** The options of each operation's draw. @type {Map<string, Grammar>} */
@@ -81,6 +84,7 @@ const DRAWS = new Map([
     "draw_text",
     new Map(
       /** @type {[string, (text: string) => unknown][]} */ ([
+        ["add", listOf(String, ",", false)],
         ["align", oneOf(["Center", "End", "Justify", "Start"])],
         ["color", String],
         ["direction", oneOf(["Auto", "LeftToRight", "RightToLeft", "Vertical"])],
@@ -89,6 +93,7 @@ const DRAWS = new Map([
         ["font_size", number],
         ["line_height", number],
         ["opacity", number],
+        ["page", (text) => integer(text, U32)],
         ["text", unescaped],
         ["width", number],
         ["x", number],
@@ -101,6 +106,7 @@ const DRAWS = new Map([
 /** The options of a stamp, its image and progress, and what its cases read. @type {Grammar} */
 const STAMP = new Map(
   /** @type {[string, (text: string) => unknown][]} */ ([
+    ["add", listOf(String, ",", false)],
     ["anchor", oneOf(["Bottom", "BottomLeft", "BottomRight", "Center", "Left", "Right", "Top", "TopLeft", "TopRight"])],
     ["bates_start", (text) => integer(text)],
     ["cancel", (text) => integer(text)],
@@ -118,6 +124,8 @@ const STAMP = new Map(
     ["width", number],
   ]),
 );
+/** What `whole`, the key of a text draw without a value, means. @type {Map<string, unknown>} */
+const WHOLE = new Map([["whole", true]]);
 /** What each key of a stamp without a value means. @type {Map<string, unknown>} */
 const FLAGS = new Map(
   /** @type {[string, unknown][]} */ ([
@@ -125,6 +133,13 @@ const FLAGS = new Map(
     ["under", true],
   ]),
 );
+
+/** What only a `read=` of the case takes, which `font` and `program` need. */
+const NEEDS = /** @type {const} */ ([
+  ["at", "font", true],
+  ["find", "program", true],
+  ["fit", "render", false],
+]);
 
 /** `real`, or `NaN`, `Infinity` or `-Infinity`. @type {(text: string) => number} */
 export function number(text) {
@@ -214,7 +229,7 @@ export async function attempt(api, document, expected, draw) {
 async function begun(api, environment, path, asked) {
   const blank = path === "-";
   if (
-    (asked.has("fit") && asked.get("read") !== "render") ||
+    NEEDS.some(([key, way, needed]) => (asked.get("read") === way ? needed && !asked.has(key) : asked.has(key))) ||
     (blank ? asked.has("index") : asked.has("pageHeight") || asked.has("pageWidth"))
   ) {
     throw new Error("bad arguments");
@@ -239,9 +254,19 @@ async function begun(api, environment, path, asked) {
   return { document, index, page };
 }
 
+/** Sources of the font files at `paths`, if any. @type {(api: Api, environment: Environment, paths: unknown) => Promise<Source[]>} */
+async function fontsOf(api, environment, paths) {
+  const sources = [];
+  for (const path of /** @type {string[]} */ (paths ?? [])) {
+    sources.push(await api.Source.fromBytes(await environment.bytes(path)));
+  }
+  return sources;
+}
+
 /**
  * Draws as the options after the PDF first in `args`, or `-` for a new document of one page, say, saves, reopens strict
- * and reads; without rendering every `draw_text` case passes on `CapabilityMissing`.
+ * and reads; where a draw adds fonts, a new document is saved and opened first, and an incremental save must read as a
+ * rewrite. Without rendering every `draw_text` case passes on `CapabilityMissing`.
  * @type {(api: Api, environment: Environment, operation: string, args: string[], expected: string) => Promise<string>}
  */
 export async function draw(api, environment, operation, args, expected) {
@@ -249,29 +274,46 @@ export async function draw(api, environment, operation, args, expected) {
   if (path === undefined) {
     throw new Error("takes a path");
   }
-  const { asked, draws } = request(rest, DRAWS.get(operation) ?? new Map());
-  const { document, index, page } = await begun(api, environment, path, asked);
+  const writes = operation === "draw_text";
+  const { asked, draws } = request(rest, DRAWS.get(operation) ?? new Map(), writes ? WHOLE : undefined);
+  if (!writes && ["font", "fonts", "program"].includes(String(asked.get("read")))) {
+    throw new Error("bad arguments");
+  }
+  const adds = draws.some((drawing) => drawing.has("add"));
+  let { document, index, page } = await begun(api, environment, path, asked);
+  if (adds && path === "-") {
+    document = await reopen(api, await snapshot(api, document), new Map());
+    page = await document.page({ index });
+  }
   const capable = (await api.capabilities()).includes("Rendering");
   for (const drawing of draws) {
-    const options = Object.fromEntries(drawing);
-    const drawn = attempt(api, document, expected, async () =>
-      operation === "draw_text"
-        ? page.drawText(null, /** @type {DrawTextOptions} */ (options))
-        : page.drawPath(null, /** @type {DrawPathOptions} */ (options)),
-    );
-    if (operation === "draw_text" && !capable) {
+    const { add, page: own, whole, ...options } = Object.fromEntries(drawing);
+    if (whole === true && add === undefined) {
+      throw new Error("whole needs add=");
+    }
+    const sources = await fontsOf(api, environment, add);
+    const on = own === undefined ? page : await document.page({ index: /** @type {number} */ (own) });
+    const drawn = attempt(api, document, expected, async () => {
+      for (const source of sources) {
+        await document.addFont(source, { whole: whole === true });
+      }
+      return writes
+        ? on.drawText(null, /** @type {DrawTextOptions} */ (options))
+        : on.drawPath(null, /** @type {DrawPathOptions} */ (options));
+    });
+    if (writes && !capable) {
       return missing(api, drawn, expected);
     }
     await drawn;
   }
-  return read(
-    api,
-    document,
-    index,
-    /** @type {string | undefined} */ (asked.get("read")),
-    /** @type {number | undefined} */ (asked.get("fit")),
-    expected,
-  );
+  const value = await read(api, document, index, asked, expected);
+  if (adds) {
+    const updated = await read(api, document, index, asked, expected, new Map([["mode", "Incremental"]]));
+    if (updated !== value) {
+      throw new Error(`'${value}' of a rewrite, '${updated}' of an incremental save`);
+    }
+  }
+  return value;
 }
 
 /**
@@ -290,26 +332,30 @@ export async function stamp(api, environment, args, expected) {
   /** @type {Uint8Array | null} */
   let bytes = null;
   for (const drawing of draws) {
-    const { cancel, image, ...options } = /** @type {StampOptions & { cancel?: number, image?: string }} */ (
-      Object.fromEntries(drawing)
-    );
+    const { add, cancel, image, ...options } =
+      /** @type {StampOptions & { add?: string[], cancel?: number, image?: string }} */ (Object.fromEntries(drawing));
+    const fonts = await fontsOf(api, environment, add);
     bytes = image === undefined ? null : await environment.bytes(image);
     const source = bytes === null ? null : await api.Source.fromBytes(bytes);
     const progress = cancel === undefined ? null : bounded(cancel);
-    const stamped = attempt(api, document, expected, async () => document.stamp(source, progress, options));
+    const stamped = attempt(api, document, expected, async () => {
+      for (const font of fonts) {
+        await document.addFont(font);
+      }
+      return document.stamp(source, progress, options);
+    });
     if (!capable && source === null && (options.text ?? "") !== "") {
       return missing(api, stamped, expected);
     }
     await stamped;
   }
-  const way = /** @type {string | undefined} */ (asked.get("read"));
-  if (way === "copies") {
+  if (asked.get("read") === "copies") {
     if (bytes === null) {
       throw new Error("read=copies needs image=");
     }
     return copies(await twice(api, document, new Map()), bytes);
   }
-  return read(api, document, index, way, /** @type {number | undefined} */ (asked.get("fit")), expected);
+  return read(api, document, index, asked, expected);
 }
 
 /** How often `image` is, byte for byte, in `saved`. @type {(saved: Uint8Array, image: Uint8Array) => string} */
@@ -356,23 +402,31 @@ async function artifact(api, document, index) {
 }
 
 /**
- * Page `index` of `document`, saved twice alike and reopened strict, which must leave no warning, read as `way`:
- * `render`, its pixels as `shownAt` gives them; `blocks`, its characters; `matrix`, the CTM at each `Do`; `artifact`,
- * as `artifact` gives; undefined, `ok`.
- * @type {(api: Api, document: Document, index: number, way: string | undefined, fit: number | undefined, expected: string) => Promise<string>}
+ * Page `index` of `document`, saved twice alike with the save options `saving` and reopened strict, which must leave no
+ * warning, read as `read=` of `asked` says: `render`, its pixels as `shownAt` gives them, with `fit=`; `blocks`, its
+ * characters; `matrix`, the CTM at each `Do`; `artifact`, as `artifact` gives; `font` with `at=`, `fonts` and `program`
+ * with `find=`, as `entries`, `held` and `program` do; none, `ok`.
+ * @type {(api: Api, document: Document, index: number, asked: Map<string, unknown>, expected: string, saving?: Map<string, string>) => Promise<string>}
  */
-export async function read(api, document, index, way, fit, expected) {
+export async function read(api, document, index, asked, expected, saving = new Map()) {
   const strict = new Map([["strict", ""]]);
-  const saved = await reopen(api, await twice(api, document, new Map(), strict), strict);
+  const saved = await reopen(api, await twice(api, document, saving, strict), strict);
+  const way = asked.get("read");
   let value = "ok";
   if (way === "render") {
-    value = await shownAt(api, saved, index, fit, expected);
+    value = await shownAt(api, saved, index, /** @type {number | undefined} */ (asked.get("fit")), expected);
   } else if (way === "blocks") {
     value = await listed(await saved.page({ index }), "Character");
   } else if (way === "matrix") {
     value = await imageRead(api, saved, index, way);
   } else if (way === "artifact") {
     value = await artifact(api, saved, index);
+  } else if (way === "font") {
+    value = await entries(saved, index, /** @type {string} */ (asked.get("at")));
+  } else if (way === "fonts") {
+    value = await held(api, saved);
+  } else if (way === "program") {
+    value = await program(api, saved, index, /** @type {Uint8Array[]} */ (asked.get("find")));
   }
   const found = await FAMILIES.get("warnings")?.read(api, saved, strict, async () => {});
   if (found !== "none") {

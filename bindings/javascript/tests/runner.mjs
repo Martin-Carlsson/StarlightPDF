@@ -10,6 +10,7 @@ import { insertPages } from "./conformance/insert.mjs";
 import { blocks } from "./conformance/blocks.mjs";
 import { convertTo } from "./conformance/convert.mjs";
 import { bookmarks } from "./conformance/bookmarks.mjs";
+import { addFont } from "./conformance/fonts.mjs";
 import { fields } from "./conformance/forms.mjs";
 import { attempt, draw, number, read as readDrawn, stamp } from "./conformance/draw.mjs";
 import { search } from "./conformance/search.mjs";
@@ -62,6 +63,7 @@ const FLAGS = new Set([
   "sha256",
   "strict",
   "unlzw",
+  "whole",
   "whole_words",
 ]);
 /** Each `box=` value. */
@@ -809,7 +811,7 @@ const VALUES = new Map(
 );
 
 /** The bytes of whole hex pairs `text`, which may be empty when `empty`. @type {(text: string, empty: boolean) => Uint8Array} */
-function hexBytes(text, empty) {
+export function hexBytes(text, empty) {
   if (!(empty && text === "") && !HEX.test(text)) {
     throw new Error(`bad hex '${text}'`);
   }
@@ -1655,7 +1657,7 @@ async function drawn(api, environment, args, expected) {
     await attempt(api, document, expected, async () => created.drawImage(image, mask, null, drawing));
   }
   if (read === "render") {
-    return readDrawn(api, document, index, read, undefined, expected);
+    return readDrawn(api, document, index, new Map([["read", read]]), expected);
   }
   return imageRead(api, await reopen(api, await twice(api, document, new Map()), given), index, read);
 }
@@ -1844,9 +1846,16 @@ async function check(api, environment, operation, args, expected) {
       ].includes(name));
   if (
     !known &&
-    !["create", "draw_image", "draw_path", "draw_text", "header_version", "insert_blank_page", "stamp"].includes(
-      operation,
-    )
+    ![
+      "add_font",
+      "create",
+      "draw_image",
+      "draw_path",
+      "draw_text",
+      "header_version",
+      "insert_blank_page",
+      "stamp",
+    ].includes(operation)
   ) {
     return `unknown operation '${operation}'`;
   }
@@ -1882,6 +1891,8 @@ async function check(api, environment, operation, args, expected) {
       actual = await inserted(api, args);
     } else if (operation === "create") {
       actual = await created(api, args);
+    } else if (operation === "add_font") {
+      actual = await addFont(api, environment, args, expected);
     } else if (operation === "draw_image") {
       actual = await drawn(api, environment, args, expected);
     } else if (operation === "draw_path" || operation === "draw_text") {

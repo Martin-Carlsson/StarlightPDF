@@ -1,0 +1,21 @@
+# operation	arguments	expected
+# draw_text as draw_font_glyphs.tsv says.
+# ISO 32000-2:2020, 9.9.2: the program holds the glyphs drawn, on any page, and no other. The points of a glyph's rectangle tell it
+#   (OpenType 1.9.1, glyf): x to the width, back by nothing, y up by the height: of A, B and U+20000
+draw_text	-	add=tests/corpus/fonts/sans.ttf	text=A	font=SLSans-Regular	read=program	find=01f40000000002bc,012c0000000002bc,0384000000000320	present absent absent
+draw_text	tests/corpus/stamp/pages.pdf	add=tests/corpus/fonts/sans.ttf	text=A	font=SLSans-Regular	page=0	then	text=B	font=SLSans-Regular	page=1	read=program	find=01f40000000002bc,012c0000000002bc,0384000000000320	present present absent
+# The charstrings of A and B: height vlineto, width hlineto (Adobe TN 5177, 4.1); the CID-keyed font shows B
+draw_text	-	add=tests/corpus/fonts/cff.otf	text=A	font=SLCff-Regular	read=program	find=1c02bc071c01f406,1c02bc071c012c06	present absent
+draw_text	-	add=tests/corpus/fonts/cid.otf	text=B	font=SLCid-Regular	read=program	find=1c02bc071c01f406,1c02bc071c012c06	absent present
+# The tag, one in all names: of the font, its CIDFont and its descriptor
+draw_text	-	add=tests/corpus/fonts/sans.ttf	text=A	font=SLSans-Regular	read=font	at=BaseFont,DescendantFonts/0/BaseFont,DescendantFonts/0/FontDescriptor/FontName	TAG+SLSans-Regular TAG+SLSans-Regular TAG+SLSans-Regular
+# Whole: every glyph and no tag; also asked for once A is drawn, and where fsType bit 8 forbids a subset
+draw_text	-	add=tests/corpus/fonts/sans.ttf	whole	text=A	font=SLSans-Regular	read=program	find=01f40000000002bc,012c0000000002bc,0384000000000320	present present present
+draw_text	-	add=tests/corpus/fonts/sans.ttf	whole	text=A	font=SLSans-Regular	read=font	at=BaseFont,DescendantFonts/0/BaseFont,DescendantFonts/0/FontDescriptor/FontName	SLSans-Regular SLSans-Regular SLSans-Regular
+draw_text	-	add=tests/corpus/fonts/sans.ttf	text=A	font=SLSans-Regular	then	add=tests/corpus/fonts/sans.ttf	whole	text=A	font=SLSans-Regular	read=program	find=01f40000000002bc,012c0000000002bc,0384000000000320	present present present
+draw_text	-	add=tests/corpus/fonts/sans.ttf	text=A	font=SLSans-Regular	then	add=tests/corpus/fonts/sans.ttf	whole	text=A	font=SLSans-Regular	read=font	at=BaseFont,DescendantFonts/0/BaseFont,DescendantFonts/0/FontDescriptor/FontName	SLSans-Regular SLSans-Regular SLSans-Regular
+draw_text	-	add=tests/corpus/fonts/embedding-whole.ttf	text=A	font=SLWhole-Regular	read=program	find=01f40000000002bc,012c0000000002bc	present present
+draw_text	-	add=tests/corpus/fonts/embedding-whole.ttf	text=A	font=SLWhole-Regular	read=font	at=BaseFont,DescendantFonts/0/BaseFont,DescendantFonts/0/FontDescriptor/FontName	SLWhole-Regular SLWhole-Regular SLWhole-Regular
+draw_text	-	add=tests/corpus/fonts/cff.otf	whole	text=A	font=SLCff-Regular	read=program	find=1c02bc071c01f406,1c02bc071c012c06	present present
+# A draw that fails at U+4E2D leaves no B in the font
+draw_text	-	add=tests/corpus/fonts/sans.ttf	text=A	font=SLSans-Regular	then	text=B\u4e2d	font=SLSans-Regular	Unsupported

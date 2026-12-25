@@ -1,0 +1,8 @@
+# operation	arguments	expected
+# add_font as add_font.tsv says.
+# The font file counts as decoded data: 1120 bytes at the limit and one past it
+add_font	tests/corpus/fonts/sans.ttf	decoded_limit=1120	SLSans-Regular Type0 embedded subset
+add_font	tests/corpus/fonts/sans.ttf	decoded_limit=1119	LimitExceeded
+# It is held, so 100880 bytes do not fit a budget of 65,536 but do one of 4 MiB
+add_font	tests/corpus/fonts/large.ttf	memory_budget=65536	BudgetExceeded
+add_font	tests/corpus/fonts/large.ttf	memory_budget=4194304	SLLarge-Regular Type0 embedded subset
