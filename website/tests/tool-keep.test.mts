@@ -747,20 +747,31 @@ it("a file kept when no tick box could be filled is asked about again, once", { 
       await page.choose(file);
       await kept(page, name);
       await saved(page);
-      await page.run(`const home = await (await navigator.storage.getDirectory()).getDirectoryHandle("desk");
+      const rewrite = async (change: string) =>
+        await page.run(`const home = await (await navigator.storage.getDirectory()).getDirectoryHandle("desk");
 const handle = await home.getFileHandle("desk.json");
 const desk = JSON.parse(await (await handle.getFile()).text());
 for (const source of desk.sources) {
-  delete source.fills;
-  source.fillable = false;
+  ${change}
 }
 const writable = await handle.createWritable();
 await writable.write(JSON.stringify(desk));
 await writable.close();`);
+      await rewrite("delete source.fills; source.fillable = false;");
       await page.reload();
       const off = `[...document.querySelectorAll(".console button")].find((key) => nameOf(key) === "Fill form")?.ariaDisabled === "true"`;
       assert.equal(await page.settled(off, !fills), !fills, name);
       await stored(page, `found["desk/desk.json"]?.includes('"fills":${fills}')`);
+      // The answer kept now is taken, though it is false.
+      await rewrite(`source.fills = ${!fills};`);
+      await page.reload();
+      await kept(page, name);
+      // Written after anything asked.
+      await page.pick(name, 1);
+      await page.click("Rotate right");
+      await saved(page);
+      assert.equal(await page.settled(off, fills), fills, name);
+      await stored(page, `found["desk/desk.json"]?.includes('"fills":${!fills}')`);
     });
   }
 });

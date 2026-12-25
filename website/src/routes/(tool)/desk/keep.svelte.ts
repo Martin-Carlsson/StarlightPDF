@@ -379,14 +379,18 @@ class Keeper {
       }
     }
     await this.#tidy(store);
-    // Not waited for. Before any write, as one may delete what this reads.
-    this.#do(async () => {
-      for (const source of new Set(files.flatMap(sourcesOf))) {
-        if (source.kind === "pdf") {
-          await learnForm(source);
-        }
-      }
-    });
+    // Not waited for.
+    this.#learn([...new Set(files.flatMap(sourcesOf))].filter((source) => source.kind === "pdf"));
+  }
+
+  /** Learns of the forms of `sources`, one at a time, so that a write waits for one at most. */
+  #learn([source, ...rest]: readonly PdfSource[]): void {
+    if (source) {
+      this.#do(async () => {
+        await learnForm(source);
+        this.#learn(rest);
+      });
+    }
   }
 
   /**
