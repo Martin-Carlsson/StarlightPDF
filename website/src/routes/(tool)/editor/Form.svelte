@@ -16,7 +16,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Textarea } from "@ui-sdk/svelte/textarea";
 import Icon from "../parts/Icon.svelte";
 import { asking } from "./asking.ts";
-import { isOn, offOf } from "./fields.ts";
+import { isOn, offOf, stateOf } from "./fields.ts";
+import { isButton } from "./fillable.ts";
 import type { HeldField, Session } from "./session.svelte.ts";
 import Told from "./Told.svelte";
 
@@ -31,9 +32,12 @@ const { busy, session }: Props = $props();
 const fields = $derived(session.fieldsHere?.filter(({ change }) => change !== null) ?? null);
 const others = $derived(session.fields.some(({ file, page }) => file === session.file && page !== session.page));
 
-function what({ box: _, field: { kind, required, why }, page }: HeldField): string {
+function what(one: HeldField): string {
+  const { change, field, page } = one;
+  const { kind, required, value, why } = field;
   const parts = [
     why,
+    why === null && isButton(kind) && change === undefined && isOdd(one) && `“${value}” is none of its choices`,
     required && "Required",
     page === null && "Shows on no page",
     why === null && kind === "List" && "At least one",
@@ -41,10 +45,16 @@ function what({ box: _, field: { kind, required, why }, page }: HeldField): stri
   return parts.filter((part) => typeof part === "string").join(". ");
 }
 
-/** The choices of a field, and what it has if that is none of them. */
-function choicesOf({ change, field: { choices, value } }: HeldField): readonly string[] {
-  const now = change ?? value;
-  return choices.includes(now) || now === "" ? choices : [now, ...choices];
+/** Whether a field has in its file what is none of its choices. */
+function isOdd({ field }: HeldField): boolean {
+  const { choices, kind, value } = field;
+  return value !== "" && !choices.includes(value) && (!isButton(kind) || isOn(field, value));
+}
+
+/** The choices of a field, and what it has in its file if that is none of them. */
+function choicesOf(one: HeldField): readonly string[] {
+  const { choices, value } = one.field;
+  return isOdd(one) ? [value, ...choices] : choices;
 }
 
 /** Changes which boxes of a field are ticked: of a checkbox, whose boxes look on in ways of their own, one at most. */
@@ -66,9 +76,9 @@ function point({ id, page }: HeldField): void {
   {const value = $derived(one.change ?? one.field.value)}
   {const disabled = $derived((why ?? busy) !== null)}
   {const [first, second] = $derived(one.field.choices)}
-  {#if kind === "Checkbox" && second === undefined}
+  {#if kind === "Checkbox" && second === undefined && (first === undefined || !isOdd(one))}
     <Checkbox
-      checked={isOn(value)}
+      checked={isOn(one.field, value)}
       {disabled}
       onfocus={() => point(one)}
       onCheckedChange={(next) => session.amend(one, next && first !== undefined ? first : offOf(one.field))}
@@ -77,30 +87,31 @@ function point({ id, page }: HeldField): void {
       <CheckboxIndicator><Icon name="check" /></CheckboxIndicator>
     </Checkbox>
   {:else if kind === "Checkbox" || (kind === "List" && many)}
-    {const ticked = $derived(kind === "Checkbox" ? [value].filter(isOn) : value === "" ? [] : value.split("\n"))}
+    {const isTick = $derived(kind === "Checkbox")}
+    {const ticked = $derived(isTick ? (isOn(one.field, value) ? [value] : []) : value === "" ? [] : value.split("\n"))}
     <CheckboxGroup {disabled} value={ticked} onValueChange={(next) => tick(one, ticked, next)}>
-      {#each one.field.choices as choice, index (choice)}
+      {#each isTick ? choicesOf(one) : one.field.choices as choice, index (choice)}
         <Label>
           <Checkbox value={choice} onfocus={() => point(one)} {@attach index === 0 && asking(session, one.id)}>
             <CheckboxIndicator><Icon name="check" /></CheckboxIndicator>
           </Checkbox>
-          {choice}
+          {stateOf(choice)}
         </Label>
       {/each}
     </CheckboxGroup>
   {:else if kind === "Radio"}
     <RadioGroup
       {disabled}
-      value={isOn(value) ? value : null}
+      value={isOn(one.field, value) ? value : null}
       onValueChange={(next) => next !== null && session.amend(one, next)}
     >
-      {#each choicesOf(one).filter(isOn) as choice, index (choice)}
-        {const asked = $derived(isOn(value) ? choice === value : index === 0)}
+      {#each choicesOf(one) as choice, index (choice)}
+        {const asked = $derived(isOn(one.field, value) ? choice === value : index === 0)}
         <Label>
           <Radio value={choice} onfocus={() => point(one)} {@attach asked && asking(session, one.id)}>
             <RadioIndicator />
           </Radio>
-          {choice}
+          {stateOf(choice)}
         </Label>
       {:else}
         <Radio aria-label={one.name} value=""><RadioIndicator /></Radio>
@@ -175,7 +186,11 @@ function point({ id, page }: HeldField): void {
     {#each fields as one, index (one.id)}
       {const about = $derived(what(one))}
       {const before = $derived(fields[index - 1])}
-      <li data-current={session.selected === one.id ? "" : undefined}>
+      <!-- One that cannot be filled has nothing to focus. -->
+      <li
+        data-current={session.selected === one.id ? "" : undefined}
+        {@attach one.field.why !== null && asking(session, one.id)}
+      >
         <Field invalid={one.problem !== null}>
           <FieldLabel>{one.name}</FieldLabel>
           {@render control(one)}

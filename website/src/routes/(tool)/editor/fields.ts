@@ -40,14 +40,19 @@ export function lostForm(file: DeskFile): boolean {
   );
 }
 
-/** Whether a checkbox or a radio group with `value` has one on. */
-export function isOn(value: string): boolean {
-  return value !== "" && value !== OFF;
+/** Whether `value` has the checkbox or radio group `field` on; none is off, but for a state of the empty name. */
+export function isOn({ choices }: SourceField, value: string): boolean {
+  return value !== OFF && (value !== "" || choices.includes(value));
+}
+
+/** What to call the state `name` of a checkbox or a radio button, which may be empty. */
+export function stateOf(name: string): string {
+  return name || "No name";
 }
 
 /** The value that turns `field` off: its own if it is. */
-export function offOf({ value }: SourceField): string {
-  return isOn(value) ? OFF : value;
+export function offOf(field: SourceField): string {
+  return isOn(field, field.value) ? OFF : field.value;
 }
 
 /** `text` with its line breaks as a browser has them. */
@@ -89,9 +94,8 @@ async function takenBy(field: Field, info: FieldInfo): Promise<Pick<SourceField,
   }
   const [first, second] = choices;
   if (first === undefined) {
-    // Else the library has any of these off (ISO 32000-2:2020, 12.7.9).
-    const xfa = isButton(kind) && (await tried(field, OFF))?.code === "Unsupported";
-    return { free: false, many: false, why: whyEmpty(kind, xfa) };
+    const refused = isButton(kind) ? await tried(field, "Yes") : null;
+    return { free: false, many: false, why: whyEmpty(kind, refused?.code ?? null) };
   }
   const refused = await tried(field, first);
   return {

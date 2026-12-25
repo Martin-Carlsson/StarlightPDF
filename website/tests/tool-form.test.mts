@@ -21,12 +21,32 @@ const read = async (of) => await pdf.object({ id: { generation: 0, number: of } 
 const [, listed] = /\\/Annots ?\\[(.*?)\\]/su.exec(await read(number));
 const found = [];
 for (const [, widget] of listed.matchAll(/(\\d+) 0 R/gu)) {
-  found.push(/\\/AS ?\\/([^\\s/<>[\\]()]+)/u.exec(await read(Number(widget)))?.[1]);
+  found.push(/\\/AS ?\\/([^\\s/<>[\\]()]*)/u.exec(await read(Number(widget)))?.[1]);
 }
 return found;`;
 /** Page expression: what the entries under Changes say. */
 const CHANGES =
   '[...document.querySelectorAll("[role=dialog] .edits .edit-row")].map((row) => [...row.children].map((part) => part.textContent).join(": "))';
+
+/** Page expression: of each field its label, its controls with their states, and why it cannot be filled. */
+const FIXED = `[...document.querySelectorAll("[role=dialog] .fields > li")].map((field) => {
+  const controls = [...field.querySelectorAll("[data-slot=field] :is([role=checkbox], [role=radio], [role=combobox], input:not([aria-hidden=true]), textarea:not([tabindex='-1']), button)")];
+  const why = field.querySelector("[data-slot=field-description]");
+  return [
+    field.querySelector("[data-slot=field-label]").textContent.trim(),
+    controls.map((control) => [
+      control.getAttribute("role") ?? control.localName,
+      control.ariaChecked ?? control.value ?? "",
+      control.matches(":disabled, [aria-disabled=true]"),
+    ].join()).join(),
+    why && why.textContent,
+    why && why.getBoundingClientRect().height > 2,
+  ];
+})`;
+/** Of one whose appearance cannot be read, and of one that has no state but Off, or of a name that cannot be read. */
+const UNSEEN = "How it looks when on cannot be read";
+const NONE = "It has no way to be on that can be read";
+const OTHER = "Filling this kind of field is not implemented yet";
 
 /** What the library cannot draw, as an appearance of it leads to itself (12.5.5). */
 const UNDRAWN: ReadonlySet<string> = new Set(["on-states.pdf"]);
@@ -181,6 +201,56 @@ it("ticks one of the boxes of a field that are on in ways of their own", { timeo
   });
 });
 
+it("shows a value that is none of a field's boxes until one press replaces it", { timeout: LIMIT }, async () => {
+  await onTool(async (page) => {
+    await open(page, corpus("forms", "odd-states.pdf"), "odd-states.pdf");
+    const [on, off] = ["checkbox,true,false", "checkbox,false,false"];
+    const before = [
+      ["Answer", `${on},${off},${off}`, "“Weird” is none of its choices", true],
+      ["Sole", `${on},${off}`, "“Odd” is none of its choices", true],
+      ["Blank", off, null, null],
+      ["Bare", "radio,false,true", NONE, true],
+    ];
+    assert.deepEqual(await page.settled(FIXED, before), before);
+    await page.click("Weird", "checkbox");
+    const cleared = ["Page 1, Answer: Unticked"];
+    assert.deepEqual(await page.settled(CHANGES, cleared), cleared);
+    await page.click("Weird", "checkbox");
+    assert.deepEqual(await page.settled(CHANGES, []), []);
+    await page.click("Yes", "checkbox");
+    await page.click("On", "checkbox");
+    // Its state is of the empty name.
+    await page.click("Blank", "checkbox");
+    const changes = ["Page 1, Answer: Ticked Yes", "Page 1, Sole: Ticked", "Page 1, Blank: Ticked"];
+    assert.deepEqual(await page.settled(CHANGES, changes), changes);
+    const after = [
+      ["Answer", `${off},${on},${off}`, null, null],
+      ["Sole", `${off},${on}`, null, null],
+      ["Blank", on, null, null],
+      ["Bare", "radio,false,true", NONE, true],
+    ];
+    assert.deepEqual(await page.settled(FIXED, after), after);
+    await apply(page);
+    // Both boxes of Answer, then Sole, Blank and Bare.
+    assert.deepEqual(await page.read("odd-states.pdf", STATES), ["Yes", "Off", "On", "", "Off"]);
+  });
+});
+
+it("focuses what is drawn after a field that cannot be filled is pressed", { timeout: LIMIT }, async () => {
+  await onTool(async (page) => {
+    await open(page, corpus("forms", "odd-states.pdf"), "odd-states.pdf");
+    const bare = `${BOARD}.querySelector("[aria-label=Bare]")`;
+    await page.run(`await until("the outlines", () => ${bare});`);
+    const middle = { x: 0.5, y: 0.5 };
+    await page.sweep(bare, middle, middle);
+    const row = 'document.querySelector("[role=dialog] .fields > [data-current] [data-slot=field-label]")?.textContent';
+    assert.equal(await page.settled(row, "Bare"), "Bare");
+    await page.click("Draw");
+    await page.sweep(BOARD, { x: 0.1, y: 0.8 }, { x: 0.4, y: 0.9 });
+    assert.equal(await page.settled(FOCUSED, "Rectangle 1"), "Rectangle 1");
+  });
+});
+
 it("chooses for all buttons that share appearances, and puts back a group that was to go", {
   timeout: LIMIT,
 }, async () => {
@@ -219,24 +289,6 @@ it("goes to a field pressed on the page, and deletes one", { timeout: LIMIT }, a
   });
 });
 
-/** Page expression: of each field its label, its controls with their states, and why it cannot be filled. */
-const FIXED = `[...document.querySelectorAll("[role=dialog] .fields > li")].map((field) => {
-  const controls = [...field.querySelectorAll("[data-slot=field] :is([role=checkbox], [role=radio], [role=combobox], input:not([aria-hidden=true]), textarea:not([tabindex='-1']), button)")];
-  const why = field.querySelector("[data-slot=field-description]");
-  return [
-    field.querySelector("[data-slot=field-label]").textContent.trim(),
-    controls.map((control) => [
-      control.getAttribute("role") ?? control.localName,
-      control.ariaChecked ?? control.value ?? "",
-      control.matches(":disabled, [aria-disabled=true]"),
-    ].join()).join(),
-    why && why.textContent,
-    why && why.getBoundingClientRect().height > 2,
-  ];
-})`;
-const UNSEEN = "How it looks when on cannot be read";
-const OTHER = "Filling this kind of field is not implemented yet";
-
 it("shows fields as what they are, and why some cannot be filled", { timeout: LIMIT }, async () => {
   // What each is: tests/corpus-generators/forms.py. Those that can be filled have no reason.
   const can = [null, null] as const;
@@ -255,9 +307,9 @@ it("shows fields as what they are, and why some cannot be filled", { timeout: LI
         // Its first and last buttons share a state.
         ["Plan", "radio,false,false,radio,false,false", ...can],
         ["Escaped", "checkbox,false,false", ...can],
-        ["Latin", "checkbox,false,true", UNSEEN, true],
-        ["Bare", "checkbox,false,true", UNSEEN, false],
-        ["Loop", "checkbox,false,true", UNSEEN, false],
+        ["Latin", "checkbox,false,true", NONE, true],
+        ["Bare", "checkbox,false,true", NONE, false],
+        ["Loop", "checkbox,false,true", UNSEEN, true],
       ],
     ],
     [
@@ -284,15 +336,15 @@ it("shows fields as what they are, and why some cannot be filled", { timeout: LI
     await open(page, corpus("forms", "kinds.pdf"), "kinds.pdf");
     const kinds = [
       ["text", "input,,true", OTHER, true],
-      ["check", "checkbox,false,true", UNSEEN, true],
+      ["check", "checkbox,false,true", NONE, true],
       // Not said twice in a row, but to a screen reader.
-      ["radio", "radio,false,true", UNSEEN, false],
+      ["radio", "radio,false,true", NONE, false],
       ["push", "button,,true", "A button has nothing to fill", true],
       ["combo", "combobox,,true", "It has no choices", true],
       ["list", "combobox,,true", "It has no choices", false],
       ["sig", "input,,true", "Signing is not implemented yet", true],
-      ["group.a", "radio,false,true", UNSEEN, true],
-      ["group.b", "checkbox,false,true", UNSEEN, false],
+      ["group.a", "radio,false,true", NONE, true],
+      ["group.b", "checkbox,false,true", NONE, false],
       ["chosen.c", "combobox,,true", "It has no choices", true],
       ["indirect", "combobox,,true", "It has no choices", false],
     ];

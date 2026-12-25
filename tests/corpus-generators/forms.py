@@ -483,6 +483,42 @@ def absent_states() -> bytes:
     return doc.finish(f"/Fields [{gone} 0 R]", [box(200, 200)])
 
 
+def odd_states() -> bytes:
+    """Return button fields 200 by 200, each widget 40 square, off (12.7.5.2).
+
+    Checkboxes: Answer, its value Weird, of on states Yes and No at 20 150 and
+    100 150; Sole, its value Odd, of on state On, at 20 100; Blank, of an on state of
+    the empty name (7.3.5), at 20 50. Bare, a radio button with only Off, at 100 50.
+    """
+    objects = Objects()
+    doc = Form(objects, 1)
+    (page,) = doc.pages
+    green = painted(objects, "0 1 0 rg 0 0 40 40 re f", 40, 40)
+    red = painted(objects, "1 0 0 rg 0 0 40 40 re f", 40, 40)
+    answer = objects.new()
+    kids = [
+        doc.on(
+            page,
+            widget(
+                f"{x} 150 {x + 40} 190",
+                f"/Parent {answer} 0 R /AS /Off {states(on, green, red)}",
+            ),
+        )
+        for on, x in (("Yes", 20), ("No", 100))
+    ]
+    objects.put(answer, f"<< {BTN} /T (Answer) /V /Weird /Kids [{refs(kids)}] >>")
+    bare = f"/AP << /N << /Off {red} 0 R >> >>"
+    rest = [
+        doc.on(page, widget(rect, f"{BTN} {entries} /AS /Off {shown}"))
+        for rect, entries, shown in (
+            ("20 100 60 140", "/T (Sole) /V /Odd", states("On", green, red)),
+            ("20 50 60 90", "/T (Blank) /V /Off", states("", green, red)),
+            ("100 50 140 90", f"/Ff {RADIO} /T (Bare) /V /Off", bare),
+        )
+    ]
+    return doc.finish(f"/Fields [{refs([answer, *rest])}]", [box(200, 200)])
+
+
 def ticks() -> bytes:
     """Return checkboxes, off, 200 by 200, each widget 40 square (12.7.5.2.3).
 
@@ -903,6 +939,7 @@ def files() -> dict[str, bytes]:
         "forms/kinds.pdf": kinds(),
         "forms/loop.pdf": loop(),
         "forms/many-states.pdf": many_states(),
+        "forms/odd-states.pdf": odd_states(),
         "forms/on-states.pdf": on_states(),
         "forms/shared-appearances.pdf": shared_appearances(),
         "forms/shared-lists.pdf": shared_lists(),

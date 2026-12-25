@@ -12,7 +12,7 @@ import SignatureNote from "../parts/SignatureNote.svelte";
 import { onlyAdds } from "./adds.ts";
 import { isAnnotation, isDrawn } from "./edits.ts";
 import Form from "./Form.svelte";
-import { isOn, type SourceField } from "./fields.ts";
+import { isOn, type SourceField, stateOf } from "./fields.ts";
 import { sameSize } from "./geometry.ts";
 import Look from "./Look.svelte";
 import Notes from "./Notes.svelte";
@@ -141,14 +141,16 @@ function fate(held: HeldField | HeldNote): string {
       : "field" in held && held.field.kind === "Checkbox"
         ? tickOf(held.field, change ?? "")
         : change === ""
-          ? "Emptied"
+          ? "field" in held && held.field.kind === "Radio"
+            ? stateOf(change)
+            : "Emptied"
           : change;
   return `${said}${other(file, " · ")}`;
 }
 
 /** What `value` makes of the checkbox `field`. */
-function tickOf({ choices }: SourceField, value: string): string {
-  return isOn(value) ? (choices.length > 1 ? `Ticked ${value}` : "Ticked") : "Unticked";
+function tickOf(field: SourceField, value: string): string {
+  return isOn(field, value) ? (field.choices.length > 1 ? `Ticked ${stateOf(value)}` : "Ticked") : "Unticked";
 }
 
 /** What goes with `note`. */
