@@ -220,8 +220,8 @@ pub(crate) fn hits(
     let found = characters::walked(
         &target,
         (&bounds, &pacing),
-        (&mut scratch, true),
-        |job, _blocks, glyphs, kept| {
+        (&mut scratch, true, false),
+        |job, _blocks, glyphs, _styles, kept| {
             let mut holding = kept.hold(0, SEARCH)?;
             let read = text(job, glyphs, (kept, &mut holding))?;
             let mut found = Vec::new();
@@ -316,7 +316,7 @@ fn text(
 ) -> Result<Text, PdfError> {
     let mut read = Text::default();
     let mut line = 0_usize;
-    grouping::lines(job, glyphs, scratch, |index, edge| {
+    grouping::lines(job, glyphs, scratch, |index, edge, _size| {
         if edge != Edge::Within {
             read.end(job, held)?;
             let at = read.normalized.len();

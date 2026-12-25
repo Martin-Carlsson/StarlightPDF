@@ -79,6 +79,7 @@ The two JavaScript entry points have the same API; the one without rendering dow
 
 - `Page.render`
 - `Page.blocks`
+- `Page.text`
 - `Document.convert_to`
 - `Page.draw_text`
 - `Document.stamp` with `text`

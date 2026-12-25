@@ -188,6 +188,8 @@ impl State {
 
 /// A colour as set, converted with the intent in force (8.6.5.8).
 pub(crate) struct Tint {
+    /// It was set in `DeviceCMYK`, its default or not (8.6.4.4).
+    pub cmyk: bool,
     /// Its space.
     pub space: Rc<Space>,
     /// Its values; none before a pattern's is set.

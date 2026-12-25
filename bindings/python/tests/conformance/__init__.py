@@ -75,6 +75,7 @@ FLAGS = {
     "imposed",
     "inflate",
     "popup",
+    "reading_order",
     "saved",
     "sfnt_checksums",
     "sha256",
@@ -314,6 +315,38 @@ def blocks(document: starlightpdf.Document, given: dict[str, str], close: Close)
         numbers = (block.x, block.y, block.width, block.height)
         heading = f" heading={block.heading}" if block.heading else ""
         found.append(" ".join([text, *map(rounded, numbers)]) + heading)
+    return ";".join(found) or "none"
+
+
+def spans(document: starlightpdf.Document, given: dict[str, str], close: Close) -> str:
+    """Give each span of the page as `TEXT [FONT] SIZE [COLOR] OPACITY X Y W H`.
+
+    Or `none`; with `reading_order` in reading order. TEXT is its code points as
+    `U+XXXX` joined by `+`, each number rounded to 4 fraction digits; a span with a
+    layer fails; `close` before.
+    """
+    shown = page(document, given)
+    close()
+    found = []
+    for span in shown.text(reading_order="reading_order" in given):
+        layer: object = span.layer
+        if layer is not None:
+            msg = "a span with a layer"
+            raise ValueError(msg)
+        characters = "+".join(f"U+{ord(character):04X}" for character in span.text)
+        numbers = (span.x, span.y, span.width, span.height)
+        found.append(
+            " ".join(
+                [
+                    characters,
+                    f"[{span.font}]",
+                    rounded(span.font_size),
+                    f"[{span.color}]",
+                    rounded(span.opacity),
+                    *map(rounded, numbers),
+                ]
+            )
+        )
     return ";".join(found) or "none"
 
 
@@ -597,6 +630,7 @@ READS: dict[
     "image": ({"index", "name", "path", "read"}, {"read"}, read_image),
     "page": ({"closed", "counted", "index"}, {"index"}, read_page),
     "blocks": ({"index", "unit"}, {"index"}, blocks),
+    "text": ({"index", "reading_order"}, {"index"}, spans),
     "boundary": (
         {"box", "closed", "counted", "index", *EDITS},
         {"index", "box"},

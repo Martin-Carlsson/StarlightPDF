@@ -79,7 +79,15 @@ pub(crate) fn color(
         b"g" | b"G" | b"k" | b"K" | b"rg" | b"RG" => {
             let space = colour::device(job, &mut run.caches.spaces, &run.scope, operands.len())?;
             let values = components(job, &space, operands)?;
-            tinted(run, Tint { space, values })?
+            let cmyk = operands.len() == 4;
+            tinted(
+                run,
+                Tint {
+                    cmyk,
+                    space,
+                    values,
+                },
+            )?
         }
         _ => {
             let current = match which {
@@ -455,14 +463,24 @@ fn recolored(
     operands: &[Object],
 ) -> Result<(Fill, Selected), PdfError> {
     let job = run.job;
-    let space = match current {
+    let (cmyk, space) = match current {
         Selected::Lost => return Ok((Fill::None, Selected::Lost)),
         Selected::Pattern(below) => return repatterned(run, below, operands),
-        Selected::Initial => colour::device(job, &mut run.caches.spaces, &run.scope, 1)?,
-        Selected::Space(tint) => Rc::clone(&tint.space),
+        Selected::Initial => (
+            false,
+            colour::device(job, &mut run.caches.spaces, &run.scope, 1)?,
+        ),
+        Selected::Space(tint) => (tint.cmyk, Rc::clone(&tint.space)),
     };
     let values = components(job, &space, operands)?;
-    tinted(run, Tint { space, values })
+    tinted(
+        run,
+        Tint {
+            cmyk,
+            space,
+            values,
+        },
+    )
 }
 
 /// What `scn` with `operands` selects in `Pattern` over the space of `below` (8.6.6.2).
@@ -488,6 +506,7 @@ fn repatterned(
         && let Some(held) = tint.as_ref()
     {
         let made = Rc::new(Tint {
+            cmyk: held.cmyk,
             space: Rc::clone(&held.space),
             values: components(job, &held.space, given)?,
         });
@@ -534,6 +553,7 @@ fn retinted(run: &mut Run<'_, '_>, paint: Fill, space: Selected) -> Result<Fill,
     match space {
         Selected::Initial => {
             let gray = Tint {
+                cmyk: false,
                 space: colour::device(job, &mut run.caches.spaces, &run.scope, 1)?,
                 values: vec![Fixed::default()],
             };
@@ -588,15 +608,27 @@ fn selected(run: &mut Run<'_, '_>, key: &[u8]) -> Result<(Fill, Selected), PdfEr
     } else {
         value
     };
+    let cmyk = data::name(named.value()) == Some(b"DeviceCMYK".as_slice());
     let space = colour::resolve(job, &mut run.caches.spaces, &run.scope, &named)?;
     let mut values = Vec::new();
     if pattern {
-        let below = Rc::new(Tint { space, values });
+        let below = Rc::new(Tint {
+            cmyk,
+            space,
+            values,
+        });
         return Ok((Fill::None, Selected::Pattern(Some(below))));
     }
     values.resize(space.components(), Fixed::default());
     space.initial(&mut values);
-    tinted(run, Tint { space, values })
+    tinted(
+        run,
+        Tint {
+            cmyk,
+            space,
+            values,
+        },
+    )
 }
 
 /// `tint` converted; none where it marks nothing (8.6.6.4).

@@ -111,7 +111,7 @@ An enum value is its variant name: `Boundary::Media` in Rust, the string `"Media
 
 ## Cursors
 
-A large result comes one item at a time through a cursor: `Document.warnings`, `Document.bookmarks`, `Bookmark.children`, `Document.fields`, `Page.annotations`, `Page.blocks`, `Document.split`.
+A large result comes one item at a time through a cursor: `Document.warnings`, `Document.bookmarks`, `Bookmark.children`, `Document.fields`, `Page.annotations`, `Page.blocks`, `Page.text`, `Document.split`.
 
 - **Rust:** `next()` returns `Result<Option<T>, PdfError>`; any item can fail.
 - **JavaScript:** an `AsyncIterable`. The first `for await` lists what was there when the method was called; each later one starts over.
