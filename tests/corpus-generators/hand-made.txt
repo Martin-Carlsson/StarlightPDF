@@ -1005,6 +1005,7 @@ render/warning-missing-resource-shading.pdf
 render/warning-missing-resource-state.pdf
 render/warning-missing-resource.pdf
 render/warning-unknown-operator.pdf
+save/protect-filter-looped.pdf
 streams/end-of-data.pdf
 streams/filter-edges.pdf
 streams/filters.pdf
