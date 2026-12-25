@@ -7,29 +7,34 @@ use core::mem;
 use core::ops::ControlFlow;
 
 use crate::PdfError;
+use crate::annotations::css;
 use crate::extract::{Block, BlockUnit};
 use crate::overlay::{Object, Reading};
 use crate::page::display::{self, SCALE};
 use crate::page::tree;
 use crate::pull::Pull;
 use crate::render::data::{self, Category, Scope};
-use crate::render::fixed::{Fixed, quotient};
+use crate::render::fixed::{Fixed, byte, quotient};
 use crate::render::geometry::Area;
 use crate::render::grouping::{self, Glyph};
-use crate::render::interpret::state::{self, State};
+use crate::render::interpret::state::{self, Fill, Selected, State};
 use crate::render::interpret::{
-    self, Caches, Run, Taken, content, inline, name_operand, numbers, taken,
+    self, Caches, Run, Taken, content, inline, name_operand, numbers, paint, taken,
 };
 use crate::render::job::{self, Job, Pace};
 use crate::render::plane::Planes;
 use crate::render::surface::Surface;
-use crate::render::text::{self, font};
+use crate::render::text;
+use crate::render::text::font::{self, Font};
 use crate::render::{Subject, device, stored};
 use crate::rendering::RenderUsage;
 use crate::store::{Bounds, Held, Objects, work_limit};
 
 /// Work of a character.
 const GLYPH_WORK: u64 = 256;
+
+/// A millionth, in units of `SCALE`: what text's `DeviceCMYK` components round to.
+const MILLIONTH: i128 = 1_000_000;
 
 /// The operation [`list`] names in errors.
 const OPERATION: &str = "Page::blocks";
@@ -46,16 +51,22 @@ struct Found<'held> {
     held: &'held mut Held,
     /// The operation errors name.
     operation: &'static str,
+    /// The characters' styles, where read.
+    styles: Option<Styles>,
 }
 
 impl Found<'_> {
-    /// Adds `glyph`, as a block unless grouped.
+    /// Adds `glyph`, of the style at `style` where styles are read, as a block unless grouped.
     ///
     /// # Errors
     ///
     /// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) where it does not fit.
-    fn add(&mut self, glyph: Glyph) -> Result<(), PdfError> {
+    fn add(&mut self, glyph: Glyph, style: usize) -> Result<(), PdfError> {
         let text = u64::try_from(glyph.text.capacity()).unwrap_or(u64::MAX);
+        if let Some(styles) = self.styles.as_mut() {
+            self.held.reserve(&mut styles.of, 1, self.operation)?;
+            styles.of.push(style);
+        }
         if self.grouped {
             self.held.reserve(&mut self.glyphs, 1, self.operation)?;
             self.held.take(text, self.operation)?;
@@ -75,6 +86,49 @@ impl Found<'_> {
         self.held.take(text, self.operation)?;
         self.blocks.push(block);
         Ok(())
+    }
+
+    /// Where styles are read, the place in their table of the style of text in `shown` now,
+    /// added where it differs from the last; else 0.
+    ///
+    /// # Errors
+    ///
+    /// As [`Font::base_font`].
+    fn style(&mut self, run: &Run<'_, '_>, shown: &Font) -> Result<usize, PdfError> {
+        let Some(styles) = self.styles.as_mut() else {
+            return Ok(0);
+        };
+        let (job, state) = (run.job, &run.state);
+        // Only stroked (9.3.6).
+        let (paint, space, alpha) = if matches!(state.text.mode, 1 | 5) {
+            (&state.stroke, &state.stroke_space, state.stroke_alpha)
+        } else {
+            (&state.fill, &state.fill_space, state.fill_alpha)
+        };
+        let color = colour(paint, space);
+        let base = shown.base_font(job)?;
+        let named = base.as_ref().and_then(|found| data::name(found.value()));
+        let font = String::from_utf8_lossy(named.unwrap_or_default());
+        job.spend(u64::try_from(font.len()).unwrap_or(u64::MAX))?;
+        let count = styles.table.len();
+        if let Some(last) = styles.table.last()
+            && last.alpha == alpha
+            && last.color == color
+            && last.font == font
+        {
+            return Ok(count.saturating_sub(1));
+        }
+        let style = Style {
+            alpha,
+            color,
+            font: font.into_owned(),
+        };
+        let bytes = style.font.capacity().saturating_add(style.color.capacity());
+        self.held
+            .take(u64::try_from(bytes).unwrap_or(u64::MAX), self.operation)?;
+        self.held.reserve(&mut styles.table, 1, self.operation)?;
+        styles.table.push(style);
+        Ok(count)
     }
 }
 
@@ -123,6 +177,26 @@ impl content::Walker for Frame<'_, '_> {
     }
 }
 
+/// What text reports of a character beside its text, box and size.
+#[derive(PartialEq)]
+pub(crate) struct Style {
+    /// The alpha it is painted with (11.6.4.4).
+    pub alpha: u16,
+    /// Its colour as `draw_text` takes it; empty where no one colour paints it (8.6, 9.3.6).
+    pub color: String,
+    /// Its font's `BaseFont`; empty for Type 3 (9.6.4, 9.9.2).
+    pub font: String,
+}
+
+/// The characters' styles.
+#[derive(Default)]
+pub(crate) struct Styles {
+    /// Each character's place in `table`, in content order.
+    pub of: Vec<usize>,
+    /// The styles, each where it differs from the one before.
+    pub table: Vec<Style>,
+}
+
 /// Adds a block for each code of `bytes` at `text`'s matrix, moving past it (9.4.3, 9.4.4).
 ///
 /// # Errors
@@ -148,6 +222,7 @@ fn codes(
         return Err(job.unsupported());
     }
     let texts = shown.texts(run)?;
+    let style = found.style(run, &shown)?;
     let [descent, ascent] = texts.extent();
     let divisor = shown.divisor();
     let mut rest = bytes;
@@ -168,12 +243,15 @@ fn codes(
             .then(&run.state.matrix);
         let wide = code.advance.over(divisor).unwrap_or_default();
         let corners = [Fixed::default(), descent, wide, ascent];
-        found.add(Glyph {
-            corners,
-            extent: shape.extent(corners),
-            shape,
-            text: texts.text(rest.get(..code.length).unwrap_or_default()),
-        })?;
+        found.add(
+            Glyph {
+                corners,
+                extent: shape.extent(corners),
+                shape,
+                text: texts.text(rest.get(..code.length).unwrap_or_default()),
+            },
+            style,
+        )?;
         let mut spacing = settings.character;
         if code.spaced {
             spacing = spacing.plus(settings.word);
@@ -187,6 +265,33 @@ fn codes(
         rest = rest.get(code.length..).unwrap_or_default();
     }
     Ok(())
+}
+
+/// The colour `paint`, selected as `space`, as `draw_text` takes it.
+///
+/// `device-cmyk()` where set in `DeviceCMYK`, to [`MILLIONTH`], else `#rrggbb` as rendered; empty
+/// where no one colour paints (8.6.4.4, 8.7).
+fn colour(paint: &Fill, space: &Selected) -> String {
+    let Fill::Solid(rgb) = *paint else {
+        return String::new();
+    };
+    if let Selected::Space(ref tint) = *space
+        && tint.cmyk
+        && let Some(values) = tint.values.first_chunk::<4>()
+    {
+        let components = values.map(|value| {
+            let units = i128::from(value.bits())
+                .checked_mul(SCALE)
+                .and_then(|scaled| quotient(scaled, 1_i128 << 32_u32))
+                .unwrap_or_default();
+            quotient(units, MILLIONTH)
+                .and_then(|rounded| rounded.checked_mul(MILLIONTH))
+                .unwrap_or_default()
+        });
+        return css(&components);
+    }
+    let [red, green, blue] = rgb.map(byte);
+    format!("#{red:02x}{green:02x}{blue:02x}")
 }
 
 /// Walks the form `XObject` resource `key` where it is one, as `Do` draws it, on any layer (8.10).
@@ -226,6 +331,9 @@ fn form(run: &mut Run<'_, '_>, found: &mut Found<'_>, key: &[u8]) -> Result<(), 
     let opened = data::open(job, &mut run.caches.streams, &stream)?;
     let active = id.map(|number| (number, "8.10.1"));
     interpret::enter(run, (matrix, listed.as_ref()), (active, 1), |inside| {
+        if found.styles.is_some() {
+            interpret::retint(inside)?;
+        }
         walk(inside, found, opened)
     })
 }
@@ -263,8 +371,8 @@ pub(crate) fn paced(
         return walked(
             target,
             (bounds, pace),
-            (held, false),
-            |_job, blocks, _glyphs, _held| Ok(blocks),
+            (held, false, false),
+            |_job, blocks, _glyphs, _styles, _held| Ok(blocks),
         );
     }
     // Holds the characters while they are grouped.
@@ -272,13 +380,15 @@ pub(crate) fn paced(
     walked(
         target,
         (bounds, pace),
-        (&mut scratch, true),
-        |job, _blocks, glyphs, kept| grouping::blocks(job, glyphs, (unit, apart), (kept, held)),
+        (&mut scratch, true, false),
+        |job, _blocks, glyphs, _styles, kept| {
+            grouping::blocks(job, glyphs, (unit, apart), (kept, held))
+        },
     )
 }
 
 /// Walks the page `target`, read through `objects` at `pace`, into `found`, then gives `then` the
-/// job, the blocks, the characters and what holds them (7.8.2).
+/// job, the blocks, the characters, their styles where read and what holds them (7.8.2).
 ///
 /// # Errors
 ///
@@ -290,7 +400,7 @@ fn page<T, F>(
     (found, then): (&mut Found<'_>, F),
 ) -> Result<T, PdfError>
 where
-    F: FnOnce(&Job<'_>, Vec<Block>, &[Glyph], &mut Held) -> Result<T, PdfError>,
+    F: FnOnce(&Job<'_>, Vec<Block>, &[Glyph], Option<&Styles>, &mut Held) -> Result<T, PdfError>,
 {
     let reading = Reading::new(target.overlay);
     let value = if reading.is_changed() {
@@ -352,9 +462,18 @@ where
     };
     let listed = data::made(&job, Object::Array(contents.unwrap_or_default()), None)?;
     let joined = content::Joined::new(&job, listed);
+    if found.styles.is_some() {
+        interpret::retint(&mut run)?;
+    }
     walk(&mut run, found, Box::new(joined))?;
     let blocks = mem::take(&mut found.blocks);
-    then(&job, blocks, &found.glyphs, found.held)
+    then(
+        &job,
+        blocks,
+        &found.glyphs,
+        found.styles.as_ref(),
+        found.held,
+    )
 }
 
 /// The value of `number`, through its decimal as other numbers leave the library.
@@ -464,9 +583,25 @@ fn step(
             let Some(found) = data::named(job, &run.scope, Category::ExtGState, key)? else {
                 return job.warn("7.8.3", "a graphics state dictionary is missing");
             };
-            if let Some(listed) = found.value().get(b"Font") {
-                state::parameter(run, found.id(), b"Font", &listed)?;
+            let keys: &[&[u8]] = if frame.found.styles.is_some() {
+                &[b"Font", b"ca", b"CA", b"RI"]
+            } else {
+                &[b"Font"]
+            };
+            for &parameter in keys {
+                if let Some(listed) = found.value().get(parameter) {
+                    state::parameter(run, found.id(), parameter, &listed)?;
+                }
             }
+        }
+        b"cs" | b"CS" | b"g" | b"G" | b"k" | b"K" | b"rg" | b"RG" | b"sc" | b"SC" | b"scn"
+        | b"SCN"
+            if frame.found.styles.is_some() =>
+        {
+            paint::color(run, name, given)?;
+        }
+        b"ri" if frame.found.styles.is_some() => {
+            state::operator(run, &mut frame.saved, name, given)?;
         }
         b"cm" | b"q" | b"Q" | b"Tc" | b"Tf" | b"TL" | b"Tr" | b"Ts" | b"Tw" | b"Tz" => {
             state::operator(run, &mut frame.saved, name, given)?;
@@ -498,10 +633,10 @@ fn walk(
 }
 
 /// Walks the page `target` within `bounds` at `pace`, then gives `then` the job, the blocks, the
-/// characters and `held`.
+/// characters, their styles where `styled` asks and `held`.
 ///
 /// The operation of `pace` names errors; the characters are held in `held` and grouped where
-/// `grouped` asks, else each a block.
+/// `grouped` asks, else each a block. Only where `styled` are colours and opacity set.
 ///
 /// # Errors
 ///
@@ -509,11 +644,11 @@ fn walk(
 pub(crate) fn walked<T, F>(
     target: &Subject<'_>,
     (bounds, pace): (&Bounds, &Pace<'_>),
-    (held, grouped): (&mut Held, bool),
+    (held, grouped, styled): (&mut Held, bool, bool),
     then: F,
 ) -> Result<T, PdfError>
 where
-    F: FnOnce(&Job<'_>, Vec<Block>, &[Glyph], &mut Held) -> Result<T, PdfError>,
+    F: FnOnce(&Job<'_>, Vec<Block>, &[Glyph], Option<&Styles>, &mut Held) -> Result<T, PdfError>,
 {
     let operation = pace.operation;
     let objects = target.store.objects(operation).within(bounds).paced(pace);
@@ -523,6 +658,7 @@ where
         grouped,
         held,
         operation,
+        styles: styled.then(Styles::default),
     };
     let listed = page(target, objects, pace, (&mut found, then));
     // Its page found once, within the work left, for a walk that kept a deviation.
