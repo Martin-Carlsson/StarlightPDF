@@ -282,15 +282,34 @@ pub(crate) fn nearest(
     key: &[u8],
     inherit: bool,
 ) -> Result<Option<Found>, PdfError> {
+    let [found] = nearest_each(objects, overlay, node, [key], inherit)?;
+    Ok(found)
+}
+
+/// [`nearest`] for each of `keys`, in one walk up that reads a node for all of them at once: a
+/// split asks four of every parent of its pages.
+///
+/// # Errors
+///
+/// As [`nearest`]: [`ErrorCode::Malformed`] for a `Parent` neither null nor a dictionary, a damaged object or, under strict, a node its own ancestor, [`ErrorCode::LimitExceeded`] past a limit or out of work, under strict also for a tree deeper than the depth limit, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
+pub(crate) fn nearest_each<const KEYS: usize>(
+    objects: Objects<'_>,
+    overlay: &Overlay,
+    node: &Object,
+    keys: [&[u8]; KEYS],
+    inherit: bool,
+) -> Result<[Option<Found>; KEYS], PdfError> {
+    let mut all = [const { None }; KEYS];
     let mut link = if let Object::Reference(id) = *node {
         Object::Reference(id)
     } else {
-        let written = node.get(key).unwrap_or(Object::Null);
-        if let Some((value, resolved)) = present(objects, overlay, written)? {
-            return Ok(Some((value, resolved, None)));
+        for (key, found) in keys.into_iter().zip(&mut all) {
+            let written = node.get(key).unwrap_or(Object::Null);
+            *found = present(objects, overlay, written)?
+                .map(|(value, resolved)| (value, resolved, None));
         }
-        if !inherit {
-            return Ok(None);
+        if !inherit || all.iter().all(Option::is_some) {
+            return Ok(all);
         }
         node.get(b"Parent").unwrap_or(Object::Null)
     };
@@ -301,28 +320,19 @@ pub(crate) fn nearest(
         Some(at) => error.in_object(at),
         None => error,
     };
-    for _ in 0..=objects.depth_limit() {
-        let (value, parent, holder) = match link {
-            Object::Null => return Ok(None),
+    'up: for _ in 0..=objects.depth_limit() {
+        let holder = match link {
+            Object::Null => return Ok(all),
             Object::Reference(id) => {
                 // A tree has no cycle (7.7.3.4): an ancestor met again ends the walk.
                 if !visited.insert(id) {
                     objects.deviation("7.7.3.4", CYCLE, Some(id.number), None)?;
-                    return Ok(None);
+                    return Ok(all);
                 }
                 number = Some(id.number);
-                match node_entries(objects, overlay, id, key)? {
-                    Ok(entries) => (entries.0, entries.1, Some(id)),
-                    Err(next) => {
-                        link = next;
-                        continue;
-                    }
-                }
+                Some(id)
             }
-            Object::Dictionary(entries) => {
-                let held = Object::Dictionary(entries);
-                (held.get(key), held.get(b"Parent"), None)
-            }
+            Object::Dictionary(_) => None,
             Object::Array(_)
             | Object::Boolean(_)
             | Object::Integer(_)
@@ -331,23 +341,38 @@ pub(crate) fn nearest(
             | Object::Stream(..)
             | Object::String(_) => return Err(numbered(objects.malformed(), number)),
         };
-        let written = value.unwrap_or(Object::Null);
-        if let Some((found, resolved)) =
-            present(objects, overlay, written).map_err(|error| numbered(error, number))?
-        {
-            return Ok(Some((found, resolved, holder)));
+        let mut above = Object::Null;
+        for (key, found) in keys.into_iter().zip(&mut all) {
+            if found.is_some() {
+                continue;
+            }
+            let (value, parent) = if let Some(id) = holder {
+                match node_entries(objects, overlay, id, key)? {
+                    Ok(entries) => entries,
+                    Err(next) => {
+                        link = next;
+                        continue 'up;
+                    }
+                }
+            } else {
+                (link.get(key), link.get(b"Parent"))
+            };
+            *found = present(objects, overlay, value.unwrap_or(Object::Null))
+                .map_err(|error| numbered(error, number))?
+                .map(|(written, resolved)| (written, resolved, holder));
+            above = parent.unwrap_or(Object::Null);
         }
-        if !inherit {
-            return Ok(None);
+        if !inherit || all.iter().all(Option::is_some) {
+            return Ok(all);
         }
-        link = parent.unwrap_or(Object::Null);
+        link = above;
     }
     // Deeper than read: a cap of this implementation (7.7.3.4).
     if objects.strict() {
         return Err(PdfError::new(ErrorCode::LimitExceeded, objects.operation()));
     }
     objects.deviation("7.7.3.4", DEEP, number, None)?;
-    Ok(None)
+    Ok(all)
 }
 
 /// [`Entries`] of `key` of object `id`, the overlay's or read in place; a node neither a

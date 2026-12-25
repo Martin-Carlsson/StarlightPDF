@@ -12,7 +12,7 @@ use crate::limits::reserved;
 use crate::object_stream::Sequences;
 use crate::objects::ObjectId;
 use crate::overlay::{Dictionary, Object, Overlay, Reading, View, stored_generation};
-use crate::page::display::{nearest, node_entries};
+use crate::page::display::{nearest_each, node_entries};
 use crate::page::tree;
 use crate::store::{Held, Objects, Store, work_limit};
 use crate::syntax::{At, Token, Value};
@@ -423,8 +423,9 @@ impl Pages {
             return Ok(found);
         }
         let mut found = (Dictionary::new(), None);
-        for key in INHERITED {
-            if let Some((written, _, holder)) = nearest(objects, overlay, parent, key, true)? {
+        let all = nearest_each(objects, overlay, parent, INHERITED, true)?;
+        for (key, nearest) in INHERITED.into_iter().zip(all) {
+            if let Some((written, _, holder)) = nearest {
                 if key == b"Resources" && matches!(written, Object::Dictionary(_)) {
                     found.1 = holder;
                 }
