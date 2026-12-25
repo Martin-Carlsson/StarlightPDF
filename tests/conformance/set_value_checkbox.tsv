@@ -23,10 +23,14 @@ fields_bytes	tests/corpus/forms/buttons.pdf	set=Done=Off	object=AcroForm/Fields/
 fields_file	tests/corpus/forms/buttons.pdf	set=Done=Off	object=AcroForm/Fields/2/AS	/Off
 fields_bytes	tests/corpus/forms/buttons.pdf	set=Done=Off	render=0	200x200 39,130=ff0000
 fields_file	tests/corpus/forms/buttons.pdf	set=Done=Off	render=0	200x200 39,130=ff0000
-# 7.3.7, 7.3.10: Gone takes C, not A, null, nor B, a reference to a missing object
+# 7.3.7, 7.3.10: Gone takes C, not A, null, nor B, D and E, references to a missing object, a null one and one to it
 fields_bytes	tests/corpus/forms/absent-states.pdf	set=Gone=C	object=AcroForm/Fields/0/AS	/C
 fields_file	tests/corpus/forms/absent-states.pdf	set=Gone=C	object=AcroForm/Fields/0/AS	/C
 fields_bytes	tests/corpus/forms/absent-states.pdf	set=Gone=A	show=value	InvalidArgument
 fields_file	tests/corpus/forms/absent-states.pdf	set=Gone=A	show=value	InvalidArgument
 fields_bytes	tests/corpus/forms/absent-states.pdf	set=Gone=B	show=value	InvalidArgument
 fields_file	tests/corpus/forms/absent-states.pdf	set=Gone=B	show=value	InvalidArgument
+fields_bytes	tests/corpus/forms/absent-states.pdf	set=Gone=D	show=value	InvalidArgument
+fields_file	tests/corpus/forms/absent-states.pdf	set=Gone=D	show=value	InvalidArgument
+fields_bytes	tests/corpus/forms/absent-states.pdf	set=Gone=E	show=value	InvalidArgument
+fields_file	tests/corpus/forms/absent-states.pdf	set=Gone=E	show=value	InvalidArgument

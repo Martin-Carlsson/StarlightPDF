@@ -340,6 +340,53 @@ impl Overlay {
         Ok((id, catalog))
     }
 
+    /// Sets the objects `changed` and adds `added`, each paired with the number of the one of
+    /// `changed` that `tie` makes refer to it: all or none.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past the last object number, [`ErrorCode::BudgetExceeded`]
+    /// where their entries do not fit.
+    pub(crate) fn change(
+        &self,
+        mut changed: BTreeMap<u32, (u16, Object)>,
+        added: Vec<(u32, Object)>,
+        operation: &'static str,
+        tie: impl Fn(&mut Object, ObjectId),
+    ) -> Result<(), PdfError> {
+        let mut edits = self.edits();
+        let above = changed
+            .keys()
+            .next_back()
+            .map_or(0, |last| last.saturating_add(1));
+        let first = edits.next.max(above);
+        let next = u32::try_from(added.len())
+            .ok()
+            .and_then(|count| first.checked_add(count))
+            .ok_or_else(|| PdfError::new(ErrorCode::LimitExceeded, operation))?;
+        let new = changed
+            .keys()
+            .filter(|number| !edits.objects.contains_key(number))
+            .count();
+        edits.room(new.saturating_add(added.len()), operation)?;
+        // Nothing fails from here on.
+        for (number, (user, object)) in (first..next).zip(added) {
+            if let Some(found) = changed.get_mut(&user) {
+                let id = ObjectId {
+                    generation: 0,
+                    number,
+                };
+                tie(&mut found.1, id);
+            }
+            let _none = edits.objects.insert(number, (0, object));
+        }
+        edits.objects.extend(changed);
+        edits.next = next;
+        edits.changes = edits.changes.wrapping_add(1);
+        drop(edits);
+        Ok(())
+    }
+
     /// The changes made here and to the viewed document, which [`Self::keep_descent`] takes, so
     /// that what is kept of a walk lapses with either.
     pub(crate) fn changes(&self) -> u64 {

@@ -2,7 +2,6 @@
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::sync::Arc;
-use core::cell::RefCell;
 use core::mem;
 use core::str;
 use std::sync::{Mutex, PoisonError};
@@ -15,12 +14,13 @@ use crate::objects::ObjectId;
 use crate::overlay::{Data, Dictionary, Object, Overlay};
 use crate::page::display::display;
 use crate::page::tree;
-use crate::part::{Owners, Pages};
+use crate::part::Pages;
 use crate::pull::Pull as _;
 #[cfg(feature = "rendering")]
 use crate::render::fill::appearances;
 use crate::store::{Bounds, Held, Meter, Objects, Store, work_limit};
 use crate::stream::{as_stored, filters, staged};
+use crate::syntax::Value;
 use crate::used::spend;
 use crate::{ErrorCode, PdfError};
 
@@ -124,27 +124,15 @@ impl Changes<'_, '_> {
     /// [`ErrorCode::BudgetExceeded`] where they do not fit, [`ErrorCode::LimitExceeded`] once
     /// object numbers run out.
     fn commit(
-        mut self,
+        self,
         appearances: Vec<(u32, Object)>,
         operation: &'static str,
     ) -> Result<(), PdfError> {
-        // Paid first, so that a failure changes nothing.
-        self.overlay.room(
-            self.changed.len().saturating_add(appearances.len()),
-            operation,
-        )?;
-        for (number, stream) in appearances {
-            let id = self.overlay.add(stream, operation)?;
-            if let Some(widget) = self.changed.get_mut(&number) {
+        self.overlay
+            .change(self.changed, appearances, operation, |widget, id| {
                 let normal = vec![(b"N".to_vec(), Object::Reference(id))];
-                widget.1.set(b"AP", Some(Object::Dictionary(normal)));
-            }
-        }
-        for (number, (generation, object)) in self.changed {
-            self.overlay
-                .set(ObjectId { generation, number }, object, operation)?;
-        }
-        Ok(())
+                widget.set(b"AP", Some(Object::Dictionary(normal)));
+            })
     }
 }
 
@@ -214,7 +202,6 @@ impl Choices<'_, '_> {
             if !first {
                 return Ok(());
             }
-            // As much whether or not it is in `seen`, so that no room left does not tell.
             let size = u64::try_from(name.len()).unwrap_or(u64::MAX);
             let entry = mapped::<String, ()>(1).saturating_add(size.saturating_mul(2));
             self.charge.take(entry, operation)?;
@@ -278,20 +265,27 @@ impl Choices<'_, '_> {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::BudgetExceeded`] where they do not fit.
-    fn repeat(&mut self, at: usize, operation: &'static str) -> Result<(), PdfError> {
+    /// [`ErrorCode::BudgetExceeded`] where they do not fit, [`ErrorCode::LimitExceeded`] out of work.
+    fn repeat(&mut self, at: usize, objects: Objects<'_>) -> Result<(), PdfError> {
         let list = self
             .shared
             .names
             .lists
             .get_mut(at)
             .map_or_else(Vec::new, mem::take);
-        let given = list.iter().try_for_each(|&place| {
-            let name = usize::try_from(place)
-                .ok()
-                .and_then(|found| self.shared.names.texts.get(found))
-                .map(|entry| Arc::clone(&entry.0));
-            name.map_or(Ok(()), |shown| self.give(&shown, Some(place), operation))
+        // A unit a name, no more than reading them took.
+        let paid = spend(objects, u64::try_from(list.len()).unwrap_or(u64::MAX));
+        let mut names = list.iter();
+        let given = paid.and_then(|()| {
+            names.try_for_each(|&place| {
+                let name = usize::try_from(place)
+                    .ok()
+                    .and_then(|found| self.shared.names.texts.get(found))
+                    .map(|entry| Arc::clone(&entry.0));
+                name.map_or(Ok(()), |shown| {
+                    self.give(&shown, Some(place), objects.operation())
+                })
+            })
         });
         if let Some(emptied) = self.shared.names.lists.get_mut(at) {
             *emptied = list;
@@ -312,16 +306,14 @@ impl Choices<'_, '_> {
         (objects, overlay): (Objects<'_>, &Overlay),
         field: &Resolved<'_>,
     ) -> Result<(), PdfError> {
-        let xfa = if let Some(entry) = self.shared.xfa.as_ref() {
-            spend(objects, dear(entry.0))?;
-            again(&entry.1)
+        let xfa = if let Some(known) = self.shared.xfa.as_ref() {
+            again(known)
         } else {
-            let before = left(objects);
             let read = acro_form(objects, overlay)
                 .and_then(|form| overlay.entry(objects, &form, b"XFA"))
                 .map(|found| !matches!(found, Object::Null));
             if lasts(objects, &read) {
-                self.shared.xfa = Some((before.saturating_sub(left(objects)), again(&read)));
+                self.shared.xfa = Some(again(&read));
             }
             read
         };
@@ -339,29 +331,19 @@ impl Reading<()> for Choices<'_, '_> {
 
     fn step(&mut self, from: (Objects<'_>, &Overlay), place: Place) -> Result<Step<()>, PdfError> {
         let (objects, overlay) = from;
-        let ready = objects.at_hand(place.1);
-        // Read again where that may decode what the reading kept did not.
-        let known = self
-            .shared
-            .steps
-            .get(&place)
-            .filter(|entry| ready || !entry.ready);
-        if let Some(entry) = known {
-            spend(objects, dear(entry.work))?;
-            return Ok(match again(&entry.led)? {
+        if let Some(known) = self.shared.steps.get(&place) {
+            return Ok(match again(known)? {
                 Step::End(list) => {
-                    self.repeat(list, objects.operation())?;
+                    self.repeat(list, objects)?;
                     Step::End(())
                 }
                 Step::Next(next) => Step::Next(next),
                 Step::Past => Step::Past,
             });
         }
-        let before = left(objects);
         let made = overlay
             .resolve(objects, target(place))
             .and_then(|found| lead((place.0, found), |end| self.list(from, end, true)));
-        let work = before.saturating_sub(left(objects));
         let lasting = lasts(objects, &made);
         let (kept, given) = match made {
             Ok(Step::End(list)) => (
@@ -373,11 +355,13 @@ impl Reading<()> for Choices<'_, '_> {
             Ok(Step::Past) => (Some(Ok(Step::Past)), Ok(Step::Past)),
             Err(error) => (Some(Err(error.again())), Err(error)),
         };
-        if let Some(led) = kept.filter(|_| lasting)
-            && self.shared.room.take(mapped::<Place, Known>(1))
+        if let Some(step) = kept.filter(|_| lasting)
+            && self
+                .shared
+                .room
+                .take(mapped::<Place, Result<Step<usize>, PdfError>>(1))
         {
-            let entry = Known { led, ready, work };
-            let _older = self.shared.steps.insert(place, entry);
+            let _older = self.shared.steps.insert(place, step);
         }
         given
     }
@@ -501,8 +485,8 @@ impl Field {
     fn choices(
         &self,
         objects: Objects<'_>,
-        (field, kind): (&Resolved<'_>, FieldKind),
-        shared: &mut Shared,
+        field: &Resolved<'_>,
+        kind: FieldKind,
     ) -> Result<Vec<String>, PdfError> {
         let button = match kind {
             FieldKind::Button | FieldKind::Signature | FieldKind::Text => return Ok(Vec::new()),
@@ -510,12 +494,19 @@ impl Field {
             FieldKind::Dropdown | FieldKind::List => false,
         };
         let from = (objects, &*self.overlay);
+        let now = (self.overlay.changes(), objects.rebuilt());
+        // Not locked while reading, as a source may read a field too.
+        let mut shared = self
+            .overlay
+            .take_fields(now)
+            .unwrap_or_else(|| Shared::new(objects));
+        shared.names.turn = shared.names.turn.wrapping_add(1);
         let mut choices = Choices {
             charge: objects.memory(),
             found: Vec::new(),
             once: button,
             seen: BTreeSet::new(),
-            shared,
+            shared: &mut shared,
         };
         let read = if button {
             choices.states(from, field)
@@ -524,8 +515,13 @@ impl Field {
             led(from, listed, &mut Met::new(objects), &mut choices)
         };
         let found = read.map(|()| choices.found);
-        // One that reading with nothing kept may not give is no deviation.
-        if button && shared.settles(objects, &found) {
+        // One full starts over: what filled it may be of no use to others.
+        if !shared.room.full {
+            self.overlay.keep_fields(now, shared);
+        }
+        if button {
+            // Out of work is no deviation.
+            spend(objects, 1)?;
             tolerated(objects, found, Vec::new())
         } else {
             found
@@ -561,7 +557,8 @@ impl Field {
                 .iter()
                 .map(|id| (id.number, id.generation))
                 .collect();
-            let (pages, owners) = self.listing.0.pages(objects, overlay, &self.store)?;
+            let pages = self.listing.0.pages(objects, overlay, &self.store)?;
+            let owners = pages.owners(objects, overlay, &self.store)?;
             let mut indices = Vec::new();
             for widget in &widgets {
                 let from = owners.0.partition_point(|entry| entry.0 < widget.number);
@@ -607,13 +604,13 @@ impl Field {
         /// The operation.
         const INFO: &str = "Field::info";
         self.overlay.ensure_open(INFO)?;
-        self.steadily(INFO, |objects, shared| {
+        bounded(&self.store, INFO, |objects| {
             let overlay = &*self.overlay;
             let field = self.resolved(objects)?;
             let own = |key: &[u8]| overlay.entry(objects, field.dictionary(), key);
             let kind = field.kind(objects, overlay)?;
             let flags = field.flags(objects, overlay)?;
-            let choices = self.choices(objects, (&field, kind), shared)?;
+            let choices = self.choices(objects, &field, kind)?;
             let tooltip = if let Object::String(bytes) = own(b"TU")? {
                 text(&bytes)
             } else {
@@ -624,7 +621,7 @@ impl Field {
                 Some(&widget) => self.shown(objects, widget)?,
                 None => (None, [0; 4]),
             };
-            Ok(FieldInfo {
+            let info = FieldInfo {
                 calculation_script: script(objects, overlay, &actions, b"C")?,
                 choices,
                 format_script: script(objects, overlay, &actions, b"F")?,
@@ -640,7 +637,10 @@ impl Field {
                 width: real(x1.saturating_sub(x0)),
                 x: real(x0),
                 y: real(y0),
-            })
+            };
+            // A page passed over for want of work is no answer.
+            spend(objects, 1)?;
+            Ok(info)
         })
     }
 
@@ -723,7 +723,7 @@ impl Field {
         self.overlay.ensure_open(SET)?;
         // It takes of the memory budget, and a value set outdates it.
         self.listing.0.forget();
-        self.steadily(SET, |objects, _| {
+        bounded(&self.store, SET, |objects| {
             let overlay = &*self.overlay;
             let field = self.resolved(objects)?;
             let kind = field.kind(objects, overlay)?;
@@ -777,7 +777,8 @@ impl Field {
         widget: ObjectId,
     ) -> Result<(Option<u32>, [i128; 4]), PdfError> {
         let overlay = &*self.overlay;
-        let owners = self.listing.0.pages(objects, overlay, &self.store)?.1;
+        let pages = self.listing.0.pages(objects, overlay, &self.store)?;
+        let owners = pages.owners(objects, overlay, &self.store)?;
         let at = owners.0.partition_point(|entry| entry.0 < widget.number);
         let Some(index) = owners
             .0
@@ -797,57 +798,6 @@ impl Field {
             placed(objects, overlay, &annotation, &matrix)
                 .map_err(|error| error.in_object(widget.number))?,
         ))
-    }
-
-    /// `read`, [`bounded`], given what the document's fields share, and as with nothing kept: where
-    /// [`Shared::settles`] says no, it reads again without, also without the object streams the
-    /// store keeps.
-    ///
-    /// # Errors
-    ///
-    /// As [`bounded`].
-    fn steadily<T>(
-        &self,
-        operation: &'static str,
-        read: impl Fn(Objects<'_>, &mut Shared) -> Result<T, PdfError>,
-    ) -> Result<T, PdfError> {
-        let objects = self.store.objects(operation);
-        let now = (self.overlay.changes(), objects.rebuilt());
-        // Not locked while reading, as a source may read a field too.
-        let mut shared = self
-            .overlay
-            .take_fields(now)
-            .unwrap_or_else(|| Shared::new(objects));
-        shared.names.turn = shared.names.turn.wrapping_add(1);
-        let mut bounds = Bounds::lookups();
-        bounds.steady = RefCell::new(Some(BTreeSet::new()));
-        let mut settled = false;
-        let mut found = within(&self.store, operation, &bounds, |inner| {
-            let given = read(inner, &mut shared);
-            settled = shared.settles(inner, &given);
-            given
-        });
-        if !settled {
-            self.listing.0.forget();
-            objects.drop_lookups();
-            shared = Shared::new(objects);
-            shared.alone = true;
-            // The deviations recorded once are not again.
-            bounds = Bounds {
-                noted: bounds.noted,
-                warned: bounds.warned,
-                ..Bounds::lookups()
-            };
-            found = within(&self.store, operation, &bounds, |inner| {
-                read(inner, &mut shared)
-            });
-        }
-        shared.alone = false;
-        // One full starts over: what filled it may be of no use to others.
-        if !shared.room.full {
-            self.overlay.keep_fields(now, shared);
-        }
-        found
     }
 }
 
@@ -963,8 +913,8 @@ struct Form {
     /// Each field reached, in tree order, and its parent's place; what they and
     /// [`Self::terminals`] hold of the memory budget.
     nodes: (Vec<(ObjectId, Option<usize>)>, Held),
-    /// The page index and widgets' pages last read, what [`kept`] gave then and the work it took.
-    pages: Mutex<Option<(Kept, Paged, u64)>>,
+    /// The page index last read, and what [`kept`] gave then.
+    pages: Mutex<Option<(Kept, Arc<Pages>)>>,
     /// The places of the terminal fields, in tree order.
     terminals: Vec<usize>,
 }
@@ -980,38 +930,32 @@ impl Form {
         self.kept == kept(objects, overlay)
     }
 
-    /// The page index of the document of `objects` and `overlay` and its widgets' pages, taken from
-    /// the memory budget of `store`, read unless kept and the document has not changed since. Those
-    /// kept take more work, and for now more memory, than reading them.
+    /// The page index of the document of `objects` and `overlay`, taken from the memory budget of
+    /// `store`: the one kept while the document has not changed since it was read, else read.
     ///
     /// # Errors
     ///
-    /// As [`Pages::read`] and [`Pages::owners`].
+    /// As [`Pages::read`].
     fn pages(
         &self,
         objects: Objects<'_>,
         overlay: &Overlay,
         store: &Arc<Store>,
-    ) -> Result<Paged, PdfError> {
+    ) -> Result<Arc<Pages>, PdfError> {
         let now = kept(objects, overlay);
         let held = || self.pages.lock().unwrap_or_else(PoisonError::into_inner);
-        let known = held()
+        let kept_now = held()
             .as_ref()
             .filter(|entry| entry.0 == now)
-            .map(|entry| (entry.1.clone(), entry.2));
-        if let Some((paged, work)) = known {
-            spend(objects, dear(work))?;
-            let bytes = paged.0.held().saturating_add(paged.1.1.bytes());
-            objects.memory().take(bytes, objects.operation())?;
-            return Ok(paged);
+            .map(|entry| Arc::clone(&entry.1));
+        if let Some(found) = kept_now {
+            return Ok(found);
         }
-        let before = left(objects);
         let read = Arc::new(Pages::read(objects, overlay, store)?);
-        let owners = read.owners(objects, overlay, store)?;
-        let paged = (read, owners);
-        let work = before.saturating_sub(left(objects));
-        *held() = Some((now, paged.clone(), work));
-        Ok(paged)
+        // One read as work ran out may lack pages.
+        spend(objects, 1)?;
+        *held() = Some((now, Arc::clone(&read)));
+        Ok(read)
     }
 }
 
@@ -1025,17 +969,6 @@ pub struct ImportDataOptions {
 
 /// What [`kept`] gives: the document's changes and whether its store was rebuilt.
 type Kept = Option<(u64, bool)>;
-
-/// What a reference led to, kept for other fields.
-#[derive(Debug)]
-struct Known {
-    /// What it led to, a list by its place in [`Names::lists`].
-    led: Result<Step<usize>, PdfError>,
-    /// Whether its object was [`Objects::at_hand`].
-    ready: bool,
-    /// The work it took.
-    work: u64,
-}
 
 /// What a list shows: its choices, export value and text, the sorted places of those selected and
 /// the place of the first line, `TI` (ISO 32000-2:2020, 12.7.5.4).
@@ -1068,7 +1001,7 @@ struct Names {
     lists: Vec<Vec<u32>>,
     /// The names, each with the turn that gave it last.
     texts: Vec<(Arc<str>, u64)>,
-    /// The turn: one a call, from 1.
+    /// The turn: one a call.
     turn: u64,
 }
 
@@ -1102,9 +1035,6 @@ impl Names {
         Some(next)
     }
 }
-
-/// A page index and its widgets' pages.
-type Paged = (Arc<Pages>, Owners);
 
 /// A choice field's value as `V`, its choices, export value and text, and the sorted places of
 /// those the value selects.
@@ -1311,19 +1241,18 @@ pub struct SetXfaOptions;
 /// What reading a document's fields keeps for the others, on any listing: objects many of them refer
 /// to, each read once.
 ///
-/// It saves time and changes no result: see [`Self::settles`].
+/// A call that succeeds gives the same with it as without; near a limit, whether one succeeds may
+/// depend on it. It lapses once the document changes or its cross-reference table is rebuilt.
 #[derive(Debug)]
 pub(crate) struct Shared {
-    /// Whether the call began with nothing kept.
-    alone: bool,
     /// The choices.
     names: Names,
     /// Room for it all.
     room: Room,
-    /// What each reference led to.
-    steps: BTreeMap<Place, Known>,
-    /// Whether the form has `XFA`, once read, and the work that took.
-    xfa: Option<(u64, Result<bool, PdfError>)>,
+    /// What each reference led to, a list by its place in [`Self::names`].
+    steps: BTreeMap<Place, Result<Step<usize>, PdfError>>,
+    /// Whether the form has `XFA`, once read.
+    xfa: Option<Result<bool, PdfError>>,
 }
 
 impl Shared {
@@ -1341,25 +1270,16 @@ impl Shared {
     /// Nothing yet.
     fn new(objects: Objects<'_>) -> Self {
         Self {
-            alone: false,
             names: Names {
                 index: BTreeMap::new(),
                 lists: Vec::new(),
                 texts: Vec::new(),
-                turn: 1,
+                turn: 0,
             },
             room: Room::new(objects),
             steps: BTreeMap::new(),
             xfa: None,
         }
-    }
-
-    /// Whether reading with nothing kept gives `found` too: that was so, or, though what was kept
-    /// took more than reading it would, a quarter of the work is left and memory did not run out.
-    fn settles<T>(&self, objects: Objects<'_>, found: &Result<T, PdfError>) -> bool {
-        self.alone
-            || left(objects) >= work_limit(objects, 0) >> 2_u32
-                && !matches!(*found, Err(ref error) if error.code() == ErrorCode::BudgetExceeded)
     }
 }
 
@@ -1368,10 +1288,12 @@ struct Showing<'state>(&'state [u8]);
 
 impl Reading<bool> for Showing<'_> {
     fn read(&mut self, from: (Objects<'_>, &Overlay), found: Object) -> Result<bool, PdfError> {
-        states(from.0, found)?
-            .iter()
-            .find(|state| state.0 == self.0)
-            .map_or(Ok(false), |state| shows(from, &state.1))
+        for state in states(from.0, found)? {
+            if state.0 == self.0 && shows(from, &state.1)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     fn step(
@@ -1499,12 +1421,13 @@ fn bounded<T>(
     operation: &'static str,
     read: impl FnOnce(Objects<'_>) -> Result<T, PdfError>,
 ) -> Result<T, PdfError> {
-    within(store, operation, &Bounds::lookups(), read)
-}
-
-/// The work of using what took `work` to read: more than reading it again takes.
-const fn dear(work: u64) -> u64 {
-    work.saturating_mul(2)
+    let unbounded = store.objects(operation);
+    let bounds = Bounds::lookups();
+    bounds.work.set(work_limit(unbounded, 0));
+    let objects = unbounded.unchecked().within(&bounds);
+    let found = read(objects);
+    objects.keep_unpacked();
+    found
 }
 
 /// Removes `widgets`, each with its parent, from their fields, and fields left without widgets
@@ -1797,8 +1720,8 @@ where
             place.0 = Entry::Past;
         }
         hops = hops.saturating_add(1);
+        spend(objects, 1)?;
         step = if let Some(&known) = met.steps.get(&place) {
-            spend(objects, 1)?;
             known
         } else {
             let made = reading.step(from, place)?;
@@ -2071,25 +1994,37 @@ fn script(
     }
 }
 
-/// Whether the state of the appearance `value` is one: not where that is null or a reference to a
-/// free or missing object, the same as no entry (ISO 32000-2:2020, 7.3.7, 7.3.10).
+/// Whether the state whose appearance is `value` is one: not where that is null or leads to null or
+/// a free or missing object, the same as no entry (ISO 32000-2:2020, 7.3.7, 7.3.10).
 ///
 /// # Errors
 ///
-/// As [`Overlay::generation`].
+/// [`ErrorCode::LimitExceeded`] for a chain longer than the depth limit; reading, as [`Overlay::direct`].
 fn shows((objects, overlay): (Objects<'_>, &Overlay), value: &Object) -> Result<bool, PdfError> {
-    Ok(match *value {
-        Object::Null => false,
-        Object::Reference(id) => overlay.generation(objects, id.number)? == Some(id.generation),
-        Object::Array(_)
-        | Object::Boolean(_)
-        | Object::Dictionary(_)
-        | Object::Integer(_)
-        | Object::Name(_)
-        | Object::Real(_)
-        | Object::Stream(..)
-        | Object::String(_) => true,
-    })
+    let Object::Reference(mut id) = *value else {
+        return Ok(!matches!(*value, Object::Null));
+    };
+    for _ in 0..=objects.depth_limit() {
+        // Not read whole, as an appearance may be long.
+        id = match overlay.get_entries(objects, id.number, &[])? {
+            Some((generation, Object::Reference(next))) if generation == id.generation => next,
+            Some((generation, found)) => {
+                return Ok(generation == id.generation && !matches!(found, Object::Null));
+            }
+            None => match objects.resolve(id)? {
+                Value::Reference(next) => next,
+                Value::Null => return Ok(false),
+                Value::Array(_)
+                | Value::Boolean(_)
+                | Value::Dictionary(_)
+                | Value::Integer(_)
+                | Value::Name(_)
+                | Value::Real(_)
+                | Value::String(_) => return Ok(true),
+            },
+        };
+    }
+    Err(PdfError::unended(objects.operation()))
 }
 
 /// The normal appearances `found` by state; none unless a dictionary of them (ISO 32000-2:2020,
@@ -2251,23 +2186,4 @@ fn value(objects: Objects<'_>, overlay: &Overlay, given: Object) -> Result<Strin
         | Object::Real(_)
         | Object::Reference(_) => String::new(),
     })
-}
-
-/// `read` of the objects of `store` for `operation` as [`bounded`], within `bounds`.
-///
-/// # Errors
-///
-/// As [`bounded`].
-fn within<T>(
-    store: &Store,
-    operation: &'static str,
-    bounds: &Bounds,
-    read: impl FnOnce(Objects<'_>) -> Result<T, PdfError>,
-) -> Result<T, PdfError> {
-    let unbounded = store.objects(operation);
-    bounds.work.set(work_limit(unbounded, 0));
-    let objects = unbounded.unchecked().within(bounds);
-    let found = read(objects);
-    objects.keep_unpacked();
-    found
 }

@@ -465,14 +465,20 @@ def chained() -> bytes:
 def absent_states() -> bytes:
     """Return Gone, a checkbox, off, at 20 150 of 200 by 200, 40 square (7.3.7, 7.3.10).
 
-    Its normal appearances are A, null, B, an object that is missing, C and Off.
+    Its normal appearances are A, null, B, an object that is missing, C, D, an object
+    that is null, E, one that is a reference to D's, and Off.
     """
     objects = Objects()
     doc = Form(objects, 1)
     (page,) = doc.pages
     green = painted(objects, "0 1 0 rg 0 0 40 40 re f", 40, 40)
     red = painted(objects, "1 0 0 rg 0 0 40 40 re f", 40, 40)
-    normal = f"<< /A null /B 9999 0 R /C {green} 0 R /Off {red} 0 R >>"
+    null = objects.add("null")
+    leads = objects.add(f"{null} 0 R")
+    normal = (
+        f"<< /A null /B 9999 0 R /C {green} 0 R /D {null} 0 R /E {leads} 0 R "
+        f"/Off {red} 0 R >>"
+    )
     gone = doc.on(
         page,
         widget(

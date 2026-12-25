@@ -13,12 +13,13 @@ use std::io;
 use std::path::PathBuf;
 
 use starlightpdf::arrange::InsertBlankPageOptions;
-use starlightpdf::document::{Document, OpenOptions};
+use starlightpdf::document::{Document, OpenOptions, SaveMode, SaveOptions};
 use starlightpdf::forms::{Field, SetValueOptions};
 use starlightpdf::input::{
     BytesSourceOptions, FileSourceOptions, ReadAt, ReadAtSourceOptions, Source,
 };
 use starlightpdf::limits::{ResourcePolicy, ResourcePolicyOptions};
+use starlightpdf::output::{MemorySinkOptions, Sink};
 use starlightpdf::{ErrorCode, PdfError};
 
 /// Files of checkboxes and radio groups, and how many choices they have.
@@ -49,19 +50,20 @@ impl ReadAt for Counting {
     }
 }
 
-/// Whatever was read before on its listing, reading or setting a field gives what it gives first on a
-/// listing of the document opened anew.
+/// Reading a field or setting its value gives the same whatever was read or set before, if it
+/// succeeds, also near a limit; it fails only for the limit.
 ///
-/// The files are of checkboxes and a radio group that share appearances in one object stream of 4 MB,
-/// of fields that share states and options, and of those under an `XFA`; the limits a tight decoded
-/// limit and memory budgets from too small to ample (ISO 32000-2:2020, 7.5.7, 12.7.5).
+/// The files, of two pages, are of checkboxes and a radio group that share appearances in one object
+/// stream of 4 MB, of fields that share states and options, and of those under an `XFA`; the limits a
+/// tight decoded limit and memory budgets from too small to ample (ISO 32000-2:2020, 7.5.7, 12.7.5).
 ///
 /// # Errors
 ///
-/// If a file cannot be made or two answers differ.
+/// If a file cannot be made or an answer is another.
 #[test]
 fn a_field_gives_the_same_whatever_was_read_before() -> Result<(), Box<dyn Error>> {
-    let mut decoded = ResourcePolicyOptions::default();
+    let ample = ResourcePolicyOptions::default();
+    let mut decoded = ample.clone();
     decoded.decoded_limit = Some(5_000_000);
     let budgets: Vec<_> = (12..24_u32)
         .step_by(2)
@@ -73,51 +75,139 @@ fn a_field_gives_the_same_whatever_was_read_before() -> Result<(), Box<dyn Error
         })
         .collect();
     let mut answered = [0_usize; 2];
-    for (bytes, limits) in [
-        (packed_buttons(), [decoded].as_slice()),
-        (sharing(""), &budgets),
-        (sharing("/XFA [(a) 11 0 R]"), &budgets),
+    for (bytes, limits, xfa) in [
+        (packed_buttons(), [decoded].as_slice(), false),
+        (sharing(""), &budgets, false),
+        (sharing("/XFA [(a) 11 0 R]"), &budgets, true),
     ] {
-        for limit in limits {
-            let Ok((_, first)) = listed(bytes.clone(), limit) else {
+        // Without limits, each alone.
+        let count = listed(bytes.clone(), &ample)?.1.len();
+        let mut fresh = Vec::new();
+        for at in 0..count {
+            let (_document, fields) = listed(bytes.clone(), &ample)?;
+            fresh.push(fields.get(at).ok_or("no field")?.info()?);
+        }
+        for (limit, seed) in limits
+            .iter()
+            .flat_map(|limit| (1..5_u32).map(move |seed| (limit, seed)))
+        {
+            let Ok((_document, fields)) = listed(bytes.clone(), limit) else {
                 continue;
             };
-            let mut expected = Vec::new();
-            for at in 0..first.len() {
-                for set in [None, Some("none")] {
-                    let (_document, fields) = listed(bytes.clone(), limit)?;
-                    let told = answer(fields.get(at).ok_or("no field")?, set);
-                    if let Some(count) = answered.get_mut(usize::from(told.is_err())) {
-                        *count = count.saturating_add(1);
+            let mut expected = fresh.clone();
+            let mut state = seed;
+            for turn in 0..count.saturating_mul(2) {
+                // Xorshift (Marsaglia, 2003).
+                state ^= state << 13_u32;
+                state ^= state >> 17_u32;
+                state ^= state << 5_u32;
+                let at = usize::try_from(state >> 2_u32)?
+                    .checked_rem(count)
+                    .ok_or("no fields")?;
+                let (field, told) = fields.get(at).zip(expected.get_mut(at)).ok_or("no field")?;
+                let read = state & 3 != 0;
+                let result = if read {
+                    field.info().map(|info| info == *told)
+                } else {
+                    let value = told.choices.last().cloned().unwrap_or_default();
+                    set(field, &value).map(|()| {
+                        told.value = value;
+                        !xfa
+                    })
+                };
+                let right = match result {
+                    Ok(same) => same,
+                    Err(ref error) => {
+                        let code = error.code();
+                        matches!(code, ErrorCode::BudgetExceeded | ErrorCode::LimitExceeded)
+                            || !read && xfa && code == ErrorCode::Unsupported
+                            || !read && code == ErrorCode::CapabilityMissing
                     }
-                    expected.push((at, set, told));
+                };
+                if !right {
+                    return Err(format!(
+                        "{limit:?}, seed {seed}, turn {turn}, {at}, read {read}: {result:?}"
+                    )
+                    .into());
                 }
-            }
-            for seed in 1..5_u32 {
-                let (_document, fields) = listed(bytes.clone(), limit)?;
-                let mut state = seed;
-                for turn in 0..expected.len() {
-                    // Xorshift (Marsaglia, 2003).
-                    state ^= state << 13_u32;
-                    state ^= state >> 17_u32;
-                    state ^= state << 5_u32;
-                    let &(at, set, ref told) = usize::try_from(state)?
-                        .checked_rem(expected.len())
-                        .and_then(|place| expected.get(place))
-                        .ok_or("no answers")?;
-                    let found = answer(fields.get(at).ok_or("no field")?, set);
-                    if found != *told {
-                        return Err(format!(
-                            "{limit:?}, seed {seed}, turn {turn}, {at} {set:?}: {found:?}, not {told:?}"
-                        )
-                        .into());
-                    }
+                if let Some(times) = answered.get_mut(usize::from(result.is_err())) {
+                    *times = times.saturating_add(1);
                 }
             }
         }
     }
     if answered.contains(&0) {
         return Err(format!("{answered:?} given and refused").into());
+    }
+    Ok(())
+}
+
+/// Setting a value near a limit of work or memory writes the field, and for text or a choice one
+/// appearance, or fails and changes nothing (ISO 32000-2:2020, 12.7.4.3, 12.7.5).
+///
+/// # Errors
+///
+/// If a file cannot be made or saved, or a value is set in part.
+#[test]
+fn a_value_is_set_whole_or_not_at_all() -> Result<(), Box<dyn Error>> {
+    let states = "/AP << /N << /On 0 /Off 0 >> >>";
+    let mut kinds = vec![
+        (format!("/FT /Btn {states}"), "On", 1_usize),
+        (format!("/FT /Btn /Ff 32768 {states}"), "On", 1),
+    ];
+    if cfg!(feature = "rendering") {
+        kinds.extend([
+            (String::from("/FT /Tx /DA (/F 9 Tf)"), "7", 2),
+            (
+                String::from("/FT /Ch /Ff 131072 /DA (/F 9 Tf) /Opt [(6) (7)]"),
+                "7",
+                2,
+            ),
+        ]);
+    }
+    let mut cases = Vec::new();
+    // Read three times, it takes most of the work allowed, then more than all.
+    for padding in [500_000_usize, 600_000] {
+        let mut limits = ResourcePolicyOptions::default();
+        limits.decoded_limit = Some(0x1_0000);
+        cases.push((padding, limits));
+    }
+    for power in 9..18_u32 {
+        for half in [2_u64, 3] {
+            let mut limits = ResourcePolicyOptions::default();
+            limits.memory_budget = Some(half << power);
+            cases.push((0, limits));
+        }
+    }
+    for (entries, value, written) in kinds {
+        let mut ended = [0_usize; 2];
+        for &(padding, ref limits) in &cases {
+            let padded = format!("{entries} /Rect [0 0 9 9] /Pad [{}]", "0 ".repeat(padding));
+            let Ok((document, fields)) = made(&[&padded], &[], limits) else {
+                continue;
+            };
+            let field = fields.first().ok_or("no field")?;
+            let Ok(before) = saved(&document) else {
+                continue;
+            };
+            let result = set(field, value);
+            let Ok(after) = saved(&document) else {
+                continue;
+            };
+            let grown = objects(&after).saturating_sub(objects(&before));
+            if result.is_ok() && grown != written || result.is_err() && after != before {
+                return Err(format!(
+                    "{value}, {padding}, {limits:?}: {result:?}, {grown} objects written"
+                )
+                .into());
+            }
+            if let Some(times) = ended.get_mut(usize::from(result.is_err())) {
+                *times = times.saturating_add(1);
+            }
+        }
+        if ended.contains(&0) {
+            return Err(format!("{entries}: {ended:?} set and refused").into());
+        }
     }
     Ok(())
 }
@@ -170,26 +260,6 @@ fn an_object_shared_as_appearances_and_states_gives_each() -> Result<(), Box<dyn
     Ok(())
 }
 
-/// What reading `field` gives, or setting it to `set`: its choices and value, or the error's code.
-///
-/// # Errors
-///
-/// As reading or setting it.
-fn answer(field: &Field, set: Option<&str>) -> Result<Option<(Vec<String>, String)>, ErrorCode> {
-    if let Some(value) = set {
-        let mut options = SetValueOptions::default();
-        options.value = String::from(value);
-        return field
-            .set_value(&options)
-            .map(|()| None)
-            .map_err(|error| error.code());
-    }
-    field
-        .info()
-        .map(|info| Some((info.choices, info.value)))
-        .map_err(|error| error.code())
-}
-
 /// Choices change with the document: an `N` without an object, null (ISO 32000-2:2020, 7.3.10),
 /// gives the entries of the page that takes its number (7.7.3.3).
 ///
@@ -213,13 +283,14 @@ fn choices_follow_the_document() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// Reading a radio group that takes more work than allowed gives the same each time.
+/// Reading a radio group that takes more work than allowed fails, never gives fewer choices; what one
+/// reading keeps may let the next succeed.
 ///
 /// # Errors
 ///
-/// If the file cannot be opened or the second reading gives something else.
+/// If the file cannot be opened or a reading gives something else.
 #[test]
-fn choices_past_the_work_limit_stay_so() -> Result<(), Box<dyn Error>> {
+fn choices_past_the_work_limit_are_refused() -> Result<(), Box<dyn Error>> {
     let kids: Vec<_> = (5..45_u32).map(|kid| format!("{kid} 0 R")).collect();
     let states: Vec<_> = (0..20_000_u32).map(|state| format!("/{state} 0")).collect();
     let mut others: Vec<_> = (45..85_u32)
@@ -242,7 +313,7 @@ fn choices_past_the_work_limit_stay_so() -> Result<(), Box<dyn Error>> {
             .map_err(|error| error.code())
     };
     let (first, second) = (read(), read());
-    if first != Err(ErrorCode::LimitExceeded) || second != first {
+    if first != Err(ErrorCode::LimitExceeded) || second != first && second != Ok(20_000) {
         return Err(format!("{first:?}, then {second:?}").into());
     }
     Ok(())
@@ -427,6 +498,11 @@ fn made(
     Ok(listed(pdf::file("1.7", " \n", &objects), limits)?)
 }
 
+/// How many objects `file` has, their numbers and generations before `obj`.
+fn objects(file: &[u8]) -> usize {
+    file.windows(5).filter(|found| found == b" obj\n").count()
+}
+
 /// The corpus file `name` of forms, opened.
 ///
 /// # Errors
@@ -443,11 +519,11 @@ fn opened(name: &str) -> Result<Document, Box<dyn Error>> {
 }
 
 /// A file of 100 checkboxes and a radio group whose 100 widgets have the checkboxes' appearances, the
-/// last first, all of those in one object stream of 4 MB.
+/// last first, all of those in one object stream of 4 MB; the group's are on page 2.
 fn packed_buttons() -> Vec<u8> {
     let boxes: Vec<_> = (0..100_u32)
         .map(|at| {
-            let states = 205_u32.saturating_add(at);
+            let states = 206_u32.saturating_add(at);
             format!("/FT /Btn /Rect [0 0 9 9] /AP << /N {states} 0 R >>")
         })
         .collect();
@@ -457,9 +533,10 @@ fn packed_buttons() -> Vec<u8> {
     fields.push(&group);
     let mut objects = head(&fields, "");
     objects.extend((0..100_u32).map(|at| {
-        let states = 304_u32.saturating_sub(at);
+        let states = 305_u32.saturating_sub(at);
         format!("<< /Parent 104 0 R /Rect [0 0 9 9] /AP << /N {states} 0 R >> >>")
     }));
+    spread(&mut objects, &kids.join(" "));
     let states: Vec<_> = (0..100_u32).map(|at| format!("<< /{at} 0 >>")).collect();
     pdf::packed(&objects, &states, 40_000)
 }
@@ -503,6 +580,30 @@ fn read_all(
     Ok(fields)
 }
 
+/// `document` saved, its changes appended, also objects nothing refers to.
+///
+/// # Errors
+///
+/// As saving it.
+fn saved(document: &Document) -> Result<Vec<u8>, PdfError> {
+    let sink = Sink::in_memory(&MemorySinkOptions::default())?;
+    let mut options = SaveOptions::default();
+    options.mode = SaveMode::Incremental;
+    let _done = document.save(&sink, None, &options)?;
+    sink.take_bytes()
+}
+
+/// Sets `field` to `value`.
+///
+/// # Errors
+///
+/// As [`Field::set_value`].
+fn set(field: &Field, value: &str) -> Result<(), PdfError> {
+    let mut options = SetValueOptions::default();
+    options.value = String::from(value);
+    field.set_value(&options)
+}
+
 /// A file of fields, whose form has the entries `form` too: three checkboxes and a radio group of the
 /// same 2,000 states and two dropdowns of the same 2,000 options, 4 to 9, those in 12 to 14.
 fn sharing(form: &str) -> Vec<u8> {
@@ -510,7 +611,15 @@ fn sharing(form: &str) -> Vec<u8> {
     let choice = "/FT /Ch /Ff 131072 /DA (/F 9 Tf) /Rect [0 0 9 9] /Opt 13 0 R";
     let group = "/FT /Btn /Ff 32768 /Kids [14 0 R 15 0 R]";
     let mut objects = head(
-        &[button, choice, group, button, choice, button, "/FT /Tx"],
+        &[
+            button,
+            choice,
+            group,
+            button,
+            choice,
+            button,
+            "/FT /Tx /Rect [0 0 9 9]",
+        ],
         form,
     );
     let states: Vec<_> = (0..2000_u32).map(|state| format!("/{state} 0")).collect();
@@ -523,5 +632,18 @@ fn sharing(form: &str) -> Vec<u8> {
         String::from(widget),
         String::from(widget),
     ]);
+    spread(&mut objects, "14 0 R 15 0 R");
     pdf::file("1.7", " \n", &objects)
+}
+
+/// Adds to the file `objects` that [`head`] begins a second page, that of the widgets `kids`
+/// (ISO 32000-2:2020, 7.7.3).
+fn spread(objects: &mut Vec<String>, kids: &str) {
+    objects.push(format!(
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] /Annots [{kids}] >>"
+    ));
+    let page = objects.len();
+    if let Some(tree) = objects.get_mut(1) {
+        *tree = format!("<< /Type /Pages /Kids [3 0 R {page} 0 R] /Count 2 >>");
+    }
 }
