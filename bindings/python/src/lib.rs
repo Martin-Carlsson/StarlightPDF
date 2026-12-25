@@ -56,7 +56,7 @@ use starlightpdf::arrange::{
 use starlightpdf::document::{CreateOptions, OpenOptions, PageOptions, SaveOptions};
 use starlightpdf::drawing::{DrawImageOptions, DrawPathOptions, DrawTextOptions};
 use starlightpdf::edit::ApplyRedactionsOptions;
-use starlightpdf::extract::BlocksOptions;
+use starlightpdf::extract::{BlocksOptions, ConvertToOptions};
 use starlightpdf::forms::{DeleteFieldOptions, SetValueOptions};
 use starlightpdf::input::{FileSourceOptions, ReadAt, ReadAtSourceOptions};
 use starlightpdf::limits::ResourcePolicyOptions;
@@ -776,6 +776,42 @@ impl Document {
     fn close(&self, py: Python<'_>) -> PyResult<()> {
         py.detach(|| self.inner.close(&document::CloseOptions::default()))
             .into_py_result()
+    }
+
+    /// Writes the document as `format` to `sink`; `pages` `None` all, empty none, else those in order;
+    /// `progress(done, total)` returns `True` to go on; anything else cancels.
+    ///
+    /// # Errors
+    ///
+    /// The exception `progress` or `sink`'s callable raised; a `TypeError` for an unknown keyword or a value of the wrong type; a `ValueError` for an unknown name; else a `PdfError` from [`document::Document::convert_to`]: [`ErrorCode::InvalidArgument`] for a page out of range or past the last, [`ErrorCode::NotImplemented`] for `Docx`, `Json`, `Xlsx` and `Xml`, [`ErrorCode::Cancelled`] when `progress` returns other than `True`, [`ErrorCode::CapabilityMissing`] without conversion built in, [`ErrorCode::BudgetExceeded`], [`ErrorCode::Busy`] while the sink is in use, [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`].
+    #[pyo3(signature = (sink, progress = None, **keywords))]
+    fn convert_to(
+        &self,
+        py: Python<'_>,
+        sink: &Sink,
+        progress: Option<Py<PyAny>>,
+        keywords: Option<Bound<'_, PyDict>>,
+    ) -> PyResult<()> {
+        /// The operation.
+        const CONVERT_TO: &str = "Document.convert_to";
+        let options = keywords!(keywords, |given, key| ConvertToOptions {
+            format: value(&given.get(key, String::from("Text"))?)?,
+            pages: given
+                .get::<Option<Bound<'_, PyAny>>>(key, None)?
+                .map(|listed| wholes(&listed, CONVERT_TO, key))
+                .transpose()?,
+        });
+        let callback = progress.map(Callback::new);
+        let _in_use = taken(sink, CONVERT_TO)?;
+        let (target, raising) = target(py, sink)?;
+        let result = py.detach(|| {
+            self.inner.convert_to(
+                &target,
+                callback.as_ref().map::<&dyn Progress, _>(|each| each),
+                &options,
+            )
+        });
+        checked(result, &[callback.as_ref(), raising.as_deref()])
     }
 
     /// An empty document; `version` is `(major, minor)`, `None` 2.0; `cmaps` as `open`'s.

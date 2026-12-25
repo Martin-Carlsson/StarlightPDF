@@ -73,6 +73,7 @@ The callback must not change the document the operation works on.
 | [`Document.save`](/docs/features/save)                  | Work of the save.                              |
 | [`Page.render`](/docs/features/render)                  | Image rows; 0 of 0 while the page is prepared. |
 | [`Document.apply_redactions`](/docs/features/redaction) | Work of the redaction.                         |
+| [`Document.convert_to`](/docs/features/text)            | Pages.                                         |
 
 ## Cancelling
 
@@ -161,5 +162,5 @@ Without it, `crossOriginIsolated` is false: `Sink.fromAppend`, and an operation 
 
 ## Limits
 
-- Only `save`, `render` and `apply_redactions` take a progress callback today. The other Rust operations that declare one fail `NotImplemented`; see [Not yet implemented](/docs/reference/unimplemented).
+- Only `save`, `render`, `apply_redactions` and `convert_to` take a progress callback today. The other Rust operations that declare one fail `NotImplemented`; see [Not yet implemented](/docs/reference/unimplemented).
 - There is no async core and no cancellation token: cancel from the callback.

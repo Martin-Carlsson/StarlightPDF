@@ -23,9 +23,6 @@ const EAST: Point = Point {
 /// A whole turn, in quarters.
 const FULL: Fixed = Fixed::from_i64(4);
 
-/// The operation errors name.
-const OPERATION: &str = "Page::blocks";
-
 /// Two sizes are the same where they differ by at most the larger over 2 to this.
 const SIZE_SHIFT: u32 = 10;
 
@@ -152,20 +149,23 @@ const fn absolute(value: Fixed) -> Fixed {
 /// The blocks of `glyphs` in `unit`, in reading order, their bytes in `held`, what grouping holds
 /// meanwhile in `scratch`.
 ///
+/// Where `apart`, a paragraph's lines are apart by U+000A and each U+0009 to U+000D within them is
+/// a space.
+///
 /// # Errors
 ///
 /// [`ErrorCode::LimitExceeded`] past the work, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] or [`ErrorCode::StaleHandle`] as `Job::spend`.
 pub(crate) fn blocks(
     job: &Job<'_>,
     glyphs: &[Glyph],
-    unit: BlockUnit,
+    (unit, apart): (BlockUnit, bool),
     (scratch, held): (&mut Held, &mut Held),
 ) -> Result<Vec<Block>, PdfError> {
     let mut placed = directed(job, glyphs, scratch)?;
     lined(job, &mut placed, scratch)?;
     let (words, mut lines) = split(job, glyphs, &mut placed, scratch)?;
     let mut sizes = Vec::new();
-    scratch.reserve(&mut sizes, placed.len(), OPERATION)?;
+    scratch.reserve(&mut sizes, placed.len(), job.objects.operation())?;
     spend(job, placed.len())?;
     sizes.extend(
         placed
@@ -196,7 +196,14 @@ pub(crate) fn blocks(
         (usual, &sizes),
         scratch,
     )?;
-    emitted(job, (&spans, &sequence), (&words, &placed, glyphs), held)
+    let starts = apart.then_some(lines.as_slice());
+    emitted(
+        job,
+        (&spans, &sequence),
+        (&words, &placed, glyphs),
+        starts,
+        held,
+    )
 }
 
 /// Adds `word`, where there is one, to `words`.
@@ -204,8 +211,13 @@ pub(crate) fn blocks(
 /// # Errors
 ///
 /// [`ErrorCode::BudgetExceeded`] where it does not fit.
-fn close(held: &mut Held, words: &mut Vec<Word>, word: Option<Word>) -> Result<(), PdfError> {
-    word.map_or(Ok(()), |done| push(held, words, done))
+fn close(
+    job: &Job<'_>,
+    held: &mut Held,
+    words: &mut Vec<Word>,
+    word: Option<Word>,
+) -> Result<(), PdfError> {
+    word.map_or(Ok(()), |done| push(job, held, words, done))
 }
 
 /// Joins `paragraphs` into columns: each joins the column of the nearest above it that it overlaps
@@ -253,6 +265,7 @@ fn columns(
             found
         } else {
             push(
+                job,
                 scratch,
                 &mut columns,
                 Column {
@@ -302,7 +315,7 @@ fn common(job: &Job<'_>, sizes: &mut [Fixed]) -> Result<Fixed, PdfError> {
 /// As [`blocks`].
 fn directed(job: &Job<'_>, glyphs: &[Glyph], scratch: &mut Held) -> Result<Vec<Placed>, PdfError> {
     let mut placed = Vec::new();
-    scratch.reserve(&mut placed, glyphs.len(), OPERATION)?;
+    scratch.reserve(&mut placed, glyphs.len(), job.objects.operation())?;
     let none = Fixed::default();
     for (index, glyph) in glyphs.iter().enumerate() {
         job.spend(1)?;
@@ -326,7 +339,7 @@ fn directed(job: &Job<'_>, glyphs: &[Glyph], scratch: &mut Held) -> Result<Vec<P
         job.spend(1)?;
         if head.is_none_or(|least: Fixed| item.turn.minus(least) > TURN) {
             let frame = glyphs.get(item.glyph).map_or(EAST, forward);
-            push(scratch, &mut frames, frame)?;
+            push(job, scratch, &mut frames, frame)?;
             head = Some(item.turn);
         }
         item.class = frames.len().saturating_sub(1);
@@ -363,7 +376,7 @@ fn dot(point: Point, axis: Point) -> Fixed {
 }
 
 /// Blocks of the words `sequence` in `spans`, of characters `placed` of `glyphs`, their bytes in
-/// `held`.
+/// `held`; where `lines` are given, as [`blocks`] does where `apart`.
 ///
 /// # Errors
 ///
@@ -372,6 +385,7 @@ fn emitted(
     job: &Job<'_>,
     (spans, sequence): (&[Span], &[usize]),
     (words, placed, glyphs): (&[Word], &[Placed], &[Glyph]),
+    lines: Option<&[Line]>,
     held: &mut Held,
 ) -> Result<Vec<Block>, PdfError> {
     let texts = |word: &Word| {
@@ -383,8 +397,9 @@ fn emitted(
             .filter_map(|item| glyphs.get(item.glyph))
             .map(|glyph| glyph.text.as_str())
     };
+    let operation = job.objects.operation();
     let mut found = Vec::new();
-    held.reserve(&mut found, spans.len(), OPERATION)?;
+    held.reserve(&mut found, spans.len(), operation)?;
     for (position, span) in spans.iter().enumerate() {
         let past = spans
             .get(position.saturating_add(1))
@@ -402,23 +417,33 @@ fn emitted(
         let Some([left, top, right, bottom]) = bounds else {
             continue;
         };
-        held.take(u64::try_from(length).unwrap_or(u64::MAX), OPERATION)?;
+        held.take(u64::try_from(length).unwrap_or(u64::MAX), operation)?;
         let mut text = String::new();
         text.try_reserve_exact(length)
-            .map_err(|_error| PdfError::new(ErrorCode::BudgetExceeded, OPERATION))?;
+            .map_err(|_error| PdfError::new(ErrorCode::BudgetExceeded, operation))?;
         let more = text.capacity().saturating_sub(length);
-        held.take(u64::try_from(more).unwrap_or(u64::MAX), OPERATION)?;
-        for (count, word) in members
+        held.take(u64::try_from(more).unwrap_or(u64::MAX), operation)?;
+        let present = members
             .iter()
-            .filter_map(|&index| words.get(index))
-            .enumerate()
-        {
+            .filter_map(|&index| Some((index, words.get(index)?)));
+        for (count, (index, word)) in present.enumerate() {
             if count > 0 {
-                text.push(' ');
+                let starts = if let Some(all) = lines {
+                    spend(job, halvings(all.len()))?;
+                    all.binary_search_by_key(&index, |line| line.words[0])
+                        .is_ok()
+                } else {
+                    false
+                };
+                text.push(if starts { '\n' } else { ' ' });
             }
             for part in texts(word) {
                 job.spend(1)?;
-                text.push_str(part);
+                if lines.is_some() {
+                    text.extend(part.chars().map(spaced));
+                } else {
+                    text.push_str(part);
+                }
             }
         }
         found.push(Block {
@@ -468,7 +493,7 @@ fn heading(size: Fixed, (usual, larger): (Fixed, &[Fixed])) -> u8 {
 /// As [`blocks`].
 fn indices(job: &Job<'_>, count: usize, scratch: &mut Held) -> Result<Vec<usize>, PdfError> {
     let mut found = Vec::new();
-    scratch.reserve(&mut found, count, OPERATION)?;
+    scratch.reserve(&mut found, count, job.objects.operation())?;
     spend(job, count)?;
     found.extend(0..count);
     Ok(found)
@@ -533,9 +558,9 @@ fn lined(job: &Job<'_>, placed: &mut [Placed], scratch: &mut Held) -> Result<(),
         let line = if let Some(found) = continued {
             found
         } else {
-            push(scratch, &mut runs, Run { end, last: index })?;
+            push(job, scratch, &mut runs, Run { end, last: index })?;
             let opened = runs.len().saturating_sub(1);
-            push(scratch, &mut open, opened)?;
+            push(job, scratch, &mut open, opened)?;
             opened
         };
         if let Some(run) = runs.get_mut(line) {
@@ -667,6 +692,7 @@ fn paragraphs(
             found
         } else {
             push(
+                job,
                 scratch,
                 &mut paragraphs,
                 Paragraph {
@@ -689,8 +715,8 @@ fn paragraphs(
 /// # Errors
 ///
 /// [`ErrorCode::BudgetExceeded`] where it does not fit.
-fn push<T>(held: &mut Held, items: &mut Vec<T>, item: T) -> Result<(), PdfError> {
-    held.reserve(items, 1, OPERATION)?;
+fn push<T>(job: &Job<'_>, held: &mut Held, items: &mut Vec<T>, item: T) -> Result<(), PdfError> {
+    held.reserve(items, 1, job.objects.operation())?;
     items.push(item);
     Ok(())
 }
@@ -704,7 +730,7 @@ fn push<T>(held: &mut Held, items: &mut Vec<T>, item: T) -> Result<(), PdfError>
 fn ranked(job: &Job<'_>, columns: &mut [Column], scratch: &mut Held) -> Result<(), PdfError> {
     let count = columns.len();
     let mut blocking = Vec::new();
-    scratch.reserve(&mut blocking, count, OPERATION)?;
+    scratch.reserve(&mut blocking, count, job.objects.operation())?;
     for column in &*columns {
         spend(job, count)?;
         blocking.push(columns.iter().filter(|other| above(other, column)).count());
@@ -755,6 +781,15 @@ where
     Ok(())
 }
 
+/// `character`, but a space for U+0009 to U+000D, which would break converted text's lines.
+pub(crate) const fn spaced(character: char) -> char {
+    if matches!(character, '\t'..='\r') {
+        ' '
+    } else {
+        character
+    }
+}
+
 /// The blocks in `unit` of the lines in `order`, each its words in the sequence, with headings by
 /// `usual` and the `larger` sizes.
 ///
@@ -794,9 +829,9 @@ fn spanned(
                     heading: level,
                     key,
                 };
-                push(scratch, &mut spans, span)?;
+                push(job, scratch, &mut spans, span)?;
             }
-            push(scratch, &mut sequence, word)?;
+            push(job, scratch, &mut sequence, word)?;
         }
     }
     Ok((spans, sequence))
@@ -834,10 +869,10 @@ fn split(
         for (offset, item) in chunk.iter().enumerate() {
             job.spend(1)?;
             if item.space {
-                close(scratch, &mut words, word.take())?;
+                close(job, scratch, &mut words, word.take())?;
                 continue;
             }
-            push(scratch, &mut sizes, item.size)?;
+            push(job, scratch, &mut sizes, item.size)?;
             let index = base.saturating_add(offset);
             let extent = glyphs
                 .get(item.glyph)
@@ -852,7 +887,7 @@ fn split(
                 open.bounds = union(open.bounds, extent);
                 open.glyphs[1] = index.saturating_add(1);
             } else {
-                close(scratch, &mut words, word.take())?;
+                close(job, scratch, &mut words, word.take())?;
                 word = Some(Word {
                     along: item.along,
                     bounds: extent,
@@ -861,7 +896,7 @@ fn split(
             }
             last = item.size;
         }
-        close(scratch, &mut words, word.take())?;
+        close(job, scratch, &mut words, word.take())?;
         base = base.saturating_add(chunk.len());
         let made = words.get(first..).unwrap_or_default();
         let (Some(head), Some(class)) = (made.first(), chunk.first().map(|item| item.class)) else {
@@ -889,7 +924,7 @@ fn split(
         {
             line.baseline = item.baseline;
         }
-        push(scratch, &mut lines, line)?;
+        push(job, scratch, &mut lines, line)?;
     }
     Ok((words, lines))
 }

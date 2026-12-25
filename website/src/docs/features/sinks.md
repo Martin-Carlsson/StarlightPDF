@@ -41,7 +41,7 @@ with Document.open(Source.from_file("input.pdf")) as document:
     sys.stdout.write(f"{len(data)} bytes\n")
 ```
 
-A sink only appends. `Document.save`, `Page.render` and `Document.stream_data` write to one.
+A sink only appends. `Document.save`, `Page.render`, `Document.convert_to` and `Document.stream_data` write to one.
 
 ## Usage
 

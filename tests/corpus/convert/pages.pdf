@@ -1,0 +1,63 @@
+%PDF-2.0
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Font << /F 9 0 R >> >> /Contents 6 0 R >>
+endobj
+4 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Font << /F 9 0 R >> >> /Contents 7 0 R >>
+endobj
+5 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Font << /F 9 0 R >> >> /Contents 8 0 R >>
+endobj
+6 0 obj
+<< /Length 156 >>
+stream
+BT /F 20 Tf 10 175 Td (Head) Tj ET BT /F 10 Tf 10 140 Td (First line) Tj ET BT /F 10 Tf 10 125 Td (second one) Tj ET BT /F 10 Tf 10 95 Td (Last words) Tj ET
+endstream
+endobj
+7 0 obj
+<< /Length 16 >>
+stream
+10 10 50 50 re f
+endstream
+endobj
+8 0 obj
+<< /Length 40 >>
+stream
+BT /F 10 Tf 10 150 Td (Page three) Tj ET
+endstream
+endobj
+9 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /SLSans /FirstChar 32 /LastChar 126 /Widths [500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500] /Encoding /WinAnsiEncoding /FontDescriptor 10 0 R >>
+endobj
+10 0 obj
+<< /Type /FontDescriptor /FontName /SLSans /Flags 32 /FontBBox [0 -200 1000 800] /ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 >>
+endobj
+11 0 obj
+<< /Title (A & B <c>) >>
+endobj
+xref
+0 12
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000133 00000 n 
+0000000258 00000 n 
+0000000383 00000 n 
+0000000508 00000 n 
+0000000715 00000 n 
+0000000781 00000 n 
+0000000871 00000 n 
+0000001406 00000 n 
+0000001572 00000 n 
+trailer
+<< /Size 12 /Root 1 0 R /Info 11 0 R >>
+startxref
+1613
+%%EOF
