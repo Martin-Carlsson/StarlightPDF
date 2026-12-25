@@ -49,8 +49,11 @@ if (scripts.length === 0) {
 for (const { href } of scripts) {
   import(href).catch(() => heal(false));
 }
-for (const { sheet } of document.querySelectorAll("link[rel=stylesheet]")) {
-  if (!sheet) {
-    heal(false);
+for (const link of document.querySelectorAll("link[rel=stylesheet]")) {
+  if (!link.sheet) {
+    // It failed, or is still to come: the page may have added it. In Chrome a failed one has a sheet too.
+    const again = link.cloneNode();
+    again.addEventListener("error", () => heal(false));
+    link.after(again);
   }
 }
