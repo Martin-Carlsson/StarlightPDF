@@ -47,3 +47,8 @@ fields_file	tests/corpus/forms/chained.pdf	depth_limit=16	show=choices	LimitExce
 # 7.3.7, 7.3.10: Gone has no state A, null, nor B, D and E, references to a missing object, a null one and one to it
 fields_bytes	tests/corpus/forms/absent-states.pdf	show=choices	Gone choices=C
 fields_file	tests/corpus/forms/absent-states.pdf	show=choices	Gone choices=C
+# 7.3.10: Marred has no state Loop nor Marred, which lead to a loop and to no object, a deviation
+fields_bytes	tests/corpus/forms/damaged-states.pdf	show=choices	Marred choices=Good;Other
+fields_file	tests/corpus/forms/damaged-states.pdf	show=choices	Marred choices=Good;Other
+fields_bytes	tests/corpus/forms/damaged-states.pdf	strict	show=choices	Malformed
+fields_file	tests/corpus/forms/damaged-states.pdf	strict	show=choices	Malformed

@@ -3,10 +3,11 @@
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::sync::Arc;
 use core::mem;
+use core::ops::ControlFlow;
 use core::str;
 use std::sync::{Mutex, PoisonError};
 
-use crate::annotations::{kept, page_dictionary, placed, real, tolerated};
+use crate::annotations::{UNREAD, kept, page_dictionary, placed, real, tolerated};
 use crate::limits::{Charge, mapped, reserved};
 use crate::metadata::{text, text_string};
 use crate::names::names;
@@ -1600,7 +1601,12 @@ fn filled(
         return Err(PdfError::new(ErrorCode::Unsupported, operation));
     };
     let fonts = overlay.entry(objects, &overlay.entry(objects, form, b"DR")?, b"Font")?;
-    let widgets = field.widgets(objects, overlay)?;
+    let mut widgets = field.widgets(objects, overlay)?;
+    let mut seen = BTreeSet::new();
+    let entries = mapped::<(u32, u16), ()>(widgets.len());
+    changes.charge.take(entries, operation)?;
+    // Each once however often listed, as each gets an appearance.
+    widgets.retain(|widget| seen.insert((widget.number, widget.generation)));
     let mut dictionaries = Vec::new();
     changes
         .charge
@@ -1994,37 +2000,38 @@ fn script(
     }
 }
 
-/// Whether the state whose appearance is `value` is one: not where that is null or leads to null or
-/// a free or missing object, the same as no entry (ISO 32000-2:2020, 7.3.7, 7.3.10).
+/// Whether the state whose appearance is `value` is one.
+///
+/// Not where that is null or leads to null or a free or missing object, the same as no entry, nor
+/// where it leads to a damaged object or past the depth limit, a deviation (ISO 32000-2:2020,
+/// 7.3.7, 7.3.10).
 ///
 /// # Errors
 ///
-/// [`ErrorCode::LimitExceeded`] for a chain longer than the depth limit; reading, as [`Overlay::direct`].
-fn shows((objects, overlay): (Objects<'_>, &Overlay), value: &Object) -> Result<bool, PdfError> {
+/// [`ErrorCode::Malformed`] for a deviation under strict; reading, as [`stop`], but none for damage.
+fn shows(from: (Objects<'_>, &Overlay), value: &Object) -> Result<bool, PdfError> {
     let Object::Reference(mut id) = *value else {
         return Ok(!matches!(*value, Object::Null));
     };
-    for _ in 0..=objects.depth_limit() {
-        // Not read whole, as an appearance may be long.
-        id = match overlay.get_entries(objects, id.number, &[])? {
-            Some((generation, Object::Reference(next))) if generation == id.generation => next,
-            Some((generation, found)) => {
-                return Ok(generation == id.generation && !matches!(found, Object::Null));
+    let objects = from.0;
+    // One met before, moved on at each power of two, finds a loop early (Brent, 1980).
+    let mut met = id;
+    for hop in 1..=objects.depth_limit().saturating_add(1) {
+        match stop(from, id) {
+            Ok(ControlFlow::Break(shown)) => return Ok(shown),
+            Ok(ControlFlow::Continue(next)) if next == met => break,
+            Ok(ControlFlow::Continue(next)) => {
+                id = next;
+                if hop.is_power_of_two() {
+                    met = next;
+                }
             }
-            None => match objects.resolve(id)? {
-                Value::Reference(next) => next,
-                Value::Null => return Ok(false),
-                Value::Array(_)
-                | Value::Boolean(_)
-                | Value::Dictionary(_)
-                | Value::Integer(_)
-                | Value::Name(_)
-                | Value::Real(_)
-                | Value::String(_) => return Ok(true),
-            },
-        };
+            Err(error) if error.code() == ErrorCode::Malformed && !objects.strict() => break,
+            Err(error) => return Err(error),
+        }
     }
-    Err(PdfError::unended(objects.operation()))
+    objects.deviation("7.3.10", UNREAD, Some(id.number), None)?;
+    Ok(false)
 }
 
 /// The normal appearances `found` by state; none unless a dictionary of them (ISO 32000-2:2020,
@@ -2039,6 +2046,36 @@ fn states(objects: Objects<'_>, found: Object) -> Result<Dictionary, PdfError> {
     };
     spend(objects, u64::try_from(states.len()).unwrap_or(u64::MAX))?;
     Ok(states)
+}
+
+/// The reference object `id` is, else whether it is one other than null, free or missing
+/// (ISO 32000-2:2020, 7.3.10).
+///
+/// Not read whole, as an appearance may be long.
+///
+/// # Errors
+///
+/// As [`Overlay::direct`].
+fn stop(
+    (objects, overlay): (Objects<'_>, &Overlay),
+    id: ObjectId,
+) -> Result<ControlFlow<bool, ObjectId>, PdfError> {
+    Ok(match overlay.get_entries(objects, id.number, &[])? {
+        Some((generation, _)) if generation != id.generation => ControlFlow::Break(false),
+        Some((_, Object::Reference(next))) => ControlFlow::Continue(next),
+        Some((_, found)) => ControlFlow::Break(!matches!(found, Object::Null)),
+        None => match objects.resolve(id)? {
+            Value::Reference(next) => ControlFlow::Continue(next),
+            Value::Null => ControlFlow::Break(false),
+            Value::Array(_)
+            | Value::Boolean(_)
+            | Value::Dictionary(_)
+            | Value::Integer(_)
+            | Value::Name(_)
+            | Value::Real(_)
+            | Value::String(_) => ControlFlow::Break(true),
+        },
+    })
 }
 
 /// The text of the text stream of `entries` and `data`, decoded (ISO 32000-2:2020, 7.9.2.2,

@@ -142,8 +142,8 @@ fn a_field_gives_the_same_whatever_was_read_before() -> Result<(), Box<dyn Error
     Ok(())
 }
 
-/// Setting a value near a limit of work or memory writes the field, and for text or a choice one
-/// appearance, or fails and changes nothing (ISO 32000-2:2020, 12.7.4.3, 12.7.5).
+/// Setting a value near a limit of work or memory writes the field and its widgets, and for text or
+/// a choice an appearance a widget, or fails and changes nothing (ISO 32000-2:2020, 12.7.4.3, 12.7.5).
 ///
 /// # Errors
 ///
@@ -151,13 +151,25 @@ fn a_field_gives_the_same_whatever_was_read_before() -> Result<(), Box<dyn Error
 #[test]
 fn a_value_is_set_whole_or_not_at_all() -> Result<(), Box<dyn Error>> {
     let states = "/AP << /N << /On 0 /Off 0 >> >>";
+    let widget = format!("<< /Parent 4 0 R /Rect [0 0 9 9] {states} >>");
+    let widgets = [widget.as_str(); 3];
     let mut kinds = vec![
         (format!("/FT /Btn {states}"), "On", 1_usize),
-        (format!("/FT /Btn /Ff 32768 {states}"), "On", 1),
+        (
+            String::from("/FT /Btn /Ff 32768 /Kids [5 0 R 6 0 R 7 0 R]"),
+            "On",
+            4,
+        ),
     ];
     if cfg!(feature = "rendering") {
         kinds.extend([
             (String::from("/FT /Tx /DA (/F 9 Tf)"), "7", 2),
+            // Its widget listed twice gets one appearance.
+            (
+                String::from("/FT /Tx /DA (/F 9 Tf) /Kids [5 0 R 5 0 R]"),
+                "7",
+                3,
+            ),
             (
                 String::from("/FT /Ch /Ff 131072 /DA (/F 9 Tf) /Opt [(6) (7)]"),
                 "7",
@@ -183,7 +195,7 @@ fn a_value_is_set_whole_or_not_at_all() -> Result<(), Box<dyn Error>> {
         let mut ended = [0_usize; 2];
         for &(padding, ref limits) in &cases {
             let padded = format!("{entries} /Rect [0 0 9 9] /Pad [{}]", "0 ".repeat(padding));
-            let Ok((document, fields)) = made(&[&padded], &[], limits) else {
+            let Ok((document, fields)) = made(&[&padded], &widgets, limits) else {
                 continue;
             };
             let field = fields.first().ok_or("no field")?;
@@ -191,8 +203,12 @@ fn a_value_is_set_whole_or_not_at_all() -> Result<(), Box<dyn Error>> {
                 continue;
             };
             let result = set(field, value);
-            let Ok(after) = saved(&document) else {
-                continue;
+            let after = match saved(&document) {
+                // A value set is more to save.
+                Err(error) if result.is_ok() && error.code() == ErrorCode::BudgetExceeded => {
+                    continue;
+                }
+                other => other?,
             };
             let grown = objects(&after).saturating_sub(objects(&before));
             if result.is_ok() && grown != written || result.is_err() && after != before {

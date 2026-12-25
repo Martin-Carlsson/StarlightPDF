@@ -34,3 +34,14 @@ fields_bytes	tests/corpus/forms/absent-states.pdf	set=Gone=D	show=value	InvalidA
 fields_file	tests/corpus/forms/absent-states.pdf	set=Gone=D	show=value	InvalidArgument
 fields_bytes	tests/corpus/forms/absent-states.pdf	set=Gone=E	show=value	InvalidArgument
 fields_file	tests/corpus/forms/absent-states.pdf	set=Gone=E	show=value	InvalidArgument
+# 7.3.10, 12.7.5.2.4: Marred takes Good, not its second button, whose Good is damaged, and Other, not Loop nor Marred
+fields_bytes	tests/corpus/forms/damaged-states.pdf	set=Marred=Good	object=AcroForm/Fields/0/Kids/0/AS	/Good
+fields_file	tests/corpus/forms/damaged-states.pdf	set=Marred=Good	object=AcroForm/Fields/0/Kids/0/AS	/Good
+fields_bytes	tests/corpus/forms/damaged-states.pdf	set=Marred=Good	object=AcroForm/Fields/0/Kids/1/AS	/Off
+fields_file	tests/corpus/forms/damaged-states.pdf	set=Marred=Good	object=AcroForm/Fields/0/Kids/1/AS	/Off
+fields_bytes	tests/corpus/forms/damaged-states.pdf	set=Marred=Other	object=AcroForm/Fields/0/Kids/1/AS	/Other
+fields_file	tests/corpus/forms/damaged-states.pdf	set=Marred=Other	object=AcroForm/Fields/0/Kids/1/AS	/Other
+fields_bytes	tests/corpus/forms/damaged-states.pdf	set=Marred=Loop	show=value	InvalidArgument
+fields_file	tests/corpus/forms/damaged-states.pdf	set=Marred=Loop	show=value	InvalidArgument
+fields_bytes	tests/corpus/forms/damaged-states.pdf	set=Marred=Marred	show=value	InvalidArgument
+fields_file	tests/corpus/forms/damaged-states.pdf	set=Marred=Marred	show=value	InvalidArgument

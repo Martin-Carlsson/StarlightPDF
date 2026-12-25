@@ -489,6 +489,41 @@ def absent_states() -> bytes:
     return doc.finish(f"/Fields [{gone} 0 R]", [box(200, 200)])
 
 
+def damaged_states() -> bytes:
+    """Return Marred, a radio group, off, 200 by 200, each widget 40 square (7.3.10).
+
+    The normal appearances of its widget at 20 150 are Good, Loop, a reference to an
+    object that is one to itself, Marred, one that is no object, and Off; of that at
+    100 150 Good, the damaged one, Other and Off.
+    """
+    objects = Objects()
+    doc = Form(objects, 1)
+    (page,) = doc.pages
+    green = painted(objects, "0 1 0 rg 0 0 40 40 re f", 40, 40)
+    red = painted(objects, "1 0 0 rg 0 0 40 40 re f", 40, 40)
+    loop = objects.new()
+    objects.put(loop, f"{loop} 0 R")
+    damaged = objects.add(">>")
+    marred = objects.new()
+    kids = [
+        doc.on(
+            page,
+            widget(
+                f"{x} 150 {x + 40} 190",
+                f"/Parent {marred} 0 R /AS /Off /AP << /N << {on} /Off {red} 0 R >> >>",
+            ),
+        )
+        for x, on in (
+            (20, f"/Good {green} 0 R /Loop {loop} 0 R /Marred {damaged} 0 R"),
+            (100, f"/Good {damaged} 0 R /Other {green} 0 R"),
+        )
+    ]
+    objects.put(
+        marred, f"<< {BTN} /Ff {RADIO} /T (Marred) /V /Off /Kids [{refs(kids)}] >>"
+    )
+    return doc.finish(f"/Fields [{marred} 0 R]", [box(200, 200)])
+
+
 def odd_states() -> bytes:
     """Return button fields 200 by 200, each widget 40 square, off (12.7.5.2).
 
@@ -939,6 +974,7 @@ def files() -> dict[str, bytes]:
         "forms/calculated.pdf": calculated(),
         "forms/chained.pdf": chained(),
         "forms/choices.pdf": choices(),
+        "forms/damaged-states.pdf": damaged_states(),
         "forms/deep.pdf": deep(),
         "forms/delete.pdf": delete(),
         "forms/info.pdf": info(),

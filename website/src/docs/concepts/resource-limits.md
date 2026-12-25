@@ -182,6 +182,6 @@ Fails with `InvalidArgument` for a limit of 0 (but `warning_limit`) or a `depth_
 - Temporary storage is not implemented. Work past the memory budget always fails `BudgetExceeded` rather than spilling to disk, and a forward-only source fails `NotSeekable`.
 - These Rust options fail `NotImplemented` when set: `cache_limit`, `concurrency`, `temporary_directory`, `temporary_quota`. The bindings do not offer them.
 - So far `memory_budget` counts per-object bookkeeping and object reads outside saves, renders, page lookups and form fields; other work is not yet charged.
-- Reading form fields keeps what they share, such as a list of choices, beside `memory_budget`: per document at most 32 MiB and a quarter of it. It is freed at the next read of choices after a change, or once the document and its fields are dropped; closing the document does not free it.
+- Reading form fields keeps what they share, such as a list of choices, beside `memory_budget`: per document at most 32 MiB and a quarter of it. It is freed at the next read of choices after a change, or once the document and everything read from it are dropped; closing the document does not free it.
 - Reading a form field or setting its value, if it succeeds, gives the same whatever was read before, unless an earlier read rebuilt a damaged cross-reference table. Near a limit, whether it succeeds may depend on earlier reads. A value that fails to be set changes nothing.
 - A render also has a fixed [work limit](/docs/features/render); past it, it fails `LimitExceeded`.

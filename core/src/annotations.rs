@@ -38,7 +38,7 @@ const POPUP: [i128; 2] = [200 * SCALE, 120 * SCALE];
 const SET: &str = "Annotation::set_info";
 
 /// An entry damaged or in a cycle.
-const UNREAD: &str = "annotation entry unreadable";
+pub(crate) const UNREAD: &str = "annotation entry unreadable";
 
 /// Options for [`Page::add_annotation`](crate::page::Page::add_annotation).
 #[derive(Clone, Debug, Default)]
