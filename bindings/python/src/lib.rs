@@ -725,15 +725,9 @@ impl Document {
         whole: bool,
     ) -> PyResult<Font> {
         let options = record!(AddFontOptions { whole: whole });
-        let document = slf.get();
+        let document = &slf.get().inner;
         let font = &source.get().0;
-        let result = py.detach(|| document.inner.add_font(font, &options));
-        document
-            .kept
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(source.clone().into_any().unbind());
-        result
+        py.detach(|| document.add_font(font, &options))
             .map(|found| Font {
                 _document: slf.clone().unbind(),
                 font: found,

@@ -259,6 +259,6 @@ Fails `Unsupported` outside a browser.
 
 ## Limits
 
-- Forward-only input, such as a pipe, is not supported yet: `Document.open` fails `NotSeekable`. Read it into bytes first.
+- Forward-only input, such as a pipe, works only in Rust's `Document::add_font`: `Document.open` fails `NotSeekable`. Read it into bytes first.
 - Rust's `Source::from_reader` (over `Read + Seek`) fails `NotImplemented`. Use `from_read_at`.
 - A source read from inside its own `read_at` (a reader that calls back into a document on the same source) fails `Busy`.

@@ -1,6 +1,6 @@
 # Shapes and text
 
-Draw lines, shapes and text in the standard fonts on a page, or stamp text or an image on many.
+Draw lines, shapes and text, in the standard fonts or your own, on a page, or stamp text or an image on many.
 
 ```rust
 use starlightpdf::document::{Document, OpenOptions, PageOptions, SaveOptions};
@@ -80,6 +80,38 @@ await page.drawText(null, { text: "Figure 1: a square", x: 72, y: 180, font: "Ti
 ```python
 page.draw_text(
     text="Figure 1: a square", x=72, y=180, font="Times-Italic", font_size=10
+)
+```
+
+### Draw text in your own font
+
+Add the font file, then name the font. Characters it lacks draw in a `fallback`.
+
+```rust
+use starlightpdf::drawing::DrawTextOptions;
+use starlightpdf::fonts::AddFontOptions;
+
+let mut letters = FileSourceOptions::default();
+letters.file = "font.ttf".into();
+let font = document.add_font(&Source::from_file(&letters)?, &AddFontOptions::default())?;
+
+let mut chinese = DrawTextOptions::default();
+chinese.text = "\u{4e2d} (Chinese)".into();
+chinese.x = 72.0_f64;
+chinese.y = 200.0_f64;
+chinese.font = font.info()?.base_font;
+chinese.fallback = vec!["Helvetica".into()];
+page.draw_text(None, &chinese)?;
+```
+```ts
+const font = await document.addFont(await Source.fromBytes(await readFile("font.ttf")));
+const { baseFont } = await font.info();
+await page.drawText(null, { text: "中 (Chinese)", x: 72, y: 200, font: baseFont, fallback: ["Helvetica"] });
+```
+```python
+font = document.add_font(Source.from_file("font.ttf"))
+page.draw_text(
+    text="中 (Chinese)", x=72, y=200, font=font.info.base_font, fallback=["Helvetica"]
 )
 ```
 
@@ -209,21 +241,21 @@ def draw_text(
 ) -> None
 ```
 
-| Option        | Type                                                   | Default           | Description                                                                        |
-| ------------- | ------------------------------------------------------ | ----------------- | ---------------------------------------------------------------------------------- |
-| `layer`       | layer                                                  | none              | Must be none.                                                                      |
-| `text`        | string                                                 | empty             | Characters of WinAnsiEncoding (ISO 32000-2:2020, Annex D) and line feeds.          |
-| `x`           | number                                                 | 0                 | Left edge.                                                                         |
-| `y`           | number                                                 | 0                 | Top of the first line; the baseline is lower, by 0.945 × `font_size` in Helvetica. |
-| `width`       | number                                                 | no wrapping       | Wrap within this many points; 0 or more.                                           |
-| `font`        | string                                                 | `Helvetica`       | A [standard font](#fonts).                                                         |
-| `fallback`    | list of strings                                        | empty             | Must be empty.                                                                     |
-| `font_size`   | number                                                 | 12                | Points; 0 or more.                                                                 |
-| `line_height` | number                                                 | 1.2 × `font_size` | Points from one line to the next; 0 or more.                                       |
-| `align`       | [`Align`](/docs/reference/types#align)                 | `Start`           | Where lines go in `width`.                                                         |
-| `direction`   | [`TextDirection`](/docs/reference/types#textdirection) | `Auto`            | `Auto` or `LeftToRight`.                                                           |
-| `color`       | string                                                 | black             | Color of the text.                                                                 |
-| `opacity`     | number                                                 | 1                 | 0 to 1.                                                                            |
+| Option        | Type                                                   | Default           | Description                                                                                             |
+| ------------- | ------------------------------------------------------ | ----------------- | ------------------------------------------------------------------------------------------------------- |
+| `layer`       | layer                                                  | none              | Must be none.                                                                                           |
+| `text`        | string                                                 | empty             | Characters `font` or a `fallback` has, and line feeds.                                                  |
+| `x`           | number                                                 | 0                 | Left edge.                                                                                              |
+| `y`           | number                                                 | 0                 | Top of the first line; the baseline is lower by the ascent of `font`, 0.945 × `font_size` in Helvetica. |
+| `width`       | number                                                 | no wrapping       | Wrap within this many points; 0 or more.                                                                |
+| `font`        | string                                                 | `Helvetica`       | An added or standard [font](#fonts).                                                                    |
+| `fallback`    | list of strings                                        | empty             | [Fonts](#fonts) tried in order for each character `font` lacks.                                         |
+| `font_size`   | number                                                 | 12                | Points; 0 or more.                                                                                      |
+| `line_height` | number                                                 | 1.2 × `font_size` | Points from one line to the next; 0 or more.                                                            |
+| `align`       | [`Align`](/docs/reference/types#align)                 | `Start`           | Where lines go in `width`.                                                                              |
+| `direction`   | [`TextDirection`](/docs/reference/types#textdirection) | `Auto`            | `Auto` or `LeftToRight`.                                                                                |
+| `color`       | string                                                 | black             | Color of the text.                                                                                      |
+| `opacity`     | number                                                 | 1                 | 0 to 1.                                                                                                 |
 
 A line breaks at each line feed and, with `width`, at the last space that fits, which is dropped. A word wider than
 `width` stays whole on its own line.
@@ -236,11 +268,12 @@ Fails with:
 
 - `InvalidArgument` for a color in another form, a number that is not finite, beyond ±1,000,000 or outside the range
   above, or a line that would start beyond ±1,000,000.
-- `NotImplemented` for another font, a `fallback`, a gradient, `direction` `RightToLeft` or `Vertical`, a right-to-left
+- `NotImplemented` for a font neither added nor standard, a gradient, `direction` `RightToLeft` or `Vertical`, a right-to-left
   character under `Auto`, or a `layer`.
-- `Unsupported` for a character WinAnsiEncoding lacks, a tab included.
+- `Unsupported` for a character none of the fonts has, such as a tab in a standard font, or of a script that needs
+  [shaping](#limits).
 - `CapabilityMissing` without the [rendering capability](/docs/installation#rendering).
-- `Malformed` for a damaged page, or one whose content ends inside a string, array, dictionary or inline image.
+- `Malformed` for a damaged glyph or page, or one whose content ends inside a string, array, dictionary or inline image.
 
 ### `Document.stamp`
 
@@ -305,11 +338,63 @@ Fails with:
 - `InvalidArgument` for both `text` and `image` or neither, a page past the last, or a `margin` or `degrees` that is not
   finite.
 - `Cancelled` when `progress` cancels.
+- `NotImplemented` for an added font.
 - What `draw_text` fails with for text, and [`draw_image`](/docs/features/images) for an image.
+
+### `Document.add_font`
+
+Adds a font file to draw text in. The document changes once text is drawn in it, and holds the font once however many
+pages do.
+
+```rust
+pub fn add_font(&self, source: &Source, options: &AddFontOptions) -> Result<Font, PdfError>
+```
+```ts
+addFont(source: Source, options?: { readonly whole?: boolean }): Promise<Font>
+```
+```python
+def add_font(self, source: Source, *, whole: bool = False) -> Font
+```
+
+| Option   | Type                             | Default  | Description                                                                                                                |
+| -------- | -------------------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `source` | [source](/docs/features/sources) | required | A TrueType or OpenType file with `glyf` or `CFF` outlines, read whole at once. A variable font draws its default instance. |
+| `whole`  | boolean                          | `false`  | Embed every glyph, not only those drawn. A font whose `fsType` forbids subsetting is always whole.                         |
+
+The document keeps the file in memory, counted against the [memory budget](/docs/concepts/resource-limits). The same
+file added again is the same font, whole if either call asks.
+
+Fails with:
+
+- `InvalidArgument` for another font with the name of one added.
+- `Malformed` for a file that is no font, or whose PostScript name or a table needed is missing or damaged.
+- `Unsupported` for a font collection, WOFF, WOFF2, Type 1, a bare CFF file, `CFF2` or only bitmap glyphs, or a font
+  whose `fsType` forbids embedding its outlines.
+- `LimitExceeded` for a file past 256 MiB or `decoded_limit`, and `BudgetExceeded` past the memory budget.
+- `CapabilityMissing` without the [rendering capability](/docs/installation#rendering).
+
+### `Font.info`
+
+The font's properties, as a [`FontInfo`](/docs/reference/types#fontinfo). Its `base_font` is the name to draw it by.
+
+```rust
+pub fn info(&self) -> Result<FontInfo, PdfError>
+```
+```ts
+info(): Promise<FontInfo>
+```
+```python
+@property
+def info(self) -> FontInfo
+```
 
 ### Fonts
 
-The font is not embedded; the viewer supplies it. Names are exact:
+Names are exact. An added font goes by its PostScript name, before a standard font of that name, and has the characters
+its Unicode `cmap` maps.
+
+A standard font has the characters of WinAnsiEncoding (ISO 32000-2:2020, Annex D). It is not embedded; the viewer
+supplies it:
 
 | Family    | Names                                                                       |
 | --------- | --------------------------------------------------------------------------- |
@@ -319,6 +404,9 @@ The font is not embedded; the viewer supplies it. Names are exact:
 
 ## Limits
 
-- Gradients, `pattern`, `fallback`, `layer`, other fonts, and right-to-left and vertical text fail `NotImplemented`.
-- `Page.draw_barcode`, `Page.draw_chart` and `Document.add_font` exist in Rust only and fail `NotImplemented`. See
+- Gradients, `pattern`, `layer`, other fonts, stamps in an added font, and right-to-left and vertical text fail
+  `NotImplemented`.
+- No kerning, ligatures or shaping. Characters of scripts that need shaping, such as the Indic scripts, Khmer, Myanmar
+  and, under `LeftToRight`, Arabic, fail `Unsupported`.
+- `Page.draw_barcode` and `Page.draw_chart` exist in Rust only and fail `NotImplemented`. See
   [Not yet implemented](/docs/reference/unimplemented).

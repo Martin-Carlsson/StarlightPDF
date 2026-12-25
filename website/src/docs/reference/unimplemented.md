@@ -37,11 +37,10 @@ To move or delete pages today, build a new document with `Document.insert_pages`
 | ------------------------------------------------------------------------------ | ---------------------------------------------------- |
 | `Page.draw_barcode`                                                            | Barcodes                                             |
 | `Page.draw_chart`                                                              | Charts                                               |
-| `Document.add_font`                                                            | Embedding a font                                     |
 | `Document.flatten`                                                             | Flattening annotations, fields, layers, transparency |
 | `Page.images` and `Image.delete`, `info`, `layer`, `replace`, `write_to`       | Images on a page                                     |
 | `Page.shapes` and `Shape.delete`, `info`, `layer`, `set_paint`, `transform_by` | Vector shapes                                        |
-| `Document.fonts` and `Font.info`, `write_to`                                   | Fonts                                                |
+| `Document.fonts`, `Font.write_to`                                              | Fonts                                                |
 
 ### Annotations and forms
 
@@ -108,32 +107,32 @@ To move or delete pages today, build a new document with `Document.insert_pages`
 
 These operations work, but the listed values fail `NotImplemented`. Columns JS and Py say whether the binding accepts the value; where it does, it fails the same way.
 
-| Operation                    | Fails `NotImplemented` for                                                                    | JS     | Py     |
-| ---------------------------- | --------------------------------------------------------------------------------------------- | ------ | ------ |
-| `Document.save`              | `mode` `InPlace`                                                                              | Yes    | Yes    |
-|                              | `optimizations` with `Linearize`                                                              | Yes    | Yes    |
-|                              | `color_space` `Rgb` or `Cmyk`                                                                 | Yes    | Yes    |
-|                              | `recipients`, `standards`, `version` set                                                      | Yes    | Yes    |
-|                              | `allow_loss` `true`                                                                           | Yes    | Yes    |
-| `Page.render`                | `format` `Tiff` or `Heif`                                                                     | Yes    | Yes    |
-|                              | `color_space` `Cmyk`                                                                          | Yes    | Yes    |
-|                              | `hidden_layers` not empty                                                                     | Yes    | Yes    |
-| `Page.add_annotation`        | `kind` `FreeText`, `RubberStamp`, `FileAttachment`, `Media` or `Model3d`                      | Yes    | Yes    |
-|                              | `kind` `Popup`, `Widget` or `Other`; a `javascript:` `target`                                 | Yes    | Yes    |
-| `Annotation.set_info`        | a `javascript:` `target`                                                                      | Yes    | Yes    |
-| `Document.convert_to`        | `format` `Docx`, `Xlsx`, `Json` or `Xml`                                                      | Yes    | Yes    |
-| `Page.draw_image`            | `mask` or `layer` set                                                                         | `mask` | `mask` |
-| `Page.draw_path`             | `fill` or `stroke` a gradient; `pattern` set                                                  | Yes    | Yes    |
-|                              | `layer` set                                                                                   | No     | No     |
-| `Page.draw_text`             | `font` other than the [twelve standard fonts](/docs/features/drawing#fonts), such as `Symbol` | Yes    | Yes    |
-|                              | `fallback` not empty; `color` a gradient                                                      | Yes    | Yes    |
-|                              | `direction` `RightToLeft` or `Vertical`, or `Auto` with a right-to-left character             | Yes    | Yes    |
-|                              | `layer` set                                                                                   | No     | No     |
-| `Document.stamp`             | `font`, `color` or a character `Page.draw_text` fails it for                                  | Yes    | Yes    |
-| `Document.split`             | `by` `Bookmarks` or `Size`                                                                    | Yes    | Yes    |
-| `Document.prepare_signature` | `kind` `DocumentTimestamp`                                                                    | Yes    | Yes    |
-| `PendingSignature.finalize`  | `private_key` without `signature`                                                             | Yes    | Yes    |
-| `ResourcePolicy`             | `cache_limit`, `concurrency`, `temporary_directory`, `temporary_quota` set                    | No     | No     |
+| Operation                    | Fails `NotImplemented` for                                                                                                                              | JS     | Py     |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ | ------ |
+| `Document.save`              | `mode` `InPlace`                                                                                                                                        | Yes    | Yes    |
+|                              | `optimizations` with `Linearize`                                                                                                                        | Yes    | Yes    |
+|                              | `color_space` `Rgb` or `Cmyk`                                                                                                                           | Yes    | Yes    |
+|                              | `recipients`, `standards`, `version` set                                                                                                                | Yes    | Yes    |
+|                              | `allow_loss` `true`                                                                                                                                     | Yes    | Yes    |
+| `Page.render`                | `format` `Tiff` or `Heif`                                                                                                                               | Yes    | Yes    |
+|                              | `color_space` `Cmyk`                                                                                                                                    | Yes    | Yes    |
+|                              | `hidden_layers` not empty                                                                                                                               | Yes    | Yes    |
+| `Page.add_annotation`        | `kind` `FreeText`, `RubberStamp`, `FileAttachment`, `Media` or `Model3d`                                                                                | Yes    | Yes    |
+|                              | `kind` `Popup`, `Widget` or `Other`; a `javascript:` `target`                                                                                           | Yes    | Yes    |
+| `Annotation.set_info`        | a `javascript:` `target`                                                                                                                                | Yes    | Yes    |
+| `Document.convert_to`        | `format` `Docx`, `Xlsx`, `Json` or `Xml`                                                                                                                | Yes    | Yes    |
+| `Page.draw_image`            | `mask` or `layer` set                                                                                                                                   | `mask` | `mask` |
+| `Page.draw_path`             | `fill` or `stroke` a gradient; `pattern` set                                                                                                            | Yes    | Yes    |
+|                              | `layer` set                                                                                                                                             | No     | No     |
+| `Page.draw_text`             | `font` or a `fallback` neither [added nor standard](/docs/features/drawing#fonts), such as `Symbol`, `ZapfDingbats` or a font the document already held | Yes    | Yes    |
+|                              | `color` a gradient                                                                                                                                      | Yes    | Yes    |
+|                              | `direction` `RightToLeft` or `Vertical`, or `Auto` with a right-to-left character                                                                       | Yes    | Yes    |
+|                              | `layer` set                                                                                                                                             | No     | No     |
+| `Document.stamp`             | `font` an added font; `font`, `color` or a character `Page.draw_text` fails it for                                                                      | Yes    | Yes    |
+| `Document.split`             | `by` `Bookmarks` or `Size`                                                                                                                              | Yes    | Yes    |
+| `Document.prepare_signature` | `kind` `DocumentTimestamp`                                                                                                                              | Yes    | Yes    |
+| `PendingSignature.finalize`  | `private_key` without `signature`                                                                                                                       | Yes    | Yes    |
+| `ResourcePolicy`             | `cache_limit`, `concurrency`, `temporary_directory`, `temporary_quota` set                                                                              | No     | No     |
 
 No layer can be made or read yet, so the bindings type `hidden_layers` as empty and `layer` as `null` or `None`, and a [`TextSpan`](/docs/reference/types#textspan)'s `layer` is always none. JavaScript's `prepareSignature` fails `NotSeekable` first.
 

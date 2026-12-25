@@ -64,6 +64,7 @@ FILES = {
     "damaged.pdf": "repair/xref-damaged.pdf",
     "deep-bookmarks.pdf": "bookmarks/deep.pdf",
     "encrypted.pdf": "encryption/r4-aes-128.pdf",
+    "font.ttf": "fonts/world.ttf",
     "input.pdf": "page-count/nested-tree.pdf",
     "japanese.pdf": "render/predefined-cmap.pdf",
     "logo.png": "images/c6-b8.png",
