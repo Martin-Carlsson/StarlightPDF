@@ -736,6 +736,35 @@ it("that the last changes are not remembered is told until they are", { timeout:
   });
 });
 
+it("a file kept when no tick box could be filled is asked about again, once", { timeout: LIMIT }, async () => {
+  const files = [
+    [corpus("forms", "buttons.pdf"), "buttons.pdf", true],
+    // It has a signature field alone.
+    [corpus("signatures", "approval.pdf"), "approval.pdf", false],
+  ] as const;
+  for (const [file, name, fills] of files) {
+    await onTool(async (page) => {
+      await page.choose(file);
+      await kept(page, name);
+      await saved(page);
+      await page.run(`const home = await (await navigator.storage.getDirectory()).getDirectoryHandle("desk");
+const handle = await home.getFileHandle("desk.json");
+const desk = JSON.parse(await (await handle.getFile()).text());
+for (const source of desk.sources) {
+  delete source.fills;
+  source.fillable = false;
+}
+const writable = await handle.createWritable();
+await writable.write(JSON.stringify(desk));
+await writable.close();`);
+      await page.reload();
+      const off = `[...document.querySelectorAll(".console button")].find((key) => nameOf(key) === "Fill form")?.ariaDisabled === "true"`;
+      assert.equal(await page.settled(off, !fills), !fills, name);
+      await stored(page, `found["desk/desk.json"]?.includes('"fills":${fills}')`);
+    });
+  }
+});
+
 it("a file that cannot be brought back is named once", { timeout: LIMIT }, async () => {
   await onTool(async (page) => {
     await page.choose(LINKS);

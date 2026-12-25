@@ -60,8 +60,8 @@ interface Origin {
 interface Inside {
   /** Whether it is signed, and annotations can be added after what was signed. */
   addable: boolean;
-  /** Whether it has a field of a kind that can be filled here. */
-  fillable: boolean;
+  /** Whether it has a field of a kind that can be filled here; null if the device did not keep it (forms.svelte.ts). */
+  fillable: boolean | null;
   /** What a file rebuilt from its pages leaves out besides bookmarks and its password, by name. */
   loses: readonly string[];
   /** How many more problems there are than `problems` holds. */
@@ -214,7 +214,7 @@ async function isSigned(pdf: Document): Promise<boolean> {
 }
 
 /** Whether `pdf` has a field that can be filled; if its form cannot be read too, as the editor says why. */
-async function isFillable(pdf: Document): Promise<boolean> {
+async function hasFillable(pdf: Document): Promise<boolean> {
   try {
     for await (const field of pdf.fields()) {
       if (whyNever((await field.info()).kind) === null) {
@@ -224,6 +224,16 @@ async function isFillable(pdf: Document): Promise<boolean> {
     return false;
   } catch {
     return true;
+  }
+}
+
+/** Whether `source` has a field that can be filled, as the library says. */
+export async function asksFillable(source: PdfSource): Promise<boolean> {
+  const pdf = await openSource(source);
+  try {
+    return await hasFillable(pdf);
+  } finally {
+    await pdf.close();
   }
 }
 
@@ -286,7 +296,7 @@ async function insideOf(pdf: Document, id: string, encrypted: boolean): Promise<
   const loses = await lossesOf(pdf, encrypted);
   return {
     addable: signed && (await takesMore(pdf)),
-    fillable: loses.includes(FORM) && (await isFillable(pdf)),
+    fillable: loses.includes(FORM) && (await hasFillable(pdf)),
     loses,
     moreProblems: await pdf.droppedWarnings(),
     outline: await readOutline(pdf, id),
