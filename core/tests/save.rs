@@ -1214,13 +1214,7 @@ fn a_repeated_key_keeps_its_last_value() -> Result<(), String> {
 /// If a call fails, the save reads more or that of the array with `Crypt` does not fail.
 #[test]
 fn a_shared_filter_array_is_not_read_for_each_stream() -> Result<(), String> {
-    let mut bytes = read(&corpus("save/protect-shared-filters.pdf"))?;
-    // What picks the options comes before the header.
-    let start = bytes
-        .iter()
-        .position(|&byte| byte == b'%')
-        .ok_or("no header")?;
-    drop(bytes.drain(..start));
+    let bytes = seeded("save/protect-shared-filters.pdf")?;
     let served = |options: &SaveOptions| -> Result<u64, String> {
         let counting = Arc::new(Counting {
             bytes: bytes.clone(),
@@ -1324,6 +1318,42 @@ fn a_source_without_an_identifier_saves_openable() -> Result<(), String> {
         checked().map_err(|error| format!("{path}: {error}"))?;
     }
     Ok(())
+}
+
+/// A stream that is its own filter, which other streams name too, saves encrypted, and that saves
+/// again, each reference kept: a filter is a name (ISO 32000-2:2020, 7.3.8.2, 7.4.10).
+///
+/// # Errors
+///
+/// If a call fails, or the last save holds not one such stream or no other of its filter.
+#[test]
+fn a_stream_that_is_its_own_filter_saves_encrypted_and_again() -> Result<(), String> {
+    let document =
+        opened(seeded("save/protect-filter-looped.pdf")?, "").map_err(|error| failure(&error))?;
+    let options = protected(Some(Cipher::Rc4), ("user", ""), &[]);
+    let encrypted = opened(saved(&document, &options)?, "user").map_err(|error| failure(&error))?;
+    let file = parse(&plain(&encrypted)?)?;
+    let filters: Vec<(u32, u32)> = file
+        .objects
+        .iter()
+        .filter_map(|(&number, object)| {
+            let dictionary = object.value.dictionary()?;
+            if let Some(&Value::Reference(filter)) = dictionary.get(b"Filter".as_slice()) {
+                Some((number, filter))
+            } else {
+                None
+            }
+        })
+        .collect();
+    let looped: Vec<u32> = filters
+        .iter()
+        .filter(|pair| pair.0 == pair.1)
+        .map(|pair| pair.0)
+        .collect();
+    ensure(
+        matches!(*looped, [own] if filters.len() > 1 && filters.iter().all(|pair| pair.1 == own)),
+        &format!("streams and their filters: {filters:?}"),
+    )
 }
 
 /// With `allow_loss`, a link to a page in another part keeps its rectangle and appearance and
@@ -3320,6 +3350,20 @@ fn scratch(name: &str) -> Result<Scratch, String> {
     }
     fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
     Ok(Scratch(dir))
+}
+
+/// The PDF in the corpus file `relative`, a fuzz seed, after the bytes that pick options.
+///
+/// # Errors
+///
+/// When the file cannot be read or holds no header.
+fn seeded(relative: &str) -> Result<Vec<u8>, String> {
+    let bytes = read(&corpus(relative))?;
+    let start = bytes
+        .iter()
+        .position(|&byte| byte == b'%')
+        .ok_or("no header")?;
+    Ok(bytes.into_iter().skip(start).collect())
 }
 
 /// The strings in the content of `document`'s first page, decoded by the library (ISO

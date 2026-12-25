@@ -3,14 +3,14 @@
 # matches, * any text; with :K/N, shard K of N, every Nth by size from the Kth, each K of 1 to N once per target.
 # os: linux
 fuzz render/cmap*.txt cmap 3000
-fuzz render/content*.txt content 2000
-fuzz *.jpg dct 3000
 fuzz draw/*.txt draw 10000
-fuzz render/function*.txt function 3500
-fuzz render/icc-*.icc icc 3500
-fuzz render/image-codec-*.bin image-codec 2500
-fuzz render/jbig2-symbols-*.bin jbig2-symbols 3500
-fuzz render/to-unicode*.txt to-unicode 3000
+fuzz-2 render/content*.txt content 2000
+fuzz-2 *.jpg dct 3000
+fuzz-2 render/image-codec-*.bin image-codec 2500
+fuzz-3 render/function*.txt function 3500
+fuzz-3 render/icc-*.icc icc 3500
+fuzz-3 render/jbig2-symbols-*.bin jbig2-symbols 3500
+fuzz-4 render/to-unicode*.txt to-unicode 3000
 fuzz-files encryption/*.pdf,*encrypt*.pdf encrypted-open 25000
 fuzz-files streams/filters-*.bin filters 40000
 fuzz-files header/*.pdf header-version 1000000

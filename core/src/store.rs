@@ -2679,6 +2679,72 @@ impl<'store> Objects<'store> {
         self.owned_from(id, None)
     }
 
+    /// Object `id`, as [`Self::owned_from_unnumbered`] reads it but a stream's `Filter` and
+    /// `DecodeParms` as they are, and whether its strings are encrypted on their own.
+    ///
+    /// # Errors
+    ///
+    /// As [`Objects::owned`].
+    fn owned_as_stored(
+        self,
+        id: ObjectId,
+        resumes: Option<&Resumes<'store>>,
+    ) -> Result<(Object, bool), PdfError> {
+        self.allow();
+        let depth = self.depth_limit();
+        if let Some(mut reader) = self.located(id)? {
+            let handler = self.strings(&mut reader, id)?;
+            let mut strings = |bytes: Vec<u8>| match handler {
+                Some(found) => found.string(id, &bytes, self.operation),
+                None => Ok(bytes),
+            };
+            reader.set_keep(true);
+            let token = reader.item()?;
+            let object = self.read(
+                &mut reader,
+                token,
+                depth,
+                &mut strings,
+                &mut self.policy.ledger(),
+            )?;
+            let read = match object {
+                Object::Dictionary(mut entries)
+                    if reader.next_token()? == Some(Token::Keyword(Keyword::Stream)) =>
+                {
+                    entries.retain(|entry| entry.0 != b"Length");
+                    Object::Stream(entries, Data::Stored(id))
+                }
+                other @ (Object::Array(_)
+                | Object::Boolean(_)
+                | Object::Dictionary(_)
+                | Object::Integer(_)
+                | Object::Name(_)
+                | Object::Null
+                | Object::Real(_)
+                | Object::Reference(_)
+                | Object::Stream(..)
+                | Object::String(_)) => other,
+            };
+            return Ok((read, handler.is_some()));
+        }
+        let object = match self.entry(id.number)? {
+            Some(entry) if entry.kind == XrefKind::Compressed && id.generation == 0 => {
+                let mut reader = self.packed(entry, id.number, resumes)?;
+                reader.set_keep(true);
+                let token = reader.item()?;
+                self.read(
+                    &mut reader,
+                    token,
+                    depth,
+                    &mut Ok,
+                    &mut self.policy.ledger(),
+                )?
+            }
+            Some(_) | None => Object::Null,
+        };
+        Ok((object, false))
+    }
+
     /// The entries `keys` of the dictionary at `dictionary` in object `id`, each as
     /// [`Objects::owned_entry`] reads it, those missing left out.
     ///
@@ -2774,74 +2840,32 @@ impl<'store> Objects<'store> {
         id: ObjectId,
         resumes: Option<&Resumes<'store>>,
     ) -> Result<Object, PdfError> {
-        self.allow();
-        let depth = self.depth_limit();
-        if let Some(mut reader) = self.located(id)? {
-            let handler = self.strings(&mut reader, id)?;
-            let mut strings = |bytes: Vec<u8>| match handler {
-                Some(found) => found.string(id, &bytes, self.operation),
-                None => Ok(bytes),
-            };
-            reader.set_keep(true);
-            let token = reader.item()?;
-            let object = self.read(
-                &mut reader,
-                token,
-                depth,
-                &mut strings,
-                &mut self.policy.ledger(),
-            )?;
-            return Ok(match object {
-                Object::Dictionary(entries)
-                    if reader.next_token()? == Some(Token::Keyword(Keyword::Stream)) =>
-                {
-                    let mut kept: Vec<_> = entries
-                        .into_iter()
-                        .filter(|entry| entry.0 != b"Length")
-                        .collect();
-                    if handler.is_some() {
-                        // Made direct, so an indirect `Crypt` filter is found.
-                        for entry in &mut kept {
-                            if matches!(entry.0.as_slice(), b"Filter" | b"DecodeParms") {
-                                for _ in 0..depth {
-                                    let Object::Reference(target) = entry.1 else {
-                                        break;
-                                    };
-                                    entry.1 = self.owned(target)?;
-                                }
-                            }
+        let (object, encrypted) = self.owned_as_stored(id, resumes)?;
+        let Object::Stream(mut entries, data) = object else {
+            return Ok(object);
+        };
+        if encrypted {
+            // Made direct, so an indirect `Crypt` filter is found.
+            for entry in &mut entries {
+                if matches!(entry.0.as_slice(), b"Filter" | b"DecodeParms") {
+                    for _ in 0..self.depth_limit() {
+                        let Object::Reference(target) = entry.1 else {
+                            break;
+                        };
+                        let (found, _) = self
+                            .owned_as_stored(target, None)
+                            .map_err(|error| error.in_object(target.number))?;
+                        // Neither may be a stream, whose own could lead back here without end.
+                        if matches!(found, Object::Stream(..)) {
+                            break;
                         }
-                        kept = without_crypt(kept);
+                        entry.1 = found;
                     }
-                    Object::Stream(kept, Data::Stored(id))
                 }
-                other @ (Object::Array(_)
-                | Object::Boolean(_)
-                | Object::Dictionary(_)
-                | Object::Integer(_)
-                | Object::Name(_)
-                | Object::Null
-                | Object::Real(_)
-                | Object::Reference(_)
-                | Object::Stream(..)
-                | Object::String(_)) => other,
-            });
-        }
-        match self.entry(id.number)? {
-            Some(entry) if entry.kind == XrefKind::Compressed && id.generation == 0 => {
-                let mut reader = self.packed(entry, id.number, resumes)?;
-                reader.set_keep(true);
-                let token = reader.item()?;
-                self.read(
-                    &mut reader,
-                    token,
-                    depth,
-                    &mut Ok,
-                    &mut self.policy.ledger(),
-                )
             }
-            Some(_) | None => Ok(Object::Null),
+            entries = without_crypt(entries);
         }
+        Ok(Object::Stream(entries, data))
     }
 
     /// Object `id`, as [`Objects::owned`] reads it; a member of an object stream is read on in
