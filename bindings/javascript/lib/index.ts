@@ -90,6 +90,7 @@ function unloaded<K extends Name>(name: K, arg: Signatures[K][0], why: string): 
     catalog: "Document.catalog",
     children: "Bookmark.children",
     close: "Document.close",
+    convertTo: "Document.convertTo",
     create: "Document.create",
     deleteAnnotation: "Annotation.delete",
     deleteField: "Field.delete",
@@ -611,6 +612,9 @@ export type Imposition = "Booklet" | "NUp" | "Poster" | "Tile";
 /** A save optimization. */
 export type Optimization = "CompressStreams" | "Deduplicate" | "Linearize" | "ObjectStreams" | "SubsetFonts";
 
+/** A format `Document.convertTo` writes; `Docx`, `Json`, `Xlsx` and `Xml` fail with `NotImplemented`. */
+export type OutputFormat = "Docx" | "Html" | "Json" | "Markdown" | "Text" | "Xlsx" | "Xml";
+
 /** A permission a password may deny. */
 export type Permission = "Annotate" | "Assemble" | "Copy" | "Edit" | "FillForms" | "Print" | "PrintHighQuality";
 
@@ -848,6 +852,14 @@ export interface SetBoundaryOptions {
   readonly width?: number;
   readonly x?: number;
   readonly y?: number;
+}
+
+/** Options for `Document.convertTo`; unset is the default. */
+export interface ConvertToOptions {
+  /** Unset: `Text`. */
+  readonly format?: OutputFormat;
+  /** Unset every page in order, empty none; in the order listed, a page twice written twice. */
+  readonly pages?: readonly number[];
 }
 
 /** Options for `Page.render`; unset is the default. */
@@ -1416,6 +1428,23 @@ export class Document {
     return call("close", handles.get(this) ?? 0);
   }
 
+  /**
+   * Writes the text of `pages` to `sink` as plain text, Markdown or HTML, calling `progress` on this thread after each
+   * page; rethrows what a callback throws. On a page's main thread, `progress` needs cross-origin isolation. Without
+   * rendering fails `CapabilityMissing`.
+   */
+  async convertTo(sink: Sink, progress: Progress | null = null, options: ConvertToOptions = {}): Promise<void> {
+    const thrown: unknown[] = [];
+    const [made, transfer] = progress === null ? [null, []] : await passed(progress, thrown, "Document.convertTo");
+    const document = handles.get(this) ?? 0;
+    return rethrown(
+      thrown,
+      writing(sink, thrown, async (into) =>
+        call("convertTo", { document, options, progress: made, sink: into }, transfer),
+      ),
+    );
+  }
+
   /** The number of deviations not kept in `warnings`. */
   async droppedWarnings(): Promise<number> {
     return call("droppedWarnings", handles.get(this) ?? 0);
@@ -1573,7 +1602,7 @@ export class Document {
   }
 }
 
-/** The parts this module includes; `starlightpdf/without-rendering` has no `Rendering` or `Signing`. */
+/** The parts this module includes; `starlightpdf/without-rendering` has no `Conversion`, `Rendering` or `Signing`. */
 export async function capabilities(): Promise<Capability[]> {
   return call("capabilities", undefined);
 }

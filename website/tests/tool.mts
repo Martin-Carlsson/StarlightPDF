@@ -464,6 +464,8 @@ page.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, ${
   /** Makes the window `width` pixels wide. */
   async resize(width: number, height = WINDOW.height): Promise<void> {
     await this.#send("Emulation.setDeviceMetricsOverride", { ...WINDOW, height, width });
+    // The styles are for it already, but scripts hear of it only as the next frame is drawn (HTML, "update the rendering").
+    await this.run("await new Promise(requestAnimationFrame);");
   }
 
   /** Drags the mouse over what page expression `element` gives; `from` and `to` are fractions of its size. */
@@ -701,9 +703,14 @@ const pdf = await Document.open(await Source.fromBytes(new Uint8Array([${bytes}]
 ${script}`);
   }
 
-  /** Opens the document that page script makes as `pdf`, as the file `name`; gives its size in bytes. */
+  /**
+   * Opens the document that page script makes as `pdf`, as the file `name`, until its tray is there or its password is asked
+   * for; gives its size in bytes.
+   */
   async give(name: string, script: string): Promise<number> {
     return (await this.run(`const { Document, Sink, Source } = globalThis.starlightpdf;
+const trays = () => document.querySelectorAll(".tray").length;
+const before = trays();
 ${script}
 const sink = await Sink.inMemory();
 await pdf.save(sink);
@@ -713,6 +720,8 @@ files.items.add(new File([bytes], ${JSON.stringify(name)}));
 const input = await until("a file input", () => document.querySelector("input[type=file]"));
 input.files = files.files;
 input.dispatchEvent(new Event("change", { bubbles: true }));
+await until("the file to open", () =>
+  (trays() > before && !document.querySelector(".opening")) || document.querySelector("[role=dialog] input[type=password]"));
 return bytes.length;`)) as number;
   }
 }

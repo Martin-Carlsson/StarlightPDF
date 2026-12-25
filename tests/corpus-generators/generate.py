@@ -13,6 +13,7 @@ import annotate
 import blocks
 import bookmarks
 import content
+import convert
 import damaged
 import document
 import draw
@@ -58,6 +59,7 @@ def main() -> None:
         blocks.files(),
         bookmarks.files(),
         content.files(),
+        convert.files(),
         damaged.files(),
         document.files(),
         draw.files(),

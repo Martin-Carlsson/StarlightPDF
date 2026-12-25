@@ -1,4 +1,4 @@
-//! A file around a target's data, rendered small and across three bands, its blocks listed.
+//! A file around a target's data, rendered small and across three bands, its blocks listed, converted.
 
 #[path = "file.rs"]
 mod file;
@@ -8,7 +8,7 @@ mod policy;
 use alloc::sync::Arc;
 
 use starlightpdf::document::{Document, OpenOptions, PageOptions};
-use starlightpdf::extract::{BlockUnit, BlocksOptions};
+use starlightpdf::extract::{BlockUnit, BlocksOptions, ConvertToOptions, OutputFormat};
 use starlightpdf::input::{BytesSourceOptions, Source};
 use starlightpdf::limits::ResourcePolicy;
 use starlightpdf::output::{MemorySinkOptions, Sink};
@@ -16,6 +16,22 @@ use starlightpdf::rendering::RenderOptions;
 
 use file::file;
 pub(crate) use file::stream;
+
+/// Converts `document` to each format the library writes.
+fn convert(document: &Document) {
+    for format in [
+        OutputFormat::Text,
+        OutputFormat::Markdown,
+        OutputFormat::Html,
+    ] {
+        let mut options = ConvertToOptions::default();
+        options.format = format;
+        drop(
+            Sink::in_memory(&MemorySinkOptions::default())
+                .and_then(|sink| document.convert_to(&sink, None, &options)),
+        );
+    }
+}
 
 /// Lists the blocks of the first page of `document` in every unit.
 fn list(document: &Document) {
@@ -40,7 +56,7 @@ fn list(document: &Document) {
 /// Renders a page of `content` with `resources` at 32 pixels, and for one input in 16 also a strip of it a pixel
 /// wide and 2100 tall, which takes three bands; `objects` are numbered from 5.
 ///
-/// Lists the first page's blocks too. One input in five also opens strictly and does both again. Returns the
+/// Lists the first page's blocks and converts the document too. One input in five also opens strictly and does both again. Returns the
 /// clauses each render warned of.
 pub(crate) fn render(content: &[u8], resources: &str, objects: Vec<Vec<u8>>) -> Vec<Vec<String>> {
     rendered(content, resources, objects, &OpenOptions::default())
@@ -88,6 +104,7 @@ pub(crate) fn rendered(
         {
             rendered.extend(shown(&document, pages));
             list(&document);
+            convert(&document);
         }
     }
     rendered

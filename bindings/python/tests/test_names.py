@@ -33,6 +33,7 @@ TYPED = {
     "Imposition",
     "LineEnding",
     "Optimization",
+    "OutputFormat",
     "Permission",
     "RasterFormat",
     "RenderUsage",

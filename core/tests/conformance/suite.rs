@@ -42,6 +42,7 @@ suites!(
     boundary_tsv,
     catalog_tsv,
     close_tsv,
+    convert_tsv,
     create_tsv,
     draw_image_tsv,
     draw_opacity_tsv,

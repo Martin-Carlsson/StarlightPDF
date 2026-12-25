@@ -209,7 +209,7 @@ use crate::names::names;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum Capability {
-    /// Conversion in and out.
+    /// Conversion out to plain text, Markdown and HTML.
     Conversion,
     /// Text recognition.
     Ocr,
@@ -504,6 +504,7 @@ pub struct Version {
 #[must_use]
 pub fn capabilities() -> Vec<Capability> {
     [
+        (cfg!(feature = "conversion"), Capability::Conversion),
         (cfg!(feature = "rendering"), Capability::Rendering),
         (cfg!(feature = "signing"), Capability::Signing),
     ]

@@ -30,7 +30,7 @@ use crate::store::{Bounds, Held, Objects, work_limit};
 /// Work of a character.
 const GLYPH_WORK: u64 = 256;
 
-/// The operation errors name.
+/// The operation [`list`] names in errors.
 const OPERATION: &str = "Page::blocks";
 
 /// The blocks found, charged to the memory budget.
@@ -41,8 +41,11 @@ struct Found<'held> {
     glyphs: Vec<Glyph>,
     /// What they take.
     held: &'held mut Held,
-    /// The unit to group in and what its blocks take; `None` for characters.
-    into: Option<(BlockUnit, &'held mut Held)>,
+    /// The unit to group in, whether a paragraph's lines stay apart, and what its blocks take;
+    /// `None` for characters.
+    into: Option<((BlockUnit, bool), &'held mut Held)>,
+    /// The operation errors name.
+    operation: &'static str,
 }
 
 impl Found<'_> {
@@ -54,8 +57,8 @@ impl Found<'_> {
     fn add(&mut self, glyph: Glyph) -> Result<(), PdfError> {
         let text = u64::try_from(glyph.text.capacity()).unwrap_or(u64::MAX);
         if self.into.is_some() {
-            self.held.reserve(&mut self.glyphs, 1, OPERATION)?;
-            self.held.take(text, OPERATION)?;
+            self.held.reserve(&mut self.glyphs, 1, self.operation)?;
+            self.held.take(text, self.operation)?;
             self.glyphs.push(glyph);
             return Ok(());
         }
@@ -68,8 +71,8 @@ impl Found<'_> {
             x: real(left),
             y: real(top),
         };
-        self.held.reserve(&mut self.blocks, 1, OPERATION)?;
-        self.held.take(text, OPERATION)?;
+        self.held.reserve(&mut self.blocks, 1, self.operation)?;
+        self.held.take(text, self.operation)?;
         self.blocks.push(block);
         Ok(())
     }
@@ -239,30 +242,49 @@ pub(crate) fn list(
     held: &mut Held,
 ) -> Result<Vec<Block>, PdfError> {
     let bounds = Bounds::default();
-    let unbounded = target.store.objects(OPERATION);
-    let start = work_limit(unbounded, 0);
+    let start = work_limit(target.store.objects(OPERATION), 0);
     let pace = Pace::new(&bounds, target.overlay, None, (start, OPERATION));
-    let objects = unbounded.within(&bounds).paced(&pace);
+    paced(target, (&bounds, &pace), (unit, false), held)
+}
+
+/// [`list`] within `bounds` at `pace`, whose operation errors name; where `apart`, a paragraph's
+/// lines apart by U+000A and each U+0009 to U+000D within them a space.
+///
+/// # Errors
+///
+/// As [`list`].
+pub(crate) fn paced(
+    target: &Subject<'_>,
+    (bounds, pace): (&Bounds, &Pace<'_>),
+    (unit, apart): (BlockUnit, bool),
+    held: &mut Held,
+) -> Result<Vec<Block>, PdfError> {
+    let operation = pace.operation;
+    let objects = target.store.objects(operation).within(bounds).paced(pace);
     // Holds the characters while they are grouped.
     let mut scratch = None;
     let (kept, into) = if unit == BlockUnit::Character {
         (held, None)
     } else {
-        (scratch.insert(held.hold(0, OPERATION)?), Some((unit, held)))
+        (
+            scratch.insert(held.hold(0, operation)?),
+            Some(((unit, apart), held)),
+        )
     };
     let mut found = Found {
         blocks: Vec::new(),
         glyphs: Vec::new(),
         held: kept,
         into,
+        operation,
     };
-    let listed = page(target, objects, &pace, &mut found);
+    let listed = page(target, objects, pace, &mut found);
     // Its page found once, within the work left, for a walk that kept a deviation.
     if !bounds.noted.borrow().is_empty()
         && let Ok(Some(index)) = tree::index(objects, target.overlay, target.id)
         && let Ok(page) = u32::try_from(index)
     {
-        target.store.paged(&bounds, page);
+        target.store.paged(bounds, page);
     }
     listed.map(|()| found.blocks)
 }
@@ -303,7 +325,7 @@ fn page(
         overlay: reading,
         pace,
         page: Area::default(),
-        planes: Planes::new(true, OPERATION),
+        planes: Planes::new(true, pace.operation),
         refused: Cell::new(false),
         sharing: Cell::new(false),
         usage: RenderUsage::Display,
@@ -340,9 +362,9 @@ fn page(
     let listed = data::made(&job, Object::Array(contents.unwrap_or_default()), None)?;
     let joined = content::Joined::new(&job, listed);
     walk(&mut run, found, Box::new(joined))?;
-    if let Some((unit, ref mut held)) = found.into {
+    if let Some((grouped, ref mut held)) = found.into {
         let holding = (&mut *found.held, &mut **held);
-        found.blocks = grouping::blocks(&job, &found.glyphs, unit, holding)?;
+        found.blocks = grouping::blocks(&job, &found.glyphs, grouped, holding)?;
     }
     Ok(())
 }

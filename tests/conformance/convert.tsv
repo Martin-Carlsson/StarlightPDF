@@ -1,0 +1,64 @@
+# operation	arguments	expected
+# convert_to: <path> format=<OutputFormat> [pages=list] [cancel=N]: Document::convert_to's output in a memory sink as escaped text, \n a
+#   line feed, \uXXXX the code point of 4 hexadecimal digits, \\ a backslash, `none` for no byte; else the error's name. pages= unset is
+#   every page, empty none; cancel=N lets N progress calls through. Without conversion every case passes on CapabilityMissing, but
+#   InvalidArgument and NotImplemented, which come first, hold in every build.
+# pages.pdf: Title A & B <c>; page 0 Head in 20 points, the heading, over First line and second one 15 apart in 10, one paragraph,
+#   and Last words; page 1 no text; page 2 Page three. Paragraphs and headings as blocks gives them in unit Paragraph.
+# Text, UTF-8 (RFC 3629) without a byte order mark: each line of a paragraph and U+000A, an empty line between paragraphs, U+000C
+#   between pages; the empty page is nothing between two.
+convert_to_bytes	tests/corpus/convert/pages.pdf	format=Text	Head\n\nFirst line\nsecond one\n\nLast words\n\u000C\u000CPage three\n
+convert_to_file	tests/corpus/convert/pages.pdf	format=Text	Head\n\nFirst line\nsecond one\n\nLast words\n\u000C\u000CPage three\n
+# CommonMark 0.31.2: a heading of level 1 is #, a space and its text (4.2 ATX headings); a paragraph its text on one line (4.8
+#   Paragraphs); blocks one empty line apart (4.9 Blank lines); no page separator, an empty page writes nothing.
+convert_to_bytes	tests/corpus/convert/pages.pdf	format=Markdown	# Head\n\nFirst line second one\n\nLast words\n\nPage three\n
+convert_to_file	tests/corpus/convert/pages.pdf	format=Markdown	# Head\n\nFirst line second one\n\nLast words\n\nPage three\n
+# HTML Living Standard: the DOCTYPE (13.1.1), meta charset (4.2.5), title (4.2.2), a section per page (4.3.3), h1 (4.3.6), p
+#   (4.4.1); & < > in text and the title as character references (13.1.4).
+convert_to_bytes	tests/corpus/convert/pages.pdf	format=Html	<!DOCTYPE html>\n<html>\n<head>\n<meta charset="utf-8">\n<title>A &amp; B &lt;c&gt;</title>\n</head>\n<body>\n<section>\n<h1>Head</h1>\n<p>First line second one</p>\n<p>Last words</p>\n</section>\n<section>\n</section>\n<section>\n<p>Page three</p>\n</section>\n</body>\n</html>\n
+convert_to_file	tests/corpus/convert/pages.pdf	format=Html	<!DOCTYPE html>\n<html>\n<head>\n<meta charset="utf-8">\n<title>A &amp; B &lt;c&gt;</title>\n</head>\n<body>\n<section>\n<h1>Head</h1>\n<p>First line second one</p>\n<p>Last words</p>\n</section>\n<section>\n</section>\n<section>\n<p>Page three</p>\n</section>\n</body>\n</html>\n
+# pages= lists pages in its order, a page twice twice.
+convert_to_bytes	tests/corpus/convert/pages.pdf	format=Text	pages=2,0	Page three\n\u000CHead\n\nFirst line\nsecond one\n\nLast words\n
+convert_to_bytes	tests/corpus/convert/pages.pdf	format=Markdown	pages=2,0	Page three\n\n# Head\n\nFirst line second one\n\nLast words\n
+convert_to_bytes	tests/corpus/convert/pages.pdf	format=Html	pages=2,0	<!DOCTYPE html>\n<html>\n<head>\n<meta charset="utf-8">\n<title>A &amp; B &lt;c&gt;</title>\n</head>\n<body>\n<section>\n<p>Page three</p>\n</section>\n<section>\n<h1>Head</h1>\n<p>First line second one</p>\n<p>Last words</p>\n</section>\n</body>\n</html>\n
+convert_to_bytes	tests/corpus/convert/pages.pdf	format=Text	pages=0,0	Head\n\nFirst line\nsecond one\n\nLast words\n\u000CHead\n\nFirst line\nsecond one\n\nLast words\n
+convert_to_bytes	tests/corpus/convert/pages.pdf	format=Markdown	pages=0,0	# Head\n\nFirst line second one\n\nLast words\n\n# Head\n\nFirst line second one\n\nLast words\n
+convert_to_bytes	tests/corpus/convert/pages.pdf	format=Html	pages=0,0	<!DOCTYPE html>\n<html>\n<head>\n<meta charset="utf-8">\n<title>A &amp; B &lt;c&gt;</title>\n</head>\n<body>\n<section>\n<h1>Head</h1>\n<p>First line second one</p>\n<p>Last words</p>\n</section>\n<section>\n<h1>Head</h1>\n<p>First line second one</p>\n<p>Last words</p>\n</section>\n</body>\n</html>\n
+# A page without text alone gives no byte as text or Markdown, an empty section as HTML.
+convert_to_bytes	tests/corpus/convert/pages.pdf	format=Text	pages=1	none
+convert_to_bytes	tests/corpus/convert/pages.pdf	format=Markdown	pages=1	none
+convert_to_bytes	tests/corpus/convert/pages.pdf	format=Html	pages=1	<!DOCTYPE html>\n<html>\n<head>\n<meta charset="utf-8">\n<title>A &amp; B &lt;c&gt;</title>\n</head>\n<body>\n<section>\n</section>\n</body>\n</html>\n
+# No page: no byte, or HTML without a section.
+convert_to_bytes	tests/corpus/convert/pages.pdf	format=Text	pages=	none
+convert_to_bytes	tests/corpus/convert/pages.pdf	format=Markdown	pages=	none
+convert_to_bytes	tests/corpus/convert/pages.pdf	format=Html	pages=	<!DOCTYPE html>\n<html>\n<head>\n<meta charset="utf-8">\n<title>A &amp; B &lt;c&gt;</title>\n</head>\n<body>\n</body>\n</html>\n
+# A page past the last fails, before the format and the capability are looked at.
+convert_to_bytes	tests/corpus/convert/pages.pdf	format=Text	pages=3	InvalidArgument
+convert_to_bytes	tests/corpus/convert/pages.pdf	format=Markdown	pages=0,3	InvalidArgument
+convert_to_bytes	tests/corpus/convert/pages.pdf	format=Html	pages=3	InvalidArgument
+convert_to_bytes	tests/corpus/convert/pages.pdf	format=Docx	pages=3	InvalidArgument
+# Out of scope, before the capability.
+convert_to_bytes	tests/corpus/convert/pages.pdf	format=Docx	NotImplemented
+convert_to_bytes	tests/corpus/convert/pages.pdf	format=Xlsx	NotImplemented
+convert_to_bytes	tests/corpus/convert/pages.pdf	format=Json	NotImplemented
+convert_to_bytes	tests/corpus/convert/pages.pdf	format=Xml	NotImplemented
+# Progress: update(0, N) first, then update(k, N) after page k, N the pages to write; false cancels. Three pages are 4 calls:
+#   0 or 3 let through cancel, 4 do not.
+convert_to_bytes	tests/corpus/convert/pages.pdf	format=Text	cancel=0	Cancelled
+convert_to_bytes	tests/corpus/convert/pages.pdf	format=Text	cancel=3	Cancelled
+convert_to_bytes	tests/corpus/convert/pages.pdf	format=Text	cancel=4	Head\n\nFirst line\nsecond one\n\nLast words\n\u000C\u000CPage three\n
+# No page is one call, update(0, 0).
+convert_to_bytes	tests/corpus/convert/pages.pdf	format=Markdown	pages=	cancel=0	Cancelled
+convert_to_bytes	tests/corpus/convert/pages.pdf	format=Markdown	pages=	cancel=1	none
+# marks.pdf, no Info: #1 & <h> in 16 points, heading 1; x_y in 14, heading 2; one-line paragraphs in 10 of Markdown's marks, then
+#   one character ToUnicode maps to a, tab, LF, VT, FF, CR, b (ISO 32000-2:2020, 9.10.3). Text writes the marks as they are; U+0009
+#   to U+000D in a paragraph are each a space in every format.
+convert_to_bytes	tests/corpus/convert/marks.pdf	format=Text	#1 & <h>\n\nx_y\n\n*a* _b_ # <c> & \\\n\n1. one\n\n- two\n\n12) `x` [y] ~z~ "q"\n\n+ 3.5\n\na     b\n
+# CommonMark 0.31.2, 2.4 Backslash escapes: a backslash before ASCII punctuation is that character, so \ ` * _ [ ] < > & # ~ are
+#   escaped everywhere and parse back as text, not emphasis (6.2), code (6.1, 4.5), links (6.3), HTML (6.6) or entities (2.5);
+#   " is not escaped. At a block's start a - or + would open a list item and digits then . or ) an ordered one (5.2 List items),
+#   --- a thematic break (4.1): that - + . ) is escaped. Leading spaces would open an indented code block (4.4): none are
+#   written. A heading of level 2 is ## and a space (4.2).
+convert_to_bytes	tests/corpus/convert/marks.pdf	format=Markdown	# \\#1 \\& \\<h\\>\n\n## x\\_y\n\n\\*a\\* \\_b\\_ \\# \\<c\\> \\& \\\\\n\n1\\. one\n\n\\- two\n\n12\\) \\`x\\` \\[y\\] \\~z\\~ "q"\n\n\\+ 3.5\n\na     b\n
+# HTML: without a title, an empty title element; only & < > are escaped (13.1.4); h2 (4.3.6).
+convert_to_bytes	tests/corpus/convert/marks.pdf	format=Html	<!DOCTYPE html>\n<html>\n<head>\n<meta charset="utf-8">\n<title></title>\n</head>\n<body>\n<section>\n<h1>#1 &amp; &lt;h&gt;</h1>\n<h2>x_y</h2>\n<p>*a* _b_ # &lt;c&gt; &amp; \\</p>\n<p>1. one</p>\n<p>- two</p>\n<p>12) `x` [y] ~z~ "q"</p>\n<p>+ 3.5</p>\n<p>a     b</p>\n</section>\n</body>\n</html>\n

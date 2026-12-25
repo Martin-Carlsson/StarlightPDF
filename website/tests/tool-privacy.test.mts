@@ -233,7 +233,7 @@ it("while a newer version takes over, the page only gets files of the site, and 
         read = next;
         await page.run("await (await navigator.serviceWorker.ready).update();");
         await page.click("Reload for the new version");
-        await page.run('await until("the new version", () => "newer" in document.documentElement.dataset);');
+        await page.run('await until("the new version", () => "newer" in (document.documentElement?.dataset ?? {}));');
         assert.deepEqual(...(await page.desk(TWO)));
         // It was heard from the worker of each.
         function copies(): number {

@@ -86,7 +86,7 @@ export function number(text) {
 }
 
 /** `text` with `\\` as a backslash, `\n` as a line feed and `\uXXXX` as that code point. @type {(text: string) => string} */
-function unescaped(text) {
+export function unescaped(text) {
   return text.replace(/\\(?:u([0-9A-Fa-f]{4})|(.?))/gsu, (_match, digits, character) => {
     if (digits === undefined && character !== "n" && character !== "\\") {
       throw new Error(`bad escape '\\${character}'`);

@@ -161,7 +161,7 @@ it("a version that comes while the one before is copied does not mix with it", {
       assert.equal(await page.run(COPY), false);
       isOver = true;
       await page.reload();
-      assert.equal(await page.settled('"newer" in document.documentElement.dataset', true), true);
+      assert.equal(await page.settled('"newer" in (document.documentElement?.dataset ?? {})', true), true);
       await page.choose(TARGET);
       assert.deepEqual(...(await page.desk(TWO)));
     });
@@ -317,7 +317,7 @@ it("the documentation is always the newest, and a newer tool waits until Reload 
   const next = await newer();
   let read: Read = readBuilt;
   const site = await serve("", async (name) => read(name));
-  const isNewer = '"newer" in document.documentElement.dataset';
+  const isNewer = '"newer" in (document.documentElement?.dataset ?? {})';
   const key = `document.querySelector(".display-reload")?.textContent.trim() ?? null`;
   const copies = "return (await caches.keys()).length;";
   /** Fails unless the page shows the file without the page deleted. */

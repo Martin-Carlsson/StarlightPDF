@@ -38,8 +38,9 @@ let shown = $state<string | null>(null);
   </div>
 {/snippet}
 
+<!-- Not bound to `open`: that reaches it only with Svelte's next update, which on a slow device may come once another panel
+  is asked for, and that one is then lost. -->
 <Popover
-  bind:open
   controller={popover}
   modal={false}
   presentation="auto"
@@ -54,7 +55,9 @@ let shown = $state<string | null>(null);
     // The desk stays live beside it.
     if (!opened && (details.reason === "focus-out" || details.reason === "outside-press")) {
       details.cancel();
+      return;
     }
+    open = opened;
   }}
 >
   <!-- A panel takes the focus once it has loaded (startHere). -->

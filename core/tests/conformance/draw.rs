@@ -289,7 +289,7 @@ fn set_text(options: &mut DrawTextOptions, key: &str, value: &str) -> Option<()>
 }
 
 /// `text` with `\\` as a backslash, `\n` as a line feed and `\uXXXX` as that code point; `None` for another escape.
-fn unescaped(text: &str) -> Option<String> {
+pub(crate) fn unescaped(text: &str) -> Option<String> {
     let mut found = String::new();
     let mut rest = text.chars();
     while let Some(character) = rest.next() {
