@@ -809,7 +809,7 @@ Object.defineProperty(globalThis, "starlightpdf", {
     await page.pick("buttons.pdf", 1);
     await page.click("Rotate right");
     await page.run('globalThis.go();\nawait until("the second asked about", () => globalThis.asked === 2);');
-    await saved(page);
+    assert.equal(await page.settled(ASKS, false), false);
     await page.run("globalThis.go();");
   });
 });
