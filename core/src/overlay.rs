@@ -3,7 +3,7 @@
 use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use alloc::sync::Arc;
 use core::fmt::Debug;
-use core::mem::replace;
+use core::mem::{replace, take};
 use core::ops::Deref;
 use core::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -59,8 +59,9 @@ struct Edits {
     next: u32,
     /// Changed and added objects, by number.
     objects: BTreeMap<u32, (u16, Object)>,
-    /// The entries paid for, those of `objects` and more to come, and the bytes of them and of
-    /// `extra`, taken from the memory budget; after both, so given back once they are freed.
+    /// The entries paid for, those of `objects` and more to come, and the bytes of them, of what
+    /// [`Overlay::pay`] paid for and of `extra`, taken from the memory budget; after both, so given
+    /// back once they are freed.
     paid: (usize, Held),
     /// Content was redacted, which the source's bytes still hold.
     redacted: bool,
@@ -206,6 +207,36 @@ impl Object {
             | Self::Real(_)
             | Self::Reference(_)
             | Self::String(_) => None,
+        }
+    }
+
+    /// The bytes it holds beside itself, of a stream's data those held here.
+    fn held(&self) -> u64 {
+        let listed = |entries: &Dictionary| {
+            entries
+                .iter()
+                .map(|entry| reserved::<u8>(entry.0.capacity()).saturating_add(entry.1.held()))
+                .fold(
+                    reserved::<(Vec<u8>, Self)>(entries.capacity()),
+                    u64::saturating_add,
+                )
+        };
+        match *self {
+            Self::Array(ref items) => items
+                .iter()
+                .map(Self::held)
+                .fold(reserved::<Self>(items.capacity()), u64::saturating_add),
+            Self::Dictionary(ref entries) => listed(entries),
+            Self::Name(ref bytes) | Self::String(ref bytes) => reserved::<u8>(bytes.capacity()),
+            Self::Stream(ref entries, ref data) => listed(entries).saturating_add(match *data {
+                Data::Bytes(ref bytes) => reserved::<u8>(bytes.len()),
+                Data::Produced(_) | Data::Stored(_) => 0,
+            }),
+            Self::Boolean(_)
+            | Self::Integer(_)
+            | Self::Null
+            | Self::Real(_)
+            | Self::Reference(_) => 0,
         }
     }
 
@@ -977,6 +1008,28 @@ impl Overlay {
             .map(|kept| Arc::clone(&kept.2))
     }
 
+    /// Pays for what `object`, to be added or set, holds, in place of what the change here of object
+    /// `replaced`, paid for so, does.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::BudgetExceeded`] where it does not fit.
+    pub(crate) fn pay(
+        &self,
+        object: &Object,
+        replaced: Option<u32>,
+        operation: &'static str,
+    ) -> Result<(), PdfError> {
+        let mut edits = self.edits();
+        edits.paid.1.take(object.held(), operation)?;
+        let freed = replaced
+            .and_then(|number| edits.objects.get(&number))
+            .map_or(0, |found| found.1.held());
+        edits.paid.1.give(freed);
+        drop(edits);
+        Ok(())
+    }
+
     /// Whether content was redacted, so that the source's bytes must not be kept.
     pub(crate) fn redacted(&self) -> bool {
         self.edits().redacted
@@ -1434,12 +1487,61 @@ impl Reading {
         Ok(changes)
     }
 
+    /// Makes the changes of `stage`, which [`Self::stage`] gave, at once, as one change; nothing
+    /// once the overlay changed.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::StaleHandle`] once the overlay changed.
+    pub(crate) fn merge(&self, stage: &Overlay, operation: &'static str) -> Result<(), PdfError> {
+        let mut made = stage.edits();
+        let mut edits = self.overlay.edits();
+        if edits.changes != self.changes {
+            return Err(PdfError::new(ErrorCode::StaleHandle, operation));
+        }
+        edits.changes = edits.changes.wrapping_add(1);
+        edits.next = edits.next.max(made.next);
+        // An entry paid for twice pays for a later one.
+        edits.paid.0 = edits.paid.0.saturating_add(replace(&mut made.paid.0, 0));
+        edits.paid.1.absorb(&mut made.paid.1);
+        edits.objects.extend(take(&mut made.objects));
+        if let Some(extra) = made.extra.take() {
+            let shared = &mut edits.extra.get_or_insert_default().copies;
+            for (data, id) in extra.copies {
+                // As in `share`.
+                let _old = shared.remove(&data);
+                let _none = shared.insert(data, id);
+            }
+        }
+        drop(edits);
+        drop(made);
+        Ok(())
+    }
+
     /// `overlay`, as it is now.
     pub(crate) fn new(overlay: &Arc<Overlay>) -> Self {
         Self {
             changes: overlay.edits().changes,
             overlay: Arc::clone(overlay),
         }
+    }
+
+    /// An overlay over this one, whose changes [`Self::merge`] makes here; its entries are charged
+    /// to the memory budget of `store`'s document.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::BudgetExceeded`] past the memory budget.
+    pub(crate) fn stage(
+        &self,
+        store: &Arc<Store>,
+        operation: &'static str,
+    ) -> Result<Overlay, PdfError> {
+        Ok(Overlay::with_view(
+            Box::new(Staged(self.again())),
+            self.overlay.next(),
+            store.hold(0, operation)?,
+        ))
     }
 }
 
@@ -1448,6 +1550,64 @@ impl Deref for Reading {
 
     fn deref(&self) -> &Overlay {
         &self.overlay
+    }
+}
+
+/// An overlay under one that holds changes to it not yet made.
+#[derive(Debug)]
+struct Staged(Reading);
+
+impl View for Staged {
+    fn changes(&self) -> u64 {
+        self.0.changes()
+    }
+
+    fn generation(&self, objects: Objects<'_>, number: u32) -> Result<Option<u16>, PdfError> {
+        self.0.generation(objects, number)
+    }
+
+    fn imported(&self) -> u64 {
+        self.0.imported()
+    }
+
+    fn object<'view>(
+        &'view self,
+        objects: Objects<'view>,
+        number: u32,
+        edited: Option<(u16, Object)>,
+        keys: Option<&[&[u8]]>,
+        sequence: &mut Sequences<'view>,
+    ) -> Result<Option<(u16, Object)>, PdfError> {
+        match (edited, keys) {
+            (Some(own), _) => Ok(Some(own)),
+            (None, Some(wanted)) => self.0.get_entries(objects, number, wanted),
+            (None, None) => self.0.get_in(objects, number, None, sequence),
+        }
+    }
+
+    #[cfg(feature = "rendering")]
+    fn referred(
+        &self,
+        objects: Objects<'_>,
+        id: ObjectId,
+        edited: Option<(u16, Object)>,
+    ) -> Result<Option<ObjectId>, PdfError> {
+        match edited {
+            Some((generation, Object::Reference(next))) if generation == id.generation => {
+                Ok(Some(next))
+            }
+            Some(_) => Ok(None),
+            None => self.0.referred(objects, id),
+        }
+    }
+
+    fn snapshot(
+        &self,
+        store: &Arc<Store>,
+        operation: &'static str,
+    ) -> Result<Box<dyn View>, PdfError> {
+        let under = Arc::new(self.0.snapshot(store, operation)?);
+        Ok(Box::new(Self(Reading::new(&under))))
     }
 }
 

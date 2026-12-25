@@ -50,7 +50,7 @@ use starlightpdf::arrange::{
 };
 use starlightpdf::document::{CloseOptions, CreateOptions, OpenOptions, PageOptions, SaveOptions};
 use starlightpdf::drawing::{DrawImageOptions, DrawPathOptions, DrawTextOptions};
-use starlightpdf::edit::ApplyRedactionsOptions;
+use starlightpdf::edit::{ApplyRedactionsOptions, StampOptions};
 use starlightpdf::extract::{BlocksOptions, ConvertToOptions, SearchOptions};
 use starlightpdf::forms::{DeleteFieldOptions, SetValueOptions};
 use starlightpdf::input::{ReadAt, ReadAtSourceOptions};
@@ -402,17 +402,7 @@ impl Document {
         // First, so the table forgets the callback whatever fails.
         let callback = progress.map(|id| Callback { id });
         let made = options!(|key| ApplyRedactionsOptions {
-            pages: if field(options, key)?.is_some() {
-                let items = list(options, key)?;
-                Some(
-                    items
-                        .iter()
-                        .map(|page| integer(page, key, "Document.applyRedactions"))
-                        .collect::<Result<_, _>>()?,
-                )
-            } else {
-                None
-            },
+            pages: pages(options, key, "Document.applyRedactions")?,
         });
         self.0
             .apply_redactions(
@@ -645,17 +635,7 @@ impl Document {
         let made = options!(|key| InsertPagesOptions {
             allow_loss: flag(options, key, false)?,
             index: whole(options, key, "Document.insertPages")?,
-            pages: if field(options, key)?.is_some() {
-                let items = list(options, key)?;
-                Some(
-                    items
-                        .iter()
-                        .map(|page| integer(page, key, "Document.insertPages"))
-                        .collect::<Result<_, _>>()?,
-                )
-            } else {
-                None
-            },
+            pages: pages(options, key, "Document.insertPages")?,
         });
         self.0
             .insert_pages(&source.0, &made)
@@ -876,6 +856,45 @@ impl Document {
         self.0
             .split(&made)
             .map(Documents)
+            .map_err(|error| to_js(&error))
+    }
+
+    /// Stamps text or `image`, which it takes (see `Source::share`), on pages, reporting to callback `progress` of the
+    /// JavaScript table, with the `StampOptions` fields of `options`; `pages` unset is all, empty none.
+    ///
+    /// # Errors
+    ///
+    /// The core's, as details; `InvalidArgument` for an integer out of range; a `TypeError` for a wrong option.
+    pub fn stamp(
+        &self,
+        image: Option<Source>,
+        progress: Option<u32>,
+        options: &JsValue,
+    ) -> Result<(), JsValue> {
+        // First, so the table forgets the callback whatever fails.
+        let callback = progress.map(|id| Callback { id });
+        let made = options!(|key| StampOptions {
+            anchor: choice(options, key)?.unwrap_or_default(),
+            bates_start: whole(options, key, "Document.stamp")?,
+            color: text(options, key)?.unwrap_or_default(),
+            degrees: real(options, key)?.unwrap_or_default(),
+            font: text(options, key)?.unwrap_or_default(),
+            font_size: real(options, key)?,
+            height: real(options, key)?,
+            margin: real(options, key)?.unwrap_or_default(),
+            opacity: real(options, key)?,
+            pages: pages(options, key, "Document.stamp")?,
+            text: text(options, key)?.unwrap_or_default(),
+            under: flag(options, key, false)?,
+            width: real(options, key)?,
+        });
+        let core_image = image.map(|held| held.0);
+        self.0
+            .stamp(
+                core_image.as_ref(),
+                callback.as_ref().map::<&dyn Progress, _>(|held| held),
+                &made,
+            )
             .map_err(|error| to_js(&error))
     }
 
@@ -1954,6 +1973,22 @@ fn object_id(id: &JsValue, operation: &str) -> Result<ObjectId, JsValue> {
     made.generation = needed(id, "generation", operation)?;
     made.number = needed(id, "number", operation)?;
     Ok(made)
+}
+
+/// The page indices of array `key` of `options` of JavaScript's `operation`; `None` when undefined.
+///
+/// # Errors
+///
+/// As [`list`] and [`integer`].
+fn pages(options: &JsValue, key: &str, operation: &str) -> Result<Option<Vec<u32>>, JsValue> {
+    if field(options, key)?.is_none() {
+        return Ok(None);
+    }
+    list(options, key)?
+        .iter()
+        .map(|page| integer(page, key, operation))
+        .collect::<Result<_, _>>()
+        .map(Some)
 }
 
 /// The value `name`, given as `key`, names; a `TypeError` for none.

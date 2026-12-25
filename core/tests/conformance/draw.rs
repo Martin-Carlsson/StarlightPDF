@@ -9,8 +9,8 @@ use starlightpdf::page::Page;
 
 use crate::render::{self, is_code};
 use crate::{
-    Case, Failure, blocks, decimal, failed, from_bytes, integer, reopen, save_bytes, twice,
-    warnings,
+    Case, Failure, blocks, decimal, failed, from_bytes, image_read, integer, reopen, save_bytes,
+    stamp, twice, warnings,
 };
 
 /// One draw of a case.
@@ -212,12 +212,12 @@ pub(crate) fn number(text: &str) -> Option<f64> {
 /// Saves `document` twice, reopens it strict and reads `way` of page `index`, which must leave no warning.
 ///
 /// `render`, its pixels as [`render::shown_at`] gives them; `blocks`, its characters as a `blocks` case gives them;
-/// empty, `ok`.
+/// `matrix`, as [`image_read`] gives it; `artifact`, as [`stamp::artifact`] does; empty, `ok`.
 ///
 /// # Errors
 ///
 /// The failure of the first call that fails, or a case failure if two saves differ, there is a warning, or as
-/// [`render::shown_at`] gives.
+/// [`render::shown_at`], [`image_read`] and [`stamp::artifact`] give.
 pub(crate) fn read(
     document: &Document,
     index: u32,
@@ -238,6 +238,8 @@ pub(crate) fn read(
             options.unit = BlockUnit::Character;
             blocks::blocks(&saved, index, options)?
         }
+        "matrix" => image_read(&saved, index, way)?,
+        "artifact" => stamp::artifact(&saved, index)?,
         _ => String::from("ok"),
     };
     let found = warnings("warnings", &strict, &saved)?;

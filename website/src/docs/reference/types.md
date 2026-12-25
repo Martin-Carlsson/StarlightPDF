@@ -62,6 +62,10 @@ Field names are snake_case in Rust and Python, camelCase in JavaScript. Enums an
 
 How [`Page.draw_text`](/docs/features/drawing) aligns lines: `Center`, `End`, `Justify`, `Start` (default). All work.
 
+## Anchor
+
+Where on the page [`Document.stamp`](/docs/features/drawing) puts a stamp: `Bottom`, `BottomLeft`, `BottomRight`, `Center` (default), `Left`, `Right`, `Top`, `TopLeft`, `TopRight`. All work.
+
 ## AnnotationInfo
 
 An annotation's properties, from [`Annotation.info`](/docs/features/annotations). Places are points on the [displayed page](/docs/concepts/coordinates), origin top-left.

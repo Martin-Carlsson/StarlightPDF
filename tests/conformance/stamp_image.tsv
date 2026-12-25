@@ -1,0 +1,16 @@
+# operation	arguments	expected
+# stamp as stamp_text.tsv says. ISO 32000-2:2020, 8.3.4, 8.9.5: the CTM maps the unit square to the image.
+# 13 x 9 pixels are 13 x 9 points at 72 DPI, by default in the centre: 93.5 and 45.5 from the edges
+stamp	-	page_width=200	page_height=100	image=tests/corpus/images/baseline-rgb.jpg	read=matrix	13 0 0 9 93.5 45.5
+# One side gives the other
+stamp	-	page_width=200	page_height=100	image=tests/corpus/images/baseline-rgb.jpg	width=26	anchor=TopLeft	margin=10	read=matrix	26 0 0 18 10 72
+stamp	-	page_width=200	page_height=100	image=tests/corpus/images/baseline-rgb.jpg	height=27	anchor=TopLeft	margin=10	read=matrix	39 0 0 27 10 63
+# Exif orientation 6 shows 6 x 4 pixels turned clockwise, 4 x 6
+stamp	-	page_width=200	page_height=100	image=tests/corpus/images/orientation-6.jpg	anchor=TopLeft	margin=10	read=matrix	0 -6 4 0 10 90
+# On three pages, the third cropped from 50,20, turned by 90 and of UserUnit 2: a displayed x,y there is 50 + y / 2, 20 + x / 2
+#   in user space, so the image's lower left corner, 164,390, is 245,102. 7.3.10, 7.4.8: all three share the JPEG, once in the
+#   file as it is
+stamp	tests/corpus/stamp/pages.pdf	image=tests/corpus/images/baseline-rgb.jpg	width=26	height=18	anchor=BottomRight	margin=10	index=0	read=matrix	26 0 0 18 164 10
+stamp	tests/corpus/stamp/pages.pdf	image=tests/corpus/images/baseline-rgb.jpg	width=26	height=18	anchor=BottomRight	margin=10	index=1	read=matrix	26 0 0 18 164 10
+stamp	tests/corpus/stamp/pages.pdf	image=tests/corpus/images/baseline-rgb.jpg	width=26	height=18	anchor=BottomRight	margin=10	index=2	read=matrix	0 13 -9 0 245 102
+stamp	tests/corpus/stamp/pages.pdf	image=tests/corpus/images/baseline-rgb.jpg	width=26	height=18	anchor=BottomRight	margin=10	read=copies	1

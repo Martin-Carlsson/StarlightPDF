@@ -55,6 +55,17 @@ __all__ = [
 
 # The core's names of each kind, in its order.
 _Align: TypeAlias = Literal["Center", "End", "Justify", "Start"]
+_Anchor: TypeAlias = Literal[
+    "Bottom",
+    "BottomLeft",
+    "BottomRight",
+    "Center",
+    "Left",
+    "Right",
+    "Top",
+    "TopLeft",
+    "TopRight",
+]
 _AnnotationKind: TypeAlias = Literal[
     "Ellipse",
     "FileAttachment",
@@ -853,6 +864,25 @@ class Document:
         progress: Callable[[int, int], bool] | None = None,
         *,
         pages: list[int] | None = None,
+    ) -> None: ...
+    def stamp(
+        self,
+        image: Source | None = None,
+        progress: Callable[[int, int], bool] | None = None,
+        *,
+        text: str = "",
+        pages: list[int] | None = None,
+        anchor: _Anchor = "Center",
+        margin: float = 0.0,
+        degrees: float = 0.0,
+        under: bool = False,
+        opacity: float | None = None,
+        font: str = "",
+        font_size: float | None = None,
+        color: str = "",
+        bates_start: int | None = None,
+        width: float | None = None,
+        height: float | None = None,
     ) -> None: ...
     def convert_to(
         self,

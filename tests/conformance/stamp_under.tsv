@@ -1,0 +1,10 @@
+# operation	arguments	expected
+# stamp as stamp_text.tsv says.
+# ISO 32000-2:2020, 8.2, 11.2: what is painted later covers. The page's left half is blue, to x 100; a grey image of 100 x 50 in its
+#   centre covers x 50 to 150 and y 25 to 75
+stamp	tests/corpus/stamp/pages.pdf	image=tests/corpus/images/c0-b8-interlaced.png	width=100	height=50	under	read=render	200x100 75,50=0000ff 125,50=8c8c8c 25,50=0000ff 175,50=ffffff
+stamp	tests/corpus/stamp/pages.pdf	image=tests/corpus/images/c0-b8-interlaced.png	width=100	height=50	read=render	200x100 75,50=8c8c8c 125,50=8c8c8c 25,50=0000ff 175,50=ffffff
+# 8.4.2: content that paints blue at 100,60 to 140,90 and leaves an unclosed q, a cm and a clip, between a grey image under it at 70,20
+#   to 130,80 and one over it at 0,0 to 50,50, whichever is stamped first
+stamp	tests/corpus/draw/states.pdf	image=tests/corpus/images/c0-b8-interlaced.png	width=60	height=60	under	then	image=tests/corpus/images/c0-b8-interlaced.png	width=50	height=50	anchor=TopLeft	read=render	200x100 80,30=8c8c8c 110,70=0000ff 135,85=0000ff 25,25=8c8c8c 75,85=ffffff
+stamp	tests/corpus/draw/states.pdf	image=tests/corpus/images/c0-b8-interlaced.png	width=50	height=50	anchor=TopLeft	then	image=tests/corpus/images/c0-b8-interlaced.png	width=60	height=60	under	read=render	200x100 80,30=8c8c8c 110,70=0000ff 135,85=0000ff 25,25=8c8c8c 75,85=ffffff

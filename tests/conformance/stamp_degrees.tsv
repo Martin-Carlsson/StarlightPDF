@@ -1,0 +1,11 @@
+# operation	arguments	expected
+# stamp as stamp_text.tsv says.
+# ISO 32000-2:2020, 8.3.3: an image of 40 x 20 at 10,10 has its centre at 30,20, in user space 30,80. Clockwise by 45, with
+#   cos 45 = sin 45 = 0.70711, its sides are 40 (0.70711, -0.70711) and 20 (0.70711, 0.70711), and its lower left corner is the
+#   centre less half of each: 30 - 14.1421 - 7.0711, 80 + 14.1421 - 7.0711
+stamp	-	page_width=200	page_height=100	image=tests/corpus/images/baseline-rgb.jpg	width=40	height=20	anchor=TopLeft	margin=10	degrees=45	read=matrix	28.2843 -28.2843 14.1421 14.1421 8.7868 87.0711
+# H at size 100, by draw_text.tsv's figures, in a box of 72.2 x 117 centred at 100,100: from there its left stem is 28.4 to 18.9 left
+#   and 35.8 up to 36 down, its crossbar 6.2 up to 2.3 down. Clockwise by 45, x,y goes to 0.7071 (x - y), 0.7071 (x + y): the stem's
+#   -23.65,-30 and -23.65,30 to 4.5,-37.9 and -37.9,4.5, the crossbar's 10,-1.95 to 8.4,5.7. White: 5.7,-8.4, the crossbar were it
+#   turned the other way, and -23.65,-30, the stem unturned; each at least 1.6 pixels inside its colour
+stamp	-	page_width=200	page_height=200	text=H	font_size=100	degrees=45	read=render	200x200 104,62=000000 62,104=000000 108,105=000000 105,91=ffffff 76,70=ffffff

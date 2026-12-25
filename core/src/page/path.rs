@@ -52,7 +52,14 @@ pub(super) fn draw(page: &Page, options: &DrawPathOptions) -> Result<(), PdfErro
     }
     let shown = opacity(options.opacity, DRAW)?;
     let body = operators(options).ok_or_else(|| PdfError::new(ErrorCode::InvalidArgument, DRAW))?;
-    append(page, DRAW, (shown, options.blend_mode), (&body, ""), None)
+    append(
+        page,
+        DRAW,
+        (shown, options.blend_mode),
+        (&body, ""),
+        None,
+        None,
+    )
 }
 
 /// Whether `paint` is a gradient.

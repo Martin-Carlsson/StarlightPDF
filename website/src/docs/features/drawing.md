@@ -1,6 +1,6 @@
 # Shapes and text
 
-Draw lines, shapes and text in the standard fonts on a page.
+Draw lines, shapes and text in the standard fonts on a page, or stamp text or an image on many.
 
 ```rust
 use starlightpdf::document::{Document, OpenOptions, PageOptions, SaveOptions};
@@ -97,6 +97,25 @@ await page.drawPath(null, { path: "M 72 700 H 272", stroke: "#000", dash: [4, 2]
 ```
 ```python
 page.draw_path(path="M 72 700 H 272", stroke="#000", dash=[4, 2])
+```
+
+### Stamp Bates numbers
+
+```rust
+use starlightpdf::edit::{Anchor, StampOptions};
+
+let mut footer = StampOptions::default();
+footer.text = "ABC {bates}".into();
+footer.anchor = Anchor::Bottom;
+footer.margin = 20.0_f64;
+footer.bates_start = Some(1001);
+document.stamp(None, None, &footer)?;
+```
+```ts
+await document.stamp(null, null, { text: "ABC {bates}", anchor: "Bottom", margin: 20, batesStart: 1001 });
+```
+```python
+document.stamp(text="ABC {bates}", anchor="Bottom", margin=20, bates_start=1001)
 ```
 
 ## API reference
@@ -222,6 +241,71 @@ Fails with:
 - `Unsupported` for a character WinAnsiEncoding lacks, a tab included.
 - `CapabilityMissing` without the [rendering capability](/docs/installation#rendering).
 - `Malformed` for a damaged page, or one whose content ends inside a string, array, dictionary or inline image.
+
+### `Document.stamp`
+
+Stamps text or an image on pages, such as a watermark, footer or page number, marked as an artifact (ISO 32000-2:2020,
+14.8.2.2).
+
+```rust
+pub fn stamp(
+    &self,
+    image: Option<&Source>,
+    progress: Option<&dyn Progress>,
+    options: &StampOptions,
+) -> Result<(), PdfError>
+```
+```ts
+stamp(image?: Source | null, progress?: Progress | null, options?: StampOptions): Promise<void>
+```
+```python
+def stamp(
+    self,
+    image: Source | None = None,
+    progress: Callable[[int, int], bool] | None = None,
+    *,
+    text: str = "",
+    pages: list[int] | None = None,
+    anchor: Anchor = "Center",
+    margin: float = 0.0,
+    degrees: float = 0.0,
+    under: bool = False,
+    opacity: float | None = None,
+    font: str = "",
+    font_size: float | None = None,
+    color: str = "",
+    bates_start: int | None = None,
+    width: float | None = None,
+    height: float | None = None,
+) -> None
+```
+
+| Option        | Type                                     | Default                    | Description                                                   |
+| ------------- | ---------------------------------------- | -------------------------- | ------------------------------------------------------------- |
+| `image`       | [source](/docs/features/sources)         | none                       | A JPEG or PNG file. Give `text` or `image`, not both.         |
+| `text`        | string                                   | none                       | As in `draw_text`, with the placeholders below.               |
+| `pages`       | integer list                             | all                        | Page indexes, stamped once per mention. Empty stamps nothing. |
+| `anchor`      | [`Anchor`](/docs/reference/types#anchor) | `Center`                   | The edge, corner or centre of the page the stamp sits at.     |
+| `margin`      | number                                   | 0                          | Points from the page edges `anchor` touches.                  |
+| `degrees`     | number                                   | 0                          | Turns the stamp clockwise about its centre.                   |
+| `under`       | boolean                                  | `false`                    | Put the stamp beneath the page's content.                     |
+| `opacity`     | number                                   | 1                          | 0 to 1.                                                       |
+| `font`        | string                                   | `Helvetica`                | A [standard font](#fonts).                                    |
+| `font_size`   | number                                   | 12                         | Points; 0 or more.                                            |
+| `color`       | string                                   | black                      | Color of the text.                                            |
+| `bates_start` | integer                                  | 1                          | The first `{bates}`.                                          |
+| `width`       | number                                   | from `height`, else 72 DPI | Points, of an image; greater than 0.                          |
+| `height`      | number                                   | from `width`, else 72 DPI  | Points, of an image; greater than 0.                          |
+
+In `text`, `{page}` becomes the page's number, from 1, `{pages}` the page count and `{bates}` a number that goes up by
+one per page stamped. `progress` is told each page stamped. A failure or cancel leaves every page unchanged.
+
+Fails with:
+
+- `InvalidArgument` for both `text` and `image` or neither, a page past the last, or a `margin` or `degrees` that is not
+  finite.
+- `Cancelled` when `progress` cancels.
+- What `draw_text` fails with for text, and [`draw_image`](/docs/features/images) for an image.
 
 ### Fonts
 

@@ -1,0 +1,9 @@
+# operation	arguments	expected
+# stamp as stamp_text.tsv says. The file has 3 pages.
+# A progress callback that returns false cancels: at once, after 2 of 3 pages, and after 1 of the 2 stamped
+stamp	tests/corpus/stamp/pages.pdf	image=tests/corpus/images/baseline-rgb.jpg	cancel	Cancelled
+stamp	tests/corpus/stamp/pages.pdf	image=tests/corpus/images/baseline-rgb.jpg	cancel=2	Cancelled
+stamp	tests/corpus/stamp/pages.pdf	image=tests/corpus/images/baseline-rgb.jpg	pages=0,2	cancel=1	Cancelled
+# One call a stamped page: 2 let through stamp 2 pages. ISO 32000-2:2020, 7.7.3.3: the second, cropped from 50,20, turned by 90 and
+#   of UserUnit 2, has 13 x 9 points at 0,0 from 50 + 9 / 2, 20 in user space
+stamp	tests/corpus/stamp/pages.pdf	image=tests/corpus/images/baseline-rgb.jpg	pages=0,2	cancel=2	anchor=TopLeft	index=2	read=matrix	0 6.5 -4.5 0 54.5 20

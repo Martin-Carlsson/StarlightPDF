@@ -1,0 +1,15 @@
+# operation	arguments	expected
+# stamp as stamp_text.tsv says. The file has 3 pages.
+# Every page
+stamp	tests/corpus/stamp/pages.pdf	text=A	font=Courier	font_size=10	anchor=TopLeft	index=0	read=blocks	U+0041 0 0 6 10.52
+stamp	tests/corpus/stamp/pages.pdf	text=A	font=Courier	font_size=10	anchor=TopLeft	index=1	read=blocks	U+0041 0 0 6 10.52
+stamp	tests/corpus/stamp/pages.pdf	text=A	font=Courier	font_size=10	anchor=TopLeft	index=2	read=blocks	U+0041 0 0 6 10.52
+# Only the second
+stamp	tests/corpus/stamp/pages.pdf	text=A	font=Courier	font_size=10	anchor=TopLeft	pages=1	index=0	read=blocks	none
+stamp	tests/corpus/stamp/pages.pdf	text=A	font=Courier	font_size=10	anchor=TopLeft	pages=1	index=1	read=blocks	U+0041 0 0 6 10.52
+stamp	tests/corpus/stamp/pages.pdf	text=A	font=Courier	font_size=10	anchor=TopLeft	pages=1	index=2	read=blocks	none
+# None
+stamp	tests/corpus/stamp/pages.pdf	text=A	font=Courier	font_size=10	anchor=TopLeft	pages=	read=blocks	none
+# An index past the last page, also after a good one
+stamp	tests/corpus/stamp/pages.pdf	image=tests/corpus/images/baseline-rgb.jpg	pages=3	InvalidArgument
+stamp	tests/corpus/stamp/pages.pdf	image=tests/corpus/images/baseline-rgb.jpg	pages=1,3	InvalidArgument

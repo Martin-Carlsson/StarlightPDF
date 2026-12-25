@@ -467,6 +467,18 @@ pub(crate) struct Held {
 }
 
 impl Held {
+    /// Holds what `other`, of the same document, holds, which then holds nothing.
+    pub(crate) fn absorb(&mut self, other: &mut Self) {
+        self.bytes = self.bytes.saturating_add(take(&mut other.bytes));
+    }
+
+    /// Gives back `bytes` of those held.
+    pub(crate) fn give(&mut self, bytes: u64) {
+        let given = self.bytes.min(bytes);
+        self.bytes = self.bytes.saturating_sub(given);
+        self.store.policy.give(given);
+    }
+
     /// `bytes` held of the same document while the result lives.
     ///
     /// # Errors

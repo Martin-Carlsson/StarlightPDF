@@ -79,6 +79,7 @@ FLAGS = {
     "sfnt_checksums",
     "sha256",
     "strict",
+    "under",
     "unlzw",
 }
 BOXES = {"Art", "Bleed", "Crop", "Media", "Trim"}
@@ -1449,21 +1450,25 @@ def rounded(value: float) -> str:
     return "0" if fixed == "-0" else fixed
 
 
-def painted(document: starlightpdf.Document, page_object: Obj) -> tuple[str, str]:
-    """Return the name the last `Do` paints and the CTM at each `Do` (8.3.4)."""
-    contents = entry(page_object, "Contents")
-    refs = contents if isinstance(contents, list) else [contents]
-    content = b"\n".join(
+def content(document: starlightpdf.Document, page_object: Obj) -> str:
+    """Return the page's content, its streams joined by line feeds (7.8.2)."""
+    streams = entry(page_object, "Contents")
+    refs = streams if isinstance(streams, list) else [streams]
+    return b"\n".join(
         stream_bytes(document, as_id(item), decode=True)
         for item in refs
         if isinstance(item, Ref)
-    )
+    ).decode("latin-1")
+
+
+def painted(document: starlightpdf.Document, page_object: Obj) -> tuple[str, str]:
+    """Return the name the last `Do` paints and the CTM at each `Do` (8.3.4)."""
     states: list[list[float]] = []
     current = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
     operands: list[str] = []
     last: str | None = None
     ctms: list[str] = []
-    for word in tokens(content.decode("latin-1")):
+    for word in tokens(content(document, page_object)):
         if word == "q":
             states.append(current)
         elif word == "Q" and states:

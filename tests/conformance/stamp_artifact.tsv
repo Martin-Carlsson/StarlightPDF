@@ -1,0 +1,5 @@
+# operation	arguments	expected
+# stamp as stamp_text.tsv says. ISO 32000-2:2020, 14.8.2.2.2: an artifact is in a marked-content sequence of tag Artifact
+stamp	-	text=A	read=artifact	artifact
+stamp	-	image=tests/corpus/images/baseline-rgb.jpg	read=artifact	artifact
+stamp	-	image=tests/corpus/images/baseline-rgb.jpg	under	opacity=0.5	degrees=45	read=artifact	artifact

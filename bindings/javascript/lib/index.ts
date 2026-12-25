@@ -141,6 +141,7 @@ function unloaded<K extends Name>(name: K, arg: Signatures[K][0], why: string): 
     sink: "Sink.inMemory",
     source: arg instanceof Blob ? "Source.fromBlob" : "Source.fromBytes",
     split: "Document.split",
+    stamp: "Document.stamp",
     streamData: "Document.streamData",
     takeBytes: "Sink.takeBytes",
     toSign: "PendingSignature.toSign",
@@ -501,6 +502,10 @@ export type Boundary = "Art" | "Bleed" | "Crop" | "Media" | "Trim";
 /** Horizontal text alignment. */
 export type Align = "Center" | "End" | "Justify" | "Start";
 
+/** Where on the page a stamp sits. */
+export type Anchor =
+  "Bottom" | "BottomLeft" | "BottomRight" | "Center" | "Left" | "Right" | "Top" | "TopLeft" | "TopRight";
+
 /** An annotation's kind (ISO 32000-2:2020, 12.5.6.1). */
 export type AnnotationKind =
   | "Ellipse"
@@ -844,6 +849,36 @@ export interface DrawTextOptions {
   readonly x?: number;
   /** The top of the first line. */
   readonly y?: number;
+}
+
+/** Options for `Document.stamp`; sizes in points of the displayed page. */
+export interface StampOptions {
+  /** Unset: `Center`. */
+  readonly anchor?: Anchor;
+  /** The first Bates number; unset 1. */
+  readonly batesStart?: number;
+  /** `#rgb`, `#rrggbb` or `device-cmyk()`; unset or empty black. */
+  readonly color?: string;
+  /** Clockwise, about the stamp's centre. */
+  readonly degrees?: number;
+  /** A standard Latin font (ISO 32000-2:2020, 9.6.2.2); unset or empty Helvetica. */
+  readonly font?: string;
+  /** Unset: 12. */
+  readonly fontSize?: number;
+  /** An image's; unset: from `width`, or its height at 72 DPI. */
+  readonly height?: number;
+  /** From the page edges `anchor` touches; unset 0. */
+  readonly margin?: number;
+  /** Unset: 1. */
+  readonly opacity?: number;
+  /** Unset all, empty none. */
+  readonly pages?: readonly number[];
+  /** With the placeholders `Document.stamp` names. */
+  readonly text?: string;
+  /** Beneath the page's content. */
+  readonly under?: boolean;
+  /** An image's; unset: from `height`, or its width at 72 DPI. */
+  readonly width?: number;
 }
 
 /** Options for `Page.setBoundary`, in default user space. */
@@ -1605,6 +1640,28 @@ export class Document {
       async (handle) => call("nextPart", handle),
       (part) => hold(new Document(), part),
     );
+  }
+
+  /**
+   * Stamps text or `image`, one of both, on pages as an artifact, all or nothing. In the text, `{page}` becomes the
+   * page's number, `{pages}` the page count and `{bates}` a number counting up from `batesStart` per stamped page. Calls
+   * `progress` on this thread for each page and rethrows what it throws. On a page's main thread, `progress` needs
+   * cross-origin isolation. Text without rendering fails `CapabilityMissing`.
+   */
+  async stamp(
+    image: Source | null = null,
+    progress: Progress | null = null,
+    options: StampOptions = {},
+  ): Promise<void> {
+    const thrown: unknown[] = [];
+    const [made, transfer] = progress === null ? [null, []] : await passed(progress, thrown, "Document.stamp");
+    const arg = {
+      document: handles.get(this) ?? 0,
+      image: image === null ? null : (handles.get(image) ?? 0),
+      options,
+      progress: made,
+    };
+    return rethrown(thrown, call("stamp", arg, transfer));
   }
 
   /** Writes a stream's stored data to `sink`, or with `decode` its decoded data; rethrows what `sink` throws. */

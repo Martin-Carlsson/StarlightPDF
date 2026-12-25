@@ -55,7 +55,7 @@ use starlightpdf::arrange::{
 };
 use starlightpdf::document::{CreateOptions, OpenOptions, PageOptions, SaveOptions};
 use starlightpdf::drawing::{DrawImageOptions, DrawPathOptions, DrawTextOptions};
-use starlightpdf::edit::ApplyRedactionsOptions;
+use starlightpdf::edit::{ApplyRedactionsOptions, StampOptions};
 use starlightpdf::extract::{BlocksOptions, ConvertToOptions, SearchOptions};
 use starlightpdf::forms::{DeleteFieldOptions, SetValueOptions};
 use starlightpdf::input::{FileSourceOptions, ReadAt, ReadAtSourceOptions};
@@ -1297,6 +1297,58 @@ impl Document {
         py.detach(|| document.split(&options))
             .map(|found| Documents(found, slf.clone().unbind()))
             .into_py_result()
+    }
+
+    /// Stamps `text` or `image` on `pages`, `None` all, empty none; `{page}`, `{pages}` and `{bates}` in `text` become
+    /// numbers; `progress(done, total)` returns `True` to go on; anything else cancels.
+    ///
+    /// # Errors
+    ///
+    /// The exception `progress` raised; a `TypeError` for an unknown keyword or a value of the wrong type; a `ValueError` for an unknown name; else a `PdfError` from [`document::Document::stamp`]: [`ErrorCode::InvalidArgument`] for both `text` and `image` or neither, a colour or number not valid, a page past the last or an integer out of range, [`ErrorCode::NotImplemented`] for another font or a gradient, [`ErrorCode::Unsupported`] for a character `WinAnsiEncoding` lacks, [`ErrorCode::Cancelled`] when `progress` returns other than `True`, [`ErrorCode::BudgetExceeded`], [`ErrorCode::CapabilityMissing`] for text without rendering built in, [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::NotSeekable`], [`ErrorCode::StaleHandle`].
+    #[pyo3(signature = (image = None, progress = None, **keywords))]
+    fn stamp(
+        &self,
+        py: Python<'_>,
+        image: Option<&Bound<'_, Source>>,
+        progress: Option<Py<PyAny>>,
+        keywords: Option<Bound<'_, PyDict>>,
+    ) -> PyResult<()> {
+        /// The operation.
+        const STAMP: &str = "Document.stamp";
+        let options = keywords!(keywords, |given, key| StampOptions {
+            anchor: value(&given.get(key, String::from("Center"))?)?,
+            bates_start: given.integer(key, STAMP)?,
+            color: given.get(key, String::new())?,
+            degrees: given.get(key, 0.0_f64)?,
+            font: given.get(key, String::new())?,
+            font_size: given.get(key, None)?,
+            height: given.get(key, None)?,
+            margin: given.get(key, 0.0_f64)?,
+            opacity: given.get(key, None)?,
+            pages: given
+                .get::<Option<Bound<'_, PyAny>>>(key, None)?
+                .map(|found| wholes(&found, STAMP, key))
+                .transpose()?,
+            text: given.get(key, String::new())?,
+            under: given.get(key, false)?,
+            width: given.get(key, None)?,
+        });
+        let callback = progress.map(Callback::new);
+        let stamped = image.map(|each| &each.get().0);
+        let result = py.detach(|| {
+            self.inner.stamp(
+                stamped,
+                callback.as_ref().map::<&dyn Progress, _>(|each| each),
+                &options,
+            )
+        });
+        if let Some(source) = image {
+            self.kept
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(source.clone().into_any().unbind());
+        }
+        checked(result, &[callback.as_ref()])
     }
 
     /// Writes stream `object_id`'s stored bytes to `sink`, or with `decode` its decoded data.

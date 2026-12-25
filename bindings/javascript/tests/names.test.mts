@@ -66,6 +66,7 @@ test("each string-literal union the package declares lists its core kind's names
   }
   const typed = [
     "Align",
+    "Anchor",
     "AnnotationKind",
     "BlendMode",
     "BlockUnit",

@@ -35,6 +35,7 @@ import type {
   SetBoundaryOptions,
   SignatureInfo,
   SplitOptions,
+  StampOptions,
   Verification,
   VerifyOptions,
 } from "./index.js";
@@ -163,6 +164,10 @@ export interface Signatures {
   sink: [undefined, number];
   source: [Blob | Uint8Array, number];
   split: [{ document: number; options: SplitOptions }, number];
+  stamp: [
+    { document: number; image: number | null; options: StampOptions; progress: Callback<[number, number]> | null },
+    undefined,
+  ];
   streamData: [{ decode: boolean; document: number; id: ObjectId; sink: number }, undefined];
   takeBytes: [number, Uint8Array];
   toSign: [number, Uint8Array];
@@ -479,6 +484,11 @@ const operations: { [K in Name]: (arg: Signatures[K][0]) => Signatures[K][1] } =
   },
   split({ document, options }) {
     return hold(parts, get(documents, document).split(options));
+  },
+  stamp({ document, image, options, progress }) {
+    const [stamped, shared] = [get(documents, document), image === null ? undefined : get(sources, image).share()];
+    // Added last, as the core forgets it whatever then fails.
+    stamped.stamp(shared, progress === null ? undefined : add(updates, progress), options);
   },
   streamData({ decode, document, id, sink }) {
     get(documents, document).streamData(get(sinks, sink), id, decode);

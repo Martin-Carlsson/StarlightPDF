@@ -1782,23 +1782,24 @@ impl Document {
         })
     }
 
-    /// Stamps text or `image` on pages: watermarks, headers, footers, page and Bates numbers.
-    ///
-    /// Not implemented: fails with [`ErrorCode::NotImplemented`].
+    /// Stamps text or `image` on pages, one of both, as [`Page::draw_text`] or
+    /// [`Page::draw_image`] draws it, marked as an artifact: watermarks, headers, footers, page and
+    /// Bates numbers. The box of its characters or image sits at `anchor`, `margin` from the edges
+    /// it touches, then turns about its centre. A page listed twice is stamped twice. `progress` is
+    /// told each page. All or nothing: a failure leaves every page unchanged (ISO 32000-2:2020,
+    /// 14.8.2.2).
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::NotImplemented`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`], [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::NotSeekable`], [`ErrorCode::Unsupported`].
+    /// [`ErrorCode::NotImplemented`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`], [`ErrorCode::CapabilityMissing`] for text without rendering built in, [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::NotSeekable`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     pub fn stamp(
         &self,
         image: Option<&Source>,
         progress: Option<&dyn Progress>,
         options: &StampOptions,
     ) -> Result<(), PdfError> {
-        let _: Option<&Source> = image;
-        let _: Option<&dyn Progress> = progress;
-        let _: &StampOptions = options;
-        Err(PdfError::new(ErrorCode::NotImplemented, "Document::stamp"))
+        self.overlay.ensure_open("Document::stamp")?;
+        page::stamp::stamp((&self.store, &self.overlay), image, progress, options)
     }
 
     /// Writes a stream's stored bytes, as a save writes them when changed, or with `decode` its
