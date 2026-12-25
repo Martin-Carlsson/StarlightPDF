@@ -490,6 +490,11 @@ impl Pages {
         Ok(cut)
     }
 
+    /// The bytes it takes of the memory budget, beside [`Self::owners`].
+    pub(crate) const fn held(&self) -> u64 {
+        self.index.1.bytes()
+    }
+
     /// The pages at `indices`, sorted, by number: where among `indices` and the number.
     pub(crate) fn numbers<'pages>(
         &'pages self,

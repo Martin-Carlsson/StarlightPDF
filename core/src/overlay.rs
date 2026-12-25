@@ -8,6 +8,7 @@ use core::ops::Deref;
 use core::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use crate::forms::Shared;
 use crate::input;
 use crate::insert::Import;
 use crate::limits::{mapped, reserved};
@@ -724,6 +725,12 @@ impl Overlay {
         self.walk(|walked| walked.descent = Some((changes, rebuilt, stops)));
     }
 
+    /// Keeps what form fields share, begun after `changes` changes with the store's rebuilt state
+    /// `rebuilt`, for [`Self::take_fields`].
+    pub(crate) fn keep_fields(&self, (changes, rebuilt): (u64, bool), fields: Shared) {
+        self.walk(|walked| walked.fields = Some((changes, rebuilt, fields)));
+    }
+
     /// Keeps the ladders of page lookups begun after `changes` changes with the store's rebuilt
     /// state `rebuilt`, for [`Self::ladders`].
     pub(crate) fn keep_ladders(&self, (changes, rebuilt): (u64, bool), ladders: Ladders) {
@@ -1126,6 +1133,21 @@ impl Overlay {
         })
     }
 
+    /// Takes what [`Self::keep_fields`] kept while the overlay and the store's rebuilt state are as
+    /// `key` gives them; any other goes.
+    pub(crate) fn take_fields(&self, (changes, rebuilt): (u64, bool)) -> Option<Shared> {
+        if !self.walking.load(Ordering::Acquire) {
+            return None;
+        }
+        self.walked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_mut()
+            .and_then(|walked| walked.fields.take())
+            .filter(|kept| kept.0 == changes && kept.1 == rebuilt)
+            .map(|kept| kept.2)
+    }
+
     /// The trailer's `Root` and `Info`, changed here or read from `objects`; none without a
     /// source (ISO 32000-2:2020, 7.5.5).
     ///
@@ -1454,6 +1476,8 @@ struct Walked {
     /// Where the last page lookup stopped, with the changes and whether the store was rebuilt
     /// when it began.
     descent: Option<(u64, bool, Vec<Stop>)>,
+    /// What form fields share, with the changes and whether the store was rebuilt when it began.
+    fields: Option<(u64, bool, Shared)>,
     /// The ladders page lookups keep, with the changes and whether the store was rebuilt when the
     /// last began.
     ladders: Option<(u64, bool, Ladders)>,

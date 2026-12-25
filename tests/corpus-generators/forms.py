@@ -462,6 +462,27 @@ def chained() -> bytes:
     return doc.finish(f"/Fields [{pick} 0 R]", [box(200, 200)])
 
 
+def absent_states() -> bytes:
+    """Return Gone, a checkbox, off, at 20 150 of 200 by 200, 40 square (7.3.7, 7.3.10).
+
+    Its normal appearances are A, null, B, an object that is missing, C and Off.
+    """
+    objects = Objects()
+    doc = Form(objects, 1)
+    (page,) = doc.pages
+    green = painted(objects, "0 1 0 rg 0 0 40 40 re f", 40, 40)
+    red = painted(objects, "1 0 0 rg 0 0 40 40 re f", 40, 40)
+    normal = f"<< /A null /B 9999 0 R /C {green} 0 R /Off {red} 0 R >>"
+    gone = doc.on(
+        page,
+        widget(
+            "20 150 60 190",
+            f"{BTN} /T (Gone) /V /Off /AS /Off /AP << /N {normal} >>",
+        ),
+    )
+    return doc.finish(f"/Fields [{gone} 0 R]", [box(200, 200)])
+
+
 def ticks() -> bytes:
     """Return checkboxes, off, 200 by 200, each widget 40 square (12.7.5.2.3).
 
@@ -871,6 +892,7 @@ def calculated() -> bytes:
 def files() -> dict[str, bytes]:
     """Return each file by its path under tests/corpus."""
     return {
+        "forms/absent-states.pdf": absent_states(),
         "forms/buttons.pdf": buttons(),
         "forms/calculated.pdf": calculated(),
         "forms/chained.pdf": chained(),

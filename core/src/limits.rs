@@ -370,8 +370,9 @@ pub struct ResourcePolicyOptions {
     /// Nesting depth of objects, at most 1,024; `None`: 256.
     pub depth_limit: Option<u32>,
     /// Bytes of held work (overlay, bookkeeping, buffers) before spilling or failing; `None`:
-    /// 1 GiB. So far, per-object bookkeeping and object reads outside saves, renders and page
-    /// lookups count.
+    /// 1 GiB. So far, per-object bookkeeping and object reads outside saves, renders, page lookups
+    /// and form fields count. What form fields share is kept beside it, per document at most a
+    /// quarter of it and 32 MiB.
     pub memory_budget: Option<u64>,
     /// Objects in use per document; `None`: 16,777,216.
     pub object_limit: Option<u64>,

@@ -183,6 +183,9 @@ pub(crate) struct Bounds {
     /// The bytes free beside what the operation holds, where it counts them; see
     /// [`Objects::allow`].
     pub room: Cell<Option<u64>>,
+    /// In reads of form fields, the object streams the store kept that were used, each taking more
+    /// work than decoding it, so that success does not depend on what is kept.
+    pub steady: RefCell<Option<BTreeSet<u32>>>,
     /// Whether reads are page lookups: they use what the store keeps decoded for them, and keep
     /// there the streams they read whole, as each would read them again.
     pub unpacking: bool,
@@ -467,6 +470,11 @@ pub(crate) struct Held {
 }
 
 impl Held {
+    /// The bytes.
+    pub(crate) const fn bytes(&self) -> u64 {
+        self.bytes
+    }
+
     /// `bytes` held of the same document while the result lives.
     ///
     /// # Errors
@@ -783,6 +791,25 @@ impl<'store> Objects<'store> {
         reader.alone = true;
         reader.data = Rc::default();
         Ok(())
+    }
+
+    /// Whether reading object `number` decodes no object stream: it is in none, or in one kept whole.
+    pub(crate) fn at_hand(self, number: u32) -> bool {
+        // One that fails is read, to fail as it does.
+        let Ok(Some(entry)) = self.entry(number) else {
+            return false;
+        };
+        entry.kind != XrefKind::Compressed
+            || self
+                .unpacked(entry.stream)
+                .is_some_and(|found| found.whole())
+            || self.bounds.is_some_and(|bounds| {
+                let mut kept = bounds.containers.borrow_mut();
+                kept.renew(self.store.is_rebuilt());
+                kept.streams
+                    .get(&entry.stream)
+                    .is_some_and(|found| found.data.borrow().complete)
+            })
     }
 
     /// Keeps a reader's strings and names within what an object may take, under bounds, else
@@ -1217,7 +1244,7 @@ impl<'store> Objects<'store> {
     }
 
     /// Gives up the object streams the store keeps for page lookups.
-    fn drop_lookups(self) {
+    pub(crate) fn drop_lookups(self) {
         self.store
             .unpacked
             .lock()
@@ -3871,6 +3898,15 @@ impl<'store> Objects<'store> {
         let found = kept.remove(at)?;
         kept.push_back(Arc::clone(&found));
         drop(kept);
+        if let Some(bounds) = self.bounds
+            && let Some(ref mut used) = *bounds.steady.borrow_mut()
+            && used.insert(number)
+            && let Some(work) = self.work()
+            && work.take(found.dear(), self.operation).is_err()
+        {
+            // The read that follows fails.
+            return None;
+        }
         Some(found)
     }
 
@@ -4913,6 +4949,22 @@ struct Unpacked {
 }
 
 impl Unpacked {
+    /// More than the work of decoding it: a unit a byte decoded and less a byte stored, and those of
+    /// the tokens before `First`, twice before it is kept.
+    fn dear(&self) -> u64 {
+        let count = |length: usize| u64::try_from(length).unwrap_or(u64::MAX);
+        self.first
+            .max(if self.start == u64::MAX {
+                0
+            } else {
+                self.start
+            })
+            .saturating_add(count(self.data.len()))
+            .saturating_add(self.extent.length)
+            .saturating_add(TOKEN_WORK.saturating_mul(count(self.members.len())))
+            .saturating_mul(4)
+    }
+
     /// Whether a read from `place` on is of what is kept: where that ends before the data does,
     /// [`AHEAD`] bytes at least; inside it where decoding fails after it.
     fn holds(&self, place: u64) -> bool {
