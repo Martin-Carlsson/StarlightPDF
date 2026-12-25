@@ -359,12 +359,15 @@ it("once the tab that had the files is closed, another brings them in, however l
   await onTool(async (page) => {
     await page.choose(TARGET, FORM);
     await kept(page, "target.pdf", "form-fields.pdf");
+    const icon = `${KEY}.querySelector("svg").innerHTML`;
+    const on = await page.run(`return ${icon};`);
     // As a tab opened beside one that stays open for long: longer than anyone would let a page wait.
     await page.reload(`sessionStorage.clear();
 navigator.locks.request("starlightpdf:desk", () => new Promise((done) => { globalThis.closeOther = done; }));`);
     await page.run("await new Promise((done) => setTimeout(done, 12_000));");
     const why = "Open in another tab: files here are remembered once it is closed.";
     assert.deepEqual(...(await remembers(page, true, `on. ${why}`)));
+    assert.equal(await page.settled(icon, on), on);
     await page.choose(LINKS);
     const links = ["links.pdf", "Page 1", "Page 2", "Page 3"];
     assert.deepEqual(...(await page.desk(links)));

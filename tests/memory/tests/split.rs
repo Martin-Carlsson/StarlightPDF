@@ -11,6 +11,10 @@ use starlightpdf::input::{BytesSourceOptions, Source};
 use starlightpdf::limits::{ResourcePolicy, ResourcePolicyOptions};
 use starlightpdf_memory::dropped;
 use starlightpdf_memory::pdf::{file, stream};
+use starlightpdf_memory::peak;
+
+/// Integers of the array the attributes of [`inherited_peak`] refer to.
+const INTEGERS: usize = 0x1_0000;
 
 /// Pages of [`shared_file`].
 const PAGES: u32 = 32;
@@ -21,6 +25,55 @@ const SHARED: usize = 0x8000;
 
 /// The work limit, and so of all the content walks of a part: 4 Mi units.
 const WORK: u64 = 0x40_0000;
+
+/// The most bytes held while saving the part of one page, whose parent has the entries `given`,
+/// object 4 an array of [`INTEGERS`].
+///
+/// # Errors
+///
+/// Where a call fails.
+fn inherited_peak(given: &str) -> Result<usize, PdfError> {
+    let mut bytes = BytesSourceOptions::default();
+    bytes.bytes = Arc::new(file(
+        "2.0",
+        "\n",
+        &[
+            String::from("<< /Type /Catalog /Pages 2 0 R >>"),
+            format!("<< /Type /Pages /Count 1 /Kids [3 0 R] {given} >>"),
+            String::from("<< /Type /Page /Parent 2 0 R >>"),
+            format!("[{}]", "0 ".repeat(INTEGERS)),
+        ],
+    ));
+    let document = Document::open(&Source::from_bytes(&bytes)?, None, &OpenOptions::default())?;
+    let mut options = SplitOptions::default();
+    options.by = SplitBy::Pages;
+    options.count = 1;
+    let parts = document.split(&options)?;
+    let (saved, top) = peak(|| -> Result<(), PdfError> {
+        while let Some(part) = parts.next()? {
+            drop(part.save(&dropped()?, None, &SaveOptions::default())?);
+        }
+        Ok(())
+    });
+    saved.map(|()| top)
+}
+
+/// Attributes a page inherits as references to one large array are not held resolved together: four
+/// take what one does and less than half as much again (ISO 32000-2:2020, 7.7.3.4).
+///
+/// # Panics
+///
+/// If a call fails or four take more.
+#[test]
+fn inherited_references_are_resolved_one_at_a_time() {
+    let one = inherited_peak("/MediaBox 4 0 R").map_err(|error| error.code());
+    let four = inherited_peak("/CropBox 4 0 R /MediaBox 4 0 R /Resources 4 0 R /Rotate 4 0 R")
+        .map_err(|error| error.code());
+    assert!(
+        one.is_ok_and(|alone| four.is_ok_and(|all| all < alone.saturating_add(alone >> 1_u32))),
+        "peak {one:?} bytes for one, {four:?} for four"
+    );
+}
 
 /// The work saving the parts of [`shared_file`] in `count` pages charges.
 ///

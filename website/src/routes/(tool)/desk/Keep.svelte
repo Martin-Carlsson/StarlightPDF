@@ -68,7 +68,7 @@ async function removeAll(): Promise<void> {
         pressed={remembers}
         onPressedChange={turn}
       >
-        <Icon name={remembers && keeper.refusal === null ? "pin" : "unpin"} />
+        <Icon name={remembers ? "pin" : "unpin"} />
       </Toggle>
     {/snippet}
   </TooltipTrigger>

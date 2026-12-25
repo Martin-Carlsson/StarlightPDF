@@ -21,6 +21,8 @@ FUZZ = {
     "fuzz",
     "fuzz-files",
     "fuzz-fonts",
+    "fuzz-fonts-2",
+    "fuzz-fonts-3",
     "fuzz-rebuild",
     "fuzz-redact",
     "fuzz-render",
@@ -54,6 +56,7 @@ JAVASCRIPT = {
     "javascript-main-thread-firefox",
     "javascript-main-thread-safari",
     "javascript-node",
+    "javascript-split",
     "javascript-worker",
     "javascript-worker-firefox",
     "javascript-worker-safari",
@@ -402,7 +405,11 @@ class AreasTest(unittest.TestCase):
             "tests/corpus/render/text-cff.pdf": PDF_FUZZ,
             "tests/corpus/render/cmap.txt": {"fuzz"},
             "tests/corpus/render/shading-coons.bin": {"fuzz-shading"},
-            "tests/corpus/render/font-truetype-named.ttf": {"fuzz-fonts"},
+            "tests/corpus/render/font-truetype-named.ttf": {
+                "fuzz-fonts",
+                "fuzz-fonts-2",
+                "fuzz-fonts-3",
+            },
             "tests/corpus/.gitattributes": set(),
         }
         for path, expected in cases.items():
@@ -435,8 +442,13 @@ class AreasTest(unittest.TestCase):
     def test_corpus_file_a_fuzz_target_compiles_in(self) -> None:
         """A corpus file a fuzz target compiles in selects the areas building it."""
         cases = {
-            "tests/corpus/render/font-cff.cff": {"fuzz", "fuzz-fonts"},
-            "tests/corpus/render/font-truetype.ttf": {"fuzz", "fuzz-fonts"},
+            "tests/corpus/render/font-cff.cff": {"fuzz", "fuzz-fonts-2"},
+            "tests/corpus/render/font-truetype.ttf": {
+                "fuzz",
+                "fuzz-fonts",
+                "fuzz-fonts-2",
+                "fuzz-fonts-3",
+            },
             "tests/corpus/render/image-grey-alpha.png": {
                 "fuzz",
                 "fuzz-files",

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds and packs the npm package into target/javascript, as the JavaScript tests install it.
+# Builds and packs the npm package into target/javascript, as the JavaScript tests install it; ci/wasm-package.sh's --main passes on.
 set -eu -o pipefail
 cd "$(dirname "$0")/.."
 # shellcheck source=ci/lib.sh
@@ -7,7 +7,7 @@ cd "$(dirname "$0")/.."
 need wasm-bindgen javascript
 need_node_24
 out=target/javascript
-sh ci/wasm-package.sh "${out}"
+sh ci/wasm-package.sh "${out}" "$@"
 # The fields bindings/javascript/Cargo.toml states, as npm spells them.
 cargo metadata --locked --no-deps --format-version 1 >"${out}/metadata.json"
 node -e '
