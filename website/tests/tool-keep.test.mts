@@ -779,6 +779,41 @@ it("a file kept when no tick box could be filled is asked about again, once", { 
   }
 });
 
+it("what changes is kept while a second form is still to be asked about", { timeout: LIMIT }, async () => {
+  await onTool(async (page) => {
+    await page.choose(corpus("forms", "buttons.pdf"));
+    await kept(page, "buttons.pdf");
+    await page.choose(FORM);
+    await kept(page, "buttons.pdf", "form-fields.pdf");
+    await saved(page);
+    await rewrite(page, "delete source.fills; source.fillable = false;");
+    // Each is asked for its fields once `go()` was called as many times.
+    await page.reload(`let library;
+const gates = [Promise.withResolvers(), Promise.withResolvers()];
+globalThis.asked = 0;
+let gone = 0;
+globalThis.go = () => gates[gone++].resolve();
+Object.defineProperty(globalThis, "starlightpdf", {
+  configurable: true,
+  get: () => library,
+  set(given) {
+    library = given;
+    const { fields } = given.Document.prototype;
+    given.Document.prototype.fields = async function* () {
+      await gates[globalThis.asked++]?.promise;
+      yield* fields.call(this);
+    };
+  },
+});`);
+    await page.run('await until("the first asked about", () => globalThis.asked === 1);');
+    await page.pick("buttons.pdf", 1);
+    await page.click("Rotate right");
+    await page.run('globalThis.go();\nawait until("the second asked about", () => globalThis.asked === 2);');
+    await saved(page);
+    await page.run("globalThis.go();");
+  });
+});
+
 it("a file that cannot be brought back is named once", { timeout: LIMIT }, async () => {
   await onTool(async (page) => {
     await page.choose(LINKS);
