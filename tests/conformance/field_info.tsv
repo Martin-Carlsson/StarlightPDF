@@ -18,3 +18,37 @@ fields_file	tests/corpus/split/form-fields.pdf	show=kind,page,rect	Name kind=Tex
 # 7.9.3, 12.7.5.3: V as a text stream, Flate compressed in PDFDocEncoding, and in UTF-16BE
 fields_bytes	tests/corpus/forms/stream-value.pdf	show=value	Plain value=Ada Lovelace | Wide value=Malmö
 fields_file	tests/corpus/forms/stream-value.pdf	show=value	Plain value=Ada Lovelace | Wide value=Malmö
+# 12.5.5, 12.7.5.2.3, 12.7.5.2.4: as a checkbox's or radio group's choices the names its widgets' normal appearances
+#   have but Off, in widget order, each once
+fields_bytes	tests/corpus/forms/buttons.pdf	strict	show=choices	Agree choices=Agreed | Size choices=S;M;L | Done choices=Yes
+fields_file	tests/corpus/forms/buttons.pdf	strict	show=choices	Agree choices=Agreed | Size choices=S;M;L | Done choices=Yes
+# on-states.pdf: Plan by its on states 1, 0 and 1, not its Opt; Escaped by its name's UTF-8 (7.3.5); none for Latin,
+#   whose name is no UTF-8, Bare, which has only Off, and Loop, whose AP is a reference to itself (7.3.10)
+fields_bytes	tests/corpus/forms/on-states.pdf	show=value,choices	Plan value=Off choices=1;0 | Escaped value=Off choices=Café (#) | Latin value=Off choices= | Bare value=Off choices= | Loop value=Off choices=
+fields_file	tests/corpus/forms/on-states.pdf	show=value,choices	Plan value=Off choices=1;0 | Escaped value=Off choices=Café (#) | Latin value=Off choices= | Bare value=Off choices= | Loop value=Off choices=
+# 7.3.10: Loop's AP warns, and fails strict, where Plan, before it, reads
+fields_bytes	tests/corpus/forms/on-states.pdf	warnings	ISO 32000-2:2020, 7.3.10
+fields_file	tests/corpus/forms/on-states.pdf	warnings	ISO 32000-2:2020, 7.3.10
+fields_bytes	tests/corpus/forms/on-states.pdf	strict	show=choices	Malformed
+fields_file	tests/corpus/forms/on-states.pdf	strict	show=choices	Malformed
+fields_bytes	tests/corpus/forms/on-states.pdf	strict	set=Plan=1	object=AcroForm/Fields/0/V	/1
+fields_file	tests/corpus/forms/on-states.pdf	strict	set=Plan=1	object=AcroForm/Fields/0/V	/1
+# 12.7.9: none for a checkbox of a form with XFA, which takes no value
+fields_bytes	tests/corpus/forms/xfa-field.pdf	show=kind,choices	Name kind=Text choices= | Check kind=Checkbox choices=
+fields_file	tests/corpus/forms/xfa-field.pdf	show=kind,choices	Name kind=Text choices= | Check kind=Checkbox choices=
+# 12.5.5: Size's four widgets share an AP of S and an N of L and M, two each
+fields_bytes	tests/corpus/forms/shared-appearances.pdf	strict	show=choices	Size choices=S;L;M
+fields_file	tests/corpus/forms/shared-appearances.pdf	strict	show=choices	Size choices=S;L;M
+# 7.3.10: Pick's Opt leads through 17 references to a damaged object, read within a depth limit of 17, not of 16
+fields_bytes	tests/corpus/forms/chained.pdf	depth_limit=17	show=choices	Malformed
+fields_file	tests/corpus/forms/chained.pdf	depth_limit=17	show=choices	Malformed
+fields_bytes	tests/corpus/forms/chained.pdf	depth_limit=16	show=choices	LimitExceeded
+fields_file	tests/corpus/forms/chained.pdf	depth_limit=16	show=choices	LimitExceeded
+# 7.3.7, 7.3.10: Gone has no state A, null, nor B, D and E, references to a missing object, a null one and one to it
+fields_bytes	tests/corpus/forms/absent-states.pdf	show=choices	Gone choices=C
+fields_file	tests/corpus/forms/absent-states.pdf	show=choices	Gone choices=C
+# 7.3.10: Marred has no state Loop nor Marred, which lead to a loop and to no object, a deviation
+fields_bytes	tests/corpus/forms/damaged-states.pdf	show=choices	Marred choices=Good;Other
+fields_file	tests/corpus/forms/damaged-states.pdf	show=choices	Marred choices=Good;Other
+fields_bytes	tests/corpus/forms/damaged-states.pdf	strict	show=choices	Malformed
+fields_file	tests/corpus/forms/damaged-states.pdf	strict	show=choices	Malformed

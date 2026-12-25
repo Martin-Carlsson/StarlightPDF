@@ -1021,7 +1021,7 @@ export class Annotation {
 export interface FieldInfo {
   /** JavaScript that computes the value, never run. */
   readonly calculationScript: string;
-  /** A dropdown's or list's export values. */
+  /** A dropdown's or list's export values; what a checkbox or radio group takes but `Off`. */
   readonly choices: readonly string[];
   /** JavaScript that formats the value, never run. */
   readonly formatScript: string;

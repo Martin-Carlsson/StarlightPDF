@@ -8,6 +8,7 @@ use core::ops::Deref;
 use core::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use crate::forms::Shared;
 use crate::input;
 use crate::insert::Import;
 use crate::limits::{mapped, reserved};
@@ -337,6 +338,53 @@ impl Overlay {
             return Err(objects.malformed());
         }
         Ok((id, catalog))
+    }
+
+    /// Sets the objects `changed` and adds `added`, each paired with the number of the one of
+    /// `changed` that `tie` makes refer to it: all or none.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past the last object number, [`ErrorCode::BudgetExceeded`]
+    /// where their entries do not fit.
+    pub(crate) fn change(
+        &self,
+        mut changed: BTreeMap<u32, (u16, Object)>,
+        added: Vec<(u32, Object)>,
+        operation: &'static str,
+        tie: impl Fn(&mut Object, ObjectId),
+    ) -> Result<(), PdfError> {
+        let mut edits = self.edits();
+        let above = changed
+            .keys()
+            .next_back()
+            .map_or(0, |last| last.saturating_add(1));
+        let first = edits.next.max(above);
+        let next = u32::try_from(added.len())
+            .ok()
+            .and_then(|count| first.checked_add(count))
+            .ok_or_else(|| PdfError::new(ErrorCode::LimitExceeded, operation))?;
+        let new = changed
+            .keys()
+            .filter(|number| !edits.objects.contains_key(number))
+            .count();
+        edits.room(new.saturating_add(added.len()), operation)?;
+        // Nothing fails from here on.
+        for (number, (user, object)) in (first..next).zip(added) {
+            if let Some(found) = changed.get_mut(&user) {
+                let id = ObjectId {
+                    generation: 0,
+                    number,
+                };
+                tie(&mut found.1, id);
+            }
+            let _none = edits.objects.insert(number, (0, object));
+        }
+        edits.objects.extend(changed);
+        edits.next = next;
+        edits.changes = edits.changes.wrapping_add(1);
+        drop(edits);
+        Ok(())
     }
 
     /// The changes made here and to the viewed document, which [`Self::keep_descent`] takes, so
@@ -722,6 +770,12 @@ impl Overlay {
     /// state `rebuilt`.
     pub(crate) fn keep_descent(&self, changes: u64, rebuilt: bool, stops: Vec<Stop>) {
         self.walk(|walked| walked.descent = Some((changes, rebuilt, stops)));
+    }
+
+    /// Keeps what form fields share, begun after `changes` changes with the store's rebuilt state
+    /// `rebuilt`, for [`Self::take_fields`].
+    pub(crate) fn keep_fields(&self, (changes, rebuilt): (u64, bool), fields: Shared) {
+        self.walk(|walked| walked.fields = Some((changes, rebuilt, fields)));
     }
 
     /// Keeps the ladders of page lookups begun after `changes` changes with the store's rebuilt
@@ -1126,6 +1180,21 @@ impl Overlay {
         })
     }
 
+    /// Takes what [`Self::keep_fields`] kept while the overlay and the store's rebuilt state are as
+    /// `key` gives them; any other goes.
+    pub(crate) fn take_fields(&self, (changes, rebuilt): (u64, bool)) -> Option<Shared> {
+        if !self.walking.load(Ordering::Acquire) {
+            return None;
+        }
+        self.walked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_mut()
+            .and_then(|walked| walked.fields.take())
+            .filter(|kept| kept.0 == changes && kept.1 == rebuilt)
+            .map(|kept| kept.2)
+    }
+
     /// The trailer's `Root` and `Info`, changed here or read from `objects`; none without a
     /// source (ISO 32000-2:2020, 7.5.5).
     ///
@@ -1454,6 +1523,8 @@ struct Walked {
     /// Where the last page lookup stopped, with the changes and whether the store was rebuilt
     /// when it began.
     descent: Option<(u64, bool, Vec<Stop>)>,
+    /// What form fields share, with the changes and whether the store was rebuilt when it began.
+    fields: Option<(u64, bool, Shared)>,
     /// The ladders page lookups keep, with the changes and whether the store was rebuilt when the
     /// last began.
     ladders: Option<(u64, bool, Ladders)>,

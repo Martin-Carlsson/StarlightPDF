@@ -200,6 +200,20 @@ for (const [path, password, had] of [
   });
 }
 
+it("a box that is ticked breaks the signature, and says so before", { timeout: LIMIT }, async () => {
+  const name = "approval-form-ticks.pdf";
+  const breaks = [`Breaks the signatures of ${name}.`];
+  await onTool(async (page) => {
+    await page.choose(corpus("signatures", "approval-form-ticks.pdf"));
+    await open(page, name, "Fill form");
+    await page.click("Agree", "checkbox");
+    assert.deepEqual(await page.settled(TOLD, breaks), breaks);
+    await apply(page);
+    await close(page);
+    assert.deepEqual(await page.settled(MARKS, ["Signature broken"]), ["Signature broken"]);
+  });
+});
+
 it("a note, a highlight and a link together are added after each of several signatures", {
   timeout: LIMIT,
 }, async () => {

@@ -14,6 +14,7 @@ import { editor } from "../editor/open.ts";
 import Icon from "../parts/Icon.svelte";
 import { keptReports } from "../tools/repair/reports.svelte.ts";
 import { desk } from "./desk.svelte.ts";
+import { toldForms } from "./forms.svelte.ts";
 import { keeper } from "./keep.svelte.ts";
 import { removal } from "./remove-all.ts";
 
@@ -32,7 +33,7 @@ function turn(on: boolean): void {
 
 $effect(() => {
   // Read here, so that a change of any runs this again.
-  if (desk.files && desk.rows && keptReports() && keeper.state === "on") {
+  if (desk.files && desk.rows && keptReports() && toldForms() && keeper.state === "on") {
     keeper.changed();
   }
 });

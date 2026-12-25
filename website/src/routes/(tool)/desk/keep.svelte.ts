@@ -7,6 +7,7 @@ import { checker } from "../tools/repair/checker.svelte.ts";
 import { keptReports } from "../tools/repair/reports.svelte.ts";
 import { desk } from "./desk.svelte.ts";
 import { type DeskFile, newId, sourcesOf } from "./file.ts";
+import { learnForm, toldForms } from "./forms.svelte.ts";
 import { counted } from "./names.ts";
 import { sealed } from "./seal.ts";
 import type { PdfSource, Source } from "./source.ts";
@@ -150,17 +151,18 @@ async function hasRoom(size: number): Promise<boolean> {
 /** What is written, each new once it changes. */
 interface Written {
   readonly files: typeof desk.files;
+  readonly forms: ReturnType<typeof toldForms>;
   readonly reports: ReturnType<typeof keptReports>;
   readonly rows: typeof desk.rows;
 }
 
 function writtenNow(): Written {
-  return { files: desk.files, reports: keptReports(), rows: desk.rows };
+  return { files: desk.files, forms: toldForms(), reports: keptReports(), rows: desk.rows };
 }
 
 /** As if nothing was: what is there now is written next. */
 function nothingWritten(): Written {
-  return { files: [], reports: new Map(), rows: new Map() };
+  return { files: [], forms: new Map(), reports: new Map(), rows: new Map() };
 }
 
 async function inMemory(blob: Blob): Promise<Blob> {
@@ -377,6 +379,18 @@ class Keeper {
       }
     }
     await this.#tidy(store);
+    // Not waited for.
+    this.#learn([...new Set(files.flatMap(sourcesOf))].filter((source) => source.kind === "pdf"));
+  }
+
+  /** Learns of the forms of `sources`, one at a time, so that a write waits for one at most. */
+  #learn([source, ...rest]: readonly PdfSource[]): void {
+    if (source) {
+      this.#do(async () => {
+        await learnForm(source);
+        this.#learn(rest);
+      });
+    }
   }
 
   /**
@@ -420,9 +434,9 @@ class Keeper {
       return;
     }
     const now = writtenNow();
-    const { files, reports, rows } = now;
+    const { files, forms, reports, rows } = now;
     const last = this.#written;
-    if (files === last.files && reports === last.reports && rows === last.rows) {
+    if (files === last.files && forms === last.forms && reports === last.reports && rows === last.rows) {
       this.#recover();
       return;
     }

@@ -1475,7 +1475,7 @@ impl Field {
     }
 
     /// Fills the field with `value`: text, a choice, several of a multi-select list's separated by line feeds, or a
-    /// checkbox's or radio button's export value or `"Off"`.
+    /// checkbox's or radio group's on state or `"Off"`.
     ///
     /// # Errors
     ///
@@ -1496,7 +1496,7 @@ struct FieldInfo {
     /// JavaScript that computes the value, never run.
     #[pyo3(get)]
     calculation_script: String,
-    /// A dropdown's or list's choices.
+    /// A dropdown's or list's export values; what a checkbox or radio group takes but `"Off"`.
     #[pyo3(get)]
     choices: Vec<String>,
     /// JavaScript that formats the value, never run.

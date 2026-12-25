@@ -38,7 +38,7 @@ const POPUP: [i128; 2] = [200 * SCALE, 120 * SCALE];
 const SET: &str = "Annotation::set_info";
 
 /// An entry damaged or in a cycle.
-const UNREAD: &str = "annotation entry unreadable";
+pub(crate) const UNREAD: &str = "annotation entry unreadable";
 
 /// Options for [`Page::add_annotation`](crate::page::Page::add_annotation).
 #[derive(Clone, Debug, Default)]
@@ -1821,7 +1821,11 @@ fn taken(options: &AddAnnotationOptions, data: bool) -> Result<(), PdfError> {
 /// # Errors
 ///
 /// [`ErrorCode::Malformed`] for such an entry under strict; `found`'s other errors.
-fn tolerated<T>(objects: Objects<'_>, found: Result<T, PdfError>, empty: T) -> Result<T, PdfError> {
+pub(crate) fn tolerated<T>(
+    objects: Objects<'_>,
+    found: Result<T, PdfError>,
+    empty: T,
+) -> Result<T, PdfError> {
     match found {
         Err(error) if error.code() == ErrorCode::Malformed && objects.strict() => Err(error),
         Err(error)

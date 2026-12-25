@@ -414,9 +414,9 @@ it("Fill form is off while no field can be filled, and says so; a file remembere
     const key = `[...document.querySelectorAll(".console button")].find((one) => nameOf(one) === "Fill form")`;
     const off = `${key}?.ariaDisabled ?? null`;
     const why = "Only fields that cannot be filled here yet";
-    // A signature field in one, checkboxes and a button in the other.
-    await page.choose(corpus("signatures", "approval.pdf"), corpus("forms", "buttons.pdf"));
-    assert.equal(await page.settled(`document.querySelectorAll("[data-file]").length`, 2), 2);
+    // It has a signature field.
+    await page.choose(corpus("signatures", "approval.pdf"));
+    assert.equal(await page.settled(`document.querySelectorAll("[data-file]").length`, 1), 1);
     assert.equal(await page.settled(off, "true"), "true");
     await page.hover(key);
     assert.equal(await page.settled(TOOLTIP, why), why);
@@ -431,7 +431,7 @@ for (let left = 100; left > 0 && !text.includes("text.pdf"); left -= 1) {
 }
 const kept = JSON.parse(text);
 for (const source of kept.sources) {
-  delete source.fillable;
+  delete source.fills;
 }
 kept.files.find(({ name }) => name === "text.pdf").name = "earlier.pdf";
 const writable = await (await home.getFileHandle("desk.json")).createWritable();

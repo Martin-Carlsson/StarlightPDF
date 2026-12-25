@@ -87,6 +87,8 @@ interface BoardOptions {
   onNudge?: (key: string, by: Point, shift: boolean) => void;
   /** Enter was pressed on a box, or it was pressed twice. */
   onOpen?: (key: string) => void;
+  /** A box was pressed, whether or not it was selected. */
+  onPress?: (key: string) => void;
   /** Delete or Backspace was pressed on a box. */
   onRemove?: (key: string) => void;
   onSelectedChange?: (selected: string | null, details: ChangeDetails) => void;
@@ -333,6 +335,11 @@ const board = definePrimitive({
       panning = true;
       viewport.pointerdown(event);
     }
+    /** Selects the box `key`, which may be selected already as it has the focus, for a press. */
+    function pick(key: string, event: Event): void {
+      change("selected", key, { event, reason: "item-press" });
+      context.options().onPress?.(key);
+    }
     /** Has two fingers pinch, whatever the first had begun. */
     function press(event: PointerEvent): void {
       held = true;
@@ -389,7 +396,7 @@ const board = definePrimitive({
             context.options().onTap?.(pointAt(from));
           } else {
             context.element("box", key)?.focus({ preventScroll: true });
-            change("selected", key, { event: from, reason: "item-press" });
+            pick(key, from);
           }
         }
         function lift(event: PointerEvent): void {
@@ -547,6 +554,7 @@ const board = definePrimitive({
           bring(side ? sideOf(box, side) : box);
         }
       },
+      pick,
       select(selected: string | null, event: Event, reason: "focus-in" | "item-press" = "item-press"): void {
         change("selected", selected, { event, reason });
       },
@@ -576,6 +584,7 @@ const board = definePrimitive({
     onDrawn: "callback",
     onNudge: "callback",
     onOpen: "callback",
+    onPress: "callback",
     onRemove: "callback",
     onSelectedChange: "callback",
     onTap: "callback",
@@ -612,7 +621,7 @@ const board = definePrimitive({
         },
       },
       press: ({ api, key }, event = new MouseEvent("click")) => {
-        api.select(key, event);
+        api.pick(key, event);
       },
       props: { value: "string" },
       role: "button",
