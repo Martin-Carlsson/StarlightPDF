@@ -117,6 +117,7 @@ function unloaded<K extends Name>(name: K, arg: Signatures[K][0], why: string): 
     nextHit: "Hits.next",
     nextPart: "Documents.next",
     nextSignature: "Signatures.next",
+    nextSpan: "TextSpans.next",
     nextWarning: "Deviations.next",
     object: "Document.object",
     open: "Document.open",
@@ -144,6 +145,7 @@ function unloaded<K extends Name>(name: K, arg: Signatures[K][0], why: string): 
     stamp: "Document.stamp",
     streamData: "Document.streamData",
     takeBytes: "Sink.takeBytes",
+    text: "Page.text",
     toSign: "PendingSignature.toSign",
     unsupported: typeof arg === "object" && "operation" in arg ? arg.operation : "",
     userSpaceMatrix: "Page.userSpaceMatrix",
@@ -971,6 +973,24 @@ export interface Block {
   readonly y: number;
 }
 
+/** Text in one font and color, placed in points from the top-left of the displayed page. */
+export interface TextSpan {
+  /** `#rrggbb` or `device-cmyk()`; empty for a pattern or no colour. */
+  readonly color: string;
+  /** `BaseFont`, empty for a Type 3 font. */
+  readonly font: string;
+  /** As displayed. */
+  readonly fontSize: number;
+  readonly height: number;
+  /** Not read yet. */
+  readonly layer: null;
+  readonly opacity: number;
+  readonly text: string;
+  readonly width: number;
+  readonly x: number;
+  readonly y: number;
+}
+
 /** A search hit's page, text and place in points from the top-left of the displayed page; one per line a match spans. */
 export interface Hit {
   readonly height: number;
@@ -1388,6 +1408,16 @@ export class Page {
   /** Sets the rotation clockwise to `degrees`: 0, 90, 180 or 270. */
   async setRotation(options: { readonly degrees: number }): Promise<void> {
     return call("setRotation", { options, page: handles.get(this) ?? 0 });
+  }
+
+  /** The text spans as the page shows them now: in content order, or with `readingOrder` in reading order. */
+  text(options: { readonly readingOrder?: boolean } = {}): AsyncIterable<TextSpan> {
+    return cursor(
+      this,
+      async () => call("text", { page: handles.get(this) ?? 0, readingOrder: options.readingOrder ?? false }),
+      async (handle) => call("nextSpan", handle),
+      (span) => span,
+    );
   }
 
   /** The matrix from displayed coordinates, points from the displayed page's top-left, to default user space. */

@@ -1,4 +1,4 @@
-//! A file around a target's data, rendered small and across three bands, its blocks listed, converted.
+//! A file around a target's data, rendered small and across three bands, its blocks and spans listed, converted.
 
 #[path = "file.rs"]
 mod file;
@@ -8,7 +8,9 @@ mod policy;
 use alloc::sync::Arc;
 
 use starlightpdf::document::{Document, OpenOptions, PageOptions};
-use starlightpdf::extract::{BlockUnit, BlocksOptions, ConvertToOptions, OutputFormat};
+use starlightpdf::extract::{
+    BlockUnit, BlocksOptions, ConvertToOptions, OutputFormat, TextOptions,
+};
 use starlightpdf::input::{BytesSourceOptions, Source};
 use starlightpdf::limits::ResourcePolicy;
 use starlightpdf::output::{MemorySinkOptions, Sink};
@@ -33,7 +35,7 @@ fn convert(document: &Document) {
     }
 }
 
-/// Lists the blocks of the first page of `document` in every unit.
+/// Lists the blocks of the first page of `document` in every unit, and its spans.
 fn list(document: &Document) {
     let Ok(page) = document.page(&PageOptions::default()) else {
         return;
@@ -51,12 +53,15 @@ fn list(document: &Document) {
             while let Ok(Some(_block)) = blocks.next() {}
         }
     }
+    if let Ok(spans) = page.text(&TextOptions::default()) {
+        while let Ok(Some(_span)) = spans.next() {}
+    }
 }
 
 /// Renders a page of `content` with `resources` at 32 pixels, and for one input in 16 also a strip of it a pixel
 /// wide and 2100 tall, which takes three bands; `objects` are numbered from 5.
 ///
-/// Lists the first page's blocks and converts the document too. One input in five also opens strictly and does both again. Returns the
+/// Lists the first page's blocks and spans and converts the document too. One input in five also opens strictly and does both again. Returns the
 /// clauses each render warned of.
 pub(crate) fn render(content: &[u8], resources: &str, objects: Vec<Vec<u8>>) -> Vec<Vec<String>> {
     rendered(content, resources, objects, &OpenOptions::default())

@@ -375,6 +375,24 @@ A standard a saved document conforms to, for [`Document.save`](/docs/features/sa
 
 None works yet: any non-empty `standards` fails `NotImplemented`.
 
+## TextSpan
+
+A piece of a line in one font, size, color and opacity, from [`Page.text`](/docs/features/text). Places are points on
+the [displayed page](/docs/concepts/coordinates), origin top-left.
+
+| Field       | Type   | Description                                                            |
+| ----------- | ------ | ---------------------------------------------------------------------- |
+| `text`      | string | The text.                                                              |
+| `font`      | string | The font's `BaseFont`; empty for a Type 3 font.                        |
+| `font_size` | float  | Size as displayed.                                                     |
+| `color`     | string | As `draw_text` takes it: `device-cmyk()` or `#rrggbb`; empty for none. |
+| `opacity`   | float  | 0 to 1.                                                                |
+| `layer`     | layer  | Always none: layers are not read yet.                                  |
+| `x`         | float  | Left edge.                                                             |
+| `y`         | float  | Top edge.                                                              |
+| `width`     | float  | Width.                                                                 |
+| `height`    | float  | Height.                                                                |
+
 ## TextDirection
 
 The writing direction of [`Page.draw_text`](/docs/features/drawing): `Auto` (default), `LeftToRight`, `RightToLeft`, `Vertical`.

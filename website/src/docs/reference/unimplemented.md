@@ -12,7 +12,6 @@ Each table lists methods that always fail. A cursor or item type you can only ge
 
 | Method                  | Planned for                                                        |
 | ----------------------- | ------------------------------------------------------------------ |
-| `Page.text`             | Text spans in reading order                                        |
 | `Page.tables`           | Tables                                                             |
 | `Document.recognize`    | OCR                                                                |
 | `Document.replace_text` | Replacing text                                                     |
@@ -136,7 +135,7 @@ These operations work, but the listed values fail `NotImplemented`. Columns JS a
 | `PendingSignature.finalize`  | `private_key` without `signature`                                                             | Yes    | Yes    |
 | `ResourcePolicy`             | `cache_limit`, `concurrency`, `temporary_directory`, `temporary_quota` set                    | No     | No     |
 
-No layer can be made yet, so the bindings type `hidden_layers` as empty and `layer` as `null` or `None`. JavaScript's `prepareSignature` fails `NotSeekable` first.
+No layer can be made or read yet, so the bindings type `hidden_layers` as empty and `layer` as `null` or `None`, and a [`TextSpan`](/docs/reference/types#textspan)'s `layer` is always none. JavaScript's `prepareSignature` fails `NotSeekable` first.
 
 ## Accepted but ignored
 

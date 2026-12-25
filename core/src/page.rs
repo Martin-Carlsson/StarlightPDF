@@ -870,16 +870,35 @@ impl Page {
         Err(PdfError::new(ErrorCode::NotImplemented, "Page::tables"))
     }
 
-    /// The text, with positions, fonts and colors.
-    ///
-    /// Not implemented: fails with [`ErrorCode::NotImplemented`].
+    /// The text as spans: each line [`Page::blocks`] gives in unit [`BlockUnit::Line`](crate::extract::BlockUnit::Line)
+    /// cut where font, size, color or opacity changes, a U+0020 between two spans ending the
+    /// earlier; line by line with `reading_order`, else by each span's first character in content
+    /// order. The color is the fill's, or the stroke's for text only stroked (ISO 32000-2:2020,
+    /// 9.3.6); the layer is not yet read.
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::NotImplemented`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
+    /// As [`Page::blocks`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::CapabilityMissing`] without rendering built in, [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`] also past the work limit, [`ErrorCode::Malformed`] also for a warning under strict, [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`] for a Type 3 font's code without a width, vertical writing, and under strict text that makes [`Page::render`] fail so.
     pub fn text(&self, options: &TextOptions) -> Result<TextSpans, PdfError> {
-        let _: &TextOptions = options;
-        Err(PdfError::new(ErrorCode::NotImplemented, "Page::text"))
+        /// The operation.
+        const TEXT: &str = "Page::text";
+        self.overlay.ensure_open(TEXT)?;
+        #[cfg(feature = "rendering")]
+        {
+            let mut held = self.store.hold(0, TEXT)?;
+            let target = Subject {
+                id: self.id,
+                overlay: &self.overlay,
+                store: &self.store,
+            };
+            let found = render::spans::list(&target, options.reading_order, &mut held)?;
+            Ok(TextSpans::new(found, held, Arc::clone(&self.overlay)))
+        }
+        #[cfg(not(feature = "rendering"))]
+        {
+            let _: &TextOptions = options;
+            Err(PdfError::new(ErrorCode::CapabilityMissing, TEXT))
+        }
     }
 
     /// The transition shown when the page opens.

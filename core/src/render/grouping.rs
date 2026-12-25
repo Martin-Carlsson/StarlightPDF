@@ -650,7 +650,7 @@ fn lined(job: &Job<'_>, placed: &mut [Placed], scratch: &mut Held) -> Result<(),
 }
 
 /// Calls `visit` with each of `glyphs` in the lines [`blocks`] gives in unit [`BlockUnit::Line`],
-/// in order, and where it stands, what grouping holds in `scratch`.
+/// in order, where it stands and its font size as displayed, what grouping holds in `scratch`.
 ///
 /// # Errors
 ///
@@ -662,7 +662,7 @@ pub(crate) fn lines<F>(
     mut visit: F,
 ) -> Result<(), PdfError>
 where
-    F: FnMut(usize, Edge) -> Result<(), PdfError>,
+    F: FnMut(usize, Edge, Fixed) -> Result<(), PdfError>,
 {
     let found = grouped(job, glyphs, BlockUnit::Line, scratch)?;
     for position in 0..found.spans.len() {
@@ -672,8 +672,9 @@ where
             .enumerate()
         {
             let mut edge = if count == 0 { Edge::Line } else { Edge::Word };
-            for glyph in found.glyphs(*word) {
-                visit(glyph, edge)?;
+            let [first, past] = word.glyphs;
+            for item in found.placed.get(first..past).unwrap_or_default() {
+                visit(item.glyph, edge, item.size)?;
                 edge = Edge::Within;
             }
         }
