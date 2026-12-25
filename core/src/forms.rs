@@ -593,10 +593,10 @@ impl Field {
 
     /// The field's properties and value: the kind from `FT` and `Ff`, the value and flags
     /// inherited, the export values of `Opt` as a dropdown's or list's choices, the on states in
-    /// UTF-8 as a checkbox's or radio group's, none where an appearance cannot be read or the form
-    /// has `XFA`, the JavaScript of `AA`'s `C`, `F` and `V` actions as text, never run, and the
-    /// page and displayed rectangle of its first widget (ISO 32000-2:2020, 12.5.2, 12.6.3,
-    /// 12.6.4.17, 12.7.4, 12.7.5).
+    /// UTF-8 as a checkbox's or radio group's, without a damaged one, and none where they cannot be
+    /// read within the limits or the form has `XFA`, the JavaScript of `AA`'s `C`, `F` and `V`
+    /// actions as text, never run, and the page and displayed rectangle of its first widget
+    /// (ISO 32000-2:2020, 12.5.2, 12.6.3, 12.6.4.17, 12.7.4, 12.7.5).
     ///
     /// # Errors
     ///
