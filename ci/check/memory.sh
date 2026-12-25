@@ -5,7 +5,7 @@ cd "$(dirname "$0")/../.."
 sh ci/lints.sh
 cargo fmt --check -p starlightpdf-memory
 cargo clippy --all-targets --locked -p starlightpdf-memory
-# Every test file but those memory-pages and memory-save run.
+# Every test file but those memory-pages, memory-save and memory-split run.
 set --
 for file in tests/memory/tests/*.rs; do
   name=$(basename "${file}" .rs)

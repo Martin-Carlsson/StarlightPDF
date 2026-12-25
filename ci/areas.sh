@@ -21,7 +21,7 @@ select_core() {
 }
 # Selects the areas that test memory use.
 select_memory() {
-  select_areas memory memory-pages memory-save
+  select_areas memory memory-pages memory-save memory-split
 }
 # Selects the areas that check the documentation's code.
 select_docs() {

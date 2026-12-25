@@ -18,7 +18,7 @@ OWN = (
     ".github/workflows/ci.yml",
 )
 CORE = {"core", "core-no-default-features"}
-MEMORY = {"memory", "memory-pages", "memory-save"}
+MEMORY = {"memory", "memory-pages", "memory-save", "memory-split"}
 FUZZ = {
     "fuzz",
     "fuzz-2",
