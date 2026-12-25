@@ -40,6 +40,8 @@ mod signatures;
 mod stamp;
 #[path = "conformance/suite.rs"]
 mod suite;
+#[path = "conformance/text.rs"]
+mod text;
 
 use alloc::collections::BTreeSet;
 use alloc::sync::Arc;
@@ -135,7 +137,7 @@ const DRAW: [&str; 17] = [
 pub(crate) const EDITS: [&str; 4] = ["rotate_by", "scale_by", "set_boundary", "set_rotation"];
 
 /// The keys without a value.
-const FLAGS: [&str; 16] = [
+const FLAGS: [&str; 17] = [
     "allow_loss",
     "break_signatures",
     "cancel",
@@ -147,6 +149,7 @@ const FLAGS: [&str; 16] = [
     "ignore_orientation",
     "imposed",
     "inflate",
+    "reading_order",
     "saved",
     "sfnt_checksums",
     "sha256",
@@ -240,7 +243,7 @@ const OPTIMIZATIONS: [(Optimization, &str); 5] = [
 
 /// The families whose module's `call` takes the operation, `_file` or not, the path, the arguments after it and the
 /// expected value.
-const PATHED: [(&str, Pathed); 10] = [
+const PATHED: [(&str, Pathed); 11] = [
     ("annotation", annotation::call),
     ("blocks", blocks::call),
     ("bookmarks", bookmarks::call),
@@ -251,6 +254,7 @@ const PATHED: [(&str, Pathed); 10] = [
     ("search", search::call),
     ("sign", sign::call),
     ("signatures", signatures::call),
+    ("text", text::call),
 ];
 
 /// Each permission's name.
@@ -2510,7 +2514,7 @@ fn set(case: &mut Case, key: &str, value: &str) -> Option<()> {
         "cancel" => case.cancel = Some(integer(value)?),
         // Their presence in `seen`.
         "closed" | "counted" | "details" | "saved" | "imposed" | "filter" | "inflate"
-        | "sfnt_checksums" | "sha256" | "unlzw" => {}
+        | "reading_order" | "sfnt_checksums" | "sha256" | "unlzw" => {}
         _ => set_save(&mut case.save, key, value)?,
     }
     Some(())

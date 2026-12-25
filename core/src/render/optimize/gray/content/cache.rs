@@ -408,6 +408,8 @@ impl<'job> Recall<'job> {
         Ok(match tinted.value {
             Tinted::Picked(ref pick, ref values) => self.space(run, pick)?.map(|space| {
                 Rc::new(Tint {
+                    // Only text reads it.
+                    cmyk: false,
                     space,
                     values: values.clone(),
                 })

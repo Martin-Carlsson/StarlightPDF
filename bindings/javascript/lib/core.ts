@@ -37,6 +37,7 @@ import type {
   SignatureInfo,
   SplitOptions,
   StampOptions,
+  TextSpan,
   Verification,
   VerifyOptions,
 } from "./index.js";
@@ -60,6 +61,7 @@ import init, {
   Signatures as SignatureList,
   Sink,
   Source,
+  TextSpans,
   capabilities,
   headerVersion,
   libraryVersion,
@@ -118,6 +120,7 @@ export interface Signatures {
   nextHit: [number, Hit | null];
   nextPart: [number, number | null];
   nextSignature: [number, number | null];
+  nextSpan: [number, TextSpan | null];
   nextWarning: [number, Deviation | null];
   object: [{ document: number; id: ObjectId }, string];
   open: [{ cmaps: number[]; options: Omit<OpenOptions, "cmaps">; policy: number | null; source: number }, number];
@@ -174,6 +177,7 @@ export interface Signatures {
   ];
   streamData: [{ decode: boolean; document: number; id: ObjectId; sink: number }, undefined];
   takeBytes: [number, Uint8Array];
+  text: [{ page: number; readingOrder: boolean }, number];
   toSign: [number, Uint8Array];
   unsupported: [{ message: string; operation: string }, never];
   userSpaceMatrix: [number, Matrix];
@@ -210,6 +214,7 @@ const hits = new Map<number, Hits>();
 const signatures = new Map<number, Signature>();
 const signatureLists = new Map<number, SignatureList>();
 const pendings = new Map<number, PendingSignature>();
+const spans = new Map<number, TextSpans>();
 const held: Map<number, { free(): void }>[] = [
   sources,
   documents,
@@ -230,6 +235,7 @@ const held: Map<number, { free(): void }>[] = [
   signatures,
   signatureLists,
   pendings,
+  spans,
 ];
 let last = 0;
 
@@ -399,6 +405,9 @@ const operations: { [K in Name]: (arg: Signatures[K][0]) => Signatures[K][1] } =
     const signature = get(signatureLists, cursor).next();
     return signature === undefined ? null : hold(signatures, signature);
   },
+  nextSpan(cursor) {
+    return get(spans, cursor).next() ?? null;
+  },
   nextWarning(cursor) {
     const deviation = get(cursors, cursor).next();
     return deviation === undefined
@@ -507,6 +516,9 @@ const operations: { [K in Name]: (arg: Signatures[K][0]) => Signatures[K][1] } =
   },
   takeBytes(sink) {
     return get(sinks, sink).takeBytes();
+  },
+  text({ page, readingOrder }) {
+    return hold(spans, get(pages, page).text(readingOrder));
   },
   toSign(pending) {
     return get(pendings, pending).toSign();

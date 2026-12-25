@@ -69,7 +69,7 @@ Design decisions are recorded in [`.architecture-decisions/`](.architecture-deci
 
 ### Content extraction
 
-- 💤 **Text:** plain text, text with positions, fonts and colors, reading-order reconstruction
+- ✅ **Text:** plain text, text with positions, fonts and colors, reading-order reconstruction
 - 💤 **Layout analysis:** words, lines, paragraphs, columns, headings
 - 💤 **Tables:** detect and extract to rows and columns
 - 💤 **Images:** extract embedded images in original format, or convert on export to PNG, JPEG, TIFF, HEIC/HEIF

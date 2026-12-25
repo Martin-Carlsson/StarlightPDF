@@ -89,6 +89,18 @@ impl Font {
         embedded.program.choices(name, byte)
     }
 
+    /// Its dictionary's `BaseFont`, resolved; none for Type 3, which has none (9.6.4, 9.9.2).
+    ///
+    /// # Errors
+    ///
+    /// As [`data::entry`]: [`ErrorCode::Malformed`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Unsupported`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
+    pub(crate) fn base_font(&self, job: &Job<'_>) -> Result<Option<Resolved>, PdfError> {
+        if self.tables.procedures.is_some() {
+            return Ok(None);
+        }
+        data::entry(job, self.given.value(), b"BaseFont").map(Some)
+    }
+
     /// The bytes it holds, as counted while alive: what its dictionary gives, its program and a
     /// Type 3 font's resources (9.6.4).
     pub(crate) fn bytes(&self) -> u64 {

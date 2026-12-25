@@ -115,6 +115,7 @@ suites!(
     stamp_text_tsv,
     stamp_under_tsv,
     stream_data_tsv,
+    text_tsv,
     user_space_matrix_tsv,
     version_tsv,
     warnings_tsv,

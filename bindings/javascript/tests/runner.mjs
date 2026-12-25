@@ -16,6 +16,7 @@ import { attempt, draw, number, read as readDrawn, stamp } from "./conformance/d
 import { search } from "./conformance/search.mjs";
 import { sign } from "./conformance/sign.mjs";
 import { signatures } from "./conformance/signatures.mjs";
+import { spans } from "./conformance/text.mjs";
 
 /**
  * @import { Api, Boundary, Deviation, Document, DrawImageOptions, ImposeOptions, InfoDictionary, ObjectId, Page, PdfError, Progress, ResourcePolicy, SaveOptions, SaveReport, Sink, Source, SplitOptions } from "./api.mts"
@@ -57,6 +58,7 @@ const FLAGS = new Set([
   "imposed",
   "inflate",
   "popup",
+  "reading_order",
   "regex",
   "saved",
   "sfnt_checksums",
@@ -1843,6 +1845,7 @@ async function check(api, environment, operation, args, expected) {
         "sign",
         "signatures",
         "split",
+        "text",
       ].includes(name));
   if (
     !known &&
@@ -1879,6 +1882,8 @@ async function check(api, environment, operation, args, expected) {
       actual = await sign(api, environment, kind === "file", args, expected);
     } else if (known && name === "signatures") {
       actual = await signatures(api, environment, kind === "file", args, expected);
+    } else if (known && name === "text") {
+      actual = await spans(api, environment, kind === "file", args, expected);
     } else if (known && name === "insert_pages") {
       actual = await insertPages(api, environment, kind === "file", args);
     } else if (known && name === "annotation") {

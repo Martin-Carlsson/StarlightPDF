@@ -27,6 +27,7 @@ mod plane;
 pub(crate) mod redact;
 pub(crate) mod search;
 mod shading;
+pub(crate) mod spans;
 mod stroke;
 mod surface;
 mod text;

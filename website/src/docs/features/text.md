@@ -1,7 +1,7 @@
 # Text
 
-Read a page's text as characters, words, lines, paragraphs or columns, with their positions, find text in a document,
-or convert a document's text to plain text, Markdown or HTML.
+Read a page's text as characters, words, lines, paragraphs or columns, with their positions, or as spans with their
+font, size and color, find text in a document, or convert a document's text to plain text, Markdown or HTML.
 
 ```rust
 use std::io::{self, Write as _};
@@ -80,6 +80,27 @@ console.log(text); // AB
 ```python
 text = "".join(block.text for block in page.blocks(unit="Character"))
 sys.stdout.write(f"{text}\n")  # AB
+```
+
+### List fonts and colors
+
+```rust
+use starlightpdf::extract::TextOptions;
+
+let spans = page.text(&TextOptions::default())?;
+while let Some(span) = spans.next()? {
+    let style = format!("{} {} {}", span.font, span.font_size, span.color);
+    writeln!(io::stdout(), "{}: {style}", span.text)?;
+}
+```
+```ts
+for await (const span of page.text()) {
+  console.log(`${span.text}: ${span.font} ${span.fontSize} ${span.color}`);
+}
+```
+```python
+for span in page.text():
+    sys.stdout.write(f"{span.text}: {span.font} {span.font_size} {span.color}\n")
 ```
 
 ### Convert to Markdown
@@ -193,6 +214,48 @@ Fails with:
 - `LimitExceeded` past the [work limit](/docs/concepts/resource-limits).
 - `Unsupported` for a Type 3 font's character code without a width, and vertical writing; under `strict`, also for
   text that makes `Page.render` fail so.
+
+### `Page.text`
+
+The page's text as spans: pieces of a line in one font, size, color and opacity.
+
+```rust
+pub fn text(&self, options: &TextOptions) -> Result<TextSpans, PdfError>
+```
+```ts
+text(options?: { readonly readingOrder?: boolean }): AsyncIterable<TextSpan>
+```
+```python
+def text(self, *, reading_order: bool = False) -> TextSpans
+```
+
+| Option          | Type    | Default | Description                                                         |
+| --------------- | ------- | ------- | ------------------------------------------------------------------- |
+| `reading_order` | boolean | `false` | Line by line, in `Page.blocks` order, instead of the content order. |
+
+Each line `Page.blocks` gives with unit `Line` is cut where font, size, color or opacity changes between neighbouring
+characters; a U+0020 between two spans ends the earlier one, so a line's spans joined are its text. Without
+`reading_order`, spans come in the order the content shows each span's first character. A span's box is the smallest
+rectangle around its characters' boxes.
+
+Returns a [cursor](/docs/concepts/api-model) of [`TextSpan`](/docs/reference/types#textspan) records:
+`TextSpans::next` in Rust, an async iterable in JavaScript, an iterator in Python.
+
+| Field             | Type   | Description                                                                                                                                                                                   |
+| ----------------- | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `text`            | string | The span's text.                                                                                                                                                                              |
+| `font`            | string | The font's `BaseFont` as stored, subset tag included (ISO 32000-2:2020, 9.9.2); empty for a Type 3 font.                                                                                      |
+| `font_size`       | number | Size as displayed, in points: `/F1 10 Tf` under a text matrix that scales by 2 gives 20.                                                                                                      |
+| `color`           | string | The fill color, or the stroke color of text only stroked, as [`draw_text`](/docs/features/drawing) takes it: `device-cmyk()` for DeviceCMYK, else `#rrggbb`; empty for a pattern or no color. |
+| `opacity`         | number | 0 to 1: the alpha that color is painted with.                                                                                                                                                 |
+| `layer`           | layer  | None: layers are not read yet.                                                                                                                                                                |
+| `x`, `y`          | number | Top-left corner, in points.                                                                                                                                                                   |
+| `width`, `height` | number | Size in points.                                                                                                                                                                               |
+
+Fails with:
+
+- What `Page.blocks` fails with.
+- `BudgetExceeded` past the [memory budget](/docs/concepts/resource-limits).
 
 ### `Document.convert_to`
 
@@ -324,5 +387,6 @@ Fails with:
 - `convert_to` writes paragraphs and headings only: no images, tables, lists, links, bold or italic. Heading levels
   are per page, as `Page.blocks` gives them. Word, Excel, JSON and XML fail `NotImplemented`.
 - A search match stays within a page, and accents count.
-- `Page.text`, `Page.tables` and `Document.recognize` (OCR) exist in Rust only and fail `NotImplemented`. See
+- A span's `layer` is always none; its `color` and `opacity` leave out soft masks and blend modes.
+- `Page.tables` and `Document.recognize` (OCR) exist in Rust only and fail `NotImplemented`. See
   [Not yet implemented](/docs/reference/unimplemented).
