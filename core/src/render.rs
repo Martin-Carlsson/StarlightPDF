@@ -25,6 +25,7 @@ mod output;
 mod path;
 mod plane;
 pub(crate) mod redact;
+pub(crate) mod search;
 mod shading;
 mod stroke;
 mod surface;

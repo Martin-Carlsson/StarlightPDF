@@ -17,6 +17,7 @@ import type {
   Encryption,
   FieldInfo,
   FinalizeSignatureOptions,
+  Hit,
   ImposeOptions,
   InfoDictionary,
   InsertBlankPageOptions,
@@ -48,6 +49,7 @@ import init, {
   Documents,
   Field,
   Fields,
+  Hits,
   Page,
   PendingSignature,
   ResourcePolicy,
@@ -108,6 +110,7 @@ export interface Signatures {
   nextBlock: [number, Block | null];
   nextBookmark: [number, number | null];
   nextField: [number, number | null];
+  nextHit: [number, Hit | null];
   nextPart: [number, number | null];
   nextSignature: [number, number | null];
   nextWarning: [number, Deviation | null];
@@ -137,6 +140,19 @@ export interface Signatures {
     SaveReport,
   ];
   scaleBy: [{ options: { readonly scale: number }; page: number }, undefined];
+  search: [
+    {
+      document: number;
+      options: {
+        readonly caseSensitive?: boolean;
+        readonly pages?: readonly number[];
+        readonly query: string;
+        readonly regex?: boolean;
+        readonly wholeWords?: boolean;
+      };
+    },
+    number,
+  ];
   setAnnotationInfo: [{ annotation: number; options: SetAnnotationInfoOptions }, undefined];
   setBoundary: [{ options: SetBoundaryOptions; page: number }, undefined];
   setInfoDictionary: [{ document: number; options: { readonly [K in keyof InfoDictionary]?: string } }, undefined];
@@ -180,6 +196,7 @@ const levels = new Map<number, Bookmarks>();
 const blocks = new Map<number, Blocks>();
 const fields = new Map<number, Field>();
 const forms = new Map<number, Fields>();
+const hits = new Map<number, Hits>();
 const signatures = new Map<number, Signature>();
 const signatureLists = new Map<number, SignatureList>();
 const pendings = new Map<number, PendingSignature>();
@@ -198,6 +215,7 @@ const held: Map<number, { free(): void }>[] = [
   blocks,
   fields,
   forms,
+  hits,
   signatures,
   signatureLists,
   pendings,
@@ -353,6 +371,9 @@ const operations: { [K in Name]: (arg: Signatures[K][0]) => Signatures[K][1] } =
     const field = get(forms, cursor).next();
     return field === undefined ? null : hold(fields, field);
   },
+  nextHit(cursor) {
+    return get(hits, cursor).next() ?? null;
+  },
   nextPart(cursor) {
     const part = get(parts, cursor).next();
     return part === undefined ? null : hold(documents, part);
@@ -424,6 +445,9 @@ const operations: { [K in Name]: (arg: Signatures[K][0]) => Signatures[K][1] } =
   },
   scaleBy({ options, page }) {
     get(pages, page).scaleBy(options);
+  },
+  search({ document, options }) {
+    return hold(hits, get(documents, document).search(options));
   },
   setAnnotationInfo({ annotation, options }) {
     get(annotations, annotation).setInfo(options);

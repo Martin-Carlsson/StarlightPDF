@@ -21,7 +21,9 @@ use crate::compliance::{
 };
 use crate::decryption::Protection;
 use crate::edit::{ApplyRedactionsOptions, FlattenOptions, ReplaceTextOptions, StampOptions};
-use crate::extract::{ConvertToOptions, Hits, OutputFormat, RecognizeOptions, SearchOptions};
+use crate::extract::{
+    ConvertToOptions, Hits, OutputFormat, RecognizeOptions, SEARCH, SearchOptions,
+};
 use crate::fonts::{AddFontOptions, Font, Fonts};
 use crate::forms::{self, ExportDataOptions, Fields, ImportDataOptions, SetXfaOptions, XfaOptions};
 use crate::impose::{self, Grid};
@@ -1449,16 +1451,24 @@ impl Document {
         ))
     }
 
-    /// Finds text or a regular expression.
+    /// Finds text or a regular expression, without reading a page: [`Hits::next`] reads them, in
+    /// ascending order, each once.
     ///
-    /// Not implemented: fails with [`ErrorCode::NotImplemented`].
+    /// The text of a page is its lines as [`Page::blocks`] gives them in unit
+    /// [`BlockUnit::Line`](crate::extract::BlockUnit::Line), joined by U+0020. It is compared in
+    /// Normalization Form KC (UAX #15), as is a `query` that is no regular expression; with
+    /// `regex`, `query` is in the `regex` crate's syntax. Without `case_sensitive`, letters match
+    /// by Unicode simple case folding. A match gives a hit per line it spans, in reading order,
+    /// holding the page's own characters; one of no characters gives none. With `whole_words`, a
+    /// match counts only where it starts at a word's start and ends at a word's end.
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::NotImplemented`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`].
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`] for a `query` empty or past 1,024 bytes, a regular expression that does not parse, compiles past 1 MiB or has more than 32 groups, and a page past the last, [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     pub fn search(&self, options: &SearchOptions) -> Result<Hits, PdfError> {
-        let _: &SearchOptions = options;
-        Err(PdfError::new(ErrorCode::NotImplemented, "Document::search"))
+        self.overlay.ensure_open(SEARCH)?;
+        let count = self.page_count()?;
+        Hits::new((&self.store, &self.overlay), options, count)
     }
 
     /// Makes the document a collection (ISO 32000-2:2020, 12.3.5), or a plain document again.

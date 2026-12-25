@@ -20,6 +20,10 @@ Decrypting PDFs, and encrypting them when saved, with the source's key or new pa
 
 Revision 5 and 6 passwords need SASLprep's tables and NFKC, large to write, so stringprep is a dependency, and unicode-normalization directly for the query form stringprep lacks. Their NFKC and bidirectional classes are a newer Unicode's, not RFC 3454's 3.2: 5 CJK compatibility ideographs and the code points a query keeps unassigned that later versions decompose normalize differently, and 278 code points classify differently.
 
+## Search matches regular expressions with regex
+
+`search` takes a regular expression. A matcher linear in the text, so a hostile pattern cannot hang it, that knows Unicode is large and risky to write, so regex is a dependency, with regex-automata and regex-syntax, in every build, as search validates patterns without rendering too. Without default features, so without its faster engines and literal search, which need aho-corasick and memchr; the price is slower matching. Without `std` too, as with it Cargo locks aho-corasick and memchr although they are never built (rust-lang/cargo#10801), so regex's pool uses a spin lock and a `Regex` must only be used behind the cursor's mutex.
+
 ## Rendering takes three decoders and writes the rest
 
 Rendering needs decoders, font parsers, a rasterizer and colour conversion. Only the JPEG 2000, JBIG2 and CCITT fax decoders are dependencies (hayro): they are large and risky to write, and forbid `unsafe`. They are unbounded on hostile input, so the core passes them only what its guards have bounded, and what the guards cannot bound fails `Unsupported`. The two CC0-1.0 ICC profiles inside hayro-jpeg2000 are accepted, as CC0 asks nothing of users.

@@ -1,0 +1,75 @@
+# operation	arguments	expected
+# Each hit as PAGE TEXT X Y WIDTH HEIGHT, `;`-separated, or `none`; a failing call's code after the hits before it:
+#   TEXT its code points as U+XXXX joined by +; x, y its left and top edge in displayed points, origin top-left, y down;
+#   each number rounded to 4 fraction digits. In query= \uXXXX is the code point of 4 hexadecimal digits, \\ a
+#   backslash; pages= is a comma list, empty for none. Without rendering every case fails CapabilityMissing, but one
+#   expecting InvalidArgument or with an empty pages=.
+# Unless noted, a 200 by 200 page shows text at 20, 100 in 10 points, codes 500 wide in a font of Ascent 800 and Descent
+#   -200: each character 5 wide, 10 high, its top 100 + 8 up, at y 200 - 108 = 92.
+# ISO 32000-2:2020, 9.2.4, 9.8: on a 612 by 792 page AB at 72, 720 in 12 points, widths 600, Ascent 800, Descent -200;
+#   B spans 0.6 x 12 = 7.2 by (0.8 + 0.2) x 12 = 12 from 72 + 7.2, its top at 792 - (720 + 9.6) = 62.4.
+search_bytes	tests/corpus/blocks/ab.pdf	query=B	0 U+0042 79.2 62.4 7.2 12
+search_file	tests/corpus/blocks/ab.pdf	query=B	0 U+0042 79.2 62.4 7.2 12
+# pages.pdf: page 0 draws A at 20, 50, top 142, then at 20, 150, top 200 - 158 = 42, read first; page 1 A at 20, 100.
+#   Hits by page, then in reading order. pages= limits the pages, searched in ascending order; empty, none; 2 is past
+#   the last.
+search_bytes	tests/corpus/search/pages.pdf	query=A	0 U+0041 20 42 5 10;0 U+0041 20 142 5 10;1 U+0041 20 92 5 10
+search_file	tests/corpus/search/pages.pdf	query=A	0 U+0041 20 42 5 10;0 U+0041 20 142 5 10;1 U+0041 20 92 5 10
+search_bytes	tests/corpus/search/pages.pdf	query=A	pages=1	1 U+0041 20 92 5 10
+search_file	tests/corpus/search/pages.pdf	query=A	pages=1	1 U+0041 20 92 5 10
+search_bytes	tests/corpus/search/pages.pdf	query=A	pages=1,0	0 U+0041 20 42 5 10;0 U+0041 20 142 5 10;1 U+0041 20 92 5 10
+search_file	tests/corpus/search/pages.pdf	query=A	pages=1,0	0 U+0041 20 42 5 10;0 U+0041 20 142 5 10;1 U+0041 20 92 5 10
+search_bytes	tests/corpus/search/pages.pdf	query=A	pages=	none
+search_file	tests/corpus/search/pages.pdf	query=A	pages=	none
+search_bytes	tests/corpus/search/pages.pdf	query=A	pages=2	InvalidArgument
+search_file	tests/corpus/search/pages.pdf	query=A	pages=2	InvalidArgument
+# two-lines.pdf: AB at 20, 150 over CD at 20, 135, two lines, tops 42 and 57. A line break is one U+0020, so B C runs
+#   over both: a hit a line, B at 25, then C.
+search_bytes	tests/corpus/search/two-lines.pdf	query=B C	0 U+0042 25 42 5 10;0 U+0043 20 57 5 10
+search_file	tests/corpus/search/two-lines.pdf	query=B C	0 U+0042 25 42 5 10;0 U+0043 20 57 5 10
+# ada.pdf: Ada and WinAnsiEncoding's Eacute, U+00C9 (ISO 32000-2:2020, D.2), a space apart: A at 20, a at 30, É at 40.
+#   Words are joined by U+0020, which a hit holds between its characters: a É from 30 to 45.
+search_bytes	tests/corpus/search/ada.pdf	query=a \u00c9	0 U+0061+U+0020+U+00C9 30 92 15 10
+search_file	tests/corpus/search/ada.pdf	query=a \u00c9	0 U+0061+U+0020+U+00C9 30 92 15 10
+# The Unicode Standard, CaseFolding.txt: A folds to a, É to é, U+00E9; case_sensitive keeps the case.
+search_bytes	tests/corpus/search/ada.pdf	query=ada	0 U+0041+U+0064+U+0061 20 92 15 10
+search_file	tests/corpus/search/ada.pdf	query=ada	0 U+0041+U+0064+U+0061 20 92 15 10
+search_bytes	tests/corpus/search/ada.pdf	query=ada	case_sensitive	none
+search_file	tests/corpus/search/ada.pdf	query=ada	case_sensitive	none
+search_bytes	tests/corpus/search/ada.pdf	query=\u00e9	0 U+00C9 40 92 5 10
+search_file	tests/corpus/search/ada.pdf	query=\u00e9	0 U+00C9 40 92 5 10
+search_bytes	tests/corpus/search/ada.pdf	query=\u00e9	case_sensitive	none
+search_file	tests/corpus/search/ada.pdf	query=\u00e9	case_sensitive	none
+# UAX #15: NFKC composes E and U+0301 to É.
+search_bytes	tests/corpus/search/ada.pdf	query=E\u0301	case_sensitive	0 U+00C9 40 92 5 10
+search_file	tests/corpus/search/ada.pdf	query=E\u0301	case_sensitive	0 U+00C9 40 92 5 10
+# Ad starts Ada's word but does not end it.
+search_bytes	tests/corpus/search/ada.pdf	query=Ad	whole_words	none
+search_file	tests/corpus/search/ada.pdf	query=Ad	whole_words	none
+# É is the whole second word, after Ada, which é does not match: its box as without whole_words.
+search_bytes	tests/corpus/search/ada.pdf	query=\u00e9	whole_words	0 U+00C9 40 92 5 10
+search_file	tests/corpus/search/ada.pdf	query=\u00e9	whole_words	0 U+00C9 40 92 5 10
+# regex crate syntax: . is any character but a line feed; x* matches only no characters.
+search_bytes	tests/corpus/search/ada.pdf	query=A.a	regex	0 U+0041+U+0064+U+0061 20 92 15 10
+search_file	tests/corpus/search/ada.pdf	query=A.a	regex	0 U+0041+U+0064+U+0061 20 92 15 10
+search_bytes	tests/corpus/search/ada.pdf	query=x*	regex	none
+search_file	tests/corpus/search/ada.pdf	query=x*	regex	none
+# whole.pdf: Adam Ada, A at 20 and 45: Ada is a whole word only the second time.
+search_bytes	tests/corpus/search/whole.pdf	query=Ada	whole_words	0 U+0041+U+0064+U+0061 45 92 15 10
+search_file	tests/corpus/search/whole.pdf	query=Ada	whole_words	0 U+0041+U+0064+U+0061 45 92 15 10
+# ligature.pdf: o, B, c, e, ToUnicode mapping B to U+FB01 (ISO 32000-2:2020, 9.10.3); UAX #15: NFKC decomposes U+FB01
+#   to f i, so fi finds it, with its own text and box, from 25.
+search_bytes	tests/corpus/search/ligature.pdf	query=fi	0 U+FB01 25 92 5 10
+search_file	tests/corpus/search/ligature.pdf	query=fi	0 U+FB01 25 92 5 10
+# An empty query, a regular expression that does not parse, and one that compiles past 1 MiB: in regex 1.13.2, .{5000}
+#   needs a RegexBuilder::size_limit of 2121688 bytes, under its default of 10 MiB.
+search_bytes	tests/corpus/blocks/ab.pdf	query=	InvalidArgument
+search_file	tests/corpus/blocks/ab.pdf	query=	InvalidArgument
+search_bytes	tests/corpus/blocks/ab.pdf	query=(	regex	InvalidArgument
+search_file	tests/corpus/blocks/ab.pdf	query=(	regex	InvalidArgument
+search_bytes	tests/corpus/blocks/ab.pdf	query=.{5000}	regex	InvalidArgument
+search_file	tests/corpus/blocks/ab.pdf	query=.{5000}	regex	InvalidArgument
+# second-page-fails.pdf: A on page 0; page 1 shows Identity-V text, whose blocks fail Unsupported (ISO 32000-2:2020,
+#   9.7.4.3: vertical writing is out of scope). The hit comes first, read before page 1.
+search_bytes	tests/corpus/search/second-page-fails.pdf	query=A	0 U+0041 20 92 5 10;Unsupported
+search_file	tests/corpus/search/second-page-fails.pdf	query=A	0 U+0041 20 92 5 10;Unsupported

@@ -36,6 +36,7 @@ const NODES = /immutable.nodes.*\.js$/u;
 const [ENTRY, DAMAGED] = [/immutable.entry.start.*\.js$/u, /SyntaxError/u];
 /** What the browser says of a page that is not there. */
 const MISSING = /404/u;
+const STYLES = /\.css$/u;
 const HEADING = 'document.querySelector("h1")?.textContent.trim()';
 
 it("without a connection, a page loaded before opens, isolated, and works; so does the documentation", {
@@ -401,6 +402,52 @@ for (const [what, pattern, change] of [
     }
   });
 }
+
+it("the page is not loaded again for styles that are still to come", { timeout: LIMIT }, async () => {
+  const [notices, styles] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+  const first = new TextDecoder().decode(await readBuilt("index.html"));
+  let isLate = false;
+  const site = await serve(
+    "",
+    async (name) => {
+      if (isLate && name.endsWith("heal.js")) {
+        await notices.promise;
+      } else if (isLate && STYLES.test(name) && !first.includes(name)) {
+        await styles.promise;
+      }
+      return await readBuilt(name);
+    },
+    false,
+  );
+  try {
+    await onToolAt(`${site.origin}/`, async (page) => {
+      await page.run(COPIED);
+      await page.run(damage(STYLES, "await cache.delete(url)"));
+      isLate = true;
+      await page.reload();
+      await page.choose(TARGET);
+      assert.deepEqual(...(await page.desk(TWO)));
+      const loading = '[...document.querySelectorAll("link[rel=stylesheet]")].some(({ sheet }) => !sheet)';
+      assert.equal(await page.settled(loading, true), true);
+      await page.run(`globalThis.asked = [];
+const { postMessage } = ServiceWorker.prototype;
+ServiceWorker.prototype.postMessage = function (what, ...rest) {
+  asked.push(what);
+  postMessage.call(this, what, ...rest);
+};`);
+      notices.resolve();
+      // Once it has run.
+      await page.run('await import("/heal.js");');
+      styles.resolve();
+      assert.equal(await page.settled(loading, false), false);
+      assert.equal(await page.run('return globalThis.asked?.includes("drop the copy");'), false);
+    });
+  } finally {
+    notices.resolve();
+    styles.resolve();
+    await site.close();
+  }
+});
 
 it("the documentation works though the copy of the site is damaged", { timeout: LIMIT }, async () => {
   await onTool(

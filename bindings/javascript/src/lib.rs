@@ -51,7 +51,7 @@ use starlightpdf::arrange::{
 use starlightpdf::document::{CloseOptions, CreateOptions, OpenOptions, PageOptions, SaveOptions};
 use starlightpdf::drawing::{DrawImageOptions, DrawPathOptions, DrawTextOptions};
 use starlightpdf::edit::ApplyRedactionsOptions;
-use starlightpdf::extract::{BlocksOptions, ConvertToOptions};
+use starlightpdf::extract::{BlocksOptions, ConvertToOptions, SearchOptions};
 use starlightpdf::forms::{DeleteFieldOptions, SetValueOptions};
 use starlightpdf::input::{ReadAt, ReadAtSourceOptions};
 use starlightpdf::limits::ResourcePolicyOptions;
@@ -794,6 +794,36 @@ impl Document {
         ])
     }
 
+    /// The hits of `query` with `caseSensitive`, `regex` and `wholeWords` of `options`; `pages` unset is all, empty
+    /// none.
+    ///
+    /// # Errors
+    ///
+    /// The core's, as details; `InvalidArgument` for an integer out of range; a `TypeError` for a wrong option.
+    pub fn search(&self, options: &JsValue) -> Result<Hits, JsValue> {
+        let made = options!(|key| SearchOptions {
+            case_sensitive: flag(options, key, false)?,
+            pages: if field(options, key)?.is_some() {
+                let items = list(options, key)?;
+                Some(
+                    items
+                        .iter()
+                        .map(|page| integer(page, key, "Document.search"))
+                        .collect::<Result<_, _>>()?,
+                )
+            } else {
+                None
+            },
+            query: text(options, key)?.unwrap_or_default(),
+            regex: flag(options, key, false)?,
+            whole_words: flag(options, key, false)?,
+        });
+        self.0
+            .search(&made)
+            .map(Hits)
+            .map_err(|error| to_js(&error))
+    }
+
     /// Sets the given entries of the document information dictionary; empty removes one.
     ///
     /// # Errors
@@ -989,6 +1019,38 @@ impl Fields {
             .next()
             .map(|found| found.map(Field))
             .map_err(|error| to_js(&error))
+    }
+}
+
+/// A cursor over a document's search hits.
+#[wasm_bindgen]
+#[derive(Debug)]
+pub struct Hits(extract::Hits);
+
+#[wasm_bindgen]
+impl Hits {
+    /// The next hit; `undefined` after the last.
+    ///
+    /// # Errors
+    ///
+    /// The core's, as details.
+    #[wasm_bindgen(
+        unchecked_return_type = "{ height: number; page: number; text: string; width: number; x: number; y: number } | undefined"
+    )]
+    pub fn next(&self) -> Result<JsValue, JsValue> {
+        self.0
+            .next()
+            .map_err(|error| to_js(&error))?
+            .map_or(Ok(JsValue::UNDEFINED), |hit| {
+                record([
+                    ("height", hit.height.into()),
+                    ("page", hit.page.into()),
+                    ("text", hit.text.into()),
+                    ("width", hit.width.into()),
+                    ("x", hit.x.into()),
+                    ("y", hit.y.into()),
+                ])
+            })
     }
 }
 
