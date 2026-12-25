@@ -11,12 +11,18 @@ import starlightpdf
 from conformance import (
     EDITS,
     IMAGE_READS,
+    ROOT,
+    U32,
+    after,
     any_real,
     blocks,
     chosen,
+    content,
     flag,
     image_read,
     integer,
+    integers,
+    kid,
     one_of,
     open_document,
     parse,
@@ -24,6 +30,7 @@ from conformance import (
     real_number,
     reopen,
     source,
+    tokens,
     turned,
     twice,
     warnings,
@@ -36,6 +43,9 @@ if TYPE_CHECKING:
     # The stub's names of each kind.
     from starlightpdf import (
         _Align as Align,
+    )
+    from starlightpdf import (
+        _Anchor as Anchor,
     )
     from starlightpdf import (
         _BlendMode as BlendMode,
@@ -54,6 +64,17 @@ if TYPE_CHECKING:
 
 
 ALIGNS = {"Center", "End", "Justify", "Start"}
+ANCHORS = {
+    "Bottom",
+    "BottomLeft",
+    "BottomRight",
+    "Center",
+    "Left",
+    "Right",
+    "Top",
+    "TopLeft",
+    "TopRight",
+}
 BLEND_MODES = {
     "Color",
     "ColorBurn",
@@ -130,6 +151,24 @@ class PathOptions(TypedDict, total=False):
     stroke_width: float
 
 
+class StampOptions(TypedDict, total=False):
+    """The options a stamp gives; the others keep the binding's defaults."""
+
+    anchor: Anchor
+    bates_start: int
+    color: str
+    degrees: float
+    font: str
+    font_size: float
+    height: float
+    margin: float
+    opacity: float
+    pages: list[int]
+    text: str
+    under: bool
+    width: float
+
+
 class TextOptions(TypedDict, total=False):
     """The text options a draw gives; the others keep the binding's defaults."""
 
@@ -184,6 +223,21 @@ PATH_VALUES: dict[str, Callable[[str], object]] = {
     "pattern_size": any_real,
     "stroke": str,
     "stroke_width": any_real,
+}
+STAMP_VALUES: dict[str, Callable[[str], object]] = {
+    "anchor": one_of(ANCHORS),
+    "bates_start": integer,
+    "color": str,
+    "degrees": any_real,
+    "font": str,
+    "font_size": any_real,
+    "height": any_real,
+    "margin": any_real,
+    "opacity": any_real,
+    "pages": functools.partial(integers, most=U32),
+    "text": unescaped,
+    "under": flag,
+    "width": any_real,
 }
 TEXT_VALUES: dict[str, Callable[[str], object]] = {
     "align": one_of(ALIGNS),
@@ -243,7 +297,7 @@ def read(
     """Save, reopen strict and read `way` of page `index`; a warning is a fault.
 
     `render`: the pixels `expected` names, rendered with `options`; `blocks`: its
-    characters; else `ok`.
+    characters; `matrix`: as `image_read`; `artifact`: as `artifact`; else `ok`.
     """
     strict = {"strict": ""}
     reopened = reopen(twice(document, {}, strict), strict)
@@ -253,6 +307,10 @@ def read(
     elif way == "blocks":
         characters = {"index": str(index), "unit": "Character"}
         value = blocks(reopened, characters, lambda: None)
+    elif way == "matrix":
+        value = image_read(reopened, index, way)
+    elif way == "artifact":
+        value = artifact(reopened, index)
     found = warnings(reopened, {})
     if found != "none":
         msg = f"warnings: {found}"
@@ -285,27 +343,37 @@ def drawn(args: list[str], expected: str) -> str:
     return image_read(reopen(twice(document, {}), given), index, given["read"])
 
 
-def draw(operation: str, args: list[str], expected: str) -> str:
-    """Draw on the PDF first in `args`, or with `-` on a new page; read `read=`.
+def requested(
+    args: list[str],
+    reads: set[str],
+    takes: set[str],
+    values: dict[str, Callable[[str], object]],
+) -> tuple[dict[str, str], list[dict[str, str]]]:
+    """Return the keys of the row `args` and those of each draw, of `takes`.
 
     Each `then` ends the options of one draw.
     """
     path, *options = args
-    values = PATH_VALUES if operation == "draw_path" else TEXT_VALUES
     whole = [arg for arg in options if arg.partition("=")[0] in CASE]
-    given = parse(whole, CASE, set(), {"read": one_of({"blocks", "render"})})
+    given = parse(whole, CASE, set(), {"read": one_of(reads)})
     draws: list[list[str]] = [[]]
     for arg in options:
         if arg == "then":
             draws.append([])
         elif arg not in whole:
             draws[-1].append(arg)
-    drawings = [parse(each, set(values), set(), values) for each in draws]
-    way = given.get("read", "ok")
     barred = {"index"} if path == "-" else SIZE
-    if barred & given.keys() or ("fit" in given and way != "render"):
+    if barred & given.keys() or ("fit" in given and given.get("read") != "render"):
         msg = "keys that do not go together"
         raise ValueError(msg)
+    return given, [parse(each, takes, set(), values) for each in draws]
+
+
+def draw(operation: str, args: list[str], expected: str) -> str:
+    """Draw on the PDF first in `args`, or with `-` on a new page; read `read=`."""
+    path = args[0]
+    values = PATH_VALUES if operation == "draw_path" else TEXT_VALUES
+    given, drawings = requested(args, {"blocks", "render"}, set(values), values)
     index = integer(given.get("index", "0"))
     if path == "-":
         document = starlightpdf.Document.create()
@@ -321,4 +389,64 @@ def draw(operation: str, args: list[str], expected: str) -> str:
             else functools.partial(page.draw_text, **cast("TextOptions", found))
         )
         attempt(document, expected, call)
+    way = given.get("read", "ok")
+    return read(document, index, way, render_options(given), expected)
+
+
+def artifact(document: starlightpdf.Document, index: int) -> str:
+    """Return whether what kid `index` paints is an artifact (14.8.2.2.2).
+
+    `artifact` when each operator showing text or painting an XObject is in an
+    `Artifact` marked-content sequence (14.6), `content` when one is not, `none`
+    without one; unbalanced sequences are a fault.
+    """
+    opened: list[bool] = []
+    operands: list[str] = []
+    found = "none"
+    for word in tokens(content(document, kid(document, index))):
+        if word in {"BMC", "BDC"}:
+            opened.append(operands[:1] == ["/Artifact"])
+        elif word == "EMC":
+            opened.pop()
+        elif word in {"Tj", "TJ", "'", '"', "Do"}:
+            inside = any(opened) and found != "content"
+            found = "artifact" if inside else "content"
+        elif not word[:1].isalpha():
+            operands.append(word)
+            continue
+        operands.clear()
+    if opened:
+        msg = "marked content does not balance"
+        raise ValueError(msg)
+    return found
+
+
+def stamped(args: list[str], expected: str) -> str:
+    """Stamp the PDF first in `args`, or with `-` a new page; read `read=`.
+
+    `copies`: how often the last stamp's image file is in the saved bytes.
+    """
+    path = args[0]
+    reads = {"artifact", "blocks", "copies", "matrix", "render"}
+    takes = STAMP_VALUES.keys() | {"cancel", "image"}
+    given, stamps = requested(args, reads, takes, STAMP_VALUES)
+    if path == "-":
+        document = starlightpdf.Document.create()
+        blank(document, given)
+    else:
+        document = open_document(source("bytes", path), {})
+    for each in stamps:
+        image = source("bytes", each["image"]) if "image" in each else None
+        progress = after(integer(each["cancel"] or "0")) if "cancel" in each else None
+        options = cast("StampOptions", chosen(each, STAMP_VALUES))
+        call = functools.partial(document.stamp, image, progress, **options)
+        attempt(document, expected, call)
+    way = given.get("read", "ok")
+    if way == "copies":
+        if "image" not in stamps[-1]:
+            msg = "read=copies needs image="
+            raise ValueError(msg)
+        data = (ROOT / stamps[-1]["image"]).read_bytes()
+        return str(twice(document, {}).count(data))
+    index = integer(given.get("index", "0"))
     return read(document, index, way, render_options(given), expected)

@@ -39,7 +39,6 @@ To move or delete pages today, build a new document with `Document.insert_pages`
 | `Page.draw_barcode`                                                            | Barcodes                                             |
 | `Page.draw_chart`                                                              | Charts                                               |
 | `Document.add_font`                                                            | Embedding a font                                     |
-| `Document.stamp`                                                               | Stamps and watermarks                                |
 | `Document.flatten`                                                             | Flattening annotations, fields, layers, transparency |
 | `Page.images` and `Image.delete`, `info`, `layer`, `replace`, `write_to`       | Images on a page                                     |
 | `Page.shapes` and `Shape.delete`, `info`, `layer`, `set_paint`, `transform_by` | Vector shapes                                        |
@@ -131,6 +130,7 @@ These operations work, but the listed values fail `NotImplemented`. Columns JS a
 |                              | `fallback` not empty; `color` a gradient                                                      | Yes    | Yes    |
 |                              | `direction` `RightToLeft` or `Vertical`, or `Auto` with a right-to-left character             | Yes    | Yes    |
 |                              | `layer` set                                                                                   | No     | No     |
+| `Document.stamp`             | `font`, `color` or a character `Page.draw_text` fails it for                                  | Yes    | Yes    |
 | `Document.split`             | `by` `Bookmarks` or `Size`                                                                    | Yes    | Yes    |
 | `Document.prepare_signature` | `kind` `DocumentTimestamp`                                                                    | Yes    | Yes    |
 | `PendingSignature.finalize`  | `private_key` without `signature`                                                             | Yes    | Yes    |

@@ -2,10 +2,10 @@
 //!
 //! Worked out on the unit circle, with [`BITS`] fraction bits, then stretched and turned.
 
-use super::super::display::SCALE;
+use super::super::display::{SCALE, turned};
 use super::FARTHEST;
 use super::data::Point;
-use crate::sine::{BITS, ONE, scaled, sine};
+use crate::sine::{BITS, ONE, scaled};
 
 /// Fraction bits kept of the chord beside its own.
 const EXTRA: u32 = 4;
@@ -62,9 +62,7 @@ pub(super) fn curves(
     [large, sweep]: [bool; 2],
 ) -> Option<Vec<[Point; 3]>> {
     let ([[x0, y0], [x1, y1]], [across, down]) = (ends, radii);
-    let turn = SCALE.saturating_mul(360);
-    let degrees = (rotation.checked_rem_euclid(turn)? << BITS).checked_div(SCALE)?;
-    let (sin, cos) = (sine(degrees), sine(degrees.saturating_add(90 << BITS)));
+    let [sin, cos] = turned(rotation)?;
     // Half the chord along the axes over the radii, times `whole`.
     let (run, rise) = (x0.saturating_sub(x1), y0.saturating_sub(y1));
     let kept = BITS.saturating_sub(EXTRA);

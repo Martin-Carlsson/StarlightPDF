@@ -1,0 +1,9 @@
+# operation	arguments	expected
+# stamp as stamp_text.tsv says. Courier at 10 is 6 a character.
+# Pages 1 and 3 of 3 stamped: 9, then 10, each against the right edge of its page, 200 wide
+stamp	tests/corpus/stamp/pages.pdf	pages=0,2	index=0	text={bates}	bates_start=9	font=Courier	font_size=10	anchor=TopRight	read=blocks	U+0039 194 0 6 10.52
+stamp	tests/corpus/stamp/pages.pdf	pages=0,2	index=2	text={bates}	bates_start=9	font=Courier	font_size=10	anchor=TopRight	read=blocks	U+0031 188 0 6 10.52;U+0030 194 0 6 10.52
+# From 1 unless given, which 0 is
+stamp	tests/corpus/stamp/pages.pdf	pages=0,2	index=0	text={page}-{bates}	font=Courier	font_size=10	anchor=TopLeft	read=blocks	U+0031 0 0 6 10.52;U+002D 6 0 6 10.52;U+0031 12 0 6 10.52
+stamp	tests/corpus/stamp/pages.pdf	pages=0,2	index=2	text={page}-{bates}	font=Courier	font_size=10	anchor=TopLeft	read=blocks	U+0033 0 0 6 10.52;U+002D 6 0 6 10.52;U+0032 12 0 6 10.52
+stamp	tests/corpus/stamp/pages.pdf	index=0	text={bates}	bates_start=0	font=Courier	font_size=10	anchor=TopLeft	read=blocks	U+0030 0 0 6 10.52

@@ -8,6 +8,7 @@ use core::iter;
 
 use crate::objects::ObjectId;
 use crate::overlay::{Object, Overlay};
+use crate::sine::{BITS, sine};
 use crate::store::Objects;
 use crate::syntax::Value;
 use crate::{ErrorCode, PdfError};
@@ -612,6 +613,13 @@ pub(crate) fn streams(
         | Object::Reference(_)
         | Object::String(_) => Err(objects.malformed()),
     }
+}
+
+/// The sine and cosine of `degrees`, given in fixed point, with [`BITS`] fraction bits.
+pub(super) fn turned(degrees: i128) -> Option<[i128; 2]> {
+    let turn = SCALE.saturating_mul(360);
+    let within = (degrees.checked_rem_euclid(turn)? << BITS).checked_div(SCALE)?;
+    Some([sine(within), sine(within.saturating_add(90 << BITS))])
 }
 
 /// The number `value` in fixed point.

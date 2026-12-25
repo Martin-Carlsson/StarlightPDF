@@ -34,6 +34,8 @@ mod sfnt;
 mod sign;
 #[path = "conformance/signatures.rs"]
 mod signatures;
+#[path = "conformance/stamp.rs"]
+mod stamp;
 #[path = "conformance/suite.rs"]
 mod suite;
 
@@ -614,6 +616,12 @@ fn call(operation: &str, args: &[&str], expected: &str) -> Result<String, String
             .ok_or_else(|| format!("{operation} takes a path"))?;
         return draw::call(operation, relative, rest, expected);
     }
+    if operation == "stamp" {
+        let (&relative, rest) = args
+            .split_first()
+            .ok_or_else(|| format!("{operation} takes a path"))?;
+        return stamp::call(relative, rest, expected);
+    }
     let unknown = || format!("unknown operation '{operation}'");
     // These read no file, so take no `_bytes` or `_file`.
     let alone = ["create", "draw_image", "insert_blank_page"];
@@ -805,6 +813,33 @@ fn combine(operation: &str, family: &str, case: &Case) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// `page`'s content, its streams decoded and joined by line feeds (ISO 32000-2:2020, 7.8.2).
+///
+/// # Errors
+///
+/// The failure of the first call that fails.
+fn content(document: &Document, page: Object) -> Result<String, Failure> {
+    let streams = match entry(page, "Contents") {
+        Some(Object::Reference(id)) => vec![id],
+        Some(Object::Array(items)) => items
+            .into_iter()
+            .filter_map(|item| match item {
+                Object::Reference(id) => Some(id),
+                Object::Array(_) | Object::Dictionary(_) | Object::Name(_) | Object::Other(_) => {
+                    None
+                }
+            })
+            .collect(),
+        Some(Object::Dictionary(_) | Object::Name(_) | Object::Other(_)) | None => Vec::new(),
+    };
+    let mut found = Vec::new();
+    for id in streams {
+        found.extend(stream_bytes(document, id, true)?);
+        found.push(b'\n');
+    }
+    Ok(String::from_utf8_lossy(&found).into_owned())
 }
 
 /// Creates a document with `case`'s version, inserts its pages, with `saved` saves with its `mode=` and reopens; gives
@@ -1874,25 +1909,7 @@ fn paged(family: &str, case: &Case, document: &Document) -> Result<String, Failu
 ///
 /// The failure of the first call that fails, or a case failure for a bad `cm` or `Do`, or no `Do`.
 fn painted(document: &Document, page: Object) -> Result<(String, String), Failure> {
-    let streams = match entry(page, "Contents") {
-        Some(Object::Reference(id)) => vec![id],
-        Some(Object::Array(items)) => items
-            .into_iter()
-            .filter_map(|item| match item {
-                Object::Reference(id) => Some(id),
-                Object::Array(_) | Object::Dictionary(_) | Object::Name(_) | Object::Other(_) => {
-                    None
-                }
-            })
-            .collect(),
-        Some(Object::Dictionary(_) | Object::Name(_) | Object::Other(_)) | None => Vec::new(),
-    };
-    let mut content = Vec::new();
-    for id in streams {
-        content.extend(stream_bytes(document, id, true)?);
-        content.push(b'\n');
-    }
-    let text = String::from_utf8_lossy(&content);
+    let text = content(document, page)?;
     let mut states: Vec<[f64; 6]> = Vec::new();
     let mut current = [1.0_f64, 0.0_f64, 0.0_f64, 1.0_f64, 0.0_f64, 0.0_f64];
     let mut operands: Vec<String> = Vec::new();

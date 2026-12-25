@@ -42,6 +42,7 @@ import security
 import seeds
 import signatures
 import split
+import stamp
 import xref
 
 
@@ -89,6 +90,7 @@ def main() -> None:
         seeds.files(),
         signatures.files(),
         split.files(),
+        stamp.files(),
         xref.files(),
     ):
         for name, data in family.items():

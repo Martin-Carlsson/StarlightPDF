@@ -1,0 +1,8 @@
+# operation	arguments	expected
+# stamp as stamp_text.tsv says.
+# ISO 32000-2:2020, 11.3.3, 11.6.4.4: at opacity 0.5 over white, an image of grey 8c, 140, is (140 + 255) / 2 = 197.5 and red 255,
+#   127.5, 127.5; at 0 nothing shows
+stamp	-	page_width=200	page_height=100	image=tests/corpus/images/c0-b8-interlaced.png	width=50	height=50	anchor=TopLeft	margin=20	opacity=0.5	read=render	200x100 20,20=c5c5c5~1 69,69=c5c5c5~1 19,45=ffffff 70,45=ffffff
+stamp	-	page_width=200	page_height=100	image=tests/corpus/images/c0-b8-interlaced.png	width=50	height=50	anchor=TopLeft	margin=20	opacity=0	read=render	200x100 45,45=ffffff
+# H at size 100 from 0,0: by draw_text.tsv's figures its left stem covers x 7.7 to 17.2 and y 22.7 to 94.5
+stamp	-	page_width=200	page_height=200	text=H	font_size=100	anchor=TopLeft	color=#ff0000	opacity=0.5	read=render	200x200 12,50=ff7f7f~1 12,20=ffffff 12,97=ffffff

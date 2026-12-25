@@ -50,7 +50,7 @@ from conformance import (
 from conformance.annotation import annotation
 from conformance.bookmarks import bookmarks
 from conformance.convert import convert_to
-from conformance.draw import draw, drawn
+from conformance.draw import draw, drawn, stamped
 from conformance.forms import fields
 from conformance.insert import insert_pages
 from conformance.optimize import layout, size, update
@@ -206,11 +206,12 @@ EXPECTING: dict[str, tuple[Callable[[str, list[str], str], str], str]] = {
     )
     for name, kind in table.items()
 }
-# So does a draw: its read=render, and an error leaving the document unchanged.
+# So does a draw or stamp: its read=render, and an error leaving the document unchanged.
 DRAWS: dict[str, Callable[[list[str], str], str]] = {
     "draw_image": drawn,
     "draw_path": functools.partial(draw, "draw_path"),
     "draw_text": functools.partial(draw, "draw_text"),
+    "stamp": stamped,
     # And a conversion, whose output is escaped text.
     **{
         f"convert_to_{kind}": functools.partial(convert_to, kind)

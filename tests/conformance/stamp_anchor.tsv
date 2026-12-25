@@ -1,0 +1,17 @@
+# operation	arguments	expected
+# stamp as stamp_text.tsv says. AB in Helvetica at 20 is 26.68 wide and 23.4 high.
+# ISO 32000-2:2020, 7.7.3.3, 14.11.2: a CropBox of 200 x 100 units, turned by 90, of UserUnit 2, displays 200 x 400 points: 10 from
+#   the edges, x is 10 or 163.32 and y 10 or 366.6; centred, x is 86.66 and y 188.3
+stamp	tests/corpus/stamp/pages.pdf	index=2	text=AB	font_size=20	anchor=TopLeft	margin=10	read=blocks	U+0041 10 10 13.34 23.4;U+0042 23.34 10 13.34 23.4
+stamp	tests/corpus/stamp/pages.pdf	index=2	text=AB	font_size=20	anchor=Top	margin=10	read=blocks	U+0041 86.66 10 13.34 23.4;U+0042 100 10 13.34 23.4
+stamp	tests/corpus/stamp/pages.pdf	index=2	text=AB	font_size=20	anchor=TopRight	margin=10	read=blocks	U+0041 163.32 10 13.34 23.4;U+0042 176.66 10 13.34 23.4
+stamp	tests/corpus/stamp/pages.pdf	index=2	text=AB	font_size=20	anchor=Left	margin=10	read=blocks	U+0041 10 188.3 13.34 23.4;U+0042 23.34 188.3 13.34 23.4
+stamp	tests/corpus/stamp/pages.pdf	index=2	text=AB	font_size=20	anchor=Center	margin=10	read=blocks	U+0041 86.66 188.3 13.34 23.4;U+0042 100 188.3 13.34 23.4
+stamp	tests/corpus/stamp/pages.pdf	index=2	text=AB	font_size=20	anchor=Right	margin=10	read=blocks	U+0041 163.32 188.3 13.34 23.4;U+0042 176.66 188.3 13.34 23.4
+stamp	tests/corpus/stamp/pages.pdf	index=2	text=AB	font_size=20	anchor=BottomLeft	margin=10	read=blocks	U+0041 10 366.6 13.34 23.4;U+0042 23.34 366.6 13.34 23.4
+stamp	tests/corpus/stamp/pages.pdf	index=2	text=AB	font_size=20	anchor=Bottom	margin=10	read=blocks	U+0041 86.66 366.6 13.34 23.4;U+0042 100 366.6 13.34 23.4
+stamp	tests/corpus/stamp/pages.pdf	index=2	text=AB	font_size=20	anchor=BottomRight	margin=10	read=blocks	U+0041 163.32 366.6 13.34 23.4;U+0042 176.66 366.6 13.34 23.4
+# Rotate 90 alone, 100 x 200; a CropBox alone, 200 x 100; UserUnit 2 alone, 400 x 200
+stamp	tests/corpus/images/pages.pdf	index=0	text=AB	font_size=20	anchor=BottomRight	margin=10	read=blocks	U+0041 63.32 166.6 13.34 23.4;U+0042 76.66 166.6 13.34 23.4
+stamp	tests/corpus/images/pages.pdf	index=3	text=AB	font_size=20	anchor=BottomRight	margin=10	read=blocks	U+0041 163.32 66.6 13.34 23.4;U+0042 176.66 66.6 13.34 23.4
+stamp	tests/corpus/images/pages.pdf	index=5	text=AB	font_size=20	anchor=BottomRight	margin=10	read=blocks	U+0041 363.32 166.6 13.34 23.4;U+0042 376.66 166.6 13.34 23.4

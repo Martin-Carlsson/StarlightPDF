@@ -12,6 +12,7 @@ pub(crate) mod display;
 mod image;
 pub(crate) mod path;
 mod scale;
+pub(crate) mod stamp;
 #[cfg(feature = "rendering")]
 mod text;
 pub(crate) mod tree;

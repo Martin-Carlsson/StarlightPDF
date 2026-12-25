@@ -1,0 +1,20 @@
+# operation	arguments	expected
+# stamp PDF|- [page_width=W] [page_height=H] [index=I] OPTIONS [then OPTIONS]... [read=...] [fit=N]: stamps the PDF, or with - a
+#   new document of one page (default A4), once for the options before each then and once after the last; saves twice alike,
+#   reopens strict and reads page I (default 0), which must leave no warning. Without read= ok; else:
+#   render, blocks: as draw_path.tsv says, fit= too.
+#   matrix: the CTM at each Do, as draw_image.tsv says.
+#   artifact: artifact when each Tj, TJ, ', " and Do of the page's content is in an Artifact marked-content sequence, content when
+#     one is not, none without one; the page is a kid of the root page tree node, and its sequences must balance.
+#   copies: how often the bytes of the last stamp's image file are in the saved file, which is not reopened.
+# An option is key=value, named as the core names it, or the flag under; image= is the image file's path, pages= a comma list of
+#   indices from 0, empty for the empty list; text= escapes as draw_text.tsv says; a real may also be NaN, Infinity or -Infinity.
+#   cancel[=N] is a progress callback that lets N calls through (0 without N), as in impose.tsv.
+# A stamp that fails gives its error code, once the document saves as it did before that stamp. Without rendering a case passes
+#   when its first stamp with text and no image fails CapabilityMissing.
+# Positions are displayed points from the top left. Text's box is that of its characters, as draw_text.tsv says.
+# ISO 32000-2:2020, 9.6.2.2: Helvetica at 12, both the default: P is 0.667 em, a, g, e, o and digits 0.556, space and f 0.278, so
+#   Page 2 of 3 is 5.115 em, 61.38 wide, from (200 - 61.38) / 2 = 69.31; its box is 1.17 em, 14.04 high, from 100 - 20 - 14.04
+stamp	tests/corpus/stamp/pages.pdf	index=1	text=Page {page} of {pages}	anchor=Bottom	margin=20	read=blocks	U+0050 69.31 65.96 8.004 14.04;U+0061 77.314 65.96 6.672 14.04;U+0067 83.986 65.96 6.672 14.04;U+0065 90.658 65.96 6.672 14.04;U+0020 97.33 65.96 3.336 14.04;U+0032 100.666 65.96 6.672 14.04;U+0020 107.338 65.96 3.336 14.04;U+006F 110.674 65.96 6.672 14.04;U+0066 117.346 65.96 3.336 14.04;U+0020 120.682 65.96 3.336 14.04;U+0033 124.018 65.96 6.672 14.04
+# Other braces stay; Courier at 10 is 6 a character
+stamp	tests/corpus/stamp/pages.pdf	index=1	text={page}{n}	font=Courier	font_size=10	anchor=TopLeft	read=blocks	U+0032 0 0 6 10.52;U+007B 6 0 6 10.52;U+006E 12 0 6 10.52;U+007D 18 0 6 10.52

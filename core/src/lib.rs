@@ -387,7 +387,6 @@ impl PdfError {
     }
 
     /// This error, as `operation`'s.
-    #[cfg(feature = "signing")]
     pub(crate) const fn in_operation(mut self, operation: &'static str) -> Self {
         self.operation = operation;
         self

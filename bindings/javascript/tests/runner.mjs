@@ -11,7 +11,7 @@ import { blocks } from "./conformance/blocks.mjs";
 import { convertTo } from "./conformance/convert.mjs";
 import { bookmarks } from "./conformance/bookmarks.mjs";
 import { fields } from "./conformance/forms.mjs";
-import { attempt, draw, number, read as readDrawn } from "./conformance/draw.mjs";
+import { attempt, draw, number, read as readDrawn, stamp } from "./conformance/draw.mjs";
 import { search } from "./conformance/search.mjs";
 import { sign } from "./conformance/sign.mjs";
 import { signatures } from "./conformance/signatures.mjs";
@@ -1532,7 +1532,7 @@ export function filters(value) {
 }
 
 /** What `read` gives of the image the last `Do` paints on kid `index` of the root page tree node. @type {(api: Api, document: Document, index: number, read: string) => Promise<string>} */
-async function imageRead(api, document, index, read) {
+export async function imageRead(api, document, index, read) {
   const pageObject = await kid(document, index);
   const [label, ctm] = await painted(api, document, pageObject);
   return imageValue(api, document, await xobject(document, pageObject, label), read, ctm);
@@ -1844,7 +1844,9 @@ async function check(api, environment, operation, args, expected) {
       ].includes(name));
   if (
     !known &&
-    !["create", "draw_image", "draw_path", "draw_text", "header_version", "insert_blank_page"].includes(operation)
+    !["create", "draw_image", "draw_path", "draw_text", "header_version", "insert_blank_page", "stamp"].includes(
+      operation,
+    )
   ) {
     return `unknown operation '${operation}'`;
   }
@@ -1884,6 +1886,8 @@ async function check(api, environment, operation, args, expected) {
       actual = await drawn(api, environment, args, expected);
     } else if (operation === "draw_path" || operation === "draw_text") {
       actual = await draw(api, environment, operation, args, expected);
+    } else if (operation === "stamp") {
+      actual = await stamp(api, environment, args, expected);
     } else if (args.length === 1 && args[0] !== undefined) {
       actual = (await api.headerVersion(await environment.bytes(args[0]))).join(".");
     } else {

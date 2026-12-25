@@ -2,15 +2,22 @@
 
 extern crate alloc;
 
+#[path = "support/pdf.rs"]
+pub mod pdf;
+
 use alloc::sync::Arc;
 use core::error::Error;
 #[cfg(feature = "rendering")]
 use core::sync::atomic::{AtomicU64, Ordering};
 use std::fs;
 
+use starlightpdf::document::PageOptions;
 use starlightpdf::document::{Document, OpenOptions};
 #[cfg(feature = "rendering")]
 use starlightpdf::document::{SaveOptions, SaveReport};
+#[cfg(feature = "rendering")]
+use starlightpdf::drawing::DrawTextOptions;
+use starlightpdf::drawing::{DrawImageOptions, DrawPathOptions};
 use starlightpdf::edit::ApplyRedactionsOptions;
 use starlightpdf::input::{BytesSourceOptions, Source};
 use starlightpdf::objects::{ObjectOptions, StreamDataOptions};
@@ -40,6 +47,9 @@ impl Progress for After {
 
 /// An error's code, offset and object number.
 type Located = (ErrorCode, Option<u64>, Option<u32>);
+
+/// An error's code, operation and object number.
+type Refusal = (ErrorCode, &'static str, Option<u32>);
 
 /// A warning's clause, object number and offset.
 type Warning = (String, Option<u32>, Option<u64>);
@@ -167,6 +177,44 @@ fn corpus(path: &str) -> Result<Document, Box<dyn Error>> {
     )?)
 }
 
+/// Drawing a PNG whose data does not inflate: the error's code and operation.
+///
+/// # Errors
+///
+/// If a file cannot be read or opened, or the image draws.
+fn damaged_image() -> Result<(ErrorCode, &'static str), Box<dyn Error>> {
+    let mut source = BytesSourceOptions::default();
+    source.bytes = Arc::new(fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../tests/corpus/images/damaged.png"
+    ))?);
+    let error = open("stamp/pages.pdf")?
+        .page(&PageOptions::default())?
+        .draw_image(
+            &Source::from_bytes(&source)?,
+            None,
+            None,
+            &DrawImageOptions::default(),
+        )
+        .err()
+        .ok_or("drawn")?;
+    Ok((error.code(), error.operation()))
+}
+
+/// A damaged image's error names its decoder, not `Page::draw_image`.
+///
+/// # Panics
+///
+/// If the code or operation differs.
+#[test]
+fn damaged_image_names_its_decoder() {
+    assert_eq!(
+        damaged_image().map_err(|error| error.to_string()),
+        Ok((ErrorCode::Malformed, "inflate")),
+        "code and operation"
+    );
+}
+
 /// `?` carries an error into `Box<dyn Error>` with its code intact.
 ///
 /// # Panics
@@ -266,6 +314,53 @@ fn open(path: &str) -> Result<Document, Box<dyn Error>> {
     )?)
 }
 
+/// Drawing an image, a path half opaque and, where built in, text on a page whose resource
+/// categories are numbers: each error's code, operation and object number.
+///
+/// # Errors
+///
+/// If the image cannot be read, the file does not open or something draws.
+fn refused_draws() -> Result<Vec<Refusal>, Box<dyn Error>> {
+    let mut source = BytesSourceOptions::default();
+    source.bytes = Arc::new(pdf::file(
+        "1.7",
+        " \n",
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 9 9] >>",
+            "<< /Type /Page /Parent 2 0 R /Resources << /ExtGState 5 /Font 5 /XObject 5 >> >>",
+        ],
+    ));
+    let page = Document::open(&Source::from_bytes(&source)?, None, &OpenOptions::default())?
+        .page(&PageOptions::default())?;
+    source.bytes = Arc::new(fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../tests/corpus/images/c0-b4.png"
+    ))?);
+    let mut path = DrawPathOptions::default();
+    path.path = String::from("M0 0L9 9");
+    path.stroke = String::from("#000000");
+    path.opacity = Some(0.5_f64);
+    let image = Source::from_bytes(&source)?;
+    let results = [
+        page.draw_image(&image, None, None, &DrawImageOptions::default()),
+        page.draw_path(None, &path),
+        #[cfg(feature = "rendering")]
+        {
+            let mut text = DrawTextOptions::default();
+            text.text = String::from("a");
+            page.draw_text(None, &text)
+        },
+    ];
+    results
+        .into_iter()
+        .map(|result| {
+            let error = result.err().ok_or("drawn")?;
+            Ok((error.code(), error.operation(), error.object_number()))
+        })
+        .collect()
+}
+
 /// An unreadable object header rebuilds the table with a warning carrying the object's number
 /// and the offset of the fault (ISO 32000-2:2020, 7.5.4).
 ///
@@ -279,6 +374,28 @@ fn repair_warning_carries_its_cause() {
     assert!(
         matches!(&found, Ok(warnings) if warnings.contains(&expected)),
         "warnings: {found:?}"
+    );
+}
+
+/// A resource category that is not a dictionary (ISO 32000-2:2020, 7.8.3) refuses a drawing without
+/// naming an object: the page itself is sound.
+///
+/// # Panics
+///
+/// If an error's code, operation or object number differs.
+#[test]
+fn resource_category_error_names_no_object() {
+    let expected = [
+        "Page::draw_image",
+        "Page::draw_path",
+        #[cfg(feature = "rendering")]
+        "Page::draw_text",
+    ]
+    .map(|operation| (ErrorCode::Malformed, operation, None));
+    assert_eq!(
+        refused_draws().map_err(|error| error.to_string()),
+        Ok(expected.to_vec()),
+        "codes, operations and object numbers"
     );
 }
 

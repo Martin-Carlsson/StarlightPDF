@@ -62,7 +62,7 @@ The callback gets `done` and `total` in units the operation chooses. A `total` o
 | JavaScript | `type Progress = (done: number, total: number) => boolean`                  | exactly `true`          |
 | Python     | `Callable[[int, int], bool]`                                                | exactly `True`          |
 
-Any other return value cancels, so an `async` function cancels in JavaScript: it returns a `Promise`, not `true`. Pass it as the operation's argument right after the sink, or first when there is no sink: `None` in Rust, `null` or nothing in JavaScript, `None` or nothing in Python.
+Any other return value cancels, so an `async` function cancels in JavaScript: it returns a `Promise`, not `true`. Pass it as the operation's argument right after the sink or image, or first when there is neither: `None` in Rust, `null` or nothing in JavaScript, `None` or nothing in Python.
 
 The callback must not change the document the operation works on.
 
@@ -73,11 +73,13 @@ The callback must not change the document the operation works on.
 | [`Document.save`](/docs/features/save)                  | Work of the save.                              |
 | [`Page.render`](/docs/features/render)                  | Image rows; 0 of 0 while the page is prepared. |
 | [`Document.apply_redactions`](/docs/features/redaction) | Work of the redaction.                         |
+| [`Document.impose`](/docs/features/arrange)             | Sheets.                                        |
+| [`Document.stamp`](/docs/features/drawing)              | Pages stamped.                                 |
 | [`Document.convert_to`](/docs/features/text)            | Pages.                                         |
 
 ## Cancelling
 
-Return anything but true. The operation stops at its next check and fails `Cancelled`. A cancelled `apply_redactions` leaves the document unchanged. A cancelled save to a file leaves the previous file intact; a memory or append sink may already hold part of the output, so discard it.
+Return anything but true. The operation stops at its next check and fails `Cancelled`. A cancelled `apply_redactions` or `stamp` leaves the document unchanged. A cancelled save to a file leaves the previous file intact; a memory or append sink may already hold part of the output, so discard it.
 
 ```rust
 use std::io::{self, Write as _};
@@ -162,5 +164,5 @@ Without it, `crossOriginIsolated` is false: `Sink.fromAppend`, and an operation 
 
 ## Limits
 
-- Only `save`, `render`, `apply_redactions` and `convert_to` take a progress callback today. The other Rust operations that declare one fail `NotImplemented`; see [Not yet implemented](/docs/reference/unimplemented).
+- Only `save`, `render`, `apply_redactions`, `impose`, `stamp` and `convert_to` take a progress callback today. The other Rust operations that declare one fail `NotImplemented`; see [Not yet implemented](/docs/reference/unimplemented).
 - There is no async core and no cancellation token: cancel from the callback.

@@ -81,6 +81,7 @@ The two JavaScript entry points have the same API; the one without rendering dow
 - `Page.blocks`
 - `Document.convert_to`
 - `Page.draw_text`
+- `Document.stamp` with `text`
 - `Document.apply_redactions` when a page in scope has a redaction mark
 - `Document.save` with `color_space`, `image_quality`, `image_resolution` or the `SubsetFonts` optimization
 - `Signature.verify`, `Document.prepare_signature` and `PendingSignature.to_sign`, `finalize`, without signing

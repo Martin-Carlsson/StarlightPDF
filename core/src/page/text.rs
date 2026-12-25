@@ -3,7 +3,7 @@
 use stringprep::tables::bidi_r_or_al;
 
 use super::Page;
-use super::append::{Resource, append, opacity};
+use super::append::{Resource, Stamp, append, opacity};
 use super::display::decimal;
 use super::path::{FARTHEST, coloured, is_gradient, measured};
 use crate::drawing::{Align, BlendMode, DrawTextOptions, TextDirection};
@@ -57,6 +57,8 @@ struct Line<'text> {
 struct Metrics {
     /// Each code's advance, [`EM`] units an em.
     advances: Vec<Option<i64>>,
+    /// The bottom of its `FontBBox`, in the same units.
+    bottom: i128,
     /// The top of its `FontBBox`, in the same units.
     top: i128,
 }
@@ -86,9 +88,10 @@ impl Metrics {
             let glyph = program.named(Base::WinAnsi.glyph_name(code)?)?;
             program.advance(glyph).ok().map(|found| found.0)
         };
-        let [_, _, _, top] = program.bbox()?;
+        let [_, bottom, _, top] = program.bbox()?;
         Some(Self {
             advances: (0..=u8::MAX).map(advance).collect(),
+            bottom: i128::from(bottom >> 16_u32),
             top: i128::from(top >> 16_u32),
         })
     }
@@ -129,72 +132,142 @@ impl Metrics {
     }
 }
 
+/// How text is written, checked.
+pub(super) struct Writer {
+    /// How its lines align.
+    align: Align,
+    /// The operators that set its colour.
+    colour: String,
+    /// The font's name.
+    font: String,
+    /// Where it goes.
+    layout: Layout,
+    /// What lays it out.
+    metrics: Metrics,
+    /// Its opacity.
+    opacity: f64,
+    /// The operation errors name.
+    operation: &'static str,
+}
+
+impl Writer {
+    /// Writes on `page` the `lines` [`Self::lines`] gave, as `stamp` says where given.
+    ///
+    /// # Errors
+    ///
+    /// As [`append`].
+    pub(super) fn append(
+        &self,
+        page: &Page,
+        lines: &str,
+        stamp: Option<Stamp<'_, '_>>,
+    ) -> Result<(), PdfError> {
+        let entries = [
+            ("Type", "Font"),
+            ("Subtype", "Type1"),
+            ("BaseFont", self.font.as_str()),
+            ("Encoding", "WinAnsiEncoding"),
+        ];
+        let dictionary = || {
+            let own = entries.map(|(key, value)| (key.into(), Object::Name(value.into())));
+            page.overlay
+                .add(Object::Dictionary(own.into()), self.operation)
+                .map(Object::Reference)
+        };
+        // Draws share a font: a render's work limit ends at some 700.
+        let same = |object: &Object| {
+            matches!(*object, Object::Dictionary(ref held) if held.len() == entries.len())
+                && entries.iter().all(|&(key, value)| {
+                    matches!(object.get(key.as_bytes()), Some(Object::Name(name)) if name == value.as_bytes())
+                })
+        };
+        append(
+            page,
+            self.operation,
+            (self.opacity, BlendMode::Normal),
+            (
+                &format!("{}BT /", self.colour),
+                &format!(" {} Tf\n{lines}ET", decimal(self.layout.size)),
+            ),
+            Some(&Resource {
+                category: b"Font",
+                count: 1,
+                make: &dictionary,
+                prefix: "F",
+                same: Some(&same),
+            }),
+            stamp,
+        )
+    }
+
+    /// The operators that show the lines of `text`, and the width and height of its characters'
+    /// boxes, where its first and last lines have any.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Unsupported`] for a character `WinAnsiEncoding` lacks, [`ErrorCode::InvalidArgument`] where a line starts past [`FARTHEST`].
+    pub(super) fn lines(&self, text: &str) -> Result<(String, [i128; 2]), PdfError> {
+        let codes = self
+            .metrics
+            .codes(text)
+            .ok_or_else(|| PdfError::new(ErrorCode::Unsupported, self.operation))?;
+        shown_lines(&self.metrics, &codes, &self.layout, self.align)
+            .ok_or_else(|| PdfError::new(ErrorCode::InvalidArgument, self.operation))
+    }
+
+    /// Checks `options`, their text only for its direction, for `operation`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotImplemented`] for a font other than the twelve standard Latin ones, `fallback`, a gradient or text not left to right, [`ErrorCode::InvalidArgument`] for a colour that does not parse, an opacity outside 0 to 1, or a number negative, too large or not finite.
+    pub(super) fn new(
+        options: &DrawTextOptions,
+        operation: &'static str,
+    ) -> Result<Self, PdfError> {
+        let refused = |code| move || PdfError::new(code, operation);
+        let font = if options.font.is_empty() {
+            "Helvetica"
+        } else {
+            &options.font
+        };
+        let leftward = match options.direction {
+            TextDirection::Auto => options.text.contains(bidi_r_or_al),
+            TextDirection::LeftToRight => false,
+            TextDirection::RightToLeft | TextDirection::Vertical => true,
+        };
+        let face = latin(font.as_bytes())
+            .filter(|_face| {
+                !leftward && options.fallback.is_empty() && !is_gradient(&options.color)
+            })
+            .ok_or_else(refused(ErrorCode::NotImplemented))?;
+        let shown = opacity(options.opacity, operation)?;
+        let invalid = refused(ErrorCode::InvalidArgument);
+        let colour = coloured(&options.color, ["rg", "k"]).ok_or_else(&invalid)?;
+        let mut layout = placed(options).ok_or_else(&invalid)?;
+        let metrics = Metrics::of(face).ok_or_else(refused(ErrorCode::Unsupported))?;
+        layout.baseline = layout
+            .baseline
+            .saturating_add(points(metrics.top, layout.size));
+        Ok(Self {
+            align: options.align,
+            colour,
+            font: font.into(),
+            layout,
+            metrics,
+            opacity: shown,
+            operation,
+        })
+    }
+}
+
 /// Draws on `page` as `options` say.
 ///
 /// # Errors
 ///
-/// [`ErrorCode::NotImplemented`] for a font other than the twelve standard Latin ones, `fallback`, a gradient or text not left to right, [`ErrorCode::InvalidArgument`] for a colour that does not parse, an opacity outside 0 to 1, or a number negative, too large or not finite, or that puts a line too far, [`ErrorCode::Unsupported`] for a character `WinAnsiEncoding` lacks, else as [`append`].
+/// As [`Writer::new`], [`Writer::lines`] and [`append`].
 pub(super) fn draw(page: &Page, options: &DrawTextOptions) -> Result<(), PdfError> {
-    let refused = |code| move || PdfError::new(code, DRAW);
-    let font = if options.font.is_empty() {
-        "Helvetica"
-    } else {
-        &options.font
-    };
-    let leftward = match options.direction {
-        TextDirection::Auto => options.text.contains(bidi_r_or_al),
-        TextDirection::LeftToRight => false,
-        TextDirection::RightToLeft | TextDirection::Vertical => true,
-    };
-    let face = latin(font.as_bytes())
-        .filter(|_face| !leftward && options.fallback.is_empty() && !is_gradient(&options.color))
-        .ok_or_else(refused(ErrorCode::NotImplemented))?;
-    let shown = opacity(options.opacity, DRAW)?;
-    let invalid = refused(ErrorCode::InvalidArgument);
-    let colour = coloured(&options.color, ["rg", "k"]).ok_or_else(&invalid)?;
-    let mut layout = placed(options).ok_or_else(&invalid)?;
-    let unsupported = refused(ErrorCode::Unsupported);
-    let metrics = Metrics::of(face).ok_or_else(&unsupported)?;
-    let codes = metrics.codes(&options.text).ok_or_else(&unsupported)?;
-    layout.baseline = layout
-        .baseline
-        .saturating_add(points(metrics.top, layout.size));
-    let lines = shown_lines(&metrics, &codes, &layout, options.align).ok_or_else(&invalid)?;
-    let entries = [
-        ("Type", "Font"),
-        ("Subtype", "Type1"),
-        ("BaseFont", font),
-        ("Encoding", "WinAnsiEncoding"),
-    ];
-    let dictionary = || {
-        let own = entries.map(|(key, value)| (key.into(), Object::Name(value.into())));
-        page.overlay
-            .add(Object::Dictionary(own.into()), DRAW)
-            .map(Object::Reference)
-    };
-    // Draws share a font: a render's work limit ends at some 700.
-    let same = |object: &Object| {
-        matches!(*object, Object::Dictionary(ref held) if held.len() == entries.len())
-            && entries.iter().all(|&(key, value)| {
-                matches!(object.get(key.as_bytes()), Some(Object::Name(name)) if name == value.as_bytes())
-            })
-    };
-    append(
-        page,
-        DRAW,
-        (shown, BlendMode::Normal),
-        (
-            &format!("{colour}BT /"),
-            &format!(" {} Tf\n{lines}ET", decimal(layout.size)),
-        ),
-        Some(&Resource {
-            category: b"Font",
-            count: 1,
-            make: &dictionary,
-            prefix: "F",
-            same: Some(&same),
-        }),
-    )
+    let writer = Writer::new(options, DRAW)?;
+    writer.append(page, &writer.lines(&options.text)?.0, None)
 }
 
 /// Where `options` put text, its first baseline at the top; none for a number negative, too large
@@ -225,8 +298,14 @@ fn points(units: i128, size: i128) -> i128 {
         .unwrap_or_default()
 }
 
-/// The operators that show the lines of `codes`; none where one starts past [`FARTHEST`].
-fn shown_lines(metrics: &Metrics, codes: &[u8], layout: &Layout, align: Align) -> Option<String> {
+/// The operators that show the lines of `codes`, the width of the widest and the height from the
+/// first's top to the last's bottom; none where one starts past [`FARTHEST`].
+fn shown_lines(
+    metrics: &Metrics,
+    codes: &[u8],
+    layout: &Layout,
+    align: Align,
+) -> Option<(String, [i128; 2])> {
     // At size 0 all fits.
     let limit = layout.width.map_or(i128::MAX, |width| {
         width
@@ -238,10 +317,16 @@ fn shown_lines(metrics: &Metrics, codes: &[u8], layout: &Layout, align: Align) -
     for paragraph in codes.split(|code| *code == FEED) {
         metrics.wrap(paragraph, limit, &mut lines);
     }
-    let room = layout.width.unwrap_or_else(|| {
-        let widest = lines.iter().map(|line| line.units).max();
-        points(widest.unwrap_or_default(), layout.size)
-    });
+    let widest = lines.iter().map(|line| line.units).max();
+    let width = points(widest.unwrap_or_default(), layout.size);
+    let height = i128::try_from(lines.len().saturating_sub(1))
+        .ok()?
+        .saturating_mul(layout.leading)
+        .saturating_add(points(
+            metrics.top.saturating_sub(metrics.bottom),
+            layout.size,
+        ));
+    let room = layout.width.unwrap_or(width);
     let near = |place: i128| (place.saturating_abs() <= FARTHEST).then_some(place);
     let mut out = String::new();
     let mut baseline = layout.baseline;
@@ -281,5 +366,5 @@ fn shown_lines(metrics: &Metrics, codes: &[u8], layout: &Layout, align: Align) -
         }
         baseline = baseline.saturating_add(layout.leading);
     }
-    Some(out)
+    Some((out, [width, height]))
 }

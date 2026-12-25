@@ -6,7 +6,7 @@ use alloc::sync::Arc;
 use core::iter;
 
 use super::Page;
-use super::append::{Resource, append, opacity};
+use super::append::{Resource, Stamp, append, opacity};
 use super::display::{Affine, SCALE, decimal, fixed};
 use crate::drawing::{BlendMode, DrawImageOptions};
 use crate::input::Source;
@@ -81,78 +81,129 @@ impl Produce for Part {
     }
 }
 
-/// Draws the image file in `source` on `page` as `options` say (ISO 32000-2:2020, 8.8, 8.9.5): an
-/// image `XObject` painted as [`append`] does.
+/// An image file read, and how it is drawn, checked.
+pub(super) struct Picture {
+    /// The image.
+    image: Arc<Image>,
+    /// Its opacity.
+    opacity: f64,
+    /// The operation errors name.
+    operation: &'static str,
+    /// The Exif orientation it is shown in.
+    orientation: u8,
+    /// Its displayed width and height.
+    sides: [i128; 2],
+}
+
+impl Picture {
+    /// Draws it on `page` with its top-left corner at `corner`, as `stamp` says where given
+    /// (ISO 32000-2:2020, 8.8, 8.9.5): an image `XObject` painted as [`append`] does.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] for a placement past the fixed-point range, else as [`xobject`] and [`append`].
+    pub(super) fn append(
+        &self,
+        page: &Page,
+        corner: [i128; 2],
+        stamp: Option<Stamp<'_, '_>>,
+    ) -> Result<(), PdfError> {
+        let placed = place(self.orientation, self.sides, corner)
+            .ok_or_else(|| PdfError::new(ErrorCode::LimitExceeded, self.operation))?;
+        append(
+            page,
+            self.operation,
+            (self.opacity, BlendMode::Normal),
+            (&format!("{} cm /", placed.map(decimal).join(" ")), " Do"),
+            Some(&Resource {
+                category: b"XObject",
+                count: 3,
+                make: &|| {
+                    xobject(&page.overlay, &self.image, self.operation).map(Object::Reference)
+                },
+                prefix: "Im",
+                same: None,
+            }),
+            stamp,
+        )
+    }
+
+    /// Reads the image file in `source`, to draw as `options` say, their corner apart, for the
+    /// operation of `objects`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::InvalidArgument`] for a size not positive, not finite or out of range, an opacity outside 0 to 1, or a `frame` other than 0, [`ErrorCode::NotSeekable`] for a forward-only source, [`ErrorCode::Unsupported`] for an image format or feature not read, [`ErrorCode::Malformed`] for a damaged image file or, under strict, an ICC profile not of its colour space, [`ErrorCode::LimitExceeded`] past a limit or the fixed-point range, [`ErrorCode::Io`] if a source fails, [`ErrorCode::BudgetExceeded`] out of memory.
+    pub(super) fn read(
+        objects: Objects<'_>,
+        source: &Source,
+        options: &DrawImageOptions,
+    ) -> Result<Self, PdfError> {
+        let operation = objects.operation();
+        let invalid = || PdfError::new(ErrorCode::InvalidArgument, operation);
+        let length = |given: Option<f64>| {
+            given
+                .map(|value| fixed(value).filter(|units| *units > 0).ok_or_else(invalid))
+                .transpose()
+        };
+        let size = (length(options.width)?, length(options.height)?);
+        if options.frame != 0 {
+            return Err(invalid());
+        }
+        let shown = opacity(options.opacity, operation)?;
+        let image = raster::read(source, options.format, objects.decoded_limit())?;
+        if image.dropped_profile() {
+            objects.deviation(
+                "8.6.5.5",
+                "an image's ICC profile is not of its colour space; the device space applies",
+                None,
+                None,
+            )?;
+        }
+        let orientation = if options.ignore_orientation {
+            1
+        } else {
+            image.orientation()
+        };
+        let sides = sides(&image, orientation, size)
+            .ok_or_else(|| PdfError::new(ErrorCode::LimitExceeded, operation))?;
+        Ok(Self {
+            image: Arc::new(image),
+            opacity: shown,
+            operation,
+            orientation,
+            sides,
+        })
+    }
+
+    /// Its displayed width and height.
+    pub(super) const fn sides(&self) -> [i128; 2] {
+        self.sides
+    }
+}
+
+/// Draws the image file in `source` on `page` as `options` say.
 ///
 /// # Errors
 ///
-/// [`ErrorCode::InvalidArgument`] for a size not positive, a corner or size not finite or out of range, an opacity outside 0 to 1, or a `frame` other than 0, [`ErrorCode::NotSeekable`] for a forward-only source, [`ErrorCode::Unsupported`] for an image format or feature not read, [`ErrorCode::Malformed`] for a damaged image file or, under strict, an ICC profile not of its colour space, [`ErrorCode::LimitExceeded`] past a limit or a placement past the fixed-point range, [`ErrorCode::Io`] if a source fails, else as [`append`].
+/// [`ErrorCode::InvalidArgument`] for a corner not finite or out of range, else as [`Picture::read`] and [`Picture::append`].
 pub(super) fn draw(
     page: &Page,
     source: &Source,
     options: &DrawImageOptions,
 ) -> Result<(), PdfError> {
-    let invalid = || PdfError::new(ErrorCode::InvalidArgument, DRAW);
-    let length = |given: Option<f64>| {
-        given
-            .map(|value| fixed(value).filter(|units| *units > 0).ok_or_else(invalid))
-            .transpose()
+    let [Some(left), Some(top)] = [options.x, options.y].map(fixed) else {
+        return Err(PdfError::new(ErrorCode::InvalidArgument, DRAW));
     };
-    let size = (length(options.width)?, length(options.height)?);
-    let corner = [options.x, options.y].map(fixed);
-    let [Some(left), Some(top)] = corner else {
-        return Err(invalid());
-    };
-    if options.frame != 0 {
-        return Err(invalid());
-    }
-    let shown = opacity(options.opacity, DRAW)?;
-    let objects = page.store.objects(DRAW);
-    let image = raster::read(source, options.format, objects.decoded_limit())?;
-    if image.dropped_profile() {
-        objects.deviation(
-            "8.6.5.5",
-            "an image's ICC profile is not of its colour space; the device space applies",
-            None,
-            None,
-        )?;
-    }
-    let orientation = if options.ignore_orientation {
-        1
-    } else {
-        image.orientation()
-    };
-    let placed = place(&image, orientation, size, (left, top))
-        .ok_or_else(|| PdfError::new(ErrorCode::LimitExceeded, DRAW))?;
-    let shared = Arc::new(image);
-    let painted = Resource {
-        category: b"XObject",
-        count: 3,
-        make: &|| xobject(&page.overlay, &shared).map(Object::Reference),
-        prefix: "Im",
-        same: None,
-    };
-    append(
-        page,
-        DRAW,
-        (shown, BlendMode::Normal),
-        (&format!("{} cm /", placed.map(decimal).join(" ")), " Do"),
-        Some(&painted),
-    )
+    Picture::read(page.store.objects(DRAW), source, options)?.append(page, [left, top], None)
 }
 
-/// The `cm` operands that paint the unit square as `image` shown in Exif `orientation`
+/// The `cm` operands that paint the unit square as an image shown in Exif `orientation`
 /// (CIPA DC-008-2019, 4.6.4 A).
 ///
-/// Its top-left corner at `corner` and `size` points on the page as displayed; `None` past the
-/// fixed-point range.
-fn place(
-    image: &Image,
-    orientation: u8,
-    size: (Option<i128>, Option<i128>),
-    corner: (i128, i128),
-) -> Option<Affine> {
-    let (columns, rows) = (i128::from(image.width()), i128::from(image.height()));
+/// Its top-left corner at `corner` and of the `sides` across and down on the page as displayed;
+/// `None` past the fixed-point range.
+fn place(orientation: u8, [width, height]: [i128; 2], [left, top]: [i128; 2]) -> Option<Affine> {
     // The displayed fraction across and down, constant, u and v terms, of unit square u, v,
     // whose top row v = 1 holds the stored first row (8.9.4).
     let (across, down): ([i128; 3], [i128; 3]) = match orientation {
@@ -165,18 +216,6 @@ fn place(
         8 => ([1, 0, -1], [1, -1, 0]),
         _ => ([0, 1, 0], [1, 0, -1]),
     };
-    let (wide, high) = if orientation >= 5 {
-        (rows, columns)
-    } else {
-        (columns, rows)
-    };
-    let ratio = |given: i128, by: i128, over: i128| given.checked_mul(by)?.checked_div(over);
-    let (width, height) = match size {
-        (Some(width), Some(height)) => (width, height),
-        (Some(width), None) => (width, ratio(width, high, wide)?),
-        (None, Some(height)) => (ratio(height, wide, high)?, height),
-        (None, None) => (wide.checked_mul(SCALE)?, high.checked_mul(SCALE)?),
-    };
     let terms = |start: i128, side: i128, fractions: [i128; 3]| -> Option<[i128; 3]> {
         let [constant, along_u, along_v] = fractions;
         Some([
@@ -185,9 +224,27 @@ fn place(
             side.checked_mul(along_v)?,
         ])
     };
-    let [x0, xu, xv] = terms(corner.0, width, across)?;
-    let [y0, yu, yv] = terms(corner.1, height, down)?;
+    let [x0, xu, xv] = terms(left, width, across)?;
+    let [y0, yu, yv] = terms(top, height, down)?;
     Some([xu, yu, xv, yv, x0, y0])
+}
+
+/// The width and height of `image` shown in Exif `orientation`: those of `size`, one given keeping
+/// the ratio, none at 72 DPI; `None` past the fixed-point range.
+fn sides(image: &Image, orientation: u8, size: (Option<i128>, Option<i128>)) -> Option<[i128; 2]> {
+    let (columns, rows) = (i128::from(image.width()), i128::from(image.height()));
+    let (wide, high) = if orientation >= 5 {
+        (rows, columns)
+    } else {
+        (columns, rows)
+    };
+    let ratio = |given: i128, by: i128, over: i128| given.checked_mul(by)?.checked_div(over);
+    Some(match size {
+        (Some(width), Some(height)) => [width, height],
+        (Some(width), None) => [width, ratio(width, high, wide)?],
+        (None, Some(height)) => [ratio(height, wide, high)?, height],
+        (None, None) => [wide.checked_mul(SCALE)?, high.checked_mul(SCALE)?],
+    })
 }
 
 /// Adds `shared` as an image `XObject`, with its soft mask and ICC profile, its data read from the
@@ -196,7 +253,11 @@ fn place(
 /// # Errors
 ///
 /// [`ErrorCode::Malformed`] for a palette of fewer than three bytes, [`ErrorCode::LimitExceeded`] out of object numbers.
-fn xobject(overlay: &Overlay, shared: &Arc<Image>) -> Result<ObjectId, PdfError> {
+fn xobject(
+    overlay: &Overlay,
+    shared: &Arc<Image>,
+    operation: &'static str,
+) -> Result<ObjectId, PdfError> {
     let part = |kind| {
         Data::Produced(Arc::new(Part {
             image: Arc::clone(shared),
@@ -212,7 +273,7 @@ fn xobject(overlay: &Overlay, shared: &Arc<Image>) -> Result<ObjectId, PdfError>
             if profile.compressed() {
                 entries.push(entry(b"Filter", name(b"FlateDecode")));
             }
-            let stream = overlay.add(Object::Stream(entries, part(Kind::Profile)), DRAW)?;
+            let stream = overlay.add(Object::Stream(entries, part(Kind::Profile)), operation)?;
             Object::Array(vec![name(b"ICCBased"), Object::Reference(stream)])
         }
         None => name(match components {
@@ -228,7 +289,7 @@ fn xobject(overlay: &Overlay, shared: &Arc<Image>) -> Result<ObjectId, PdfError>
                 .checked_div(3)
                 .and_then(|entries| entries.checked_sub(1))
                 .and_then(|high| i64::try_from(high).ok())
-                .ok_or_else(|| PdfError::new(ErrorCode::Malformed, DRAW))?;
+                .ok_or_else(|| PdfError::new(ErrorCode::Malformed, operation))?;
             Object::Array(vec![
                 name(b"Indexed"),
                 base,
@@ -262,7 +323,7 @@ fn xobject(overlay: &Overlay, shared: &Arc<Image>) -> Result<ObjectId, PdfError>
     }
     if let Some((mask_bits, _)) = shared.mask() {
         let mask = head(name(b"DeviceGray"), Object::Integer(i64::from(mask_bits)));
-        let stream = overlay.add(Object::Stream(mask, part(Kind::Mask)), DRAW)?;
+        let stream = overlay.add(Object::Stream(mask, part(Kind::Mask)), operation)?;
         entries.push(entry(b"SMask", Object::Reference(stream)));
     }
     match shared.filter() {
@@ -281,5 +342,5 @@ fn xobject(overlay: &Overlay, shared: &Arc<Image>) -> Result<ObjectId, PdfError>
         }
         None => {}
     }
-    overlay.add(Object::Stream(entries, part(Kind::Data)), DRAW)
+    overlay.add(Object::Stream(entries, part(Kind::Data)), operation)
 }

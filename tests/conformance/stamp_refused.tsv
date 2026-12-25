@@ -1,0 +1,17 @@
+# operation	arguments	expected
+# stamp as stamp_text.tsv says.
+# Text and an image; neither
+stamp	tests/corpus/stamp/pages.pdf	text=A	image=tests/corpus/images/baseline-rgb.jpg	InvalidArgument
+stamp	tests/corpus/stamp/pages.pdf	anchor=Top	InvalidArgument
+# What draw_text refuses
+stamp	tests/corpus/stamp/pages.pdf	text=A	color=black	InvalidArgument
+stamp	tests/corpus/stamp/pages.pdf	text=A	opacity=1.1	InvalidArgument
+stamp	tests/corpus/stamp/pages.pdf	text=A	font_size=-1	InvalidArgument
+# What draw_image refuses
+stamp	tests/corpus/stamp/pages.pdf	image=tests/corpus/images/baseline-rgb.jpg	opacity=-0.1	InvalidArgument
+stamp	tests/corpus/stamp/pages.pdf	image=tests/corpus/images/baseline-rgb.jpg	width=0	InvalidArgument
+stamp	tests/corpus/stamp/pages.pdf	image=tests/corpus/images/baseline-rgb.jpg	height=-1	InvalidArgument
+stamp	tests/corpus/stamp/pages.pdf	image=tests/corpus/images/damaged.png	Malformed
+# A number not finite
+stamp	tests/corpus/stamp/pages.pdf	image=tests/corpus/images/baseline-rgb.jpg	margin=NaN	InvalidArgument
+stamp	tests/corpus/stamp/pages.pdf	image=tests/corpus/images/baseline-rgb.jpg	degrees=Infinity	InvalidArgument
