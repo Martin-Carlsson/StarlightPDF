@@ -50,7 +50,7 @@ use starlightpdf::arrange::{
 };
 use starlightpdf::document::{CloseOptions, CreateOptions, OpenOptions, PageOptions, SaveOptions};
 use starlightpdf::drawing::{DrawImageOptions, DrawPathOptions, DrawTextOptions, EditTextOptions};
-use starlightpdf::edit::{ApplyRedactionsOptions, StampOptions};
+use starlightpdf::edit::{ApplyRedactionsOptions, ReplaceTextOptions, StampOptions};
 use starlightpdf::extract::{BlocksOptions, ConvertToOptions, SearchOptions, TextOptions};
 use starlightpdf::fonts::AddFontOptions;
 use starlightpdf::forms::{DeleteFieldOptions, SetValueOptions};
@@ -753,6 +753,33 @@ impl Document {
                 &made,
             )
             .map(PendingSignature)
+            .map_err(|error| to_js(&error))
+    }
+
+    /// Replaces the matches of `query`, reporting to callback `progress` of the JavaScript table, with the
+    /// `ReplaceTextOptions` fields of `options`; how many. `pages` unset is all, empty none.
+    ///
+    /// # Errors
+    ///
+    /// The core's, as details; `InvalidArgument` for an integer out of range; a `TypeError` for a wrong option.
+    #[wasm_bindgen(js_name = replaceText)]
+    pub fn replace_text(&self, progress: Option<u32>, options: &JsValue) -> Result<u64, JsValue> {
+        // First, so the table forgets the callback whatever fails.
+        let callback = progress.map(|id| Callback { id });
+        let made = options!(|key| ReplaceTextOptions {
+            case_sensitive: flag(options, key, false)?,
+            fallback: strings(options, key)?,
+            pages: pages(options, key, "Document.replaceText")?,
+            query: text(options, key)?.unwrap_or_default(),
+            regex: flag(options, key, false)?,
+            replacement: text(options, key)?.unwrap_or_default(),
+            whole_words: flag(options, key, false)?,
+        });
+        self.0
+            .replace_text(
+                callback.as_ref().map::<&dyn Progress, _>(|held| held),
+                &made,
+            )
             .map_err(|error| to_js(&error))
     }
 

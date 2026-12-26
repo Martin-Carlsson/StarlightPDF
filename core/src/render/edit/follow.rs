@@ -11,7 +11,6 @@ use crate::objects::ObjectId;
 use crate::overlay::Object;
 use crate::page::display::{Affine, SCALE, display};
 use crate::render::data::wide;
-use crate::render::edit::OPERATION;
 use crate::render::edit::change::{Change, Style};
 use crate::render::edit::plan::{Placed, Plan};
 use crate::render::edit::request::Request;
@@ -96,10 +95,10 @@ impl<T: Clone + Default> Memo<T> {
     /// # Errors
     ///
     /// As [`Held::hold`].
-    fn new(held: &Held) -> Result<Self, PdfError> {
+    fn new(job: &Job<'_>, held: &Held) -> Result<Self, PdfError> {
         Ok(Self {
             found: BTreeMap::new(),
-            held: held.hold(0, OPERATION)?,
+            held: held.hold(0, job.objects.operation())?,
         })
     }
 
@@ -124,7 +123,7 @@ impl<T: Clone + Default> Memo<T> {
                 break known.clone();
             }
             job.spend(RESOLVE_WORK)?;
-            self.held.take(MEMO_BYTES, OPERATION)?;
+            self.held.take(MEMO_BYTES, job.objects.operation())?;
             // Met again, the references do not end.
             let _new: Option<T> = self.found.insert(key, T::default());
             links.push(id);
@@ -555,7 +554,7 @@ impl Text<'_> {
         };
         let left = (plan, again.as_slice(), request);
         let mut alone = Vec::new();
-        held.reserve(&mut alone, view.glyphs.len(), OPERATION)?;
+        held.reserve(&mut alone, view.glyphs.len(), job.objects.operation())?;
         alone.resize(view.glyphs.len(), true);
         for paragraph in 0..view.groups.paragraphs.len() {
             job.spend(CHARACTER_WORK)?;
@@ -581,7 +580,10 @@ impl Text<'_> {
         for (glyph, _) in alone.iter().enumerate().filter(|entry| *entry.1) {
             text.add(job, (glyph, (usize::MAX, glyph), false), left, held)?;
         }
-        held.take(wide(text.spots.len()).saturating_mul(SPOT_BYTES), OPERATION)?;
+        held.take(
+            wide(text.spots.len()).saturating_mul(SPOT_BYTES),
+            job.objects.operation(),
+        )?;
         sort(job, &mut text.characters, |own| {
             (own.center.across, own.center.down, own.spots)
         })?;
@@ -605,7 +607,7 @@ impl Text<'_> {
         };
         let count = wide(items.len());
         self.spend(job, count.saturating_mul(NUMBER_WORK))?;
-        let paid = held.hold(count.saturating_mul(NUMBER_BYTES), OPERATION)?;
+        let paid = held.hold(count.saturating_mul(NUMBER_BYTES), job.objects.operation())?;
         let direct = values.elements(job, value)?;
         let found = numbers(job.objects, &job.overlay, direct)?;
         Ok(found.map(|sides| (sides, paid)))
@@ -691,16 +693,16 @@ pub(super) fn follow(
         return Ok(());
     };
     let matrix = display(objects, overlay, &page)?.matrix;
-    let mut own = held.hold(0, OPERATION)?;
+    let mut own = held.hold(0, job.objects.operation())?;
     let text = Text::new(job, view, edit, &mut own)?;
     let mut known = Known {
-        kinds: Memo::new(held)?,
-        marks: Memo::new(held)?,
-        others: Memo::new(held)?,
-        rects: Memo::new(held)?,
-        values: Memo::new(held)?,
+        kinds: Memo::new(job, held)?,
+        marks: Memo::new(job, held)?,
+        others: Memo::new(job, held)?,
+        rects: Memo::new(job, held)?,
+        values: Memo::new(job, held)?,
     };
-    let (mut done, mut direct) = (Memo::new(held)?, false);
+    let (mut done, mut direct) = (Memo::new(job, held)?, false);
     for item in &mut items {
         text.spend(job, MEMO_WORK)?;
         let mut written = None;

@@ -5,7 +5,7 @@ use starlightpdf::arrange::InsertBlankPageOptions;
 use starlightpdf::document::{CreateOptions, Document, SaveMode, SaveOptions};
 use starlightpdf::drawing::EditTextOptions;
 use starlightpdf::edit::ApplyRedactionsOptions;
-use starlightpdf::extract::{BlockUnit, BlocksOptions, TextOptions};
+use starlightpdf::extract::{BlockUnit, BlocksOptions, SearchOptions, TextOptions};
 use starlightpdf::input::Source;
 use starlightpdf::limits::ResourcePolicy;
 use starlightpdf::page::Page;
@@ -16,7 +16,7 @@ use crate::redact::{self, Area, DEPTH, content_tokens, contents, is_operator, is
 use crate::render::{self, is_code};
 use crate::{
     Case, Failure, OPEN, Object, blocks, entry, failed, fonts, from_bytes, hex, integer, kid,
-    object_at, open, parse, parse_object, reopen, resolve, save_bytes, string_bytes, text,
+    object_at, open, parse, parse_object, reopen, resolve, save_bytes, search, string_bytes, text,
 };
 
 /// The subset tag of the corpus files' own fonts, which a read leaves as it is.
@@ -241,13 +241,15 @@ impl Marks<'_> {
 
 /// What a case asks.
 #[derive(Default)]
-struct Request {
+pub(crate) struct Request {
     /// `at=`.
     at: String,
     /// The edits, in order.
     edits: Vec<Edit>,
     /// `except=`.
     except: Vec<Area>,
+    /// `find=`.
+    find: SearchOptions,
     /// `fit=`.
     fit: Option<u32>,
     /// `index=`.
@@ -256,6 +258,8 @@ struct Request {
     opening: Case,
     /// `page_width=` and `page_height=`.
     page: InsertBlankPageOptions,
+    /// `page_count=`: the pages of a new document; `None`: 1.
+    pages: Option<u32>,
     /// `read=`; empty: `ok`.
     read: String,
     /// `reading_order`.
@@ -271,6 +275,19 @@ struct Request {
 }
 
 impl Request {
+    /// The request of a case of another operation, which gives `steps`, any, and of its keys these `keys`; `None` when
+    /// an argument is bad.
+    pub(crate) fn around(operation: &str, steps: &[&str], keys: &[&str]) -> Option<Self> {
+        let mut request = Self::default();
+        let mut opening = Vec::new();
+        if !steps.is_empty() {
+            request.steps = request.parts(steps, &mut opening, Step::of, Step::set)?;
+        }
+        let parts = request.parts(keys, &mut opening, |_given| (), |_part, _key, _value| None)?;
+        request.opening = parse(operation, &OPEN, &opening).ok()?;
+        (parts.len() == 1).then_some(request)
+    }
+
     /// The request of `args`; `None` when an argument is bad.
     fn of(args: &[&str]) -> Option<Self> {
         let mut request = Self::default();
@@ -341,8 +358,10 @@ impl Request {
                     .map(|item| redact::places(item).map(|place| Area::of(&place)))
                     .collect::<Option<_>>()?;
             }
+            "find" => self.find.query = unescaped(value)?,
             "fit" => self.fit = Some(integer(value)?),
             "index" => self.index = Some(integer(value)?),
+            "page_count" => self.pages = Some(integer(value)?),
             "page_height" => self.page.height = Some(crate::decimal(value)?),
             "page_width" => self.page.width = Some(crate::decimal(value)?),
             "read" => {
@@ -355,6 +374,7 @@ impl Request {
                         | "object"
                         | "pixels"
                         | "render"
+                        | "search"
                         | "text"
                 )
                 .then_some(())?;
@@ -367,21 +387,30 @@ impl Request {
     }
 
     /// Whether the keys go together for a new document, with `blank`, or a PDF.
-    fn sound(&self, blank: bool) -> bool {
+    pub(crate) fn sound(&self, blank: bool) -> bool {
         let has = |key: &str| self.seen.iter().any(|seen| seen == key);
         let read = self.read.as_str();
         has("at") == (read == "object")
             && has("unit") == (read == "blocks")
+            && has("find") == (read == "search")
             && (!has("except") || read == "pixels")
             && (!has("fit") || read == "render")
             && (!has("reading_order") || read == "text")
-            && (blank || !has("page_height") && !has("page_width"))
-            && !(blank && has("index"))
+            && (blank
+                || !["page_count", "page_height", "page_width"]
+                    .into_iter()
+                    .any(has))
+            && !(blank && has("index") && !has("page_count"))
             && self.steps.iter().all(Step::sound)
             && self
                 .edits
                 .iter()
                 .all(|edit| !edit.whole || !edit.fonts.is_empty())
+    }
+
+    /// `read=`; empty: `ok`.
+    pub(crate) fn way(&self) -> &str {
+        &self.read
     }
 }
 
@@ -436,15 +465,15 @@ impl Step {
     }
 }
 
-/// Opens the PDF at `relative`, or makes a new document of one page for `-`, makes `request`'s steps on its page
-/// and, for a new document or after a step, saves and opens it again.
+/// Opens the PDF at `relative`, or makes a new document of `page_count=` pages for `-`, makes `request`'s steps on its
+/// page and, for a new document or after a step, saves and opens it again.
 ///
 /// Without rendering a draw must fail `CapabilityMissing` and leaves the page as it was.
 ///
 /// # Errors
 ///
 /// The failure of the first call that fails, or a case failure if a draw does not fail so without rendering.
-fn begun(relative: &str, request: &Request) -> Result<Document, Failure> {
+pub(crate) fn begun(relative: &str, request: &Request) -> Result<Document, Failure> {
     let blank = relative == "-";
     let document = if blank {
         let policy = request
@@ -454,7 +483,9 @@ fn begun(relative: &str, request: &Request) -> Result<Document, Failure> {
             .map(ResourcePolicy::new)
             .transpose()?;
         let created = Document::create(policy.as_ref(), &CreateOptions::default())?;
-        drop(created.insert_blank_page(&request.page)?);
+        for _ in 0..request.pages.unwrap_or(1) {
+            drop(created.insert_blank_page(&request.page)?);
+        }
         created
     } else {
         open(&from_bytes(relative)?, &request.opening)?
@@ -539,31 +570,11 @@ fn edited(relative: &str, request: &Request, expected: &str) -> Result<String, F
     for edit in &request.edits {
         edit.on(&document, &page, expected)?;
     }
-    let strict = Case {
-        cmaps: request.opening.cmaps.clone(),
-        password: request.opening.password.clone(),
-        strict: true,
-        ..Case::default()
-    };
-    let read = |save: &SaveOptions, way: &str| {
-        resaved(&document, save, &strict, |saved| {
-            shown(saved, request, before.clone(), expected)
-        })
-        .map_err(|failure| fault(way, failure))
-    };
-    let rewritten = read(&SaveOptions::default(), "after a rewrite")?;
-    let updated = read(&incremental(), "after an incremental save")?;
-    if updated == rewritten {
-        Ok(rewritten)
-    } else {
-        Err(Failure::Case(format!(
-            "'{rewritten}' of a rewrite, '{updated}' of an incremental save"
-        )))
-    }
+    read_saved(&document, request, before.as_ref(), expected)
 }
 
 /// `failure` of the step `way` names, as a case failure, so that no expected code hides it.
-fn fault(way: &str, failure: Failure) -> Failure {
+pub(crate) fn fault(way: &str, failure: Failure) -> Failure {
     Failure::Case(match failure {
         Failure::Case(why) => format!("{way}: {why}"),
         Failure::Pdf(error) => format!("{way}: {}", failed(&error, "- object=")),
@@ -571,7 +582,7 @@ fn fault(way: &str, failure: Failure) -> Failure {
 }
 
 /// The options of an incremental save.
-fn incremental() -> SaveOptions {
+pub(crate) fn incremental() -> SaveOptions {
     let mut options = SaveOptions::default();
     options.mode = SaveMode::Incremental;
     options
@@ -611,6 +622,41 @@ fn marked(document: &Document, index: u32) -> Result<String, Failure> {
     })
 }
 
+/// What `request` reads of `document` saved, alike after a rewrite and an incremental save; its page rendered as
+/// `before` before the edits.
+///
+/// # Errors
+///
+/// A case failure, as [`resaved`] and [`shown`] give or if the two saves read differently.
+pub(crate) fn read_saved(
+    document: &Document,
+    request: &Request,
+    before: Option<&Vec<u8>>,
+    expected: &str,
+) -> Result<String, Failure> {
+    let strict = Case {
+        cmaps: request.opening.cmaps.clone(),
+        password: request.opening.password.clone(),
+        strict: true,
+        ..Case::default()
+    };
+    let read = |save: &SaveOptions, way: &str| {
+        resaved(document, save, &strict, |saved| {
+            shown(saved, request, before.cloned(), expected)
+        })
+        .map_err(|failure| fault(way, failure))
+    };
+    let rewritten = read(&SaveOptions::default(), "after a rewrite")?;
+    let updated = read(&incremental(), "after an incremental save")?;
+    if updated == rewritten {
+        Ok(rewritten)
+    } else {
+        Err(Failure::Case(format!(
+            "'{rewritten}' of a rewrite, '{updated}' of an incremental save"
+        )))
+    }
+}
+
 /// What `read=` of `request` gives of `saved`, its marks applied with `redact`, whose page rendered as `before` before the
 /// edits.
 ///
@@ -642,6 +688,10 @@ fn shown(
         }
         "pixels" => redact::same(before, saved, index, &request.except, expected),
         "render" => render::shown_at(saved, index, request.fit, expected),
+        "search" => {
+            let (found, error) = search::hits(saved, &request.find);
+            error.map_or_else(|| Ok(search::listed(&found)), |failure| Err(failure.into()))
+        }
         "text" => {
             let mut options = TextOptions::default();
             options.reading_order = request.reading_order;

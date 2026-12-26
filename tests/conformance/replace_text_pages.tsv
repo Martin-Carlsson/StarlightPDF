@@ -1,0 +1,12 @@
+# operation	arguments	expected
+# replace_text as replace_text.tsv says. pages= limits the call: unset, every page, empty, none
+# Draft on each of three pages, in Courier, 30 wide in 10 points
+replace_text	-	page_count=3	page=0	text=Draft	font=Courier	font_size=10	x=20	y=20	then	page=1	text=Draft	font=Courier	font_size=10	x=20	y=20	then	page=2	text=Draft	font=Courier	font_size=10	x=20	y=20	replace	query=Draft	replacement=Final	read=search	find=Final	3 0 U+0046+U+0069+U+006E+U+0061+U+006C 20 20 30 10.52;1 U+0046+U+0069+U+006E+U+0061+U+006C 20 20 30 10.52;2 U+0046+U+0069+U+006E+U+0061+U+006C 20 20 30 10.52
+replace_text	-	page_count=3	page=0	text=Draft	font=Courier	font_size=10	x=20	y=20	then	page=1	text=Draft	font=Courier	font_size=10	x=20	y=20	then	page=2	text=Draft	font=Courier	font_size=10	x=20	y=20	replace	query=Draft	replacement=Final	pages=	0
+replace_text	-	page_count=3	page=0	text=Draft	font=Courier	font_size=10	x=20	y=20	then	page=1	text=Draft	font=Courier	font_size=10	x=20	y=20	then	page=2	text=Draft	font=Courier	font_size=10	x=20	y=20	replace	query=Draft	replacement=Final	pages=1	read=search	find=Draft	1 0 U+0044+U+0072+U+0061+U+0066+U+0074 20 20 30 10.52;2 U+0044+U+0072+U+0061+U+0066+U+0074 20 20 30 10.52
+# In any order, one listed twice searched once, as in search
+replace_text	-	page_count=3	page=0	text=Draft	font=Courier	font_size=10	x=20	y=20	then	page=1	text=Draft	font=Courier	font_size=10	x=20	y=20	then	page=2	text=Draft	font=Courier	font_size=10	x=20	y=20	replace	query=Draft	replacement=Draft 2	pages=2,0,2	read=search	find=Draft 2	2 0 U+0044+U+0072+U+0061+U+0066+U+0074+U+0020+U+0032 20 20 42 10.52;2 U+0044+U+0072+U+0061+U+0066+U+0074+U+0020+U+0032 20 20 42 10.52
+# edit_shared.tsv describes content-shared.pdf: its two pages share a stream that shows fox, 13 wide, top 27, page 1 another; box is 15
+replace_text	tests/corpus/edit/content-shared.pdf	query=fox	replacement=box	pages=0	read=search	find=box	1 0 U+0062+U+006F+U+0078 20 27 15 10
+replace_text	tests/corpus/edit/content-shared.pdf	query=fox	replacement=box	pages=0	read=search	find=fox	1 1 U+0066+U+006F+U+0078 20 27 13 10;1 U+0066+U+006F+U+0078 20 77 13 10
+replace_text	tests/corpus/edit/content-shared.pdf	query=fox	replacement=box	read=search	find=box	3 0 U+0062+U+006F+U+0078 20 27 15 10;1 U+0062+U+006F+U+0078 20 27 15 10;1 U+0062+U+006F+U+0078 20 77 15 10

@@ -20,9 +20,11 @@ use crate::compliance::{
     TagOptions, ValidateOptions,
 };
 use crate::decryption::Protection;
-use crate::edit::{ApplyRedactionsOptions, FlattenOptions, ReplaceTextOptions, StampOptions};
+use crate::edit::{
+    ApplyRedactionsOptions, FlattenOptions, REPLACE, ReplaceTextOptions, StampOptions,
+};
 use crate::extract::{
-    ConvertToOptions, Hits, OutputFormat, RecognizeOptions, SEARCH, SearchOptions,
+    ConvertToOptions, Hits, OutputFormat, RecognizeOptions, SEARCH, Search, SearchOptions,
 };
 use crate::fonts::{self, AddFontOptions, Font, Fonts};
 use crate::forms::{self, ExportDataOptions, Fields, ImportDataOptions, SetXfaOptions, XfaOptions};
@@ -1267,24 +1269,39 @@ impl Document {
         ))
     }
 
-    /// Replaces text; returns how many matches changed.
-    ///
-    /// Not implemented: fails with [`ErrorCode::NotImplemented`].
+    /// Replaces each match of `query`, those of [`Document::search`] but one over several lines a
+    /// single match, as [`Page::edit_text`] does, in the look of its first character and where it
+    /// starts, a character matched in part whole; returns how many. With `regex`, `$1`, `${name}` and
+    /// `$$` in `replacement` are as the `regex` crate expands them, over the text searched. All or
+    /// nothing.
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::NotImplemented`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`], [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`].
+    /// Those of [`Document::search`] and, for a page with a match, of [`Page::edit_text`] with `replacement` as `text`: [`ErrorCode::NotImplemented`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`], [`ErrorCode::CapabilityMissing`] without rendering built in, [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`] also past a page's work limit, [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     pub fn replace_text(
         &self,
         progress: Option<&dyn Progress>,
         options: &ReplaceTextOptions,
     ) -> Result<u64, PdfError> {
-        let _: Option<&dyn Progress> = progress;
-        let _: &ReplaceTextOptions = options;
-        Err(PdfError::new(
-            ErrorCode::NotImplemented,
-            "Document::replace_text",
-        ))
+        self.overlay.ensure_open(REPLACE)?;
+        let asked = SearchOptions {
+            case_sensitive: options.case_sensitive,
+            pages: options.pages.clone(),
+            query: options.query.clone(),
+            regex: options.regex,
+            whole_words: options.whole_words,
+        };
+        let search = Search::new(&asked, self.page_count()?, REPLACE)?;
+        if search.total() == 0 {
+            return Ok(0);
+        }
+        #[cfg(feature = "rendering")]
+        return render::edit::replace((&self.store, &self.overlay), progress, options, search);
+        #[cfg(not(feature = "rendering"))]
+        {
+            let _: Option<&dyn Progress> = progress;
+            Err(PdfError::new(ErrorCode::CapabilityMissing, REPLACE))
+        }
     }
 
     /// Drops unsaved changes.
