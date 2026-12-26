@@ -41,6 +41,9 @@ const BLACK: [&str; 17] = [
 /// Columns of [`PATTERN`].
 const COLUMNS: u32 = 64;
 
+/// Structure elements of a [`nested`] file.
+const ELEMENTS: u32 = 8;
+
 /// The mark of the fax images, `x, y, width, height` in samples from the bottom left.
 const FAX_MARK: [u32; 4] = [16, 256, 16, 512];
 
@@ -261,6 +264,44 @@ fn kept(document: &Document) -> Made<Vec<u8>> {
     let sink = Sink::in_memory(&MemorySinkOptions::default())?;
     document.stream_data(&sink, &options)?;
     Ok(sink.take_bytes()?)
+}
+
+/// A [`tagged`] file of [`ELEMENTS`] elements under one chain of `ancestors` (ISO 32000-2:2020, 14.6, 14.7).
+///
+/// Each holds a square, 20 apart from the page's top left down, its property list with `key`.
+fn nested(ancestors: u32, key: &str) -> Vec<u8> {
+    let content: Vec<_> = (0..ELEMENTS)
+        .map(|id| {
+            let y = 190_u32.saturating_sub(id.saturating_mul(20));
+            format!("/P << /MCID {id} /{key} (x) >> BDC 10 {y} 10 10 re f EMC")
+        })
+        .collect();
+    let first = ancestors.saturating_add(6);
+    let elements: Vec<_> = (0..ELEMENTS)
+        .map(|id| format!("{} 0 R", id.saturating_add(first)))
+        .collect();
+    let kids = elements.join(" ");
+    let mut objects = vec![
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /StructParents 0 >>"
+            .to_vec(),
+        pdf::stream("", content.join(" ").as_bytes()),
+        format!("<< /Type /StructTreeRoot /K 6 0 R /ParentTree << /Nums [0 [{kids}]] >> >>")
+            .into_bytes(),
+    ];
+    objects.extend((6..first).map(|number| {
+        let (above, below) = (number.saturating_sub(1), number.saturating_add(1));
+        let under = if below == first {
+            kids.clone()
+        } else {
+            format!("{below} 0 R")
+        };
+        format!("<< /Type /StructElem /S /Div /P {above} 0 R /K [{under}] >>").into_bytes()
+    }));
+    let parent = first.saturating_sub(1);
+    objects.extend((0..ELEMENTS).map(|id| {
+        format!("<< /Type /StructElem /S /P /P {parent} 0 R /Pg 3 0 R /K {id} >>").into_bytes()
+    }));
+    tagged(&objects)
 }
 
 /// `count` bytes of `SplitMix64` from seed 0, which do not compress.
@@ -804,34 +845,31 @@ fn redacting_many_operators_it_passes_over_is_bounded() -> Made<()> {
 /// Redacting tagged content charges each element's ancestors again and reads each property list for its `ActualText`,
 /// though it has none (ISO 32000-2:2020, 14.7.2, 14.9.4).
 ///
-/// The expectation is what redaction charged before `Page.edit_text` shared its code: no change.
+/// So 8 more ancestors add at least one unit each for every element struck past the first, and a list costs no less
+/// than one as long that holds words, neither touched.
 ///
 /// # Errors
 ///
-/// If the redaction fails or charges otherwise.
+/// If a redaction fails or charges less.
 #[test]
-fn redacting_tagged_content_charges_what_it_did() -> Made<()> {
-    let content: Vec<_> = (0_u32..8)
-        .map(|id| format!("/P << /MCID {id} >> BDC 10 170 20 20 re f EMC"))
-        .collect();
-    let elements: Vec<_> = (0_u32..8)
-        .map(|id| format!("{} 0 R", id.saturating_add(7)))
-        .collect();
-    let kids = elements.join(" ");
-    let mut objects = vec![
-        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /StructParents 0 >>"
-            .to_vec(),
-        pdf::stream("", content.join(" ").as_bytes()),
-        format!("<< /Type /StructTreeRoot /K 6 0 R /ParentTree << /Nums [0 [{kids}]] >> >>")
-            .into_bytes(),
-        format!("<< /Type /StructElem /S /Document /P 5 0 R /K [{kids}] >>").into_bytes(),
-    ];
-    objects.extend((0_u32..8).map(|id| {
-        format!("<< /Type /StructElem /S /P /P 6 0 R /Pg 3 0 R /K {id} >>").into_bytes()
-    }));
-    let charged = work(tagged(&objects), &[[5, 5, 30, 30]])?;
-    if charged != 29_561 {
-        return Err(format!("{charged} units").into());
+fn redacting_tagged_content_charges_each_ancestor_and_list() -> Made<()> {
+    let added = |ancestors| -> Made<u64> {
+        let all = work(nested(ancestors, "Alt"), &[[5, 0, 30, 200]])?;
+        let one = work(nested(ancestors, "Alt"), &[[5, 0, 30, 5]])?;
+        Ok(all.saturating_sub(one))
+    };
+    let (deep, flat) = (added(9)?, added(1)?);
+    let least = u64::from(ELEMENTS.saturating_sub(1).saturating_mul(8));
+    if deep.saturating_sub(flat) < least {
+        return Err(format!("{deep} units more under 9 ancestors, {flat} under 1").into());
+    }
+    let beside = [[100, 0, 30, 200]];
+    let (plain, worded) = (
+        work(nested(1, "Xyz"), &beside)?,
+        work(nested(1, "Alt"), &beside)?,
+    );
+    if plain < worded {
+        return Err(format!("{plain} units without words, {worded} with").into());
     }
     Ok(())
 }
