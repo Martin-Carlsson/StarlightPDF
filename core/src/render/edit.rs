@@ -9,6 +9,7 @@ mod layout;
 mod paint;
 mod plan;
 mod request;
+mod structure;
 mod tokens;
 mod view;
 mod walk;
@@ -29,7 +30,7 @@ use crate::render::edit::plan::Plan;
 use crate::render::edit::request::Request;
 use crate::render::edit::tokens::Maker;
 use crate::render::edit::view::View;
-use crate::render::edit::walk::{Context, WORDS, extended, rewriting};
+use crate::render::edit::walk::{Context, extended, rewriting};
 use crate::render::geometry::{Area, Matrix};
 use crate::render::grouping::{Glyph, groups, push};
 use crate::render::interpret::Run;
@@ -38,7 +39,7 @@ use crate::render::job::Pace;
 use crate::render::origins::Origins;
 use crate::render::rewrite::content::{Parts, rewritten};
 use crate::render::rewrite::stage::Stage;
-use crate::render::rewrite::structure;
+use crate::render::rewrite::structure::key;
 use crate::store::{Bounds, Held, allowed, work_limit};
 use crate::{ErrorCode, PdfError};
 
@@ -216,7 +217,7 @@ fn written(
         last: None,
         moved: Vec::new(),
         origins,
-        parents: structure::key(job, &dictionary, b"StructParents")?,
+        parents: key(job, &dictionary, b"StructParents")?,
         plan,
         request,
         stage,
@@ -229,13 +230,7 @@ fn written(
     let edits = (&*walked.edits.list, walked.damaged);
     let (mut made, _) = rewritten(job, cx.stage, edits, (&items, &ends.into_inner()))?;
     // A form is one content item, as an annotation is (14.7.5.3).
-    let forms: Vec<_> = cx.elements.iter().map(|&key| (key, None)).collect();
-    structure::clear(
-        job,
-        cx.stage,
-        (&cx.struck, &forms),
-        |_job, _stage, element, _own| Ok(structure::without(element, &WORDS)),
-    )?;
+    structure::clear(job, cx.stage, (&cx.struck, &cx.elements))?;
     structure::moved(job, cx.stage, &cx.moved)?;
     if !walked.added.is_empty() {
         let own = extended(job, run.scope.resources.value(), &walked.added)?;

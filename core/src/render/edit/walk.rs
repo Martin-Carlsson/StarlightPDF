@@ -61,7 +61,7 @@ pub(super) struct Context<'cx> {
     /// The form last copied, which one that becomes the same shares.
     pub last: Option<Last>,
     /// Forms copied: each, its copy and the parent tree keys that lead to it.
-    pub moved: Vec<(ObjectId, Option<ObjectId>, Vec<i64>)>,
+    pub moved: Vec<(ObjectId, ObjectId, Vec<i64>)>,
     /// Where the characters come from.
     pub origins: &'cx Origins,
     /// The `StructParents` key of the content.
@@ -449,7 +449,7 @@ fn form(
     };
     if let Some(reached) = id {
         let keys = element.into_iter().chain(own).collect();
-        cx.moved.push((reached, Some(made), keys));
+        cx.moved.push((reached, made, keys));
     }
     frame.held.take(ADDED, job.objects.operation())?;
     copy::drawn(run, PREFIX, (&mut frame.named, &mut frame.added), made).map(Some)
@@ -613,11 +613,13 @@ fn step(
                 return Err(job.limit());
             }
             let span = (at, operations.input().position());
-            let read = structure::level(run, (name, given), span, &WORDS);
-            let level = match job.tolerate(read, "14.6.2", "a property list is damaged")? {
-                Some(found) => found,
-                None => structure::level(run, (b"BMC", given), span, &WORDS)?,
-            };
+            let read = structure::level(run, (name, given), span);
+            let (mut level, list) =
+                match job.tolerate(read, "14.6.2", "a property list is damaged")? {
+                    Some(found) => found,
+                    None => structure::level(run, (b"BMC", given), span)?,
+                };
+            level.properties = list.filter(|held| structure::worded(held.value(), &WORDS));
             frame.marked.push(level);
         }
         b"EMC" => {

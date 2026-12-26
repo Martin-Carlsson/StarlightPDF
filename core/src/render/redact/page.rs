@@ -22,7 +22,7 @@ use crate::render::interpret::{Caches, Run};
 use crate::render::job::{Job, Pace, WORK_STEP};
 use crate::render::redact::marks::{self, Mark, Marks};
 use crate::render::redact::shared::{self, Ids, Released, held};
-use crate::render::redact::structure::wordless;
+use crate::render::redact::structure::{clear, moved};
 use crate::render::redact::walk::{self, Context, Found, Mode};
 use crate::render::rewrite::content::{Parts, rewritten};
 use crate::render::rewrite::stage::Stage;
@@ -547,8 +547,8 @@ fn redact(
     // A form a mark touched is one content item, as an annotation is (14.7.5.3).
     kept.parents
         .extend(walked.0.elements.iter().map(|&key| (key, None)));
-    structure::clear(job, stage, (&walked.0.struck, &kept.parents), wordless)?;
-    structure::moved(job, stage, &walked.0.moved)?;
+    clear(job, stage, &walked.0.struck, &kept.parents)?;
+    moved(job, stage, &walked.0.moved)?;
     widgets.append(&mut kept.widgets);
     // What still refers to them, on any page, finds null (7.3.10).
     for removed in kept.removed {

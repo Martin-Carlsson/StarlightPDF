@@ -581,6 +581,38 @@ fn redacting_a_flate_or_uncoded_image_charges_each_row() -> Made<()> {
     Ok(())
 }
 
+/// Of a structure element's kid whose `Obj` and `Stm` both name a form a mark meets, only `Obj` names the copy
+/// (ISO 32000-2:2020, 14.7.5.3).
+///
+/// The expectation is what redaction gave before `Page.edit_text` shared its code: no change.
+///
+/// # Errors
+///
+/// If the redaction fails or the kid differs.
+#[test]
+fn redacting_a_form_moves_one_reference_of_a_kid() -> Made<()> {
+    let objects = [
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /XObject << /X 7 0 R >> >> \
+          /Contents 4 0 R >>"
+            .to_vec(),
+        pdf::stream("", b"/X Do"),
+        b"<< /Type /StructTreeRoot /K 6 0 R /ParentTree << /Nums [0 6 0 R] >> >>".to_vec(),
+        b"<< /Type /StructElem /S /P /P 5 0 R /K << /Type /OBJR /Pg 3 0 R /Obj 7 0 R /Stm 7 0 R >> >>".to_vec(),
+        pdf::stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 200 200] /StructParent 0",
+            b"10 170 20 20 re f 100 100 20 20 re f",
+        ),
+    ];
+    let document = redacted(tagged(&objects), None, false, [5, 5, 30, 30])?;
+    let mut element = ObjectOptions::default();
+    element.id.number = 6;
+    let text = document.object(&element)?;
+    if text.contains("/Obj 7 0 R") || !text.contains("/Stm 7 0 R") {
+        return Err(text.into());
+    }
+    Ok(())
+}
+
 /// What redacting holds at once counts against the decoded limit: copies staged, or a soft mask's copy, beside an
 /// image decoded whole (ISO 32000-2:2020, 7.4.7, 7.4.9, 11.6.5.3, 12.5.6.23).
 ///
@@ -769,6 +801,41 @@ fn redacting_many_operators_it_passes_over_is_bounded() -> Made<()> {
     Ok(())
 }
 
+/// Redacting tagged content charges each element's ancestors again and reads each property list for its `ActualText`,
+/// though it has none (ISO 32000-2:2020, 14.7.2, 14.9.4).
+///
+/// The expectation is what redaction charged before `Page.edit_text` shared its code: no change.
+///
+/// # Errors
+///
+/// If the redaction fails or charges otherwise.
+#[test]
+fn redacting_tagged_content_charges_what_it_did() -> Made<()> {
+    let content: Vec<_> = (0_u32..8)
+        .map(|id| format!("/P << /MCID {id} >> BDC 10 170 20 20 re f EMC"))
+        .collect();
+    let elements: Vec<_> = (0_u32..8)
+        .map(|id| format!("{} 0 R", id.saturating_add(7)))
+        .collect();
+    let kids = elements.join(" ");
+    let mut objects = vec![
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /StructParents 0 >>"
+            .to_vec(),
+        pdf::stream("", content.join(" ").as_bytes()),
+        format!("<< /Type /StructTreeRoot /K 6 0 R /ParentTree << /Nums [0 [{kids}]] >> >>")
+            .into_bytes(),
+        format!("<< /Type /StructElem /S /Document /P 5 0 R /K [{kids}] >>").into_bytes(),
+    ];
+    objects.extend((0_u32..8).map(|id| {
+        format!("<< /Type /StructElem /S /P /P 6 0 R /Pg 3 0 R /K {id} >>").into_bytes()
+    }));
+    let charged = work(tagged(&objects), &[[5, 5, 30, 30]])?;
+    if charged != 29_561 {
+        return Err(format!("{charged} units").into());
+    }
+    Ok(())
+}
+
 /// Each test of a sample against a mark's area is charged, so the work grows with the samples times the marks whose
 /// box holds them.
 ///
@@ -780,8 +847,12 @@ fn redacting_many_operators_it_passes_over_is_bounded() -> Made<()> {
 /// If [`work`] fails or the marks add less than one unit per sample and mark more than one.
 #[test]
 fn redaction_charges_each_test_of_a_sample_against_a_mark() -> Result<(), Box<dyn Error>> {
-    let many = work(MARKS)?;
-    let one = work(1)?;
+    // Level, 1 high and across the page, 4 apart.
+    let marks: Vec<_> = (0..MARKS)
+        .map(|mark| [0, mark.saturating_mul(4).saturating_add(100), 400, 1])
+        .collect();
+    let many = work(pdf(), &marks)?;
+    let one = work(pdf(), marks.get(..1).unwrap_or_default())?;
     let added = many.saturating_sub(one);
     let least = u64::from(
         SIDE.saturating_mul(SIDE)
@@ -825,6 +896,18 @@ fn runs(code: &mut String, line: &[i64]) -> Made<()> {
 /// The bytes of `rows` rows of [`COLUMNS`] 1-bit samples.
 fn samples(rows: u32) -> u64 {
     u64::from(rows).saturating_mul(u64::from(COLUMNS.div_ceil(8)))
+}
+
+/// A tagged file of one page, `objects` from 3, the page, on, its structure tree root object 5 (ISO 32000-2:2020, 14.7.2,
+/// 14.8).
+fn tagged(objects: &[Vec<u8>]) -> Vec<u8> {
+    let mut all = vec![
+        b"<< /Type /Catalog /Pages 2 0 R /MarkInfo << /Marked true >> /StructTreeRoot 5 0 R >>"
+            .to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+    ];
+    all.extend_from_slice(objects);
+    pdf::file("1.7", " \n", &all)
 }
 
 /// Codes a row changing colour at `line` two-dimensionally below one changing at `above` (ITU-T T.4, 4.2.1.3).
@@ -898,29 +981,24 @@ fn unmarked_same(copy: &[u8], source: &[u8]) -> Made<()> {
     Ok(())
 }
 
-/// The work units applying `marks` level marks, each 1 high and across the page, 4 apart, charges.
+/// The work units applying `marks`, `x, y, width, height`, to the first page of `file` charges.
 ///
 /// # Errors
 ///
 /// If opening, marking or applying the marks fails.
-fn work(marks: u32) -> Result<u64, Box<dyn Error>> {
+fn work(file: Vec<u8>, marks: &[[u32; 4]]) -> Made<u64> {
     let mut options = BytesSourceOptions::default();
-    options.bytes = Arc::new(pdf());
+    options.bytes = Arc::new(file);
     let document = Document::open(
         &Source::from_bytes(&options)?,
         None,
         &OpenOptions::default(),
     )?;
     let page = document.page(&PageOptions::default())?;
-    for mark in 0..marks {
+    for mark in marks {
         let mut adding = AddAnnotationOptions::default();
         adding.kind = AnnotationKind::Redact;
-        [adding.x, adding.y, adding.width, adding.height] = [
-            0.0_f64,
-            f64::from(mark.saturating_mul(4).saturating_add(100)),
-            400.0_f64,
-            1.0_f64,
-        ];
+        [adding.x, adding.y, adding.width, adding.height] = mark.map(f64::from);
         drop(page.add_annotation(None, &adding)?);
     }
     let start = starlightpdf::work_spent();

@@ -1021,19 +1021,22 @@ fn marked(
             if frame.marked.len() >= job::SAVED {
                 return Err(run.job.limit());
             }
-            let level = structure::level(run, (name, operands), frame.span, &told())?;
+            let (level, list) = structure::level(run, (name, operands), frame.span)?;
             let mut marking = Marking {
                 held: false,
                 level,
                 number: 0,
                 replaces: false,
             };
-            if let Some(list) = marking.level.properties.as_ref()
-                && let Object::String(ref text) =
-                    *data::entry(run.job, list.value(), b"ActualText")?.value()
-            {
-                marking.replaces =
-                    metadata::text(text).contains(|shown: char| !shown.is_whitespace());
+            if let Some(found) = list {
+                if let Object::String(ref text) =
+                    *data::entry(run.job, found.value(), b"ActualText")?.value()
+                {
+                    marking.replaces =
+                        metadata::text(text).contains(|shown: char| !shown.is_whitespace());
+                }
+                marking.level.properties =
+                    Some(found).filter(|held| structure::worded(held.value(), &told()));
             }
             if frame.mode == Mode::Rewrite {
                 cx.levels = cx.levels.saturating_add(1);
@@ -1320,7 +1323,11 @@ pub(super) fn resources_with(
 ) -> Result<Object, PdfError> {
     let job = run.job;
     let base = scope.resources.value();
-    let mut made = base.clone();
+    let mut made = if matches!(*base, Object::Dictionary(_)) {
+        base.clone()
+    } else {
+        Object::Dictionary(Vec::new())
+    };
     let direct = |owner: &Object, key: &[u8]| {
         job.overlay
             .direct(job.objects, owner.get(key).unwrap_or(Object::Null))

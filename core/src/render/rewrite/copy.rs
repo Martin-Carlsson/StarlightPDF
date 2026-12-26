@@ -2,6 +2,7 @@
 //! (ISO 32000-2:2020, 7.8.3, 8.10).
 
 use alloc::collections::BTreeMap;
+use alloc::collections::btree_map::Entry;
 use alloc::sync::Arc;
 
 use crate::PdfError;
@@ -50,21 +51,27 @@ pub(crate) fn adding(
     } else {
         Object::Dictionary(Vec::new())
     };
-    // Each at the place of the last resource it gets.
-    let mut categories = Vec::new();
-    for &(key, _, _) in added.iter().rev() {
-        if !categories.contains(&key) {
-            categories.push(key);
+    // Read in the order of the first resource each gets, set in that of the last.
+    let mut held = BTreeMap::new();
+    for &(key, _, _) in added {
+        if let Entry::Vacant(place) = held.entry(key) {
+            let stored = made.get(key).unwrap_or(Object::Null);
+            let _new: &mut Object = place.insert(job.overlay.direct(job.objects, stored)?);
         }
     }
-    for key in categories.into_iter().rev() {
+    let mut categories = Vec::new();
+    for &(key, _, _) in added.iter().rev() {
+        if let Some(found) = held.remove(key) {
+            categories.push((key, found));
+        }
+    }
+    for (key, found) in categories.into_iter().rev() {
         let given = || added.iter().enumerate().filter(|entry| entry.1.0 == key);
         // The last of a name stays.
         let last: BTreeMap<&[u8], usize> = given()
             .map(|(at, entry)| (entry.1.as_slice(), at))
             .collect();
-        let held = made.get(key).unwrap_or(Object::Null);
-        let mut entries = match job.overlay.direct(job.objects, held)? {
+        let mut entries = match found {
             Object::Dictionary(entries) => entries,
             Object::Array(_)
             | Object::Boolean(_)
