@@ -39,6 +39,7 @@ FUZZ = {
     "fuzz-save-4",
     "fuzz-search",
     "fuzz-shading",
+    "fuzz-shape",
     "fuzz-signatures",
     "fuzz-structure",
     "fuzz-structure-2",
