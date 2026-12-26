@@ -12,7 +12,7 @@ import { counted } from "./names.ts";
 import { sealed } from "./seal.ts";
 import type { PdfSource, Source } from "./source.ts";
 import { openStore, type Store } from "./store.ts";
-import { pack, packAllTyped, sealerOf, unpack } from "./stored.ts";
+import { isNewer, pack, packAllTyped, sealerOf, unpack } from "./stored.ts";
 
 /** In milliseconds: until another tab that does not answer is told of. */
 const LATE = 4000;
@@ -204,6 +204,8 @@ class Keeper {
   unkept: ReadonlyMap<string, string> = $state.raw(new Map());
   /** Whether anything is on the device. */
   holds = $state(false);
+  /** Whether that is of a newer version of the page, so to be left as it is, unless files are not to be remembered. */
+  isNewer = $state(false);
   /** The ids of those that were, and of seals. */
   readonly #kept = new Set<string>();
   /** Why the last changes could not be written, as text; null if they were. */
@@ -233,6 +235,9 @@ class Keeper {
 
   /** Why files are not remembered though they are to be, or cannot be, as text; null if nothing is in the way. */
   readonly refusal: string | null = $derived.by(() => {
+    if (this.state === "none" && this.isNewer) {
+      return "What was remembered is from a newer version of this page, so files are not remembered. Reload for that version.";
+    }
     if (this.state === "none") {
       return this.holds
         ? "What was remembered cannot be read, so files are not remembered. Remove all files to start again."
@@ -326,7 +331,7 @@ class Keeper {
       } catch (error) {
         // They may be there still.
         this.holds = true;
-        this.#stayOut("none", "This browser cannot remember files");
+        this.#stayOut("none", this.isNewer ? "" : "This browser cannot remember files");
         desk.refuse(wanted ? "Cannot bring back your files" : STILL_THERE, reasonOf(error));
       }
     });
@@ -346,6 +351,10 @@ class Keeper {
     if (packed === null) {
       await store.clear();
       return;
+    }
+    this.isNewer = isNewer(packed);
+    if (this.isNewer) {
+      throw new Error("They are from a newer version of this page. Reload for that version.");
     }
     const restored = await unpack(packed, store.get);
     if (!restored) {
@@ -629,6 +638,7 @@ class Keeper {
     this.#kept.clear();
     this.#written = nothingWritten();
     await store.clear();
+    this.isNewer = false;
     this.unkept = new Map();
     this.#recover();
     this.#tellMissing();
@@ -681,13 +691,15 @@ class Keeper {
     }
   }
 
-  /** Takes everything off the desk and off the device, for good. */
+  /** Takes everything off the desk and off the device, for good; there what is of a newer version stays. */
   async clear(): Promise<void> {
     desk.happened = { kind: "delete" };
     desk.clear("All files removed");
     await this.#exclusively(STILL_THERE, async (store) => {
       await still();
-      await this.#wipe(store);
+      if (!this.isNewer) {
+        await this.#wipe(store);
+      }
     });
   }
 }

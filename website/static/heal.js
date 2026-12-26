@@ -45,9 +45,9 @@ if (scripts.length === 0) {
   // SvelteKit gave up before this ran, and put its page for errors in the place of all.
   heal(false);
 }
-// What failed before this ran fails again; the rest is not loaded twice.
+// What failed before this ran fails again; the rest is not loaded twice. It may be a panel's, of a page that works.
 for (const { href } of scripts) {
-  import(href).catch(() => heal(false));
+  import(href).catch(() => heal("starlightpdf" in globalThis));
 }
 for (const link of document.querySelectorAll("link[rel=stylesheet]")) {
   if (!link.sheet) {

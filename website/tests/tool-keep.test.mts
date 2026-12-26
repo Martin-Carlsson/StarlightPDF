@@ -931,6 +931,28 @@ await writable.close();`);
   });
 });
 
+it("what a newer version of the page remembered stays as it is, and the page says so", { timeout: LIMIT }, async () => {
+  await onTool(async (page) => {
+    await page.choose(TARGET);
+    await kept(page, "target.pdf");
+    await saved(page);
+    await rewrite(page, "desk.version = String(Number(desk.version) + 1);");
+    const before = await kept(page, "target.pdf");
+    await page.reload();
+    assert.equal(await page.settled(`${TOASTS}.includes("newer version")`, true), true);
+    await page.choose(LINKS);
+    const why =
+      "What was remembered is from a newer version of this page, so files are not remembered. Reload for that version.";
+    assert.deepEqual(...(await remembers(page, false, `off. ${why}`)));
+    await page.click("Remove all files");
+    await page.click("Remove all");
+    assert.deepEqual(...(await page.desk()));
+    // Once it is done, there is nothing more to remove.
+    assert.equal(await page.settled(enabled("Remove all files"), null), null);
+    assert.deepEqual(await stored(page, "true"), before);
+  });
+});
+
 it("a browser that cannot remember files says so, and has them", { timeout: LIMIT }, async () => {
   await onTool(async (page) => {
     await page.reload("delete FileSystemFileHandle.prototype.createWritable;");

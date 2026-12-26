@@ -6,7 +6,7 @@ import { toldForms } from "./forms.svelte.ts";
 import type { Bookmark } from "./outline.ts";
 import { FORM, type PdfSource, type Source } from "./source.ts";
 
-/** Of the text. Raise it when what is written changes: another version is not read. */
+/** Of the text. Raise it when what is written changes: an earlier version is not read, and a newer one is left as it is. */
 const VERSION = 3;
 const TURNS = 4;
 
@@ -315,14 +315,24 @@ function assembleFile(
     : null;
 }
 
+/** What JSON `packed` is; undefined if it is none. */
+function parsed(packed: string): unknown {
+  try {
+    return JSON.parse(packed);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Whether a newer version of the page gave `packed`. */
+export function isNewer(packed: string): boolean {
+  const desk = parsed(packed);
+  return shape({ version: text })(desk) && Number(desk.version) > VERSION;
+}
+
 /** The desk in what `pack` gave, its bytes got by `get`; null if it cannot be read, or is of another version. */
 export async function unpack(packed: string, get: (id: string) => Promise<Blob | null>): Promise<Restored | null> {
-  let desk: unknown;
-  try {
-    desk = JSON.parse(packed);
-  } catch {
-    return null;
-  }
+  const desk = parsed(packed);
   if (!isDesk(desk)) {
     return null;
   }
