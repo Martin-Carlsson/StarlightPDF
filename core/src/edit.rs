@@ -106,7 +106,7 @@ pub struct StampOptions {
     pub color: String,
     /// Clockwise.
     pub degrees: f64,
-    /// A [font name](crate::fonts#font-names); empty: Helvetica.
+    /// A [font name](crate::fonts#font-names); empty: Helvetica. An added font is not implemented.
     pub font: String,
     /// Font size in points; `None`: 12.
     pub font_size: Option<f64>,

@@ -23,6 +23,7 @@ fuzz-fonts-2 render/*.cff font-cff 4000
 fuzz-fonts-2 render/*.cff,render/*.otf,render/*.ttf font-subset 3500
 fuzz-fonts-3 render/*.ttf font-truetype 3500
 fuzz-fonts-3 render/font-type3*.txt font-type3 3000
+fuzz-fonts-4 fonts/* add-font 3000
 fuzz-rebuild *.pdf rebuild 12000
 fuzz-redact *.pdf,render/content*.txt redact 2000
 fuzz-render *.pdf render-file 3000

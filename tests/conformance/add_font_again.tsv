@@ -1,0 +1,14 @@
+# operation	arguments	expected
+# add_font as add_font.tsv says, draw_text as draw_font_glyphs.tsv says.
+# The same file twice is one font, whole once either asks
+add_font	tests/corpus/fonts/sans.ttf	then	tests/corpus/fonts/sans.ttf	SLSans-Regular Type0 embedded subset;SLSans-Regular Type0 embedded subset
+add_font	tests/corpus/fonts/sans.ttf	then	tests/corpus/fonts/sans.ttf	whole	SLSans-Regular Type0 embedded whole;SLSans-Regular Type0 embedded whole
+add_font	tests/corpus/fonts/sans.ttf	whole	then	tests/corpus/fonts/sans.ttf	SLSans-Regular Type0 embedded whole;SLSans-Regular Type0 embedded whole
+draw_text	-	add=tests/corpus/fonts/sans.ttf	text=A	font=SLSans-Regular	then	add=tests/corpus/fonts/sans.ttf	text=B	font=SLSans-Regular	read=fonts	FontDescriptor Type0 sfnt
+# Another font of the same PostScript name, with or without a draw before
+add_font	tests/corpus/fonts/sans.ttf	then	tests/corpus/fonts/sans-other.ttf	InvalidArgument
+draw_text	-	add=tests/corpus/fonts/sans.ttf	text=A	font=SLSans-Regular	then	add=tests/corpus/fonts/sans-other.ttf	text=A	font=SLSans-Regular	InvalidArgument
+# An added font named Helvetica is what that name, the default, then draws: A is 0.5 em wide in a box 1 em high, in the standard one,
+#   drawn before, 0.667 and 1.17 (draw_text.tsv). It lacks B, which the standard one has
+draw_text	-	text=A	font_size=20	x=10	y=50	then	add=tests/corpus/fonts/helvetica.ttf	text=A	font_size=20	x=10	y=100	read=blocks	U+0041 10 50 13.34 23.4;U+0041 10 100 10 20
+draw_text	-	add=tests/corpus/fonts/helvetica.ttf,tests/corpus/fonts/world.ttf	text=AB	font=SLWorld-Regular	fallback=Helvetica	Unsupported

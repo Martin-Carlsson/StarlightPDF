@@ -20,7 +20,7 @@ const DAMAGED: &str = "an embedded font program is damaged";
 const ENTRIES: usize = 256;
 
 /// The most bytes of fonts alive at once, as of a codec's data: 256 MiB.
-const HELD: u64 = 0x1000_0000;
+pub(crate) const HELD: u64 = 0x1000_0000;
 
 /// The bytes of outlines held.
 const OUTLINES: u64 = 0x8_0000;

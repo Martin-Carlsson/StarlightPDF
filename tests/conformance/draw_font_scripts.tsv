@@ -1,0 +1,123 @@
+# operation	arguments	expected
+# draw_text as draw_font_glyphs.tsv says.
+# Unicode 16.0, Scripts.txt, and Microsoft Typography, Script development specifications: a letter of each script that needs a
+#   shaping engine beyond the default one is refused, though the font maps it, asked for left to right where Auto would take it as
+#   right to left (UAX #9). Of a script with an engine of its own: Arabic, Syriac, Bengali, Devanagari, Gujarati, Gurmukhi, Kannada,
+#   Malayalam, Oriya, Tamil, Telugu, Khmer and Myanmar
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u0627	font=SLScripts-Regular	direction=LeftToRight	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u0710	font=SLScripts-Regular	direction=LeftToRight	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u0995	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u0915	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u0a95	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u0a15	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u0c95	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u0d15	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u0b15	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u0b95	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u0c15	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u1780	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u1000	font=SLScripts-Regular	Unsupported
+# Of the Universal Shaping Engine: Adlam, Ahom, Balinese, Batak, Bhaiksuki, Brahmi, Buginese, Buhid, Chakma, Cham, Chorasmian,
+#   Cypro Minoan, Dives Akuru, Dogra
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=𞤀	font=SLScripts-Regular	direction=LeftToRight	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=𑜀	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u1b05	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u1bc0	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=𑰀	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=𑀅	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u1a00	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u1740	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=𑄇	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\uaa00	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=𐾰	font=SLScripts-Regular	direction=LeftToRight	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=𒾐	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=𑤀	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=𑠀	font=SLScripts-Regular	Unsupported
+# And Duployan, Egyptian Hieroglyphs, Elymaic, Garay, Grantha, Gunjala Gondi, Gurung Khema, Hanifi Rohingya, Hanunoo, Javanese,
+#   Kaithi, Kawi, Kayah Li, Kharoshthi
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=𛰀	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=𓀀	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=𐿠	font=SLScripts-Regular	direction=LeftToRight	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=𐵐	font=SLScripts-Regular	direction=LeftToRight	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=𑌅	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=𑵠	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=𖄀	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=𐴀	font=SLScripts-Regular	direction=LeftToRight	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u1720	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\ua984	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=𑂃	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=𑼄	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\ua90a	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=𐨀	font=SLScripts-Regular	direction=LeftToRight	Unsupported
+# And Khitan Small Script, Khojki, Khudawadi, Kirat Rai, Lepcha, Limbu, Mahajani, Makasar, Mandaic, Manichaean, Marchen,
+#   Masaram Gondi, Medefaidrin, Meetei Mayek
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=𘬀	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=𑈀	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=𑊰	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=𖵃	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u1c00	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u1901	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=𑅐	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=𑻠	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u0840	font=SLScripts-Regular	direction=LeftToRight	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=𐫀	font=SLScripts-Regular	direction=LeftToRight	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=𑱲	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=𑴀	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=𖹀	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\uabc0	font=SLScripts-Regular	Unsupported
+# And Miao, Modi, Mongolian, Multani, Nag Mundari, Nandinagari, Newa, Nko, Nyiakeng Puachue Hmong, Old Sogdian, Old Uyghur, Ol
+#   Onal, Pahawh Hmong, Phags Pa
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=𖼀	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=𑘀	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u1820	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=𑊀	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=𞓐	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=𑦠	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=𑐀	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u07ca	font=SLScripts-Regular	direction=LeftToRight	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=𞄀	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=𐼀	font=SLScripts-Regular	direction=LeftToRight	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=𐽰	font=SLScripts-Regular	direction=LeftToRight	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=𞗐	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=𖬀	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\ua840	font=SLScripts-Regular	Unsupported
+# And Psalter Pahlavi, Rejang, Saurashtra, Sharada, Siddham, Sinhala, Sogdian, Soyombo, Sunuwar, Sundanese, Syloti Nagri,
+#   Tagalog, Tagbanwa, Tai Le
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=𐮀	font=SLScripts-Regular	direction=LeftToRight	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\ua930	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\ua882	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=𑆃	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=𑖀	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u0d85	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=𐼰	font=SLScripts-Regular	direction=LeftToRight	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=𑩐	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=𑯀	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u1b83	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\ua800	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u1700	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u1760	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u1950	font=SLScripts-Regular	Unsupported
+# And Tai Tham, Tai Viet, Takri, Tangsa, Tibetan, Tifinagh, Tirhuta, Todhri, Toto, Tulu Tigalari, Vithkuqi, Wancho, Yezidi,
+#   Zanabazar Square
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u1a20	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\uaa80	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=𑚀	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=𖩰	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u0f40	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u2d30	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=𑒀	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=𐗀	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=𞊐	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=𑎀	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=𐕰	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=𞋀	font=SLScripts-Regular	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=𐺀	font=SLScripts-Regular	direction=LeftToRight	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=𑨋	font=SLScripts-Regular	Unsupported
+# In a fallback font too
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=A\u0915	fallback=SLScripts-Regular	Unsupported
+# Not refused: Hebrew, Thai, Lao, Thaana and Hangul, and U+0964, danda, of Script Common though Devanagari uses it, 200 to 700 of
+#   1,000 units an em wide
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u05d0\u0e01\u0e81\u0780\uac00\u0964	font=SLScripts-Regular	direction=LeftToRight	font_size=20	x=10	y=50	read=blocks	U+05D0 10 50 4 20;U+0E01 14 50 6 20;U+0E81 20 50 8 20;U+0780 28 50 10 20;U+AC00 38 50 12 20;U+0964 50 50 14 20
+# UAX #9, 3.2: Auto with a character of class R or AL is not implemented, also where the font has it or its script is refused
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u05d0	font=SLScripts-Regular	NotImplemented
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u0627	font=SLScripts-Regular	direction=Auto	NotImplemented

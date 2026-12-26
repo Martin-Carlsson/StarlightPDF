@@ -365,6 +365,14 @@ fn indexed<'item>(
     Some(())
 }
 
+/// Whether [`rebuilt`] can read the program of `font` in `bytes`, whatever glyphs it keeps.
+pub(crate) fn is_separable(font: &Font, bytes: &[u8]) -> bool {
+    let every = vec![true; usize::from(font.glyphs.count)];
+    font.span
+        .of(bytes)
+        .is_some_and(|data| read(font, data, &every).is_some())
+}
+
 /// The glyphs to keep: those of `used`, `.notdef` and the parts of the accented ones (TN 5177,
 /// Appendix C), `spend` taking the steps drawing them takes; none when one is broken.
 ///
@@ -586,7 +594,7 @@ fn read<'font>(font: &Font, data: &'font [u8], kept: &[bool]) -> Option<Layout<'
 /// The program of `font` in `bytes` keeping the charstrings of `used`, `.notdef` and the parts
 /// of accented ones, the others only ending, `spend` taking the steps finding the parts takes.
 ///
-/// None when that changes none, takes more than the source or it is broken.
+/// None when that changes none, takes more than the source, unless it `grows`, or it is broken.
 ///
 /// # Errors
 ///
@@ -594,21 +602,22 @@ fn read<'font>(font: &Font, data: &'font [u8], kept: &[bool]) -> Option<Layout<'
 pub(crate) fn rebuilt<'font>(
     font: &'font Font,
     bytes: &'font [u8],
-    used: &BTreeSet<u32>,
+    (used, grows): (&BTreeSet<u32>, bool),
     spend: &dyn Fn(u64) -> Result<(), PdfError>,
 ) -> Result<Option<Rebuilt<'font>>, PdfError> {
     let Some(data) = font.span.of(bytes) else {
         return Ok(None);
     };
-    Ok(kept(font, data, used, spend)?.and_then(|kept| rewritten(font, data, kept)))
+    Ok(kept(font, data, used, spend)?.and_then(|kept| rewritten(font, data, kept, grows)))
 }
 
 /// The program `data` of `font` keeping the charstrings `kept`, the others only ending; none
-/// when that changes none, takes more than `data` or it is broken.
+/// when that changes none, takes more than `data`, unless it `grows`, or it is broken.
 fn rewritten<'font>(
     font: &'font Font,
     data: &'font [u8],
     kept: Vec<bool>,
+    grows: bool,
 ) -> Option<Rebuilt<'font>> {
     if kept.iter().all(|keep| *keep) {
         return None;
@@ -633,7 +642,7 @@ fn rewritten<'font>(
         .iter()
         .try_fold(0_usize, |sum, piece| sum.checked_add(made.measured(piece)))?;
     // Apart, what DICTs share may take more than the source.
-    if total > data.len() {
+    if total > data.len() && !grows {
         return None;
     }
     made.length = total;

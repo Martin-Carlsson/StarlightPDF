@@ -1,5 +1,8 @@
 //! A document's changed and added objects, held in memory over its source (ISO 32000-2:2020, 7.3).
 
+#[cfg(feature = "rendering")]
+pub(crate) mod fonts;
+
 use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use alloc::sync::Arc;
 use core::fmt::Debug;
@@ -8,6 +11,8 @@ use core::ops::Deref;
 use core::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+#[cfg(feature = "rendering")]
+use crate::embedding::Added;
 use crate::forms::Shared;
 use crate::input;
 use crate::insert::Import;
@@ -50,7 +55,7 @@ pub(crate) type Dictionary = Vec<(Vec<u8>, Object)>;
 
 /// The overlay's state.
 #[derive(Debug)]
-struct Edits {
+pub(crate) struct Edits {
     /// Changes made, which make [`Reading`]s from before them stale.
     changes: u64,
     /// Boxed, as most documents have none and each holds its overlay.
@@ -98,6 +103,12 @@ impl Edits {
             Some(&(0, Object::Stream(_, Data::Bytes(ref held)))) if Arc::ptr_eq(held, kept)
         )
         .then_some(*id)
+    }
+
+    /// The fonts added, by name; none where there are none.
+    #[cfg(feature = "rendering")]
+    fn fonts(&self) -> Option<&BTreeMap<Arc<str>, Added>> {
+        self.extra.as_deref().map(|extra| &extra.fonts)
     }
 
     /// The import that numbers object `number`, unless changed here.
@@ -152,11 +163,17 @@ impl Edits {
     }
 }
 
+/// What makes a drawing's fonts part of the overlay, or fails and changes nothing.
+pub(crate) type Embed<'making> = dyn Fn(&mut Edits) -> Result<(), PdfError> + 'making;
+
 /// What few documents' overlays hold.
 #[derive(Clone, Debug, Default)]
 struct Extra {
     /// The objects [`Overlay::share`] added, by their data.
     copies: BTreeMap<Arc<[u8]>, ObjectId>,
+    /// The fonts added, by name.
+    #[cfg(feature = "rendering")]
+    fonts: BTreeMap<Arc<str>, Added>,
     /// The bytes of the files of `imports`, as [`Reading::import`] counts them.
     imported: u64,
     /// Other documents' objects numbered here, by their first number.
@@ -211,7 +228,7 @@ impl Object {
     }
 
     /// The bytes it holds beside itself, of a stream's data those held here.
-    fn held(&self) -> u64 {
+    pub(crate) fn held(&self) -> u64 {
         let listed = |entries: &Dictionary| {
             entries
                 .iter()
@@ -1152,16 +1169,18 @@ impl Overlay {
     }
 
     /// Puts at their places in `items` streams of `copies`, data in `FlateDecode`: each added, its
-    /// data charged, unless one was before and is unchanged. Without room for the data, none.
+    /// data charged, unless one was before and is unchanged. Without room for the data, or where
+    /// `also`, done with it, fails, none.
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::LimitExceeded`] past the last object number, [`ErrorCode::BudgetExceeded`]
+    /// `also`'s; [`ErrorCode::LimitExceeded`] past the last object number, [`ErrorCode::BudgetExceeded`]
     /// where they do not fit.
     pub(crate) fn share(
         &self,
         copies: BTreeMap<usize, Arc<[u8]>>,
         items: &mut [Object],
+        also: &Embed<'_>,
         operation: &'static str,
     ) -> Result<(), PdfError> {
         let mut edits = self.edits();
@@ -1169,7 +1188,12 @@ impl Overlay {
             .values()
             .filter(|data| edits.copied(data).is_none())
             .collect();
-        edits.paid.1.take(weight(new.into_iter()), operation)?;
+        let bytes = weight(new.into_iter());
+        edits.paid.1.take(bytes, operation)?;
+        if let Err(error) = also(&mut edits) {
+            edits.paid.1.give(bytes);
+            return Err(error);
+        }
         for (place, data) in copies {
             let id = if let Some(id) = edits.copied(&data) {
                 id
@@ -1213,7 +1237,15 @@ impl Overlay {
         let extra = edits.extra.as_deref().map_or(0, |found| {
             reserved::<Arc<Import>>(found.imports.len()).saturating_add(weight(found.copies.keys()))
         });
-        let bytes = mapped::<u32, (u16, Object)>(edits.objects.len()).saturating_add(extra);
+        #[cfg(feature = "rendering")]
+        let fonts = edits
+            .fonts()
+            .map_or(0, |found| mapped::<Arc<str>, Added>(found.len()));
+        #[cfg(not(feature = "rendering"))]
+        let fonts = 0;
+        let bytes = mapped::<u32, (u16, Object)>(edits.objects.len())
+            .saturating_add(extra)
+            .saturating_add(fonts);
         let copied = Edits {
             changes: edits.changes,
             extra: edits.extra.clone(),

@@ -1,7 +1,7 @@
 //! Rendering a page to an image in bands: a pass without pixels, which picks the band height, then
 //! each band replays the content (ISO 32000-2:2020, 8, 9, 11, 12.5).
 
-mod allocate;
+pub(crate) mod allocate;
 mod bidi;
 mod blend;
 pub(crate) mod characters;
@@ -34,7 +34,8 @@ mod surface;
 mod text;
 mod tiling;
 
-pub(crate) use text::font::latin;
+pub(crate) use optimize::tagged;
+pub(crate) use text::font::{HELD as FONTS, latin};
 
 use alloc::sync::Arc;
 use core::cell::{Cell, RefCell};

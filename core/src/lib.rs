@@ -150,6 +150,8 @@ mod der;
 pub mod document;
 pub mod drawing;
 pub mod edit;
+#[cfg(feature = "rendering")]
+mod embedding;
 pub mod extract;
 #[cfg(feature = "rendering")]
 mod font_program;

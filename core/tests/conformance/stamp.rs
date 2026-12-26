@@ -6,12 +6,13 @@ use starlightpdf::PdfError;
 use starlightpdf::arrange::InsertBlankPageOptions;
 use starlightpdf::document::{CreateOptions, Document, OpenOptions, SaveOptions};
 use starlightpdf::edit::StampOptions;
+use starlightpdf::input::Source;
 use starlightpdf::progress::Progress;
 
 use crate::draw::{self, number, unescaped};
 use crate::{
-    After, Case, Failure, ROOT, content, decimal, failed, from_bytes, integer, kid, render, tokens,
-    twice,
+    After, Case, Failure, ROOT, content, decimal, failed, fonts, from_bytes, integer, kid, render,
+    tokens, twice,
 };
 
 /// What a case asks.
@@ -78,6 +79,8 @@ impl Request {
 /// One stamp of a case.
 #[derive(Default)]
 struct Stamp {
+    /// `add=`: the paths of the fonts to add first.
+    add: Vec<String>,
     /// `cancel` (0) or `cancel=N`: the progress calls let through.
     cancel: Option<u64>,
     /// `image=`: its path from the repository root.
@@ -87,16 +90,22 @@ struct Stamp {
 }
 
 impl Stamp {
-    /// Stamps `document`.
+    /// Stamps `document`, once its fonts are added.
     ///
     /// # Errors
     ///
-    /// As [`Document::stamp`], or a case failure if the image file cannot be read.
+    /// As [`draw::attempt`], or a case failure if the image or a font file cannot be read.
     fn on(&self, document: &Document, expected: &str) -> Result<(), Failure> {
         let image = self.image.as_deref().map(from_bytes).transpose()?;
+        let added: Vec<Source> = self
+            .add
+            .iter()
+            .map(|path| from_bytes(path))
+            .collect::<Result<_, Failure>>()?;
         let counted = self.cancel.map(After::new);
         let stop = counted.as_ref().map(|after| -> &dyn Progress { after });
         draw::attempt(document, expected, || {
+            fonts::add(document, &added, false)?;
             document.stamp(image.as_ref(), stop, &self.options)
         })
     }
@@ -105,6 +114,7 @@ impl Stamp {
     fn set(&mut self, key: &str, value: Option<&str>) -> Option<()> {
         let options = &mut self.options;
         match (key, value) {
+            ("add", Some(text)) => self.add = text.split(',').map(String::from).collect(),
             ("anchor", Some(text)) => options.anchor = text.parse().ok()?,
             ("bates_start", Some(text)) => options.bates_start = Some(integer(text)?),
             ("cancel", None) => self.cancel = Some(0),

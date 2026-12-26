@@ -1,5 +1,6 @@
 //! TrueType and OpenType programs (ISO/IEC 14496-22).
 
+pub(crate) mod facts;
 pub(super) mod subset;
 
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -427,6 +428,8 @@ struct Tables {
     name: Option<Span>,
     /// `post`.
     post: Option<Span>,
+    /// `OS/2`, whose `fsType` gives embedding rights.
+    rights: Option<Span>,
 }
 
 impl Tables {
@@ -443,6 +446,7 @@ impl Tables {
             };
             let slot = match tag {
                 b"CFF " => &mut tables.compact,
+                b"OS/2" => &mut tables.rights,
                 b"cmap" => &mut tables.cmap,
                 b"glyf" => &mut tables.glyf,
                 b"head" => &mut tables.head,

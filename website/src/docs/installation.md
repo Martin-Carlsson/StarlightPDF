@@ -82,6 +82,7 @@ The two JavaScript entry points have the same API; the one without rendering dow
 - `Page.text`
 - `Document.convert_to`
 - `Page.draw_text`
+- `Document.add_font` and `Font.info`
 - `Document.stamp` with `text`
 - `Document.apply_redactions` when a page in scope has a redaction mark
 - `Document.save` with `color_space`, `image_quality`, `image_resolution` or the `SubsetFonts` optimization

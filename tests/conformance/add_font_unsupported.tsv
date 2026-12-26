@@ -1,0 +1,16 @@
+# operation	arguments	expected
+# add_font as add_font.tsv says.
+# OpenType 1.9.1, Font collections; WOFF 1.0 and 2.0; Type 1 as PFA and PFB; a bare CFF program (Adobe TN 5176)
+add_font	tests/corpus/fonts/collection.ttc	Unsupported
+add_font	tests/corpus/fonts/font.woff	Unsupported
+add_font	tests/corpus/fonts/font.woff2	Unsupported
+add_font	tests/corpus/fonts/type1.pfa	Unsupported
+add_font	tests/corpus/fonts/type1.pfb	Unsupported
+add_font	tests/corpus/fonts/bare.cff	Unsupported
+# CFF2; bitmaps, EBDT, without outlines
+add_font	tests/corpus/fonts/cff2.otf	Unsupported
+add_font	tests/corpus/fonts/bitmap.ttf	Unsupported
+# OS/2, fsType: bit 1, 0x0002, allows no embedding, alone and in 0x000E; bit 9, 0x0200, only of bitmaps
+add_font	tests/corpus/fonts/embedding-none.ttf	Unsupported
+add_font	tests/corpus/fonts/embedding-none-more.ttf	Unsupported
+add_font	tests/corpus/fonts/embedding-bitmap.ttf	Unsupported

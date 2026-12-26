@@ -14,6 +14,8 @@ mod convert;
 mod decode;
 #[path = "conformance/draw.rs"]
 mod draw;
+#[path = "conformance/fonts.rs"]
+mod fonts;
 #[path = "conformance/forms.rs"]
 mod forms;
 #[path = "conformance/insert.rs"]
@@ -614,17 +616,15 @@ fn call(operation: &str, args: &[&str], expected: &str) -> Result<String, String
             ),
         );
     }
-    if matches!(operation, "draw_path" | "draw_text") {
+    if matches!(operation, "add_font" | "draw_path" | "draw_text" | "stamp") {
         let (&relative, rest) = args
             .split_first()
             .ok_or_else(|| format!("{operation} takes a path"))?;
-        return draw::call(operation, relative, rest, expected);
-    }
-    if operation == "stamp" {
-        let (&relative, rest) = args
-            .split_first()
-            .ok_or_else(|| format!("{operation} takes a path"))?;
-        return stamp::call(relative, rest, expected);
+        return match operation {
+            "add_font" => fonts::call(relative, rest, expected),
+            "stamp" => stamp::call(relative, rest, expected),
+            _ => draw::call(operation, relative, rest, expected),
+        };
     }
     let unknown = || format!("unknown operation '{operation}'");
     // These read no file, so take no `_bytes` or `_file`.

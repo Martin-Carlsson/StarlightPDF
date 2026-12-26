@@ -10,7 +10,7 @@ use core::iter;
 use crate::PdfError;
 use crate::limits::mapped;
 use crate::objects::ObjectId;
-use crate::overlay::{Object, Overlay};
+use crate::overlay::{Object, Overlay, fonts};
 use crate::progress::Progress;
 use crate::render::data::Resolved;
 use crate::render::geometry::Matrix;
@@ -330,6 +330,15 @@ pub(super) fn glyphs(
         walked: Memo::new(hold()?),
         whole: BTreeSet::new(),
     };
+    // As asked where they were added, or as they forbid a subset.
+    for number in fonts::whole(overlay) {
+        add(
+            store.objects(OPERATION),
+            &mut found.held,
+            &mut found.whole,
+            number,
+        )?;
+    }
     // The form's resources, which its fields' `DA` name, stay whole (12.7.4.3).
     if kept(found.form(store.objects(OPERATION), overlay))?.is_none() {
         return Ok(None);

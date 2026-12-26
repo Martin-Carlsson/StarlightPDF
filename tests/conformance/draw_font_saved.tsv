@@ -1,0 +1,11 @@
+# operation	arguments	expected
+# draw_text as draw_font_glyphs.tsv says.
+# ISO 32000-2:2020, 9.7, 9.8, 9.9: one font, descriptor and program for three pages; none for a font added and not drawn, where
+#   Helvetica draws
+draw_text	tests/corpus/stamp/pages.pdf	add=tests/corpus/fonts/sans.ttf	text=A	font=SLSans-Regular	page=0	then	text=B	font=SLSans-Regular	page=1	then	text=AB	font=SLSans-Regular	page=2	read=fonts	FontDescriptor Type0 sfnt
+draw_text	-	add=tests/corpus/fonts/sans.ttf	whole	text=A	read=fonts	Type1
+# 9.7.4, 9.7.6, 9.8, 9.10.3: the Type 0 font, its ToUnicode, its CIDFont and descriptor, with glyf and with CFF outlines
+draw_text	-	add=tests/corpus/fonts/sans.ttf	text=A	font=SLSans-Regular	read=font	at=Type,Subtype,ToUnicode,DescendantFonts/0/Type,DescendantFonts/0/Subtype,DescendantFonts/0/FontDescriptor/Type	Font Type0 dictionary Font CIDFontType2 FontDescriptor
+draw_text	-	add=tests/corpus/fonts/cff.otf	text=A	font=SLCff-Regular	read=font	at=Subtype,ToUnicode,DescendantFonts/0/Subtype,DescendantFonts/0/FontDescriptor/Type	Type0 dictionary CIDFontType0 FontDescriptor
+# Table 120: in thousandths of an em, of a font of 2,048 units: head's box 0 0 1024 1536 and hhea's 1536 and -512
+draw_text	-	add=tests/corpus/fonts/em.ttf	text=A	font=SLEm-Regular	read=font	at=DescendantFonts/0/FontDescriptor/FontBBox,DescendantFonts/0/FontDescriptor/Ascent,DescendantFonts/0/FontDescriptor/Descent	[0 0 500 750] 750 -250

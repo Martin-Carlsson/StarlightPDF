@@ -1,0 +1,31 @@
+# operation	arguments	expected
+# add_font as add_font.tsv says.
+# No font: an empty file and a PDF
+add_font	tests/corpus/header/empty.pdf	Malformed
+add_font	tests/corpus/header/version-1.7.pdf	Malformed
+# OpenType 1.9.1, Organization of an OpenType font: the table directory cut short, and a table that runs past the end of the file
+add_font	tests/corpus/fonts/directory-cut.ttf	Malformed
+add_font	tests/corpus/fonts/table-past.ttf	Malformed
+# Required tables: each missing, no outlines of any kind, and a name table without ID 6
+add_font	tests/corpus/fonts/no-cmap.ttf	Malformed
+add_font	tests/corpus/fonts/no-head.ttf	Malformed
+add_font	tests/corpus/fonts/no-hhea.ttf	Malformed
+add_font	tests/corpus/fonts/no-hmtx.ttf	Malformed
+add_font	tests/corpus/fonts/no-loca.ttf	Malformed
+add_font	tests/corpus/fonts/no-maxp.ttf	Malformed
+add_font	tests/corpus/fonts/no-name.ttf	Malformed
+add_font	tests/corpus/fonts/no-outlines.ttf	Malformed
+add_font	tests/corpus/fonts/name-unnamed.ttf	Malformed
+# Damaged: head of 0 units per em, a cmap subtable past the table, hmtx with fewer advances than hhea gives, loca descending and past
+#   glyf, and a CFF table cut within its charstrings (Adobe TN 5176, 5)
+add_font	tests/corpus/fonts/head-em-zero.ttf	Malformed
+add_font	tests/corpus/fonts/cmap-past.ttf	Malformed
+add_font	tests/corpus/fonts/hmtx-short.ttf	Malformed
+add_font	tests/corpus/fonts/loca-descending.ttf	Malformed
+add_font	tests/corpus/fonts/loca-past.ttf	Malformed
+add_font	tests/corpus/fonts/cff-cut.otf	Malformed
+# Nor can a subset be made of: a CFF table of two names, where OpenType has one, a .notdef whose composite record is cut (glyf), and
+#   a directory of 4096 tables, whose searchRange 16 bits lack
+add_font	tests/corpus/fonts/cff-names.otf	Malformed
+add_font	tests/corpus/fonts/notdef-cut.ttf	Malformed
+add_font	tests/corpus/fonts/directory-long.ttf	Malformed

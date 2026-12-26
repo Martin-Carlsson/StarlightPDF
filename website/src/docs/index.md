@@ -15,7 +15,7 @@ StarlightPDF is an open-source PDF library: one Rust core and one API model in R
 - [Annotations](/docs/features/annotations): read, add, change and delete highlights, notes, shapes, ink and links.
 - [Text](/docs/features/text): characters and their positions; spans with their font, size and color.
 - [Images](/docs/features/images): draw JPEG and PNG files on a page.
-- [Shapes and text](/docs/features/drawing): draw lines, shapes and text in the standard fonts on a page; stamp text or an image on many.
+- [Shapes and text](/docs/features/drawing): draw lines, shapes and text, in the standard fonts or your own, on a page; stamp text or an image on many.
 - [Metadata](/docs/features/metadata): read and set the info dictionary.
 - [Bookmarks](/docs/features/bookmarks): read and add.
 - [Objects](/docs/features/objects): raw objects and stream data.
@@ -32,4 +32,4 @@ Start with the [Quick start](/docs/quick-start).
 
 ## License
 
-Apache-2.0; of the data rendering bundles, the fallback fonts are BSD-3-Clause and the Unicode table is Unicode-3.0. Use it in open-source and closed-source projects, including commercial ones. When you distribute it, include its `THIRD-PARTY-NOTICES.txt`: see [Installation](/docs/installation#third-party-notices).
+Apache-2.0; of the data rendering bundles, the fallback fonts are BSD-3-Clause and the Unicode tables are Unicode-3.0. Use it in open-source and closed-source projects, including commercial ones. When you distribute it, include its `THIRD-PARTY-NOTICES.txt`: see [Installation](/docs/installation#third-party-notices).

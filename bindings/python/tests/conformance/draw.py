@@ -35,7 +35,8 @@ from conformance import (
     twice,
     warnings,
 )
-from conformance.render import RenderOptions, render_options, shown_at
+from conformance.fonts import entries, finds, held, program
+from conformance.render import render_options, shown_at
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -114,7 +115,12 @@ IMAGE = SIZE | {
     "x",
     "y",
 }
-CASE = SIZE | {"fit", "index", "read"}  # Of a row; its other keys are a draw's.
+# Of a row; its other keys are a draw's.
+CASE = SIZE | {"at", "find", "fit", "index", "read"}
+# What only a `read=` of the fonts of `draw_text` takes.
+NEEDS = {"at": "font", "find": "program", "fit": "render"}
+# The keys of a text draw besides its options.
+ADDS = {"add", "page", "whole"}
 # Text with no other escape, nor one of a surrogate; and an escape.
 ESCAPED = re.compile(
     r"(?:[^\\]|\\\\|\\n|\\u(?![Dd][89A-Fa-f])[0-9A-Fa-f]{4})*", re.DOTALL
@@ -290,20 +296,23 @@ def blank(document: starlightpdf.Document, given: dict[str, str]) -> starlightpd
 def read(
     document: starlightpdf.Document,
     index: int,
-    way: str,
-    options: RenderOptions,
+    given: dict[str, str],
     expected: str,
+    mode: str = "",
 ) -> str:
-    """Save, reopen strict and read `way` of page `index`; a warning is a fault.
+    """Save in any `mode`, reopen strict and read page `index`; a warning is a fault.
 
-    `render`: the pixels `expected` names, rendered with `options`; `blocks`: its
-    characters; `matrix`: as `image_read`; `artifact`: as `artifact`; else `ok`.
+    By `read=` of `given`, `render`: the pixels `expected` names, rendered with
+    `given`; `blocks`: its characters; `matrix`: as `image_read`; `artifact`: as
+    `artifact`; `font`, `fonts` and `program`: as `entries`, `held` and `program`; else
+    `ok`.
     """
+    way = given.get("read", "ok")
     strict = {"strict": ""}
-    reopened = reopen(twice(document, {}, strict), strict)
+    reopened = reopen(twice(document, {"mode": mode} if mode else {}, strict), strict)
     value = "ok"
     if way == "render":
-        value = shown_at(reopened, index, options, expected)
+        value = shown_at(reopened, index, render_options(given), expected)
     elif way == "blocks":
         characters = {"index": str(index), "unit": "Character"}
         value = blocks(reopened, characters, lambda: None)
@@ -311,6 +320,12 @@ def read(
         value = image_read(reopened, index, way)
     elif way == "artifact":
         value = artifact(reopened, index)
+    elif way == "font":
+        value = entries(reopened, index, given["at"])
+    elif way == "fonts":
+        value = held(reopened)
+    elif way == "program":
+        value = program(reopened, index, finds(given["find"]))
     found = warnings(reopened, {})
     if found != "none":
         msg = f"warnings: {found}"
@@ -339,7 +354,7 @@ def drawn(args: list[str], expected: str) -> str:
     for _ in range(max(integer(given.get("draws", "1")), 1)):
         attempt(document, expected, call)
     if given["read"] == "render":
-        return read(document, index, "render", {}, expected)
+        return read(document, index, {"read": "render"}, expected)
     return image_read(reopen(twice(document, {}), given), index, given["read"])
 
 
@@ -355,7 +370,7 @@ def requested(
     """
     path, *options = args
     whole = [arg for arg in options if arg.partition("=")[0] in CASE]
-    given = parse(whole, CASE, set(), {"read": one_of(reads)})
+    given = parse(whole, CASE, set(), {"find": finds, "read": one_of(reads)})
     draws: list[list[str]] = [[]]
     for arg in options:
         if arg == "then":
@@ -363,34 +378,71 @@ def requested(
         elif arg not in whole:
             draws[-1].append(arg)
     barred = {"index"} if path == "-" else SIZE
-    if barred & given.keys() or ("fit" in given and given.get("read") != "render"):
+    way = given.get("read")
+    unread = any(key in given and way != need for key, need in NEEDS.items())
+    lacking = any(key not in given for key in ("at", "find") if way == NEEDS[key])
+    if barred & given.keys() or unread or lacking:
         msg = "keys that do not go together"
         raise ValueError(msg)
     return given, [parse(each, takes, set(), values) for each in draws]
 
 
+def added(document: starlightpdf.Document, given: dict[str, str]) -> None:
+    """Add the fonts `add=` of `given` lists to `document`, with `whole` so."""
+    for path in given["add"].split(",") if "add" in given else []:
+        document.add_font(source("bytes", path), whole="whole" in given)
+
+
 def draw(operation: str, args: list[str], expected: str) -> str:
-    """Draw on the PDF first in `args`, or with `-` on a new page; read `read=`."""
+    """Draw on the PDF first in `args`, or with `-` on a new page; read `read=`.
+
+    Where a draw adds fonts, a new document is saved and opened first, and an
+    incremental save must read as a rewrite.
+    """
     path = args[0]
-    values = PATH_VALUES if operation == "draw_path" else TEXT_VALUES
-    given, drawings = requested(args, {"blocks", "render"}, set(values), values)
+    writes = operation == "draw_text"
+    values = TEXT_VALUES if writes else PATH_VALUES
+    reads = {"blocks", "render"} | ({"font", "fonts", "program"} if writes else set())
+    takes = values.keys() | (ADDS if writes else set())
+    grammar = values | {"page": functools.partial(integer, most=U32)}
+    given, drawings = requested(args, reads, takes, grammar)
     index = integer(given.get("index", "0"))
+    adds = any("add" in each for each in drawings)
     if path == "-":
         document = starlightpdf.Document.create()
         page = blank(document, given)
+        if adds:
+            document = reopen(twice(document, {}), {})
+            page = document.page(index=0)
     else:
         document = open_document(source("bytes", path), {})
         page = document.page(index=index)
     for each in drawings:
+        if "whole" in each and "add" not in each:
+            msg = "whole needs add="
+            raise ValueError(msg)
         found = chosen(each, values)
-        call = (
-            functools.partial(page.draw_path, **cast("PathOptions", found))
-            if operation == "draw_path"
-            else functools.partial(page.draw_text, **cast("TextOptions", found))
-        )
+        own = document.page(index=integer(each["page"])) if "page" in each else page
+
+        def call(
+            each: dict[str, str] = each,
+            found: dict[str, object] = found,
+            own: starlightpdf.Page = own,
+        ) -> None:
+            if writes:
+                added(document, each)
+                own.draw_text(**cast("TextOptions", found))
+            else:
+                own.draw_path(**cast("PathOptions", found))
+
         attempt(document, expected, call)
-    way = given.get("read", "ok")
-    return read(document, index, way, render_options(given), expected)
+    value = read(document, index, given, expected)
+    if adds:
+        updated = read(document, index, given, expected, "Incremental")
+        if updated != value:
+            msg = f"{value!r} of a rewrite, {updated!r} of an incremental save"
+            raise ValueError(msg)
+    return value
 
 
 def artifact(document: starlightpdf.Document, index: int) -> str:
@@ -428,7 +480,7 @@ def stamped(args: list[str], expected: str) -> str:
     """
     path = args[0]
     reads = {"artifact", "blocks", "copies", "matrix", "render"}
-    takes = STAMP_VALUES.keys() | {"cancel", "image"}
+    takes = STAMP_VALUES.keys() | {"add", "cancel", "image"}
     given, stamps = requested(args, reads, takes, STAMP_VALUES)
     if path == "-":
         document = starlightpdf.Document.create()
@@ -439,14 +491,22 @@ def stamped(args: list[str], expected: str) -> str:
         image = source("bytes", each["image"]) if "image" in each else None
         progress = after(integer(each["cancel"] or "0")) if "cancel" in each else None
         options = cast("StampOptions", chosen(each, STAMP_VALUES))
-        call = functools.partial(document.stamp, image, progress, **options)
+
+        def call(
+            each: dict[str, str] = each,
+            image: starlightpdf.Source | None = image,
+            progress: Callable[[int, int], bool] | None = progress,
+            options: StampOptions = options,
+        ) -> None:
+            added(document, each)
+            document.stamp(image, progress, **options)
+
         attempt(document, expected, call)
-    way = given.get("read", "ok")
-    if way == "copies":
+    if given.get("read") == "copies":
         if "image" not in stamps[-1]:
             msg = "read=copies needs image="
             raise ValueError(msg)
         data = (ROOT / stamps[-1]["image"]).read_bytes()
         return str(twice(document, {}).count(data))
     index = integer(given.get("index", "0"))
-    return read(document, index, way, render_options(given), expected)
+    return read(document, index, given, expected)

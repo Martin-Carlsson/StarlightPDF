@@ -165,6 +165,22 @@ impl Font {
         self.find(u16::try_from(cid).ok()?).map(u32::from)
     }
 
+    /// The CID of each glyph, 0 for one none selects.
+    pub(crate) fn cids(&self) -> Vec<u16> {
+        let mut cids = vec![0; usize::from(self.glyphs.count)];
+        let mut before = None;
+        for &[id, glyph] in &self.charset {
+            // The first glyph of a CID is the one it selects.
+            if before != Some(id)
+                && let Some(slot) = cids.get_mut(usize::from(glyph))
+            {
+                *slot = id;
+            }
+            before = Some(id);
+        }
+        cids
+    }
+
     /// The name of each code in its encoding (TN 5176, 12); adds the work to `spent`.
     pub(crate) fn code_names<'font>(
         &'font self,
@@ -234,6 +250,14 @@ impl Font {
     /// Whether CID-keyed.
     pub(crate) const fn is_keyed(&self) -> bool {
         self.keyed
+    }
+
+    /// Whether each charstring lies in it.
+    pub(crate) fn is_whole(&self, bytes: &[u8]) -> bool {
+        self.span.of(bytes).is_some_and(|data| {
+            (0..usize::from(self.glyphs.count))
+                .all(|index| self.glyphs.place(data, index).is_some())
+        })
     }
 
     /// The glyph's `FontMatrix`, when the program gives one.

@@ -219,6 +219,21 @@ A form field's kind (ISO 32000-2:2020, 12.7.4.1): `Button`, `Checkbox`, `Dropdow
 
 Which areas a fill of [`Page.draw_path`](/docs/features/drawing) paints (ISO 32000-2:2020, 8.5.3.3): `EvenOdd`, `NonZero` (default). Both work.
 
+## FontInfo
+
+A font's properties, from [`Font.info`](/docs/features/drawing).
+
+| Field       | Type                    | Description                                   |
+| ----------- | ----------------------- | --------------------------------------------- |
+| `base_font` | string                  | The PostScript name.                          |
+| `kind`      | [`FontKind`](#fontkind) | The kind; `Type0` for an added font.          |
+| `embedded`  | bool                    | The font is embedded; true for an added font. |
+| `subset`    | bool                    | Only the glyphs drawn are embedded.           |
+
+## FontKind
+
+A font's kind (ISO 32000-2:2020, 9.5): `TrueType`, `Type0`, `Type1`, `Type3`. Only `Type0` is given today.
+
 ## Hit
 
 A match on one line, from [`Document.search`](/docs/features/text). Places are points on the

@@ -42,6 +42,11 @@ SPDX-FileCopyrightText = ["Copyright 2014 The PDFium Authors", "Copyright 2014 F
 SPDX-License-Identifier = "BSD-3-Clause"
 
 [[annotations]]
+path = "core/data/scripts.bin"
+SPDX-FileCopyrightText = "Copyright 1991-2024 Unicode, Inc."
+SPDX-License-Identifier = "Unicode-3.0"
+
+[[annotations]]
 path = "core/data/unicode/**"
 SPDX-FileCopyrightText = "Copyright 1991-2026 Unicode, Inc."
 SPDX-License-Identifier = "Unicode-3.0"

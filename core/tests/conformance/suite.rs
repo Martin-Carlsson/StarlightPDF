@@ -24,6 +24,11 @@ macro_rules! suites {
 use super::run_file;
 
 suites!(
+    add_font_again_tsv,
+    add_font_limits_tsv,
+    add_font_malformed_tsv,
+    add_font_tsv,
+    add_font_unsupported_tsv,
     annotation_appearance_tsv,
     annotation_info_tsv,
     annotation_invalid_tsv,
@@ -44,6 +49,13 @@ suites!(
     close_tsv,
     convert_tsv,
     create_tsv,
+    draw_font_blocks_tsv,
+    draw_font_fallback_tsv,
+    draw_font_glyphs_tsv,
+    draw_font_layout_tsv,
+    draw_font_saved_tsv,
+    draw_font_scripts_tsv,
+    draw_font_subset_tsv,
     draw_image_tsv,
     draw_opacity_tsv,
     draw_pages_tsv,

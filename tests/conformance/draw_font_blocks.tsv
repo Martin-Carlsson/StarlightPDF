@@ -1,0 +1,17 @@
+# operation	arguments	expected
+# draw_text as draw_font_glyphs.tsv says.
+# ISO 32000-2:2020, 9.7.4.3, 9.10.3: at size 20 from 10, 50, hmtx's advances of A, space, B and U+20000, 600, 250, 400 and 1,000 of
+#   1,000 units an em, are 12, 5, 8 and 20; the boxes are from hhea's ascender 800 to its descender -200, so 20 high, the top at y
+draw_text	-	add=tests/corpus/fonts/sans.ttf	text=A B𠀀	font=SLSans-Regular	font_size=20	x=10	y=50	read=blocks	U+0041 10 50 12 20;U+0020 22 50 5 20;U+0042 27 50 8 20;U+20000 35 50 20 20
+draw_text	-	add=tests/corpus/fonts/sans.ttf	whole	text=B𠀀	font=SLSans-Regular	font_size=20	x=10	y=50	read=blocks	U+0042 10 50 8 20;U+20000 18 50 20 20
+# hmtx gives 600 and 400 with CFF outlines too, whose charstrings give no width (OpenType 1.9.1, hmtx)
+draw_text	-	add=tests/corpus/fonts/cff.otf	text=AB	font=SLCff-Regular	font_size=20	x=10	y=50	read=blocks	U+0041 10 50 12 20;U+0042 22 50 8 20
+draw_text	-	add=tests/corpus/fonts/cid.otf	text=AB	font=SLCid-Regular	font_size=20	x=10	y=50	read=blocks	U+0041 10 50 12 20;U+0042 22 50 8 20
+# head: of 2,048 units an em, 1,100 is 10.7421875 and 640 is 6.25; 1536 and -512 are 15 and 5
+draw_text	-	add=tests/corpus/fonts/em.ttf	text=AB	font=SLEm-Regular	font_size=20	x=10	y=50	read=blocks	U+0041 10 50 10.7422 20;U+0042 20.7422 50 6.25 20
+# U+00B5 and U+03BC, one glyph of advance 450
+draw_text	-	add=tests/corpus/fonts/sans.ttf	text=\u00b5\u03bc\u00b5	font=SLSans-Regular	font_size=20	x=10	y=50	read=blocks	U+00B5 10 50 9 20;U+03BC 19 50 9 20;U+00B5 28 50 9 20
+# Two draws, the second of a glyph more
+draw_text	-	add=tests/corpus/fonts/sans.ttf	text=A	font=SLSans-Regular	font_size=20	x=10	y=50	then	text=BA	font=SLSans-Regular	font_size=20	x=10	y=100	read=blocks	U+0041 10 50 12 20;U+0042 10 100 8 20;U+0041 18 100 12 20
+# 7.7.3.3: x and y are of the page as displayed, turned by 90
+draw_text	tests/corpus/images/pages.pdf	index=4	add=tests/corpus/fonts/sans.ttf	text=AB	font=SLSans-Regular	font_size=20	x=10	y=50	read=blocks	U+0041 10 50 12 20;U+0042 22 50 8 20

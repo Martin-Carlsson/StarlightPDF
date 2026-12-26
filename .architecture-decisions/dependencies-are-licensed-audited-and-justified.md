@@ -10,7 +10,7 @@ Four exceptions, by package name and license, as shellcheck is one: `lightningcs
 
 ## Rendering bundles the Foxit fonts, nothing from Adobe
 
-Text in a font a PDF does not embed renders from PDFium's Foxit fonts in `core/data/` (BSD-3-Clause), so users need no files of their own; the price is their notice in every package. Nothing from Adobe is bundled, even under a permissive license: the owner's rule. Its price is predefined CMaps, whose tables only Adobe publishes, only where the caller supplies them, and no width for a glyph the Foxit fonts lack. The data is no crate, so cargo-deny and cargo-vet do not see it: `REUSE.toml`, the README and `core/THIRD-PARTY-NOTICES.txt`, which `ci/notices.py` appends to the packages' notices, cover it, and `ci/licenses.sh` fails where they or the data name Adobe's copyright or license. `ci/bundled_data.py` writes the fonts from a pinned download; CI does not rerun it.
+Text in a font a PDF does not embed renders from PDFium's Foxit fonts in `core/data/` (BSD-3-Clause), so users need no files of their own; the price is their notice in every package. Nothing from Adobe is bundled, even under a permissive license: the owner's rule. Its price is predefined CMaps, whose tables only Adobe publishes, only where the caller supplies them, and no width for a glyph the Foxit fonts lack. The data is no crate, so cargo-deny and cargo-vet do not see it: `REUSE.toml`, the README and `core/THIRD-PARTY-NOTICES.txt`, which `ci/notices.py` appends to the packages' notices, cover it, and `ci/licenses.sh` fails where they or the data name Adobe's copyright or license. `ci/bundled_data.py` writes the fonts and scripts from pinned files; CI does not rerun it.
 
 ## Cryptography is written in the core
 

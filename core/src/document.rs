@@ -24,7 +24,7 @@ use crate::edit::{ApplyRedactionsOptions, FlattenOptions, ReplaceTextOptions, St
 use crate::extract::{
     ConvertToOptions, Hits, OutputFormat, RecognizeOptions, SEARCH, SearchOptions,
 };
-use crate::fonts::{AddFontOptions, Font, Fonts};
+use crate::fonts::{self, AddFontOptions, Font, Fonts};
 use crate::forms::{self, ExportDataOptions, Fields, ImportDataOptions, SetXfaOptions, XfaOptions};
 use crate::impose::{self, Grid};
 use crate::input::Source;
@@ -192,20 +192,31 @@ impl Document {
         navigation::add_bookmark((&self.store, &self.overlay), parent, options)
     }
 
-    /// Embeds a TrueType or OpenType font for drawing text.
+    /// Adds the TrueType or OpenType font file in `source`, read whole, for drawing text by its
+    /// PostScript name, `name` ID 6; the document changes, and the font is embedded, once text is
+    /// drawn in it (ISO 32000-2:2020, 9.7, 9.9). The same file added again is the same font.
     ///
-    /// Not implemented: fails with [`ErrorCode::NotImplemented`].
+    /// Another font of the name is [`ErrorCode::InvalidArgument`]; a damaged one, or one without
+    /// a table or name needed, [`ErrorCode::Malformed`]; a collection, WOFF, Type 1, a bare CFF
+    /// or `CFF2`, bitmaps alone, or one whose `OS/2` `fsType` forbids embedding outlines,
+    /// [`ErrorCode::Unsupported`]; one past 256 MiB or the decoded limit,
+    /// [`ErrorCode::LimitExceeded`].
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::NotImplemented`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::NotSeekable`], [`ErrorCode::Unsupported`].
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::Busy`] inside a read of `source`, [`ErrorCode::CapabilityMissing`] without rendering built in, [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::Unsupported`].
     pub fn add_font(&self, source: &Source, options: &AddFontOptions) -> Result<Font, PdfError> {
-        let _: &Source = source;
-        let _: &AddFontOptions = options;
-        Err(PdfError::new(
-            ErrorCode::NotImplemented,
-            "Document::add_font",
-        ))
+        self.overlay.ensure_open(fonts::ADD)?;
+        #[cfg(feature = "rendering")]
+        {
+            fonts::add((&self.store, &self.overlay), source, options)
+        }
+        #[cfg(not(feature = "rendering"))]
+        {
+            let _: &Source = source;
+            let _: &AddFontOptions = options;
+            Err(PdfError::new(ErrorCode::CapabilityMissing, fonts::ADD))
+        }
     }
 
     /// Adds a layer (optional content group).
@@ -2115,8 +2126,8 @@ pub enum Optimization {
     /// where smaller or encrypted, in PDF 1.5 and later (ISO 32000-2:2020, 7.5.7, 7.5.8).
     ObjectStreams,
     /// Empty the glyphs no content shows from embedded TrueType and CFF programs, each glyph
-    /// keeping its number, and name their fonts as subsets; the fonts of form fields stay whole
-    /// (ISO 32000-2:2020, 9.9, 9.9.2, 12.7.4.3).
+    /// keeping its number, and name their fonts as subsets; the fonts of form fields and those added
+    /// to this document whole stay whole (ISO 32000-2:2020, 9.9, 9.9.2, 12.7.4.3).
     SubsetFonts,
 }
 

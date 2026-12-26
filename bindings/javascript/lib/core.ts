@@ -17,6 +17,7 @@ import type {
   Encryption,
   FieldInfo,
   FinalizeSignatureOptions,
+  FontInfo,
   Hit,
   ImposeOptions,
   InfoDictionary,
@@ -51,6 +52,7 @@ import init, {
   Documents,
   Field,
   Fields,
+  Font,
   Hits,
   Page,
   PendingSignature,
@@ -71,6 +73,7 @@ import { add, appends, type Callback, inputs, updates } from "./table.js";
 export interface Signatures {
   addAnnotation: [{ data: number | null; options: AddAnnotationOptions; page: number }, number];
   addBookmark: [{ document: number; options: AddBookmarkOptions; parent: number | null }, number];
+  addFont: [{ document: number; options: { readonly whole?: boolean }; source: number }, number];
   annotationInfo: [number, AnnotationInfo];
   annotations: [number, number];
   appendSink: [Callback<[Uint8Array]>, number];
@@ -101,6 +104,7 @@ export interface Signatures {
   fieldInfo: [number, FieldInfo];
   fields: [number, number];
   finalize: [{ options: FinalizeSignatureOptions; pending: number }, undefined];
+  fontInfo: [number, FontInfo];
   free: [number, undefined];
   hasChanges: [number, boolean];
   headerVersion: [Uint8Array, [number, number]];
@@ -205,6 +209,7 @@ const levels = new Map<number, Bookmarks>();
 const blocks = new Map<number, Blocks>();
 const fields = new Map<number, Field>();
 const forms = new Map<number, Fields>();
+const fonts = new Map<number, Font>();
 const hits = new Map<number, Hits>();
 const signatures = new Map<number, Signature>();
 const signatureLists = new Map<number, SignatureList>();
@@ -225,6 +230,7 @@ const held: Map<number, { free(): void }>[] = [
   blocks,
   fields,
   forms,
+  fonts,
   hits,
   signatures,
   signatureLists,
@@ -257,6 +263,9 @@ const operations: { [K in Name]: (arg: Signatures[K][0]) => Signatures[K][1] } =
   addBookmark({ document, options, parent }) {
     const shared = parent === null ? undefined : get(bookmarks, parent).share();
     return hold(bookmarks, get(documents, document).addBookmark(shared, options));
+  },
+  addFont({ document, options, source }) {
+    return hold(fonts, get(documents, document).addFont(get(sources, source), options));
   },
   annotationInfo(annotation) {
     return get(annotations, annotation).info();
@@ -336,6 +345,9 @@ const operations: { [K in Name]: (arg: Signatures[K][0]) => Signatures[K][1] } =
   },
   finalize({ options, pending }) {
     get(pendings, pending).finalize(options);
+  },
+  fontInfo(font) {
+    return get(fonts, font).info();
   },
   free(handle) {
     for (const kind of held) {

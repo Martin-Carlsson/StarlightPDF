@@ -30,6 +30,7 @@ TYPED = {
     "ErrorCode",
     "FieldKind",
     "FillRule",
+    "FontKind",
     "ImageFormat",
     "Imposition",
     "LineEnding",

@@ -20,6 +20,7 @@ import draw
 import fallback
 import flate
 import fn
+import fonts
 import forms
 import gray
 import images
@@ -69,6 +70,7 @@ def main() -> None:
         fallback.files(),
         flate.files(),
         fn.files(),
+        fonts.files(),
         forms.files(),
         gray.files(),
         images.files(),

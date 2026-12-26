@@ -105,7 +105,7 @@ with Document.open(Source.from_file("input.pdf")) as document:
 | `CompressStreams` | Compresses streams stored without a filter, or with only ASCII, LZW or run-length ones, with `FlateDecode` where smaller; metadata stays readable. PDF 1.2 and later. |
 | `Deduplicate`     | Stores identical streams, fonts, font descriptors, encodings, graphics states, functions, shadings and colour spaces once.                                            |
 | `ObjectStreams`   | Packs objects that are not streams into object streams behind a cross-reference stream, where smaller or when the output is encrypted. PDF 1.5 and later.             |
-| `SubsetFonts`     | Empties the glyphs no content shows from embedded TrueType and CFF fonts. Form field fonts stay whole.                                                                |
+| `SubsetFonts`     | Empties the glyphs no content shows from embedded TrueType and CFF fonts. Form field fonts and those added whole to this document stay whole.                         |
 
 ### Shrink images
 

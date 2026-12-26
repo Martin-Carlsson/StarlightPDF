@@ -10,5 +10,8 @@ stamp	-	text=A	font=Symbol	NotImplemented
 stamp	-	text=A	font=Arial	NotImplemented
 stamp	-	text=A	color=linear-gradient(#ff0000, #0000ff)	NotImplemented
 stamp	-	text=A \u05d0	NotImplemented
+# Nor added fonts, one named as a standard one included: add= as draw_font_glyphs.tsv says
+stamp	-	add=tests/corpus/fonts/sans.ttf	text=A	font=SLSans-Regular	NotImplemented
+stamp	-	add=tests/corpus/fonts/helvetica.ttf	text=A	NotImplemented
 # Annex D, Table D.2: WinAnsiEncoding lacks U+4E2D
 stamp	-	text=A\u4e2d	Unsupported

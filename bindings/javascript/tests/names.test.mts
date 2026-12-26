@@ -79,6 +79,7 @@ test("each string-literal union the package declares lists its core kind's names
     "ErrorCode",
     "FieldKind",
     "FillRule",
+    "FontKind",
     "ImageFormat",
     "Imposition",
     "LineEnding",

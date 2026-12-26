@@ -56,8 +56,8 @@ pub(super) fn draw(page: &Page, options: &DrawPathOptions) -> Result<(), PdfErro
         page,
         DRAW,
         (shown, options.blend_mode),
-        (&body, ""),
-        None,
+        (&body, &[]),
+        (&[], &|_edits| Ok(())),
         None,
     )
 }
