@@ -583,6 +583,11 @@ await until("the page to rest", () => {
     await this.#send("Input.insertText", { text });
   }
 
+  /** Shows `text` as what an input method composes, in place of what it did; `type` then ends that. */
+  async compose(text: string): Promise<void> {
+    await this.#send("Input.imeSetComposition", { selectionEnd: text.length, selectionStart: text.length, text });
+  }
+
   /** Replaces the text of the input or text area `name`, once it shows, and keeps the focus on it. */
   async fill(name: string, text: string): Promise<void> {
     await this.run(`(await until(${JSON.stringify(name)}, () =>
