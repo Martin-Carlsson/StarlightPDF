@@ -104,8 +104,11 @@ impl Placer<'_, '_, '_> {
     ) -> Result<(), PdfError> {
         let index = match token.what {
             What::Break | What::Gap => return Ok(()),
-            What::Made(mark) => {
-                return self.show(token, (token.style, mark), Some((along, number)));
+            What::Made(index) => {
+                let made = self.frame.marks.get(index);
+                return made.map_or(Ok(()), |&mark| {
+                    self.show(token, (token.style, mark), Some((along, number)))
+                });
             }
             What::Old(index) => index,
         };
@@ -198,7 +201,7 @@ pub(super) fn laid(
     (plan, held): (&mut Plan, &mut Held),
 ) -> Result<(), PdfError> {
     let lines = view.lines(index);
-    let Some(frame) = Frame::new(job, view, lines, request)? else {
+    let Some(frame) = Frame::new(job, view, (lines, &tokens.marks), request)? else {
         return Ok(());
     };
     let list = tokens.list.as_slice();

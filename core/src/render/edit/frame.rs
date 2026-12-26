@@ -43,6 +43,8 @@ pub(super) struct Frame<'page> {
     pub left: Fixed,
     /// Its lines as they were.
     pub lines: &'page [LineGroup],
+    /// The new codes of its text.
+    pub marks: &'page [Mark],
     /// Between baselines past its last.
     pub pitch: Fixed,
     /// The rightmost edge; none where it does not wrap.
@@ -297,7 +299,7 @@ impl<'page> Frame<'page> {
         })
     }
 
-    /// The frame of `lines`, its distances across scaled as `request` asks.
+    /// The frame of `lines`, whose text gets the codes `marks`, its distances across scaled as `request` asks.
     ///
     /// # Errors
     ///
@@ -305,7 +307,7 @@ impl<'page> Frame<'page> {
     pub(super) fn new(
         job: &Job<'_>,
         view: &'page View<'page>,
-        lines: &'page [LineGroup],
+        (lines, marks): (&'page [LineGroup], &'page [Mark]),
         request: &Request,
     ) -> Result<Option<Self>, PdfError> {
         let Some(first) = lines.first() else {
@@ -321,6 +323,7 @@ impl<'page> Frame<'page> {
             growth,
             left: NONE,
             lines,
+            marks,
             pitch: NONE,
             right: None,
             size: first.size,
@@ -444,8 +447,10 @@ impl<'page> Frame<'page> {
         let index = match token.what {
             What::Break => return [NONE; 2],
             What::Gap => return [gap; 2],
-            What::Made(ref mark) => {
-                return self.measured(mark, (token.style.glyph, token.factor), plain);
+            What::Made(index) => {
+                return self.marks.get(index).map_or([NONE; 2], |mark| {
+                    self.measured(mark, (token.style.glyph, token.factor), plain)
+                });
             }
             What::Old(index) => index,
         };

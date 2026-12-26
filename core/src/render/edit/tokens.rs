@@ -57,8 +57,14 @@ impl Maker<'_, '_> {
     ///
     /// # Errors
     ///
-    /// As [`beside`].
-    fn joining(&self, run: &mut Run<'_, '_>, style: Style) -> Result<What, PdfError> {
+    /// As [`beside`] and [`Tokens::made`].
+    fn joining(
+        &self,
+        run: &mut Run<'_, '_>,
+        tokens: &mut Tokens,
+        style: Style,
+        held: &mut Held,
+    ) -> Result<What, PdfError> {
         let font = self
             .view
             .origin(style.glyph)
@@ -67,7 +73,7 @@ impl Maker<'_, '_> {
             Some(own) => beside(run, &own, ' ')?,
             None => None,
         };
-        Ok(found.map_or(What::Gap, What::Made))
+        found.map_or(Ok(What::Gap), |mark| tokens.made(run.job, mark, held))
     }
 
     /// Notes that the glyphs of the item at `index` go, and where `replaced` that the text of what
@@ -171,7 +177,7 @@ impl Maker<'_, '_> {
             let space = matches!(view.groups.items.get(at), Some(&Item::Space(_)));
             let joins = lines.get(line).is_some_and(|own| at >= own.items[1]);
             let what = if shown.is_none() && joins && tokens.first.is_some() {
-                self.joining(run, style)?
+                self.joining(run, &mut tokens, style, held)?
             } else {
                 What::Old(at)
             };
@@ -214,7 +220,8 @@ impl Maker<'_, '_> {
             let what = if character == '\n' {
                 What::Break
             } else {
-                What::Made(self.fonts.mark(run, own.as_deref(), character)?)
+                let mark = self.fonts.mark(run, own.as_deref(), character)?;
+                tokens.made(run.job, mark, held)?
             };
             let token = Token {
                 factor: larger,
@@ -251,6 +258,21 @@ pub(super) struct Tokens {
     pub first: Option<usize>,
     /// Its parts.
     pub list: Vec<Token>,
+    /// Its new codes.
+    pub marks: Vec<Mark>,
+}
+
+impl Tokens {
+    /// The new code `mark`, held in `held`.
+    ///
+    /// # Errors
+    ///
+    /// As [`push`].
+    fn made(&mut self, job: &Job<'_>, mark: Mark, held: &mut Held) -> Result<What, PdfError> {
+        let index = self.marks.len();
+        push(job, held, &mut self.marks, mark)?;
+        Ok(What::Made(index))
+    }
 }
 
 /// What a token is.
@@ -260,8 +282,8 @@ pub(super) enum What {
     Break,
     /// A space nothing shows.
     Gap,
-    /// A new code.
-    Made(Mark),
+    /// A new code, by its index.
+    Made(usize),
     /// The item it was.
     Old(usize),
 }
