@@ -8,7 +8,6 @@ mod marks;
 mod mesh;
 pub(crate) mod page;
 mod shared;
-mod stage;
 mod stretch;
 mod structure;
 mod walk;

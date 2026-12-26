@@ -17,7 +17,7 @@ use crate::{
 };
 
 /// One draw of a case.
-enum Draw {
+pub(crate) enum Draw {
     /// `draw_path`.
     Path(DrawPathOptions),
     /// `draw_text`.
@@ -35,7 +35,12 @@ impl Draw {
     /// # Errors
     ///
     /// As [`attempt`], or a case failure if a font file cannot be read.
-    fn on(&self, document: &Document, page: &Page, expected: &str) -> Result<(), Failure> {
+    pub(crate) fn on(
+        &self,
+        document: &Document,
+        page: &Page,
+        expected: &str,
+    ) -> Result<(), Failure> {
         let text = match *self {
             Self::Path(ref options) => {
                 return attempt(document, expected, || page.draw_path(None, options));
@@ -55,7 +60,7 @@ impl Draw {
     }
 
     /// Takes the option `key` with its `value`; `None` when either is bad.
-    fn set(&mut self, key: &str, value: Option<&str>) -> Option<()> {
+    pub(crate) fn set(&mut self, key: &str, value: Option<&str>) -> Option<()> {
         match (self, value) {
             (&mut Self::Path(ref mut options), Some(given)) => set_path(options, key, given),
             (&mut Self::Text(ref mut text), None) if key == "whole" => {
@@ -75,11 +80,16 @@ impl Draw {
     }
 
     /// Whether `whole` comes with `add=`.
-    const fn sound(&self) -> bool {
+    pub(crate) const fn sound(&self) -> bool {
         match *self {
             Self::Path(_) => true,
             Self::Text(ref text) => !text.whole || !text.fonts.is_empty(),
         }
+    }
+
+    /// A `draw_text` without options.
+    pub(crate) fn text() -> Self {
+        Self::Text(Text::default())
     }
 }
 
@@ -154,7 +164,7 @@ impl Request {
 
 /// A `draw_text` of a case.
 #[derive(Default)]
-struct Text {
+pub(crate) struct Text {
     /// `add=`: the paths of the fonts to add first.
     fonts: Vec<String>,
     /// The options.
@@ -206,7 +216,7 @@ pub(crate) fn call(
 ) -> Result<String, String> {
     let blank = || {
         if operation == "draw_text" {
-            Draw::Text(Text::default())
+            Draw::text()
         } else {
             Draw::Path(DrawPathOptions::default())
         }
@@ -278,10 +288,10 @@ fn drawn(relative: &str, request: &Request, expected: &str) -> Result<String, Fa
         way => shown(saved, index, way, request.fit, expected),
     };
     let mut save = SaveOptions::default();
-    let rewritten = resaved(&document, &save, seen)?;
+    let rewritten = resaved(&document, &save, &strict(), seen)?;
     if adds {
         save.mode = SaveMode::Incremental;
-        let updated = resaved(&document, &save, seen)?;
+        let updated = resaved(&document, &save, &strict(), seen)?;
         if updated != rewritten {
             return Err(Failure::Case(format!(
                 "'{rewritten}' of a rewrite, '{updated}' of an incremental save"
@@ -306,7 +316,7 @@ pub(crate) fn number(text: &str) -> Option<f64> {
 /// # Errors
 ///
 /// As [`Document::page`].
-fn paged(document: &Document, index: u32) -> Result<Page, PdfError> {
+pub(crate) fn paged(document: &Document, index: u32) -> Result<Page, PdfError> {
     let mut options = PageOptions::default();
     options.index = index;
     document.page(&options)
@@ -324,29 +334,26 @@ pub(crate) fn read(
     fit: Option<u32>,
     expected: &str,
 ) -> Result<String, Failure> {
-    resaved(document, &SaveOptions::default(), |saved| {
+    resaved(document, &SaveOptions::default(), &strict(), |saved| {
         shown(saved, index, way, fit, expected)
     })
 }
 
-/// Saves `document` twice with `options`, reopens it strict and gives what `seen` does, which must leave no warning.
+/// Saves `document` twice with `options`, reopens it as `strict`, a strict case, says and gives what `seen` does, which must leave no warning.
 ///
 /// # Errors
 ///
 /// The failure of the first call that fails, or a case failure if two saves differ, there is a warning or as `seen`
 /// gives.
-fn resaved(
+pub(crate) fn resaved(
     document: &Document,
     options: &SaveOptions,
+    strict: &Case,
     seen: impl FnOnce(&Document) -> Result<String, Failure>,
 ) -> Result<String, Failure> {
-    let strict = Case {
-        strict: true,
-        ..Case::default()
-    };
-    let saved = reopen(twice(document, options, None, &strict)?, &strict)?;
+    let saved = reopen(twice(document, options, None, strict)?, strict)?;
     let value = seen(&saved)?;
-    let found = warnings("warnings", &strict, &saved)?;
+    let found = warnings("warnings", strict, &saved)?;
     if found == "none" {
         Ok(value)
     } else {
@@ -420,6 +427,14 @@ fn shown(
         "matrix" => image_read(saved, index, way),
         "artifact" => stamp::artifact(saved, index),
         _ => Ok(String::from("ok")),
+    }
+}
+
+/// The case of opening strict.
+fn strict() -> Case {
+    Case {
+        strict: true,
+        ..Case::default()
     }
 }
 

@@ -70,15 +70,21 @@ impl Composite {
 
     /// The glyph of `cid`, that of CID 0 where there is none (9.7.4.2, 9.7.6.3).
     pub(super) fn glyph(&self, program: &Program, cid: u32) -> u32 {
-        let mapped = |wanted: u32| match self.map.as_deref() {
+        self.mapped(program, cid)
+            .or_else(|| self.mapped(program, 0))
+            .unwrap_or(0)
+    }
+
+    /// The glyph of `cid`; none where there is none (9.7.4.2).
+    pub(super) fn mapped(&self, program: &Program, cid: u32) -> Option<u32> {
+        match self.map.as_deref() {
             Some(map) => {
-                let at = usize::try_from(wanted).ok()?.checked_mul(2)?;
+                let at = usize::try_from(cid).ok()?.checked_mul(2)?;
                 let pair = map.get(at..at.checked_add(2)?)?;
                 Some(number(pair)).filter(|glyph| *glyph < program.glyphs())
             }
-            None => program.cid(wanted),
-        };
-        mapped(cid).or_else(|| mapped(0)).unwrap_or(0)
+            None => program.cid(cid),
+        }
     }
 
     /// The Type 0 font `owner` and its `CIDFont`.

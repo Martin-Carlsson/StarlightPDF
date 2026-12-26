@@ -1,23 +1,18 @@
 //! What structure says of content a mark touches: its words for it removed
 //! (ISO 32000-2:2020, 14.6, 14.7, 14.9.3 to 14.9.5).
 
-use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::collections::BTreeSet;
 
 use crate::PdfError;
-use crate::metadata;
 use crate::objects::ObjectId;
 use crate::overlay::Object;
-use crate::render::data::{self, Category, Resolved};
-use crate::render::interpret::Run;
 use crate::render::job::Job;
-use crate::render::redact::stage::Stage;
+use crate::render::rewrite::stage::Stage;
+use crate::render::rewrite::structure::{NODE_WORK, numbers, parent_tree, retargeted, without};
 
 /// The attributes that say how far content goes, of an element or an artifact (14.8.2.2.2,
 /// 14.8.5.4).
 const EXTENT: [&[u8]; 3] = [b"BBox", b"Height", b"Width"];
-
-/// Work of a node of the parent tree, or an element.
-const NODE_WORK: u64 = 64;
 
 /// The keys that say what an element's own content is or how far it goes: its attributes, their
 /// classes, its pronunciation and its title (14.7.2, 14.7.6, 14.8.5.4, 14.9.6).
@@ -26,35 +21,6 @@ const OWN: [&[u8]; 4] = [b"A", b"C", b"Phoneme", b"T"];
 /// The keys that say what content is: associated files, replacement text, alternate description and
 /// expansion (14.9, 14.13).
 const WORDS: [&[u8]; 4] = [b"AF", b"ActualText", b"Alt", b"E"];
-
-/// A marked-content level open.
-pub(super) struct Level {
-    /// A space after removed glyphs stayed for its replacement text.
-    pub held: bool,
-    /// Its `MCID`.
-    pub id: Option<i64>,
-    /// Its property list's name in `Properties`; none where inline or absent.
-    pub name: Option<Vec<u8>>,
-    /// Which of the page's it is, as they are walked; 0 in content only measured.
-    pub number: u32,
-    /// Its property list, where [`worded`].
-    pub properties: Option<Resolved>,
-    /// Its replacement text is more than white space (14.9.4).
-    pub replaces: bool,
-    /// Where its operator is.
-    pub span: (u64, u64),
-    /// Its tag.
-    pub tag: Vec<u8>,
-    /// Content a mark meets is in it.
-    pub touched: bool,
-}
-
-impl Level {
-    /// Whether structure reads it.
-    pub(super) const fn kept(&self) -> bool {
-        self.id.is_some() || self.properties.is_some()
-    }
-}
 
 /// Removes the words of the structure elements `struck`, parent tree keys and `MCID`s, reaches,
 /// and those of `annotations`, keys and the annotations removed.
@@ -138,7 +104,12 @@ fn cleared(
             // They say nothing of an extent.
         }
         if let Some(removed) = gone.take() {
-            changed |= retargeted(job, stage, &mut value, (removed, None))?;
+            changed |= retargeted(
+                job,
+                stage,
+                &mut value,
+                (|kid| (kid == removed).then_some(None), false),
+            )?;
         }
         let parent = value.get(b"P");
         if changed {
@@ -150,72 +121,6 @@ fn cleared(
         at = next;
     }
     Err(job.limit())
-}
-
-/// The parent tree key `key` of `owner`, a page or a form: `StructParents` or `StructParent`
-/// (14.7.4.4).
-///
-/// # Errors
-///
-/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
-pub(super) fn key(job: &Job<'_>, owner: &Object, key: &[u8]) -> Result<Option<i64>, PdfError> {
-    let found = data::entry(job, owner, key)?;
-    Ok(if let Object::Integer(number) = *found.value() {
-        Some(number)
-    } else {
-        None
-    })
-}
-
-/// The level `BDC` or `BMC`, `name`, with `operands` opens, its operator at `span`.
-///
-/// # Errors
-///
-/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
-pub(super) fn level(
-    run: &Run<'_, '_>,
-    name: &[u8],
-    operands: &[Object],
-    span: (u64, u64),
-) -> Result<Level, PdfError> {
-    let job = run.job;
-    let tag = operands.first().and_then(data::name).unwrap_or_default();
-    let mut level = Level {
-        held: false,
-        id: None,
-        name: None,
-        number: 0,
-        properties: None,
-        replaces: false,
-        span,
-        tag: tag.to_vec(),
-        touched: false,
-    };
-    if name != b"BDC" {
-        return Ok(level);
-    }
-    let given = operands.get(1).unwrap_or(&Object::Null);
-    let found = if let Some(key) = data::name(given) {
-        level.name = Some(key.to_vec());
-        named(run, key)?
-    } else if matches!(*given, Object::Dictionary(_)) {
-        Some(data::resolve(job, given)?)
-    } else {
-        None
-    };
-    let Some(list) = found else {
-        return Ok(level);
-    };
-    if let Object::Integer(id) = *data::entry(job, list.value(), b"MCID")?.value() {
-        level.id = Some(id);
-    }
-    if let Object::String(ref text) = *data::entry(job, list.value(), b"ActualText")?.value() {
-        level.replaces = metadata::text(text).contains(|shown: char| !shown.is_whitespace());
-    }
-    if worded(list.value()) {
-        level.properties = Some(list);
-    }
-    Ok(level)
 }
 
 /// Points the structure elements of the parent tree keys of each of `moved`, an object, its copy
@@ -249,181 +154,18 @@ pub(super) fn moved(
                 };
                 job.spend(NODE_WORK)?;
                 let mut value = stage.get(job, element)?;
-                if retargeted(job, stage, &mut value, (from, to))? {
+                if retargeted(
+                    job,
+                    stage,
+                    &mut value,
+                    (|kid| (kid == from).then_some(to), false),
+                )? {
                     stage.set(job, element, value)?;
                 }
             }
         }
     }
     Ok(())
-}
-
-/// The property list `name` of `run`'s resources; none where it is not a dictionary (14.6.2).
-///
-/// # Errors
-///
-/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
-pub(super) fn named(run: &Run<'_, '_>, name: &[u8]) -> Result<Option<Resolved>, PdfError> {
-    let found = data::named(run.job, &run.scope, Category::Properties, name)?;
-    Ok(found.filter(|list| matches!(*list.value(), Object::Dictionary(_))))
-}
-
-/// The values of `keys` in the number tree `tree`, as stored and followed, the first where one is
-/// held twice: each node read once, and none whose limits hold none of them (7.9.7).
-///
-/// # Errors
-///
-/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object or, under strict, a node without `Limits`, [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
-fn numbers(
-    job: &Job<'_>,
-    tree: &Object,
-    keys: &BTreeSet<i64>,
-) -> Result<BTreeMap<i64, (Object, Object)>, PdfError> {
-    let (objects, overlay) = (job.objects, &*job.overlay);
-    let mut found = BTreeMap::new();
-    if keys.is_empty() {
-        return Ok(found);
-    }
-    let mut pending = vec![(tree.clone(), 0_u32)];
-    while let Some((node, depth)) = pending.pop() {
-        job.spend(NODE_WORK)?;
-        if depth > objects.depth_limit() {
-            return Err(job.limit());
-        }
-        if let Object::Array(pairs) = overlay.entry(objects, &node, b"Nums")? {
-            let mut items = pairs.into_iter();
-            while let (Some(key), Some(value)) = (items.next(), items.next()) {
-                job.spend(1)?;
-                if let Object::Integer(at) = overlay.direct(objects, key)?
-                    && keys.contains(&at)
-                    && !found.contains_key(&at)
-                {
-                    let followed = overlay.direct(objects, value.clone())?;
-                    let _new: Option<(Object, Object)> = found.insert(at, (value, followed));
-                }
-            }
-            continue;
-        }
-        let Object::Array(kids) = overlay.entry(objects, &node, b"Kids")? else {
-            continue;
-        };
-        let mut taken = Vec::new();
-        for kid in kids {
-            job.spend(1)?;
-            let child = overlay.direct(objects, kid)?;
-            let mut bounds = Vec::new();
-            if let Object::Array(limits) = overlay.entry(objects, &child, b"Limits")? {
-                for limit in limits {
-                    bounds.push(overlay.direct(objects, limit)?);
-                }
-            }
-            let held = if let [Object::Integer(low), Object::Integer(high)] = *bounds.as_slice() {
-                low <= high && keys.range(low..=high).next().is_some()
-            } else {
-                // Required, yet searched without (7.9.7).
-                job.warn("7.9.7", "a number tree node lacks Limits")?;
-                true
-            };
-            if held {
-                taken.push((child, depth.saturating_add(1)));
-            }
-        }
-        pending.extend(taken.into_iter().rev());
-    }
-    Ok(found)
-}
-
-/// The parent tree, as stored; null where none (14.7.5.4).
-///
-/// # Errors
-///
-/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
-fn parent_tree(job: &Job<'_>) -> Result<Object, PdfError> {
-    let (objects, overlay) = (job.objects, &*job.overlay);
-    let trailer = Object::Dictionary(overlay.trailer(objects)?);
-    let catalog = overlay.entry(objects, &trailer, b"Root")?;
-    let root = overlay.entry(objects, &catalog, b"StructTreeRoot")?;
-    overlay.entry(objects, &root, b"ParentTree")
-}
-
-/// Makes the kids of `element` that refer by `Obj` or `Stm` to `from` refer to `to`, staged where
-/// their own objects, or leaves them out where none; whether any did (14.7.2).
-///
-/// # Errors
-///
-/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
-fn retargeted(
-    job: &Job<'_>,
-    stage: &mut Stage,
-    element: &mut Object,
-    (from, to): (ObjectId, Option<ObjectId>),
-) -> Result<bool, PdfError> {
-    let (objects, overlay) = (job.objects, &*job.overlay);
-    let found = element.get(b"K").unwrap_or(Object::Null);
-    let (items, single) = match overlay.direct(objects, found.clone())? {
-        Object::Array(items) => (items, false),
-        Object::Dictionary(_) => (vec![found], true),
-        Object::Boolean(_)
-        | Object::Integer(_)
-        | Object::Name(_)
-        | Object::Null
-        | Object::Real(_)
-        | Object::Reference(_)
-        | Object::Stream(..)
-        | Object::String(_) => return Ok(false),
-    };
-    let mut changed = false;
-    let mut kept = Vec::new();
-    for item in items {
-        job.spend(NODE_WORK)?;
-        let own = match item {
-            Object::Reference(id) => Some(id),
-            Object::Array(_)
-            | Object::Boolean(_)
-            | Object::Dictionary(_)
-            | Object::Integer(_)
-            | Object::Name(_)
-            | Object::Null
-            | Object::Real(_)
-            | Object::Stream(..)
-            | Object::String(_) => None,
-        };
-        let mut kid = match own {
-            Some(id) => stage.get(job, id)?,
-            None => item.clone(),
-        };
-        let keys = [&b"Obj"[..], b"Stm"];
-        let Some(key) = keys
-            .into_iter()
-            .find(|key| matches!(kid.get(key), Some(Object::Reference(id)) if id == from))
-        else {
-            kept.push(item);
-            continue;
-        };
-        changed = true;
-        let Some(copy) = to else {
-            continue;
-        };
-        kid.set(key, Some(Object::Reference(copy)));
-        match own {
-            Some(id) => {
-                stage.set(job, id, kid)?;
-                kept.push(item);
-            }
-            None => kept.push(kid),
-        }
-    }
-    if changed {
-        element.set(
-            b"K",
-            if single {
-                kept.pop()
-            } else {
-                Some(Object::Array(kept))
-            },
-        );
-    }
-    Ok(changed)
 }
 
 /// Removes the extent from `attributes`, a dictionary, a stream or an array of them, staged where
@@ -467,33 +209,7 @@ fn shrunk(
     }
 }
 
-/// `list` without its words, pronunciation and extent.
-pub(super) fn stripped(list: &Object) -> Object {
-    let mut made = list.clone();
-    let _changed = without(&mut made, &told());
-    made
-}
-
 /// The keys of a property list that say what content is or how far it goes.
-fn told() -> Vec<&'static [u8]> {
+pub(super) fn told() -> Vec<&'static [u8]> {
     [&WORDS[..], &EXTENT, &[b"Phoneme"]].concat()
-}
-
-/// Removes `keys` from `value`; whether it had any.
-fn without(value: &mut Object, keys: &[&[u8]]) -> bool {
-    let mut changed = false;
-    for key in keys {
-        if value.get(key).is_some() {
-            value.set(key, None);
-            changed = true;
-        }
-    }
-    changed
-}
-
-/// Whether `list` says in words or files what content is, or how far it goes.
-pub(super) fn worded(list: &Object) -> bool {
-    told()
-        .iter()
-        .any(|key| !matches!(*data::stored(list, key), Object::Null))
 }

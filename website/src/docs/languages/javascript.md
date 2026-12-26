@@ -14,10 +14,10 @@ The package is ESM only, with TypeScript types. It needs Node.js 24 or newer, or
 
 ## Two builds
 
-| Import                           | Rendering | Use when                                              |
-| -------------------------------- | --------- | ----------------------------------------------------- |
-| `starlightpdf`                   | Yes       | You render, extract or draw text, or apply redactions |
-| `starlightpdf/without-rendering` | No        | You only read, edit and save; the download is smaller |
+| Import                           | Rendering | Use when                                                    |
+| -------------------------------- | --------- | ----------------------------------------------------------- |
+| `starlightpdf`                   | Yes       | You render, extract, draw or edit text, or apply redactions |
+| `starlightpdf/without-rendering` | No        | You only read, edit and save; the download is smaller       |
 
 Both have the same API. Without rendering, calls that need it reject with `CapabilityMissing`:
 

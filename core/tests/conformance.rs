@@ -14,6 +14,8 @@ mod convert;
 mod decode;
 #[path = "conformance/draw.rs"]
 mod draw;
+#[path = "conformance/edit.rs"]
+mod edit;
 #[path = "conformance/fonts.rs"]
 mod fonts;
 #[path = "conformance/forms.rs"]
@@ -616,12 +618,16 @@ fn call(operation: &str, args: &[&str], expected: &str) -> Result<String, String
             ),
         );
     }
-    if matches!(operation, "add_font" | "draw_path" | "draw_text" | "stamp") {
+    if matches!(
+        operation,
+        "add_font" | "draw_path" | "draw_text" | "edit_text" | "stamp"
+    ) {
         let (&relative, rest) = args
             .split_first()
             .ok_or_else(|| format!("{operation} takes a path"))?;
         return match operation {
             "add_font" => fonts::call(relative, rest, expected),
+            "edit_text" => edit::call(relative, rest, expected),
             "stamp" => stamp::call(relative, rest, expected),
             _ => draw::call(operation, relative, rest, expected),
         };

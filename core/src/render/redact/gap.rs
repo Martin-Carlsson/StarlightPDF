@@ -7,15 +7,13 @@ use crate::PdfError;
 use crate::render::fixed::Fixed;
 use crate::render::geometry::Matrix;
 use crate::render::job::Job;
-use crate::render::redact::walk::Edit;
-use crate::render::redact::{glyph, marks};
+use crate::render::redact::glyph;
+use crate::render::rewrite::content::Edit;
+use crate::render::rewrite::number;
+use crate::render::rewrite::show::DIGITS;
 use crate::render::text::Settings;
 use crate::render::text::font::THOUSAND;
 use crate::syntax::write_string;
-
-/// Fraction digits of a gap: a glyph is a thousand units wide, so more show nowhere, but tell which
-/// widths were added up.
-pub(super) const DIGITS: u32 = 3;
 
 /// What writes a gap closed.
 #[derive(Default)]
@@ -208,11 +206,11 @@ impl Line {
     fn edit(&self, matrix: &Matrix) -> Edit {
         let mut out = String::new();
         if self.placed {
-            marks::combined(&mut out, matrix);
+            number::combined(&mut out, matrix);
             out.push_str("Tm");
         } else {
             for distance in self.by {
-                marks::summed(&mut out, distance);
+                number::summed(&mut out, distance);
                 out.push(' ');
             }
             out.push_str("Td");
@@ -310,7 +308,7 @@ impl Way {
         let mut out = String::new();
         if self.settings.size != Fixed::default() {
             out.push('[');
-            marks::rounded(&mut out, self.total, DIGITS);
+            number::rounded(&mut out, self.total, DIGITS);
             out.push_str("] TJ");
             return Ok(out);
         }
@@ -321,11 +319,11 @@ impl Way {
         } else {
             Fixed::default()
         };
-        marks::summed(&mut out, self.total.minus(word));
+        number::summed(&mut out, self.total.minus(word));
         out.push_str(" Tc ");
         write_string(&mut out, &blank);
         out.push_str(" Tj ");
-        marks::decimal(&mut out, self.settings.character);
+        number::decimal(&mut out, self.settings.character);
         out.push_str(" Tc");
         Ok(out)
     }

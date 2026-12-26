@@ -111,6 +111,11 @@ impl Edits {
         self.extra.as_deref().map(|extra| &extra.fonts)
     }
 
+    /// The bytes the change here of object `number` holds.
+    fn held(&self, number: u32) -> u64 {
+        self.objects.get(&number).map_or(0, |found| found.1.held())
+    }
+
     /// The import that numbers object `number`, unless changed here.
     fn imported(&self, number: u32) -> Option<Arc<Import>> {
         if self.objects.contains_key(&number) {
@@ -163,7 +168,7 @@ impl Edits {
     }
 }
 
-/// What makes a drawing's fonts part of the overlay, or fails and changes nothing.
+/// What makes the fonts drawn in part of the overlay, or fails and changes nothing.
 pub(crate) type Embed<'making> = dyn Fn(&mut Edits) -> Result<(), PdfError> + 'making;
 
 /// What few documents' overlays hold.
@@ -770,6 +775,16 @@ impl Overlay {
         }
     }
 
+    /// Gives back the `count` numbers [`Self::reserve`] gave from `first` on, for objects not added;
+    /// not where others were given among them or since.
+    #[cfg(feature = "rendering")]
+    pub(crate) fn give_back(&self, first: u32, count: u32) {
+        let mut edits = self.edits();
+        if first.checked_add(count) == Some(edits.next) {
+            edits.next = first;
+        }
+    }
+
     /// Whether object `number` is changed, added or imported here, or given by the view.
     pub(crate) fn holds(&self, number: u32) -> bool {
         if self.view.is_some() {
@@ -1039,9 +1054,7 @@ impl Overlay {
     ) -> Result<(), PdfError> {
         let mut edits = self.edits();
         edits.paid.1.take(object.held(), operation)?;
-        let freed = replaced
-            .and_then(|number| edits.objects.get(&number))
-            .map_or(0, |found| found.1.held());
+        let freed = replaced.map_or(0, |number| edits.held(number));
         edits.paid.1.give(freed);
         drop(edits);
         Ok(())
@@ -1429,17 +1442,19 @@ impl Reading {
         }
     }
 
-    /// Sets `objects` at once, as one change, and marks the overlay redacted; nothing once the
-    /// overlay changed.
+    /// Sets `objects` at once, `also` done first: marks the overlay `redacted`, and where `charged`
+    /// pays for what they hold as [`Overlay::pay`] does. Nothing once the overlay changed or where
+    /// `also` fails.
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::StaleHandle`] once the overlay changed, [`ErrorCode::BudgetExceeded`] where
-    /// their entries do not fit.
+    /// `also`'s; [`ErrorCode::StaleHandle`] once the overlay changed, [`ErrorCode::BudgetExceeded`]
+    /// where they do not fit.
     #[cfg(feature = "rendering")]
     pub(crate) fn commit(
         &self,
         objects: BTreeMap<u32, (u16, Object)>,
+        (redacted, charged, also): (bool, bool, &Embed<'_>),
         operation: &'static str,
     ) -> Result<(), PdfError> {
         let mut edits = self.overlay.edits();
@@ -1451,9 +1466,27 @@ impl Reading {
             .filter(|number| !edits.objects.contains_key(number))
             .count();
         edits.room(new, operation)?;
+        let (bytes, freed) = if charged {
+            objects
+                .iter()
+                .fold((0_u64, 0_u64), |(more, less), (&number, set)| {
+                    (
+                        more.saturating_add(set.1.held()),
+                        less.saturating_add(edits.held(number)),
+                    )
+                })
+        } else {
+            (0, 0)
+        };
+        edits.paid.1.take(bytes, operation)?;
+        if let Err(error) = also(&mut edits) {
+            edits.paid.1.give(bytes);
+            return Err(error);
+        }
+        edits.paid.1.give(freed);
         edits.changes = edits.changes.wrapping_add(1);
         edits.objects.extend(objects);
-        edits.redacted = true;
+        edits.redacted |= redacted;
         drop(edits);
         Ok(())
     }

@@ -52,7 +52,7 @@ document.save(Sink.from_file("output.pdf"))
 
 Coordinates and lengths are points from the top-left of the page as displayed, y down; see
 [Coordinates and units](/docs/concepts/coordinates). Each drawing goes over the page's content. A failed call leaves the
-page unchanged.
+page unchanged. To change text already on it, see [`Page.edit_text`](/docs/features/text#pageedit_text).
 
 A color is `#rgb`, `#rrggbb` or `device-cmyk()` with four numbers from 0 to 1 or percentages, such as
 `device-cmyk(0 1 1 0)`, which is written as DeviceCMYK.

@@ -239,6 +239,6 @@ pub(crate) fn text(value: &Object) -> Option<&[u8]> {
 }
 
 /// A count of bytes as the decoded limit counts them.
-pub(super) fn wide(count: usize) -> u64 {
+pub(crate) fn wide(count: usize) -> u64 {
     u64::try_from(count).unwrap_or(u64::MAX)
 }

@@ -81,7 +81,7 @@ The two JavaScript entry points have the same API; the one without rendering dow
 - `Page.blocks`
 - `Page.text`
 - `Document.convert_to`
-- `Page.draw_text`
+- `Page.draw_text` and `Page.edit_text`
 - `Document.add_font` and `Font.info`
 - `Document.stamp` with `text`
 - `Document.apply_redactions` when a page in scope has a redaction mark

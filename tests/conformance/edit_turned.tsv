@@ -1,0 +1,12 @@
+# operation	arguments	expected
+# edit_text as edit_text.tsv says. Turned and skewed text re-wraps along its own baseline; the box is in displayed coordinates
+#   (ISO 32000-2:2020, 7.7.3.3, 14.11.2)
+# The three lines of layout-start.pdf of edit_wrap.tsv, 14 apart, become four of 51, 43, 56 and 10, at most 61.
+# layout-turned.pdf: a matrix (ISO 32000-2:2020, 8.3.4) lays them along 0.6, 0.8 from 60, 40, up being -0.8, 0.6. Line i of width
+#   w reaches 8 - 14i up and 2 + 14i down: left 60 - 0.8 (8 - 14i), wide 0.6w + 8, top 160 - 0.8w - 0.6 (8 - 14i), high 0.8w + 6
+edit_text	tests/corpus/edit/layout-turned.pdf	x=50	y=110	width=60	height=70	text=book on hub noon honk upon box hub no	read=blocks	unit=Line	U+0062+U+006F+U+006F+U+006B+U+0020+U+006F+U+006E+U+0020+U+0068+U+0075+U+0062 53.6 114.4 38.6 46.8;U+006E+U+006F+U+006F+U+006E+U+0020+U+0068+U+006F+U+006E+U+006B 64.8 129.2 33.8 40.4;U+0075+U+0070+U+006F+U+006E+U+0020+U+0062+U+006F+U+0078+U+0020+U+0068+U+0075+U+0062 76 127.2 41.6 50.8;U+006E+U+006F 87.2 172.4 14 14
+# layout-skewed.pdf: a text matrix (9.4.2) leans the letters by 0.2 of their height, 0.4 left at the bottom and 1.6 right at the top
+edit_text	tests/corpus/edit/layout-skewed.pdf	x=19	y=22	width=65	height=38	text=book on hub noon honk upon box hub no	read=blocks	unit=Line	U+0062+U+006F+U+006F+U+006B+U+0020+U+006F+U+006E+U+0020+U+0068+U+0075+U+0062 19.6 22 53 10;U+006E+U+006F+U+006F+U+006E+U+0020+U+0068+U+006F+U+006E+U+006B 19.6 36 45 10;U+0075+U+0070+U+006F+U+006E+U+0020+U+0062+U+006F+U+0078+U+0020+U+0068+U+0075+U+0062 19.6 50 58 10;U+006E+U+006F 19.6 64 12 10
+# layout-display.pdf: Rotate 90, UserUnit 2 and a CropBox from 10, 20 (7.7.3.3) show a point x, y at 2 (y - 20), 2 (x - 10): text
+#   up the page from 40, 40 reads from 40, 60, in 20 points and lines 28 apart
+edit_text	tests/corpus/edit/layout-display.pdf	x=40	y=44	width=122	height=76	text=book on hub noon honk upon box hub no	read=blocks	unit=Line	U+0062+U+006F+U+006F+U+006B+U+0020+U+006F+U+006E+U+0020+U+0068+U+0075+U+0062 40 44 102 20;U+006E+U+006F+U+006F+U+006E+U+0020+U+0068+U+006F+U+006E+U+006B 40 72 86 20;U+0075+U+0070+U+006F+U+006E+U+0020+U+0062+U+006F+U+0078+U+0020+U+0068+U+0075+U+0062 40 100 112 20;U+006E+U+006F 40 128 20 20

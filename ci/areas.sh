@@ -82,6 +82,7 @@ while IFS= read -r path || [ -n "${path}" ]; do
   esac
   # Corpus files fuzz targets compile in.
   case ${path} in
+    tests/corpus/edit/fox.ttf) select_areas fuzz fuzz-edit ;;
     tests/corpus/render/font-cff.cff) select_areas fuzz fuzz-2 ;;
     tests/corpus/render/font-truetype.ttf) select_areas fuzz ;;
     tests/corpus/render/image-grey-alpha.png) select_areas fuzz fuzz-save fuzz-save-2 fuzz-save-3 fuzz-save-4 ;;

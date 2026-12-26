@@ -94,7 +94,11 @@ fn shown(span: &TextSpan) -> String {
 /// # Errors
 ///
 /// The failure of the first call that fails, or a case failure for a span with a layer.
-fn spans(document: &Document, index: u32, options: TextOptions) -> Result<String, Failure> {
+pub(crate) fn spans(
+    document: &Document,
+    index: u32,
+    options: TextOptions,
+) -> Result<String, Failure> {
     let mut at = PageOptions::default();
     at.index = index;
     let found = document

@@ -24,7 +24,9 @@ use starlightpdf::arrange::{ImposeOptions, InsertBlankPageOptions, InsertPagesOp
 use starlightpdf::document::CreateOptions;
 use starlightpdf::document::{Document, OpenOptions, PageOptions};
 #[cfg(feature = "rendering")]
-use starlightpdf::drawing::DrawImageOptions;
+use starlightpdf::drawing::{DrawImageOptions, EditTextOptions};
+#[cfg(feature = "rendering")]
+use starlightpdf::extract::TextOptions;
 #[cfg(feature = "rendering")]
 use starlightpdf::images::RasterFormat;
 use starlightpdf::input::{BytesSourceOptions, Source};
@@ -183,6 +185,45 @@ fn a_cell_renders_as_its_page_alone() -> Outcome {
                 );
             }
         }
+    }
+    Ok(())
+}
+
+/// A color operator with too few operands sets nothing, so an edit sets again the color before it: of AB in red, A
+/// turned blue leaves B red (ISO 32000-2:2020, 7.8.2, 8.6.8).
+///
+/// Not a suite case, as a strict read of the edited page refuses that operator.
+///
+/// # Errors
+///
+/// If a call fails or a color differs.
+#[cfg(feature = "rendering")]
+#[test]
+fn a_color_operator_short_of_operands_sets_nothing_after_an_edit() -> Outcome {
+    let objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources << /Font << /F << /Type /Font \
+          /Subtype /Type1 /BaseFont /Helvetica >> >> >> >>"
+            .to_vec(),
+        pdf::stream("", b"/DeviceRGB cs 1 0 0 sc 0 0 sc BT /F 10 Tf 10 50 Td (AB) Tj ET"),
+    ];
+    let mut bytes = BytesSourceOptions::default();
+    bytes.bytes = Arc::new(pdf::file("2.0", "\r\n", &objects));
+    let document = Document::open(&Source::from_bytes(&bytes)?, None, &OpenOptions::default())?;
+    let shown = document.page(&PageOptions::default())?;
+    let mut options = EditTextOptions::default();
+    // A is 0.667 em wide.
+    [options.x, options.y, options.width, options.height] = [10.0_f64, 35.0_f64, 6.0_f64, 25.0_f64];
+    options.color = Some("#0000ff".to_owned());
+    shown.edit_text(&options)?;
+    let spans = shown.text(&TextOptions::default())?;
+    let mut found = Vec::new();
+    while let Some(span) = spans.next()? {
+        found.push(format!("{} {}", span.text, span.color));
+    }
+    if found != ["A #0000ff", "B #ff0000"] {
+        return Err(format!("{found:?}").into());
     }
     Ok(())
 }

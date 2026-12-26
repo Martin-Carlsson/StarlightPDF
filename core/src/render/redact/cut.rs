@@ -17,8 +17,9 @@ use crate::render::job::{self, Job};
 use crate::render::math;
 use crate::render::path::Curve;
 use crate::render::redact::marks::{self, Mark, Marks};
-use crate::render::redact::stage::Stage;
 use crate::render::redact::{mesh, shared};
+use crate::render::rewrite::number;
+use crate::render::rewrite::stage::Stage;
 use crate::render::stroke::{self, Join, Style};
 use crate::render::text::Font;
 use crate::syntax::write_name;
@@ -642,10 +643,10 @@ fn dash(out: &mut String, style: &Style, length: Fixed) {
         if at > 0 {
             out.push(' ');
         }
-        marks::decimal(out, *entry);
+        number::decimal(out, *entry);
     }
     out.push_str("] ");
-    marks::decimal(out, style.phase.plus(length));
+    number::decimal(out, style.phase.plus(length));
     out.push_str(" d");
 }
 
@@ -656,7 +657,7 @@ fn drawn(out: &mut String, step: Drawn) {
             for at in points {
                 for value in [at.across, at.down] {
                     out.push(' ');
-                    marks::decimal(out, value);
+                    number::decimal(out, value);
                 }
             }
             out.push_str(" c");
@@ -925,7 +926,7 @@ fn pieces(items: &[Item], subpath: &Subpath, dashed: bool) -> Vec<Piece> {
 fn point(out: &mut String, at: Point, operator: &str) {
     for value in [at.across, at.down] {
         out.push(' ');
-        marks::decimal(out, value);
+        number::decimal(out, value);
     }
     out.push(' ');
     out.push_str(operator);

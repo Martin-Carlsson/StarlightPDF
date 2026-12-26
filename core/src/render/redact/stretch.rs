@@ -1,19 +1,14 @@
 //! What content without marks to paint sets where some was removed: how much was, and how wide,
 //! shows in it, so only what later content needs stays (ISO 32000-2:2020, 8.4.2, 9.3.1, 14.6).
 
-use alloc::rc::Rc;
 use core::mem;
 use core::ops::RangeInclusive;
 
 use crate::PdfError;
-use crate::render::allocate;
 use crate::render::geometry::Matrix;
 use crate::render::job::Job;
-use crate::render::redact::marks;
-use crate::render::redact::walk::Edit;
-
-/// Bytes of a list of a stream held before they count against the decoded limit.
-const LENT: u64 = 0x4000;
+use crate::render::rewrite::content::{Edit, Listed};
+use crate::render::rewrite::number;
 
 /// What an operator does.
 pub(super) enum Kind {
@@ -41,74 +36,6 @@ pub(super) enum Kind {
     Set(Parameter),
     /// `EMC`.
     Unmark,
-}
-
-/// A list whose memory counts.
-pub(super) struct Listed<T> {
-    /// The bytes counted while alive, and what counts them.
-    pub lent: (u64, Option<Rc<()>>),
-    /// The items.
-    pub list: Vec<T>,
-    /// The bytes their texts take.
-    pub texts: u64,
-}
-
-impl<T> Listed<T> {
-    /// Adds `item`, whose text takes `text` bytes; past [`LENT`] bytes the list counts against
-    /// the decoded limit beside all else held.
-    ///
-    /// # Errors
-    ///
-    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) if they do not fit or the work runs out, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
-    pub(super) fn push(&mut self, job: &Job<'_>, item: T, text: usize) -> Result<(), PdfError> {
-        let (count, room) = (self.list.len(), self.list.capacity());
-        let grown = if count < room {
-            room
-        } else {
-            room.saturating_mul(2).max(4)
-        };
-        let more = u64::try_from(text).unwrap_or(u64::MAX);
-        self.texts = self.texts.saturating_add(more);
-        let bytes = u64::try_from(grown.saturating_mul(size_of::<T>()))
-            .unwrap_or(u64::MAX)
-            .saturating_add(self.texts);
-        if bytes > self.lent.0.saturating_add(LENT) {
-            let token = Rc::new(());
-            job.lend(&token, bytes)?;
-            self.lent = (bytes, Some(token));
-        }
-        if grown > room {
-            allocate::reserve(
-                &mut self.list,
-                grown.saturating_sub(count),
-                job.objects.operation(),
-            )?;
-        }
-        self.list.push(item);
-        Ok(())
-    }
-}
-
-impl Listed<Edit> {
-    /// Adds `edit`.
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::push`].
-    pub(super) fn add(&mut self, job: &Job<'_>, edit: Edit) -> Result<(), PdfError> {
-        let text = edit.text.capacity();
-        self.push(job, edit, text)
-    }
-}
-
-impl<T> Default for Listed<T> {
-    fn default() -> Self {
-        Self {
-            lent: (0, None),
-            list: Vec::new(),
-            texts: 0,
-        }
-    }
 }
 
 /// A parameter of the state.
@@ -533,7 +460,7 @@ fn swept(steps: &mut [Step]) {
 /// `cm` of `matrix`.
 fn written(matrix: &Matrix) -> String {
     let mut out = String::new();
-    marks::combined(&mut out, matrix);
+    number::combined(&mut out, matrix);
     out.push_str("cm");
     out
 }

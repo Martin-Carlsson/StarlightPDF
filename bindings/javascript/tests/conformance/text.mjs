@@ -29,7 +29,7 @@ function shown(span) {
  * Each span of `page`, in reading order when `readingOrder`, `;`-separated, or `none`.
  * @type {(page: Page, readingOrder: boolean) => Promise<string>}
  */
-async function listed(page, readingOrder) {
+export async function listed(page, readingOrder) {
   const found = [];
   for await (const span of page.text({ readingOrder })) {
     found.push(shown(span));

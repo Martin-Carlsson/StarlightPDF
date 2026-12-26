@@ -53,7 +53,7 @@
 //!
 //! - **Add:** [`page::Page::draw_text`], [`page::Page::draw_image`], [`page::Page::draw_path`].
 //! - **Stamps:** [`document::Document::stamp`], [`edit::StampOptions`].
-//! - **Change:** [`document::Document::replace_text`], [`images::Image::replace`], [`images::Image::delete`], [`shapes::Shape::set_paint`], [`shapes::Shape::transform_by`], [`shapes::Shape::delete`].
+//! - **Change:** [`page::Page::edit_text`], [`document::Document::replace_text`], [`images::Image::replace`], [`images::Image::delete`], [`shapes::Shape::set_paint`], [`shapes::Shape::transform_by`], [`shapes::Shape::delete`].
 //! - **Redaction:** [`document::Document::apply_redactions`], [`annotations::AnnotationKind`].
 //! - **Flatten:** [`document::Document::flatten`], [`edit::Flattening`].
 //! - **Metadata:** [`document::Document::set_info_dictionary`], [`document::Document::set_xmp`].

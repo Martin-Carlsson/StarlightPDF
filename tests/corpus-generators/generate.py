@@ -17,6 +17,13 @@ import convert
 import damaged
 import document
 import draw
+import edit
+import edit_content
+import edit_failures
+import edit_fonts
+import edit_layout
+import edit_seeds
+import edit_style
 import fallback
 import flate
 import fn
@@ -67,6 +74,13 @@ def main() -> None:
         damaged.files(),
         document.files(),
         draw.files(),
+        edit.files(),
+        edit_content.files(),
+        edit_failures.files(),
+        edit_fonts.files(),
+        edit_layout.files(),
+        edit_seeds.files(),
+        edit_style.files(),
         fallback.files(),
         flate.files(),
         fn.files(),

@@ -41,7 +41,8 @@ pub(crate) fn add(
     Ok(())
 }
 
-/// Embeds what a draw takes of each font of `drawn`, by name: of all or, where it fails, none.
+/// Embeds what a draw takes of each font of `drawn`, by name, one without objects under the number
+/// reserved for it where given: of all or, where it fails, none.
 ///
 /// # Errors
 ///
@@ -49,17 +50,18 @@ pub(crate) fn add(
 pub(crate) fn embed(
     edits: &mut Edits,
     objects: Objects<'_>,
-    drawn: &[(&str, &Codes)],
+    drawn: &[(&str, &Codes, Option<ObjectId>)],
 ) -> Result<(), PdfError> {
     let operation = objects.operation();
     let mut next = edits.next;
     let made = drawn
         .iter()
-        .map(|&(name, codes)| {
+        .map(|&(name, codes, reserved)| {
             edits
                 .fonts()
                 .and_then(|fonts| fonts.get(name))
                 .ok_or_else(|| PdfError::new(ErrorCode::StaleHandle, operation))?
+                .numbered(reserved)
                 .drawn(objects, (codes, false), &mut next)
         })
         .collect::<Result<Vec<_>, _>>()?;

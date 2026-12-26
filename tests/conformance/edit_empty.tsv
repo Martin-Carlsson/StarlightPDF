@@ -1,0 +1,16 @@
+# operation	arguments	expected
+# edit_text as edit_text.tsv says. text unset keeps the text, an empty one removes it, U+000A starts a line
+# fox.pdf and fox-large.pdf are described in edit_text.tsv. Nothing set: nothing changes
+edit_text	tests/corpus/edit/fox.pdf	x=20	y=22	width=67	height=22	read=text	U+0054+U+0068+U+0065+U+0020+U+0071+U+0075+U+0069+U+0063+U+006B+U+0020+U+0062+U+0072+U+006F+U+0077+U+006E [ABCDEF+SLFox-Regular] 10 [#0000ff] 1 20 22 67 10;U+0066+U+006F+U+0078+U+0020+U+006A+U+0075+U+006D+U+0070+U+0073 [ABCDEF+SLFox-Regular] 10 [#0000ff] 1 20 34 40 10;U+0054+U+0068+U+0065+U+0020+U+0071+U+0075+U+0069+U+0063+U+006B+U+0020+U+0062+U+0072+U+006F+U+0077+U+006E [ABCDEF+SLFox-Regular] 10 [#ff0000] 1 20 72 67 10;U+0066+U+006F+U+0078+U+0020+U+006A+U+0075+U+006D+U+0070+U+0073 [ABCDEF+SLFox-Regular] 10 [#ff0000] 1 20 84 40 10
+# The blue paragraph removed, then both
+edit_text	tests/corpus/edit/fox.pdf	x=20	y=22	width=67	height=22	text=	read=blocks	unit=Paragraph	U+0054+U+0068+U+0065+U+0020+U+0071+U+0075+U+0069+U+0063+U+006B+U+0020+U+0062+U+0072+U+006F+U+0077+U+006E+U+0020+U+0066+U+006F+U+0078+U+0020+U+006A+U+0075+U+006D+U+0070+U+0073 20 72 67 22
+edit_text	tests/corpus/edit/fox.pdf	x=20	y=22	width=67	height=72	text=	read=blocks	unit=Paragraph	none
+# quick and its space, 56 to 104, removed: The brown fox, 118 wide, fits the paragraph's 134, and with jumps, 172, does not
+edit_text	tests/corpus/edit/fox-large.pdf	x=56	y=84	width=48	height=20	text=	read=blocks	unit=Line	U+0054+U+0068+U+0065+U+0020+U+0062+U+0072+U+006F+U+0077+U+006E+U+0020+U+0066+U+006F+U+0078 20 84 118 20;U+006A+U+0075+U+006D+U+0070+U+0073 20 108 48 20
+# The space before brown replaced by U+000A: brown fox, 82 wide, wraps before jumps, 136 with it
+edit_text	tests/corpus/edit/fox-large.pdf	x=20	y=84	width=134	height=44	text=The quick\nbrown fox jumps	read=blocks	unit=Line	U+0054+U+0068+U+0065+U+0020+U+0071+U+0075+U+0069+U+0063+U+006B 20 84 78 20;U+0062+U+0072+U+006F+U+0077+U+006E+U+0020+U+0066+U+006F+U+0078 20 108 82 20;U+006A+U+0075+U+006D+U+0070+U+0073 20 132 48 20
+# In a paragraph of one line, lines are draw_text's 1.2 x 10 apart; the third is empty. The subset drawn holds only fox (9.9.2), so
+#   the fallback, the same font, writes jumps
+edit_text	-	add=tests/corpus/edit/fox.ttf	text=fox	font=SLFox-Regular	font_size=10	x=20	y=20	edit	x=20	y=20	width=13	height=10	add=tests/corpus/edit/fox.ttf	text=fox\njumps\n\nfox	fallback=SLFox-Regular	read=blocks	unit=Line	U+0066+U+006F+U+0078 20 20 13 10;U+006A+U+0075+U+006D+U+0070+U+0073 20 32 24 10;U+0066+U+006F+U+0078 20 56 13 10
+# The U+000A between two paragraphs starts no line: the red one changes in its place
+edit_text	tests/corpus/edit/fox.pdf	x=20	y=22	width=67	height=72	text=The quick brown fox jumps\nThe brown quick fox jumps	read=blocks	unit=Line	U+0054+U+0068+U+0065+U+0020+U+0071+U+0075+U+0069+U+0063+U+006B+U+0020+U+0062+U+0072+U+006F+U+0077+U+006E 20 22 67 10;U+0066+U+006F+U+0078+U+0020+U+006A+U+0075+U+006D+U+0070+U+0073 20 34 40 10;U+0054+U+0068+U+0065+U+0020+U+0062+U+0072+U+006F+U+0077+U+006E+U+0020+U+0071+U+0075+U+0069+U+0063+U+006B 20 72 67 10;U+0066+U+006F+U+0078+U+0020+U+006A+U+0075+U+006D+U+0070+U+0073 20 84 40 10

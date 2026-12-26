@@ -1,0 +1,12 @@
+# operation	arguments	expected
+# edit_text as edit_text.tsv says. Text spread over several content streams is edited as one (ISO 32000-2:2020, 7.8.2)
+# The font is edit_text.tsv's: in 10 points The is 15 wide, quick 21, brown 25, fox 13, jumps 24, box 15 and a space 3.
+# content-streams.pdf's four streams, | where one ends, show at 20 The quick brown | over fox jumps, tops 27 and 39, one text object;
+#   fox | jumps, top 87, one line; and the operand fox | of its Tj, top 127; then paint a red square.
+# The paragraph, 67 wide: The quick fox is 55, and brown would end at 83, so it goes before jumps, 25 + 3 + 24
+edit_text	tests/corpus/edit/content-streams.pdf	x=20	y=27	width=67	height=22	text=The quick fox brown jumps	read=blocks	unit=Line	U+0054+U+0068+U+0065+U+0020+U+0071+U+0075+U+0069+U+0063+U+006B+U+0020+U+0066+U+006F+U+0078 20 27 55 10;U+0062+U+0072+U+006F+U+0077+U+006E+U+0020+U+006A+U+0075+U+006D+U+0070+U+0073 20 39 52 10;U+0066+U+006F+U+0078+U+0020+U+006A+U+0075+U+006D+U+0070+U+0073 20 87 40 10;U+0066+U+006F+U+0078 20 127 13 10
+# The line: box quick replaces fox, and jumps moves
+edit_text	tests/corpus/edit/content-streams.pdf	x=20	y=87	width=40	height=10	text=box quick jumps	read=blocks	unit=Line	U+0054+U+0068+U+0065+U+0020+U+0071+U+0075+U+0069+U+0063+U+006B+U+0020+U+0062+U+0072+U+006F+U+0077+U+006E 20 27 67 10;U+0066+U+006F+U+0078+U+0020+U+006A+U+0075+U+006D+U+0070+U+0073 20 39 40 10;U+0062+U+006F+U+0078+U+0020+U+0071+U+0075+U+0069+U+0063+U+006B+U+0020+U+006A+U+0075+U+006D+U+0070+U+0073 20 87 66 10;U+0066+U+006F+U+0078 20 127 13 10
+# The operator; what the last stream paints after it stays
+edit_text	tests/corpus/edit/content-streams.pdf	x=20	y=127	width=13	height=10	text=fox jumps	read=blocks	unit=Line	U+0054+U+0068+U+0065+U+0020+U+0071+U+0075+U+0069+U+0063+U+006B+U+0020+U+0062+U+0072+U+006F+U+0077+U+006E 20 27 67 10;U+0066+U+006F+U+0078+U+0020+U+006A+U+0075+U+006D+U+0070+U+0073 20 39 40 10;U+0066+U+006F+U+0078+U+0020+U+006A+U+0075+U+006D+U+0070+U+0073 20 87 40 10;U+0066+U+006F+U+0078+U+0020+U+006A+U+0075+U+006D+U+0070+U+0073 20 127 40 10
+edit_text	tests/corpus/edit/content-streams.pdf	x=20	y=127	width=13	height=10	text=fox jumps	read=pixels	except=20,127,40,10	same

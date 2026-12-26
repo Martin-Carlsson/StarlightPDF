@@ -31,7 +31,7 @@ const ANNOTATE: [&str; 13] = [
 ];
 
 /// Deepest nesting of forms whose points are counted.
-const DEPTH: u32 = 16;
+pub(crate) const DEPTH: u32 = 16;
 
 /// The identity matrix.
 const IDENTITY: [f64; 6] = [1.0_f64, 0.0_f64, 0.0_f64, 1.0_f64, 0.0_f64, 0.0_f64];
@@ -526,7 +526,7 @@ pub(crate) fn call(
 }
 
 /// The bytes of `content` with each inline image's data left out (ISO 32000-2:2020, 8.9.7).
-fn content_tokens(content: &[u8]) -> Vec<String> {
+pub(crate) fn content_tokens(content: &[u8]) -> Vec<String> {
     let white = |at: usize| content.get(at).is_none_or(|byte| WHITE.contains(byte));
     let mut kept = Vec::new();
     let mut from = 0_usize;
@@ -559,7 +559,7 @@ fn content_tokens(content: &[u8]) -> Vec<String> {
 /// # Errors
 ///
 /// The failure of the first call that fails, or a case failure for a stream the runner cannot decode.
-fn contents(document: &Document, value: Option<Object>) -> Result<Vec<u8>, Failure> {
+pub(crate) fn contents(document: &Document, value: Option<Object>) -> Result<Vec<u8>, Failure> {
     let streams = match value {
         Some(Object::Reference(id)) => vec![id],
         Some(Object::Array(items)) => items
@@ -586,7 +586,7 @@ fn contents(document: &Document, value: Option<Object>) -> Result<Vec<u8>, Failu
 /// # Errors
 ///
 /// The failure of the first call that fails, or a case failure if the stream has `DecodeParms`, a filter but `FlateDecode`, or data that does not inflate.
-fn decoded(document: &Document, id: ObjectId) -> Result<Vec<u8>, Failure> {
+pub(crate) fn decoded(document: &Document, id: ObjectId) -> Result<Vec<u8>, Failure> {
     let dictionary = object_at(document, id)?;
     if entry(dictionary.clone(), "DecodeParms").is_some() {
         return Err(Failure::Case(String::from("a stream with DecodeParms")));
@@ -633,13 +633,13 @@ fn found(saved: &[u8], needle: &[u8]) -> Result<String, Failure> {
 }
 
 /// Whether `token` is an operator (ISO 32000-2:2020, 7.8.2).
-fn is_operator(token: &str) -> bool {
+pub(crate) fn is_operator(token: &str) -> bool {
     let first = token.chars().next().unwrap_or(' ');
     first.is_ascii_alphabetic() || first == '\'' || first == '"'
 }
 
 /// Whether `token` is a whole string: literal, or hexadecimal of hex digits and white space (ISO 32000-2:2020, 7.3.4).
-fn is_string(token: &str) -> bool {
+pub(crate) fn is_string(token: &str) -> bool {
     if token.starts_with('(') {
         return token.len() > 1 && token.ends_with(')');
     }
@@ -824,7 +824,7 @@ fn mask(document: &Document, image: &Object, id: ObjectId) -> Result<String, Fai
 /// # Errors
 ///
 /// The failure of reading an object, or a case failure if it cannot be parsed.
-fn named(
+pub(crate) fn named(
     document: &Document,
     resources: Option<&Object>,
     category: &str,

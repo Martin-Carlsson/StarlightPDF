@@ -14,6 +14,7 @@ import type {
   DrawImageOptions,
   DrawPathOptions,
   DrawTextOptions,
+  EditTextOptions,
   Encryption,
   FieldInfo,
   FinalizeSignatureOptions,
@@ -100,6 +101,7 @@ export interface Signatures {
   drawPath: [{ options: DrawPathOptions; page: number }, undefined];
   drawText: [{ options: DrawTextOptions; page: number }, undefined];
   droppedWarnings: [number, number];
+  editText: [{ options: EditTextOptions; page: number }, undefined];
   encryption: [number, Encryption];
   fieldInfo: [number, FieldInfo];
   fields: [number, number];
@@ -333,6 +335,9 @@ const operations: { [K in Name]: (arg: Signatures[K][0]) => Signatures[K][1] } =
   },
   droppedWarnings(document) {
     return Number(get(documents, document).droppedWarnings());
+  },
+  editText({ options, page }) {
+    get(pages, page).editText(options);
   },
   encryption(document) {
     return get(documents, document).encryption();

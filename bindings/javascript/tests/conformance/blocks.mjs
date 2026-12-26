@@ -21,7 +21,7 @@ import {
  */
 
 /** Each `unit=` value. */
-const UNITS = ["Character", "Column", "Line", "Paragraph", "Word"];
+export const UNITS = ["Character", "Column", "Line", "Paragraph", "Word"];
 
 /**
  * `block` as `TEXT X Y WIDTH HEIGHT`: its code points as `U+XXXX` joined by `+`, each number rounded to 4 fraction

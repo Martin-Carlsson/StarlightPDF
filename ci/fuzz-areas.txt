@@ -11,6 +11,7 @@ fuzz-3 render/function*.txt function 3500
 fuzz-3 render/icc-*.icc icc 3500
 fuzz-3 render/jbig2-symbols-*.bin jbig2-symbols 3500
 fuzz-4 render/to-unicode*.txt to-unicode 3000
+fuzz-edit edit-seeds/*.bin edit-text 5000
 fuzz-files encryption/*.pdf,*encrypt*.pdf encrypted-open 25000
 fuzz-files streams/filters-*.bin filters 40000
 fuzz-files header/*.pdf header-version 1000000

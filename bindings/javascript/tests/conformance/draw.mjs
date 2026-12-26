@@ -41,7 +41,7 @@ const CASE = new Map(
   ]),
 );
 /** The options of each operation's draw. @type {Map<string, Grammar>} */
-const DRAWS = new Map([
+export const DRAWS = new Map([
   [
     "draw_path",
     new Map(
@@ -125,7 +125,7 @@ const STAMP = new Map(
   ]),
 );
 /** What `whole`, the key of a text draw without a value, means. @type {Map<string, unknown>} */
-const WHOLE = new Map([["whole", true]]);
+export const WHOLE = new Map([["whole", true]]);
 /** What each key of a stamp without a value means. @type {Map<string, unknown>} */
 const FLAGS = new Map(
   /** @type {[string, unknown][]} */ ([
@@ -162,12 +162,11 @@ export function unescaped(text) {
 }
 
 /**
- * The case's values and each draw's options, by the name the package gives them, of `args`, split at each `then`;
- * `flags` are the keys without a value.
- * @type {(args: string[], options: Grammar, flags?: Map<string, unknown>) => { asked: Map<string, unknown>, draws: Map<string, unknown>[] }}
+ * The case's values, of `keys` and added to `asked`, and each draw's options, by the name the package gives them, of
+ * `args`, split at each `then`; `flags` are the keys without a value.
+ * @type {(args: string[], options: Grammar, flags?: Map<string, unknown>, keys?: Grammar, asked?: Map<string, unknown>) => { asked: Map<string, unknown>, draws: Map<string, unknown>[] }}
  */
-function request(args, options, flags = new Map()) {
-  const asked = new Map();
+export function request(args, options, flags = new Map(), keys = CASE, asked = new Map()) {
   let drawing = new Map();
   const draws = [drawing];
   for (const arg of args) {
@@ -180,8 +179,8 @@ function request(args, options, flags = new Map()) {
     const flag = flags.has(arg);
     const key = flag ? arg : arg.slice(0, Math.max(equals, 0));
     const name = key.replace(/_(\w)/gu, (_match, letter) => letter.toUpperCase());
-    const into = CASE.has(key) ? asked : drawing;
-    const reads = flag ? () => flags.get(arg) : (options.get(key) ?? CASE.get(key));
+    const into = keys.has(key) ? asked : drawing;
+    const reads = flag ? () => flags.get(arg) : (options.get(key) ?? keys.get(key));
     if (reads === undefined || into.has(name)) {
       throw new Error(`bad argument '${arg}'`);
     }
@@ -191,17 +190,20 @@ function request(args, options, flags = new Map()) {
       throw new Error(`bad argument '${arg}'`);
     }
   }
+  if (draws.some((given) => given.has("whole") && !given.has("add"))) {
+    throw new Error("whole needs add=");
+  }
   return { asked, draws };
 }
 
 /**
  * Runs `draw` on a page of `document`; where `expected` is an error code, one that fails must leave the document saving
- * as before.
- * @type {(api: Api, document: Document, expected: string, draw: () => Promise<void>) => Promise<void>}
+ * as before with the save options `saving`.
+ * @type {(api: Api, document: Document, expected: string, draw: () => Promise<void>, saving?: Map<string, string>) => Promise<void>}
  */
-export async function attempt(api, document, expected, draw) {
+export async function attempt(api, document, expected, draw, saving = new Map()) {
   const saved = async () =>
-    snapshot(api, document).catch((/** @type {unknown} */ error) => {
+    snapshot(api, document, saving).catch((/** @type {unknown} */ error) => {
       if (error instanceof api.PdfError) {
         return null;
       }
@@ -264,6 +266,22 @@ async function fontsOf(api, environment, paths) {
 }
 
 /**
+ * The page `drawing` is made on, `page` or its own, its options, and a function adding its fonts first.
+ * @type {(api: Api, environment: Environment, document: Document, page: Page, drawing: Map<string, unknown>) => Promise<{ fonts: () => Promise<void>, on: Page, options: object }>}
+ */
+export async function prepared(api, environment, document, page, drawing) {
+  const { add, page: own, whole, ...options } = Object.fromEntries(drawing);
+  const sources = await fontsOf(api, environment, add);
+  const on = own === undefined ? page : await document.page({ index: /** @type {number} */ (own) });
+  const fonts = async () => {
+    for (const source of sources) {
+      await document.addFont(source, { whole: whole === true });
+    }
+  };
+  return { fonts, on, options };
+}
+
+/**
  * Draws as the options after the PDF first in `args`, or `-` for a new document of one page, say, saves, reopens strict
  * and reads; where a draw adds fonts, a new document is saved and opened first, and an incremental save must read as a
  * rewrite. Without rendering every `draw_text` case passes on `CapabilityMissing`.
@@ -287,16 +305,9 @@ export async function draw(api, environment, operation, args, expected) {
   }
   const capable = (await api.capabilities()).includes("Rendering");
   for (const drawing of draws) {
-    const { add, page: own, whole, ...options } = Object.fromEntries(drawing);
-    if (whole === true && add === undefined) {
-      throw new Error("whole needs add=");
-    }
-    const sources = await fontsOf(api, environment, add);
-    const on = own === undefined ? page : await document.page({ index: /** @type {number} */ (own) });
+    const { fonts, on, options } = await prepared(api, environment, document, page, drawing);
     const drawn = attempt(api, document, expected, async () => {
-      for (const source of sources) {
-        await document.addFont(source, { whole: whole === true });
-      }
+      await fonts();
       return writes
         ? on.drawText(null, /** @type {DrawTextOptions} */ (options))
         : on.drawPath(null, /** @type {DrawPathOptions} */ (options));
@@ -402,35 +413,46 @@ async function artifact(api, document, index) {
 }
 
 /**
- * Page `index` of `document`, saved twice alike with the save options `saving` and reopened strict, which must leave no
- * warning, read as `read=` of `asked` says: `render`, its pixels as `shownAt` gives them, with `fit=`; `blocks`, its
- * characters; `matrix`, the CTM at each `Do`; `artifact`, as `artifact` gives; `font` with `at=`, `fonts` and `program`
- * with `find=`, as `entries`, `held` and `program` do; none, `ok`.
- * @type {(api: Api, document: Document, index: number, asked: Map<string, unknown>, expected: string, saving?: Map<string, string>) => Promise<string>}
+ * What `seen` gives of `document`, saved twice alike with the save options `saving` and reopened with the open options
+ * `strict`, which must leave no warning.
+ * @type {(api: Api, document: Document, saving: Map<string, string>, strict: Map<string, string>, seen: (saved: Document) => Promise<string>) => Promise<string>}
  */
-export async function read(api, document, index, asked, expected, saving = new Map()) {
-  const strict = new Map([["strict", ""]]);
+export async function resaved(api, document, saving, strict, seen) {
   const saved = await reopen(api, await twice(api, document, saving, strict), strict);
-  const way = asked.get("read");
-  let value = "ok";
-  if (way === "render") {
-    value = await shownAt(api, saved, index, /** @type {number | undefined} */ (asked.get("fit")), expected);
-  } else if (way === "blocks") {
-    value = await listed(await saved.page({ index }), "Character");
-  } else if (way === "matrix") {
-    value = await imageRead(api, saved, index, way);
-  } else if (way === "artifact") {
-    value = await artifact(api, saved, index);
-  } else if (way === "font") {
-    value = await entries(saved, index, /** @type {string} */ (asked.get("at")));
-  } else if (way === "fonts") {
-    value = await held(api, saved);
-  } else if (way === "program") {
-    value = await program(api, saved, index, /** @type {Uint8Array[]} */ (asked.get("find")));
-  }
+  const value = await seen(saved);
   const found = await FAMILIES.get("warnings")?.read(api, saved, strict, async () => {});
   if (found !== "none") {
     throw new Error(`warnings: ${found}`);
   }
   return value;
+}
+
+/**
+ * Page `index` of `document`, `resaved` strict with the save options `saving`, read as `read=` of `asked` says: `render`,
+ * its pixels as `shownAt` gives them, with `fit=`; `blocks`, its characters; `matrix`, the CTM at each `Do`; `artifact`,
+ * as `artifact` gives; `font` with `at=`, `fonts` and `program` with `find=`, as `entries`, `held` and `program` do;
+ * none, `ok`.
+ * @type {(api: Api, document: Document, index: number, asked: Map<string, unknown>, expected: string, saving?: Map<string, string>) => Promise<string>}
+ */
+export async function read(api, document, index, asked, expected, saving = new Map()) {
+  return resaved(api, document, saving, new Map([["strict", ""]]), async (saved) => {
+    switch (asked.get("read")) {
+      case "render":
+        return shownAt(api, saved, index, /** @type {number | undefined} */ (asked.get("fit")), expected);
+      case "blocks":
+        return listed(await saved.page({ index }), "Character");
+      case "matrix":
+        return imageRead(api, saved, index, "matrix");
+      case "artifact":
+        return artifact(api, saved, index);
+      case "font":
+        return entries(saved, index, /** @type {string} */ (asked.get("at")));
+      case "fonts":
+        return held(api, saved);
+      case "program":
+        return program(api, saved, index, /** @type {Uint8Array[]} */ (asked.get("find")));
+      default:
+        return "ok";
+    }
+  });
 }

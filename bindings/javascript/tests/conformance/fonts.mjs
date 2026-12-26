@@ -100,18 +100,21 @@ async function walked(document, start, path) {
   return value;
 }
 
-/**
- * The values at `paths`, a comma list, of the one font page `index` names, space-separated: `none` where nothing is,
- * `dictionary` for one or a stream, else the syntax, a subset tag (ISO 32000-2:2020, 9.9.2) as `TAG+`; two tags that
- * differ are a fault.
- * @type {(document: Document, index: number, paths: string) => Promise<string>}
- */
+/** The `values` at `paths` of the one font page `index` names. @type {(document: Document, index: number, paths: string) => Promise<string>} */
 export async function entries(document, index, paths) {
-  const font = await named(document, index);
+  return values(document, await named(document, index), paths);
+}
+
+/**
+ * The values at `paths`, a comma list, from `start`, space-separated: `none` where nothing is, `dictionary` for one or a
+ * stream, else the syntax, a subset tag (ISO 32000-2:2020, 9.9.2) as `TAG+`; two tags that differ are a fault.
+ * @type {(document: Document, start: Obj, paths: string) => Promise<string>}
+ */
+export async function values(document, start, paths) {
   const tags = new Set();
   const shown = [];
   for (const path of paths.split(",")) {
-    const value = await walked(document, font, path);
+    const value = await walked(document, start, path);
     if (value === undefined) {
       shown.push("none");
     } else if ("dict" in value) {

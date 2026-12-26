@@ -1,7 +1,8 @@
 # Text
 
 Read a page's text as characters, words, lines, paragraphs or columns, with their positions, or as spans with their
-font, size and color, find text in a document, or convert a document's text to plain text, Markdown or HTML.
+font, size and color, edit a paragraph in place, find text in a document, or convert a document's text to plain text,
+Markdown or HTML.
 
 ```rust
 use std::io::{self, Write as _};
@@ -101,6 +102,40 @@ for await (const span of page.text()) {
 ```python
 for span in page.text():
     sys.stdout.write(f"{span.text}: {span.font} {span.font_size} {span.color}\n")
+```
+
+### Edit a paragraph
+
+The new text takes the old one's font, size and color. Save afterwards.
+
+```rust
+use starlightpdf::drawing::EditTextOptions;
+
+let first = page.blocks(&BlocksOptions::default())?.next()?;
+let paragraph = first.ok_or("no text")?;
+let mut edit = EditTextOptions::default();
+edit.x = paragraph.x;
+edit.y = paragraph.y;
+edit.width = paragraph.width;
+edit.height = paragraph.height;
+edit.text = Some("ABBA".into());
+page.edit_text(&edit)?;
+```
+```ts
+for await (const { x, y, width, height } of page.blocks()) {
+  await page.editText({ x, y, width, height, text: "ABBA" });
+  break;
+}
+```
+```python
+paragraph = next(page.blocks())
+page.edit_text(
+    x=paragraph.x,
+    y=paragraph.y,
+    width=paragraph.width,
+    height=paragraph.height,
+    text="ABBA",
+)
 ```
 
 ### Convert to Markdown
@@ -259,6 +294,68 @@ Fails with:
 - What `Page.blocks` fails with.
 - `BudgetExceeded` past the [memory budget](/docs/concepts/resource-limits).
 
+### `Page.edit_text`
+
+Replaces or restyles the text in a box, such as a paragraph from `Page.blocks`, where it stands.
+
+```rust
+pub fn edit_text(&self, options: &EditTextOptions) -> Result<(), PdfError>
+```
+```ts
+editText(options?: EditTextOptions): Promise<void>
+```
+```python
+def edit_text(
+    self,
+    *,
+    x: float = 0.0,
+    y: float = 0.0,
+    width: float = 0.0,
+    height: float = 0.0,
+    text: str | None = None,
+    font: str | None = None,
+    fallback: list[str] = [],
+    font_size: float | None = None,
+    color: str | None = None,
+) -> None
+```
+
+| Option                      | Type            | Default  | Description                                                                                                 |
+| --------------------------- | --------------- | -------- | ----------------------------------------------------------------------------------------------------------- |
+| `x`, `y`, `width`, `height` | number          | 0        | The box; 0 or more. Its text is the characters whose boxes' centers lie in it, paragraphs joined by U+000A. |
+| `text`                      | string          | as it is | The new text, U+000A starting a line; empty removes the old.                                                |
+| `font`                      | string          | as it is | An added or standard [font](/docs/features/drawing#fonts) for all of the box's text; empty is Helvetica.    |
+| `fallback`                  | list of strings | empty    | Fonts tried in order for each new character its font lacks.                                                 |
+| `font_size`                 | number          | as it is | Points, of all of the box's text; 0 or more. Baseline distances scale with it.                              |
+| `color`                     | string          | as it is | Color of all of the box's text, as [`draw_text`](/docs/features/drawing) takes it; empty is black.          |
+
+- **Look:** what the old and new text share at the start and at the end keeps its look. New characters take that of the
+  first character they replace, else of the one before them, else after. An embedded subset font often has only the
+  letters already used; name a `fallback` for others.
+- **Layout:** a paragraph of several lines wraps again between its edges, keeping its alignment, first-line indent and
+  baseline distance; one of a single line grows or shrinks from its start. Lines added go below the last; nothing else
+  on the page moves. Each paragraph in the box is edited on its own.
+- **Content:** the text keeps its place in the paint order, its clipping path, layer and marked content. Tagged content
+  whose text changed loses its `ActualText` and `E` (ISO 32000-2:2020, 14.9.4, 14.9.5), which would give the old words.
+
+A failed call leaves the page unchanged.
+
+> An incremental save keeps the old words in the file's earlier bytes. To remove text for good, use
+> [redaction](/docs/features/redaction).
+
+Fails with:
+
+- `InvalidArgument` for a box that holds no character, a control character other than U+000A in `text`, a color in
+  another form, or a number negative, not finite or beyond 1,000,000.
+- `NotImplemented` for a right-to-left character in `text` or a paragraph edited, vertical writing on the page, a font
+  neither added nor standard, or a gradient.
+- `Unsupported` for a new character that neither its font nor a `fallback` has or of a script that needs
+  [shaping](/docs/features/drawing#limits), text it cannot place again, such as of size 0, a paragraph to wrap again
+  two of whose lines share a baseline, and what `Page.blocks` fails so for.
+- `CapabilityMissing` without the [rendering capability](/docs/installation#rendering).
+- `LimitExceeded` past the [work limit](/docs/concepts/resource-limits), `BudgetExceeded` past the memory budget.
+- `Malformed` for a damaged page.
+
 ### `Document.convert_to`
 
 Writes the text of the pages to a [sink](/docs/features/sinks), a page at a time: the paragraphs and headings
@@ -388,6 +485,9 @@ Fails with:
   the line, is left out with a warning.
 - `convert_to` writes paragraphs and headings only: no images, tables, lists, links, bold or italic. Heading levels
   are per page, as `Page.blocks` gives them. Word, Excel, JSON and XML fail `NotImplemented`.
+- `edit_text` does not change the wrap width or alignment, wrap across paragraphs, columns or pages, hyphenate, kern or
+  form ligatures; a line it lays out again loses its glyph-by-glyph spacing. Annotations stay where they are; their
+  text, form fields' and text that is an image or outlines are not edited. Two justified lines count as start-aligned.
 - A search match stays within a page, and accents count.
 - A span's `layer` is always none; its `color` and `opacity` leave out soft masks and blend modes.
 - `Page.tables` and `Document.recognize` (OCR) exist in Rust only and fail `NotImplemented`. See

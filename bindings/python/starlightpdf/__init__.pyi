@@ -609,6 +609,19 @@ class Page:
         color: str = "",
         opacity: float | None = None,
     ) -> None: ...
+    def edit_text(
+        self,
+        *,
+        x: float = 0.0,
+        y: float = 0.0,
+        width: float = 0.0,
+        height: float = 0.0,
+        text: str | None = None,
+        font: str | None = None,
+        fallback: list[str] = ...,
+        font_size: float | None = None,
+        color: str | None = None,
+    ) -> None: ...
     @property
     def id(self) -> ObjectId: ...
     def render(
