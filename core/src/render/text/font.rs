@@ -179,6 +179,11 @@ impl Font {
         self.tables.file.map(|id| id.number)
     }
 
+    /// Its dictionary.
+    pub(crate) fn given(&self) -> &Object {
+        self.given.value()
+    }
+
     /// The number of the stream of its program and the glyph `code` selects there, none being
     /// blank; none when no embedded program can be used.
     pub(crate) fn glyph(&self, code: &Code) -> Option<(u32, Option<u32>)> {

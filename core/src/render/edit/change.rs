@@ -34,8 +34,6 @@ pub(super) struct Element {
 pub(super) struct Insert<'text> {
     /// The item they come before; past the paragraph's last, its end.
     pub at: usize,
-    /// The line they are on, as the paragraph was wrapped.
-    pub line: usize,
     /// The paragraph.
     pub paragraph: usize,
     /// The character they look as.
@@ -160,11 +158,8 @@ fn inserted<'text>(
     let style = candidates
         .find_map(|index| Style::of(view, lines, index))
         .or_else(|| Style::of(view, lines, at.checked_sub(1)?))?;
-    let line = line_of(lines, at);
-    let below = after && lines.get(line).is_some_and(|own| at >= own.items[1]);
     Some(Insert {
         at: at.saturating_add(usize::from(after)),
-        line: line.saturating_add(usize::from(below)),
         paragraph,
         style: Style { ahead, ..style },
         text,

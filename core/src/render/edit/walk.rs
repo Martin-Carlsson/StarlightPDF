@@ -12,14 +12,17 @@ use crate::overlay::{Object, fonts};
 use crate::pull::Pull;
 use crate::render::data::{self, Category, Resolved, Scope};
 use crate::render::edit::host::{self, Named};
+use crate::render::edit::paint::{self, Begun, Paint, Parameters, Set, is_stroked};
 use crate::render::edit::plan::{Plan, located};
 use crate::render::edit::request::Request;
 use crate::render::fixed::Fixed;
+use crate::render::geometry::Matrix;
 use crate::render::interpret::{self, Run, Taken, content, inline, name_operand, taken};
 use crate::render::job::{self, Job};
 use crate::render::origins::Origins;
 use crate::render::rewrite::content::{Edit, Edits};
 use crate::render::rewrite::copy::{self, Added, adding, fresh};
+use crate::render::rewrite::number::decimal;
 use crate::render::rewrite::stage::Stage;
 use crate::render::rewrite::structure::{self, Level};
 use crate::render::text::{self, Block};
@@ -28,7 +31,7 @@ use crate::syntax::write_name;
 
 /// About the bytes a resource added takes beside its value: its entry, among those added as they
 /// double, then in the copy, and its name in each.
-const ADDED: u64 = 0x200;
+pub(super) const ADDED: u64 = 0x200;
 
 /// Work of compressing a byte of text.
 const DEFLATE_WORK: u64 = 8;
@@ -45,12 +48,16 @@ pub(super) const WORDS: [&[u8]; 2] = [b"ActualText", b"E"];
 
 /// What a walk needs beside the run.
 pub(super) struct Context<'cx> {
+    /// The objects made of dictionaries given directly, by syntax.
+    pub direct: BTreeMap<String, ObjectId>,
     /// The `StructParent` keys of the forms whose text changes.
     pub elements: Vec<i64>,
     /// The objects of the fonts to draw in, once used.
     pub fonts: Vec<Option<ObjectId>>,
     /// What the edit holds of the memory budget, beside which its text is held.
     pub held: &'cx Held,
+    /// What holds `direct`.
+    pub kept: Held,
     /// The form last copied, which one that becomes the same shares.
     pub last: Option<Last>,
     /// Forms copied: each, its copy and the parent tree keys that lead to it.
@@ -107,14 +114,40 @@ impl Context<'_> {
         }
         Ok(made)
     }
+
+    /// An object that is the dictionary `given`, one for all that are alike.
+    ///
+    /// # Errors
+    ///
+    /// As [`Stage::add`].
+    pub(super) fn indirect(&mut self, job: &Job<'_>, given: &Object) -> Result<ObjectId, PdfError> {
+        job.spend(data::size(given))?;
+        let mut text = String::new();
+        given.syntax(&mut text);
+        if let Some(&known) = self.direct.get(&text) {
+            return Ok(known);
+        }
+        let made = self.stage.add(job, given.clone())?;
+        // Staged, it is held again.
+        self.kept
+            .take(data::wide(text.capacity()), job.objects.operation())?;
+        let _none: Option<ObjectId> = self.direct.insert(text, made);
+        Ok(made)
+    }
 }
 
 /// What lasts as long as one stream.
 pub(super) struct Frame {
     /// The resources its copy adds.
     pub added: Vec<Added>,
+    /// The text line matrix is not what the content before set, but the text matrix.
+    pub adrift: bool,
+    /// How it began.
+    pub begun: Rc<Begun>,
     /// The call that runs it; none for the page's content.
     pub call: Option<usize>,
+    /// What color operators of its callers are in it.
+    pub carried: Vec<(Rc<Set>, String)>,
     /// Its text changes.
     pub changed: bool,
     /// Its changes.
@@ -129,10 +162,12 @@ pub(super) struct Frame {
     pub marked: Vec<Level>,
     /// How many names were tried.
     pub named: u32,
-    /// What sets the colors as they are, to fill and to stroke; none where not known.
-    pub paints: [Option<Paint>; 2],
-    /// The leading and `paints` that `q` saved.
-    pub saved: Vec<(Fixed, [Option<Paint>; 2])>,
+    /// What sets the colors as they are, to fill and to stroke.
+    pub paints: [Paint; 2],
+    /// What `q` saved.
+    pub saved: Vec<Saved>,
+    /// The parameters set, where the color changes.
+    pub state: Rc<Parameters>,
     /// The text object.
     pub text: Option<Block>,
 }
@@ -156,16 +191,36 @@ impl Frame {
         Ok(())
     }
 
-    /// The operators that set the color of text in `mode` as it is.
+    /// That of the content of `call`, begun as `begun`, what it holds beside `held`.
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) where only the caller names it.
-    pub(super) fn paint(&self, job: &Job<'_>, mode: u8) -> Result<String, PdfError> {
-        let [ref fill, ref stroke] = self.paints;
-        let own = if is_stroked(mode) { stroke } else { fill };
-        let paint = own.as_ref().ok_or_else(|| job.unsupported())?;
-        Ok([&*paint.space, &*paint.color].concat())
+    /// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
+    pub(super) fn new(
+        job: &Job<'_>,
+        held: &Held,
+        (call, begun): (Option<usize>, Rc<Begun>),
+    ) -> Result<Self, PdfError> {
+        let paints = begun.paints.clone();
+        let state = Rc::clone(&begun.state);
+        Ok(Self {
+            added: Vec::new(),
+            adrift: false,
+            begun,
+            call,
+            carried: Vec::new(),
+            changed: false,
+            edits: Edits::default(),
+            fonts: Vec::new(),
+            held: held.hold(0, job.objects.operation())?,
+            lists: BTreeMap::new(),
+            marked: Vec::new(),
+            named: 0,
+            paints,
+            saved: Vec::new(),
+            state,
+            text: None,
+        })
     }
 }
 
@@ -181,15 +236,16 @@ pub(super) struct Last {
     walked: Walked,
 }
 
-/// What set a color.
-#[derive(Clone)]
-pub(super) struct Paint {
-    /// The operator that set it, after its space.
-    color: Rc<str>,
-    /// It holds in any stream.
-    device: bool,
-    /// The operator that set its space; empty where `color` does.
-    space: Rc<str>,
+/// What `q` saves.
+pub(super) struct Saved {
+    /// The leading.
+    leading: Fixed,
+    /// From the content's space to the page's.
+    matrix: Matrix,
+    /// The colors.
+    paints: [Paint; 2],
+    /// The parameters.
+    state: Rc<Parameters>,
 }
 
 /// What a stream becomes.
@@ -251,55 +307,6 @@ impl content::Walker for Walking<'_, '_> {
             self.frame.add(run.job, edit)?;
         }
         Ok(ControlFlow::Continue(()))
-    }
-}
-
-/// Follows the color operator `name` of `operands` (8.6.8).
-fn colored(frame: &mut Frame, name: &[u8], operands: &[Object]) {
-    let [ref mut fill, ref mut stroke] = frame.paints;
-    let slot = if name.first().is_some_and(u8::is_ascii_uppercase) {
-        stroke
-    } else {
-        fill
-    };
-    let mut text = String::new();
-    for operand in operands {
-        operand.syntax(&mut text);
-        text.push(' ');
-    }
-    text.push_str(&String::from_utf8_lossy(name));
-    text.push(' ');
-    let numbers = operands.iter().all(|own| Fixed::from_object(own).is_some());
-    match name {
-        b"cs" | b"CS" => {
-            let device = matches!(
-                operands.first().and_then(data::name),
-                Some(b"DeviceCMYK" | b"DeviceGray" | b"DeviceRGB")
-            );
-            *slot = Some(Paint {
-                color: Rc::from(""),
-                device,
-                space: Rc::from(text),
-            });
-        }
-        b"sc" | b"SC" | b"scn" | b"SCN" => {
-            if let Some(paint) = slot.as_mut() {
-                // A device color's space is set by it alone.
-                if paint.space.is_empty() {
-                    paint.space = Rc::clone(&paint.color);
-                }
-                paint.color = Rc::from(text);
-                paint.device &= numbers;
-            }
-        }
-        _ if numbers => {
-            *slot = Some(Paint {
-                color: Rc::from(text),
-                device: true,
-                space: Rc::from(""),
-            });
-        }
-        _ => {}
     }
 }
 
@@ -392,20 +399,21 @@ fn form(
     let element = structure::key(job, owner, b"StructParent")?;
     let opened = data::open(job, &mut run.caches.streams, &found)?;
     let given = Some(&resources).filter(|listed| !matches!(*listed.value(), Object::Null));
-    let outer = Rc::clone(&run.scope);
     let parents = mem::replace(&mut cx.parents, own);
-    let matrix = run.state.matrix;
+    let matrix = data::matrix(job, owner, b"Matrix")?.then(&run.state.matrix);
     let result = interpret::enter(
         run,
         (matrix, given),
         (id.map(|reached| (reached, "8.10.1")), 1),
         |inside| {
             let inner = Rc::clone(&inside.scope);
-            let shared = Rc::ptr_eq(&inner, &outer);
-            // A name means the same only in the same resources.
-            let known = |paint: &Option<Paint>| paint.clone().filter(|held| shared || held.device);
-            let paints = [known(&frame.paints[0]), known(&frame.paints[1])];
-            walk(inside, cx, opened, (Some(call), paints)).map(|walked| (walked, inner))
+            let begun = Rc::new(Begun {
+                base: matrix,
+                paints: frame.paints.clone(),
+                scope: Rc::clone(&inner),
+                state: Rc::clone(&frame.state),
+            });
+            walk(inside, cx, opened, (Some(call), begun)).map(|walked| (walked, inner))
         },
     );
     cx.parents = parents;
@@ -445,11 +453,6 @@ fn form(
     }
     frame.held.take(ADDED, job.objects.operation())?;
     copy::drawn(run, PREFIX, (&mut frame.named, &mut frame.added), made).map(Some)
-}
-
-/// Whether `mode` strokes text alone (9.3.6).
-const fn is_stroked(mode: u8) -> bool {
-    matches!(mode, 1 | 5)
 }
 
 /// The name of the property list `list` of `level` without its words, which `frame` adds; none where
@@ -503,13 +506,36 @@ fn shown(
 ) -> Result<Option<String>, PdfError> {
     if matches!(name, b"T*" | b"Td" | b"TD" | b"Tm") {
         text::operator(run, block, name, operands)?;
-        return Ok(None);
+        if !mem::take(&mut frame.adrift) || name == b"Tm" {
+            return Ok(None);
+        }
+        let mut text = String::new();
+        if name == b"TD" {
+            decimal(&mut text, run.state.text.leading);
+            text.push_str(" TL ");
+        }
+        host::placed(&mut text, &block.line());
+        return Ok(Some(text));
     }
-    if matches!(name, b"'" | b"\"") {
+    let next = matches!(name, b"'" | b"\"");
+    if name == b"\"" {
+        let _set: [Fixed; 2] = interpret::numbers(run.job, operands.get(..2).unwrap_or_default())?;
+    }
+    if next {
         text::operator(run, block, b"T*", &[])?;
     }
     let Some(index) = located(&cx.plan.shows, frame.call, at) else {
-        return Ok(None);
+        if !next || !mem::take(&mut frame.adrift) {
+            return Ok(None);
+        }
+        let mut text = String::new();
+        let line = block.line();
+        host::led(&mut text, run.job, (name, operands), (&line, true))?;
+        if let Some(string @ &Object::String(_)) = operands.last() {
+            string.syntax(&mut text);
+            text.push_str(" Tj");
+        }
+        return Ok(Some(text));
     };
     if cx.plan.changed.binary_search(&index).is_ok() {
         touched(frame);
@@ -534,22 +560,36 @@ fn step(
         return Ok(None);
     };
     let at = operations.begun();
+    if cx.request.color.is_some() && paint::is_stating(name, frame.text.is_some()) {
+        paint::stated(run, cx, frame, (name, given))?;
+    }
     match name {
         // Fewer deeper, so nesting does not multiply them.
         b"q" if frame.saved.len() >= job::SAVED >> run.depth.min(6) => return Err(job.capped()),
-        b"q" => frame
-            .saved
-            .push((run.state.text.leading, frame.paints.clone())),
+        b"q" => frame.saved.push(Saved {
+            leading: run.state.text.leading,
+            matrix: run.state.matrix,
+            paints: frame.paints.clone(),
+            state: Rc::clone(&frame.state),
+        }),
         b"Q" => {
-            if let Some((leading, paints)) = frame.saved.pop() {
-                (run.state.text.leading, frame.paints) = (leading, paints);
+            if let Some(saved) = frame.saved.pop() {
+                (run.state.text.leading, run.state.matrix) = (saved.leading, saved.matrix);
+                (frame.paints, frame.state) = (saved.paints, saved.state);
             }
+        }
+        b"cm" => {
+            let terms = interpret::numbers(job, given)?;
+            run.state.matrix = Matrix { terms }.then(&run.state.matrix);
         }
         b"TL" => {
             let [leading] = interpret::numbers(job, given)?;
             run.state.text.leading = leading;
         }
-        b"BT" if frame.text.is_none() => frame.text = Some(text::begin(run, (None, 0))?),
+        b"BT" if frame.text.is_none() => {
+            frame.text = Some(text::begin(run, (None, 0))?);
+            frame.adrift = false;
+        }
         b"ET" => drop(frame.text.take()),
         b"T*" | b"Td" | b"TD" | b"Tj" | b"TJ" | b"Tm" | b"'" | b"\"" => {
             if let Some(mut block) = frame.text.take() {
@@ -589,7 +629,7 @@ fn step(
         | b"SCN"
             if cx.request.color.is_some() =>
         {
-            colored(frame, name, given);
+            paint::colored(frame, name, given);
         }
         _ => {}
     }
@@ -606,15 +646,13 @@ pub(super) fn stream(
     cx: &mut Context<'_>,
     data: Box<dyn Pull + '_>,
 ) -> Result<Walked, PdfError> {
-    // The colors a page begins with (8.4.1).
-    let paints = ["0 g ", "0 G "].map(|color| {
-        Some(Paint {
-            color: Rc::from(color),
-            device: true,
-            space: Rc::from(""),
-        })
+    let begun = Rc::new(Begun {
+        base: run.state.matrix,
+        paints: Paint::initial(),
+        scope: Rc::clone(&run.scope),
+        state: Rc::default(),
     });
-    Ok(walk(run, cx, data, (None, paints))?.0)
+    Ok(walk(run, cx, data, (None, begun))?.0)
 }
 
 /// Notes that text of the marked content open changes.
@@ -625,7 +663,7 @@ fn touched(frame: &mut Frame) {
     }
 }
 
-/// Walks the content `data` of `call`, begun with the colors `paints`: what it becomes, and whether
+/// Walks the content `data` of `call`, begun as `begun`: what it becomes, and whether
 /// its text changes.
 ///
 /// # Errors
@@ -635,29 +673,16 @@ fn walk(
     run: &mut Run<'_, '_>,
     context: &mut Context<'_>,
     data: Box<dyn Pull + '_>,
-    (call, paints): (Option<usize>, [Option<Paint>; 2]),
+    (call, begun): (Option<usize>, Rc<Begun>),
 ) -> Result<(Walked, bool), PdfError> {
     let job = run.job;
-    let held = context.held.hold(0, job.objects.operation())?;
+    // Boxed: content nests, and the stack is small on WebAssembly.
+    let made = Box::new(Frame::new(job, context.held, (call, begun))?);
     let outer = job.damaged.replace(false);
     let mut operations = content::read(job, data);
-    // Boxed: content nests, and the stack is small on WebAssembly.
     let mut walking = Walking {
         cx: context,
-        frame: Box::new(Frame {
-            added: Vec::new(),
-            call,
-            changed: false,
-            edits: Edits::default(),
-            fonts: Vec::new(),
-            held,
-            lists: BTreeMap::new(),
-            marked: Vec::new(),
-            named: 0,
-            paints,
-            saved: Vec::new(),
-            text: None,
-        }),
+        frame: made,
     };
     content::drive(run, &mut operations, &mut walking)?;
     let Walking { cx, mut frame } = walking;

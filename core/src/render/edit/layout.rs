@@ -5,7 +5,7 @@ use crate::render::edit::change::{Style, is_below, line_of};
 use crate::render::edit::frame::{Align, Frame, NONE, Row};
 use crate::render::edit::plan::{Placed, Plan};
 use crate::render::edit::request::Request;
-use crate::render::edit::tokens::{Token, Tokens, WHOLE, What};
+use crate::render::edit::tokens::{ONE, Token, Tokens, WHOLE, What};
 use crate::render::edit::view::{Mark, View};
 use crate::render::fixed::Fixed;
 use crate::render::geometry::{Matrix, Point};
@@ -150,7 +150,7 @@ impl Placer<'_, '_, '_> {
             let mut down = frame.baseline(number).minus(base);
             if token.factor != WHOLE {
                 let own = frame.across(style.glyph).plus(frame.risen(style.glyph));
-                down = down.plus(own.minus(base).times(token.factor.minus(WHOLE)));
+                down = down.plus(own.minus(base).times(token.factor.ratio().minus(ONE)));
             }
             let right = along.minus(frame.along(style.glyph));
             let [forward, lower] = frame.axes;
@@ -206,11 +206,11 @@ pub(super) fn laid(
     };
     let list = tokens.list.as_slice();
     let mut rows: Vec<Row> = Vec::new();
-    // The lines before the first that changes stay whole.
-    let first = tokens.first.unwrap_or(lines.len());
+    // Where all measures as it did, the lines stay.
+    let staying = if tokens.anew { &[][..] } else { lines };
     let base = lines.first().map_or(0, |line| line.items[0]);
     let mut from = 0_usize;
-    for line in lines.get(..first).unwrap_or_default() {
+    for line in staying {
         let [start, past] = line.items.map(|item| item.saturating_sub(base));
         let row = Row {
             from: start,

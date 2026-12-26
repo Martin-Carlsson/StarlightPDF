@@ -3,7 +3,7 @@
 use crate::PdfError;
 use crate::render::edit::change::line_of;
 use crate::render::edit::request::Request;
-use crate::render::edit::tokens::{Token, WHOLE, What, factor};
+use crate::render::edit::tokens::{Growth, ONE, Token, WHOLE, What, factor};
 use crate::render::edit::view::{Mark, View};
 use crate::render::fixed::Fixed;
 use crate::render::geometry::Point;
@@ -114,7 +114,7 @@ impl<'page> Frame<'page> {
     pub(super) fn baseline(&self, number: usize) -> Fixed {
         let own = |line: &LineGroup| {
             let first = self.lines.first().map_or(NONE, |found| found.baseline);
-            if self.growth == WHOLE {
+            if self.growth == ONE {
                 line.baseline
             } else {
                 first.plus(line.baseline.minus(first).times(self.growth))
@@ -281,12 +281,12 @@ impl<'page> Frame<'page> {
 
     /// How far `mark`, shown as `style` is but `larger` times its size, goes on: with the spacing its
     /// state adds, without `Tw` where `plain`, and without any.
-    fn measured(&self, mark: &Mark, (glyph, larger): (usize, Fixed), plain: bool) -> [Fixed; 2] {
+    fn measured(&self, mark: &Mark, (glyph, larger): (usize, Growth), plain: bool) -> [Fixed; 2] {
         let Some((_, show)) = self.view.origin(glyph) else {
             return [NONE; 2];
         };
         let settings = &show.settings;
-        let size = settings.size.times(larger);
+        let size = larger.size(settings.size);
         let spacing = if plain {
             settings.character
         } else {
@@ -313,7 +313,11 @@ impl<'page> Frame<'page> {
         let Some(first) = lines.first() else {
             return Ok(None);
         };
-        let growth = factor(job, request.size, first.size)?;
+        // Text without a size keeps its distances.
+        let (growth, size) = match request.size {
+            Some(wanted) if first.size == NONE => (ONE, wanted),
+            asked => (factor(job, asked, first.size)?, first.size),
+        };
         let across = math::turned(first.direction);
         let mut frame = Self {
             align: Align::Start,
@@ -339,7 +343,7 @@ impl<'page> Frame<'page> {
             second.baseline.minus(first.baseline).times(growth)
         } else {
             frame.left = edges.first().map_or(NONE, |edge| edge[0]);
-            let grown = first.size.times(growth);
+            let grown = size.times(growth);
             grown.plus(Fixed::from_bits(
                 grown.bits().checked_div(5).unwrap_or_default(),
             ))
@@ -356,9 +360,7 @@ impl<'page> Frame<'page> {
         }
         // Wider than what still reads as one word.
         let least = Fixed::from_bits(
-            first
-                .size
-                .bits()
+            size.bits()
                 .saturating_mul(3)
                 .checked_div(10)
                 .unwrap_or_default(),
@@ -368,7 +370,7 @@ impl<'page> Frame<'page> {
     }
 
     /// As [`Self::measured`], of `glyph` itself.
-    pub(super) fn old(&self, glyph: usize, larger: Fixed, plain: bool) -> [Fixed; 2] {
+    pub(super) fn old(&self, glyph: usize, larger: Growth, plain: bool) -> [Fixed; 2] {
         self.view.mark(glyph).map_or([NONE; 2], |mark| {
             self.measured(&mark, (glyph, larger), plain)
         })
@@ -443,7 +445,7 @@ impl<'page> Frame<'page> {
     fn token(&self, token: &Token) -> [Fixed; 2] {
         // Justified, a space is as wide as its line needs.
         let plain = token.space && self.align == Align::Justify;
-        let gap = self.gap.times(token.factor);
+        let gap = self.gap.times(token.factor.ratio());
         let index = match token.what {
             What::Break => return [NONE; 2],
             What::Gap => return [gap; 2],
@@ -473,7 +475,7 @@ impl<'page> Frame<'page> {
         [if joins || plain {
             gap
         } else {
-            self.wide(index).times(token.factor)
+            self.wide(index).times(token.factor.ratio())
         }; 2]
     }
 

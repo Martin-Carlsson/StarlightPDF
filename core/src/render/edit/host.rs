@@ -6,8 +6,9 @@ use core::{mem, slice};
 use crate::objects::ObjectId;
 use crate::overlay::Object;
 use crate::render::data::{self, Category};
+use crate::render::edit::paint;
 use crate::render::edit::plan::Placed;
-use crate::render::edit::tokens::WHOLE;
+use crate::render::edit::tokens::{Growth, WHOLE};
 use crate::render::edit::walk::{Context, Frame, MOST, PREFIX};
 use crate::render::fixed::Fixed;
 use crate::render::geometry::{Matrix, Point};
@@ -45,7 +46,7 @@ struct Pen {
     /// The new color is set.
     colored: bool,
     /// The font set, and how much larger than the operator's it is; none where that is as it was.
-    font: Option<(Option<usize>, Fixed)>,
+    font: Option<(Option<usize>, Growth)>,
     /// Those of the array being written.
     held: usize,
     /// What holds `pieces` and what they become.
@@ -139,10 +140,7 @@ impl Pen {
 fn between(matrix: &Matrix, from: Point, to: Point) -> Option<Fixed> {
     let (across, down) = (to.across.minus(from.across), to.down.minus(from.down));
     let [aa, bb, ..] = matrix.terms;
-    let near = |one: Fixed, other: Fixed| {
-        one.minus(other).bits().unsigned_abs() <= NEAR.bits().unsigned_abs()
-    };
-    if near(across, Fixed::default()) && near(down, Fixed::default()) {
+    if is_near(across, Fixed::default()) && is_near(down, Fixed::default()) {
         return Some(Fixed::default());
     }
     let long = if aa.bits().unsigned_abs() >= bb.bits().unsigned_abs() {
@@ -150,7 +148,7 @@ fn between(matrix: &Matrix, from: Point, to: Point) -> Option<Fixed> {
     } else {
         down.over(bb)?
     };
-    (near(long.times(aa), across) && near(long.times(bb), down)).then_some(long)
+    (is_near(long.times(aa), across) && is_near(long.times(bb), down)).then_some(long)
 }
 
 /// Writes by `pen` the `items` of the operator `index`, whose line is at `line`: the codes that stay
@@ -158,9 +156,9 @@ fn between(matrix: &Matrix, from: Point, to: Point) -> Option<Fixed> {
 ///
 /// # Errors
 ///
-/// [`ErrorCode::Unsupported`] for a code that goes whose move no number makes, else as [`shown`] and [`restored`].
+/// As [`shown`] and [`restored`].
 fn codes(
-    run: &Run<'_, '_>,
+    run: &mut Run<'_, '_>,
     cx: &mut Context<'_>,
     frame: &mut Frame,
     (pen, items): (&mut Pen, &[Object]),
@@ -212,9 +210,14 @@ fn codes(
                 restored(run, cx, frame, (show, &mut *pen), (&line, origin.place))?;
                 pen.add(job, Piece::Shown(given.to_vec()))?;
             } else if pen.place.is_none() {
-                let back = backward(code, settings.size, divisor, extra)
-                    .filter(|_found| code.rise == Fixed::default());
-                pen.add(job, Piece::Move(back.ok_or_else(|| job.unsupported())?))?;
+                let back = backward(code, settings.size, divisor, extra).filter(|found| {
+                    code.rise == Fixed::default() && found.bits().saturating_abs() < i64::MAX
+                });
+                match back {
+                    Some(moved) => pen.add(job, Piece::Move(moved))?,
+                    // A matrix sets the place of the next.
+                    None => pen.place = Some(origin.place),
+                }
             } else {
                 // Its place is passed by what sets that of the next.
             }
@@ -240,7 +243,7 @@ fn codes(
 ///
 /// # Errors
 ///
-/// [`ErrorCode::Unsupported`] for one without a name of its own or a number, else as [`fresh`] and [`Context::font`].
+/// As [`fresh`], [`Context::font`] and [`Context::indirect`].
 fn font(
     run: &Run<'_, '_>,
     cx: &mut Context<'_>,
@@ -254,8 +257,12 @@ fn font(
         if let Some(name) = show.name.as_ref() {
             return Ok(name.to_vec());
         }
-        let own = show.settings.font.as_ref().and_then(|found| found.id());
-        let id = own.ok_or_else(|| job.unsupported())?;
+        let set = show.settings.font.as_ref();
+        let own = set.ok_or_else(|| job.unsupported())?;
+        let id = match own.id() {
+            Some(known) => known,
+            None => cx.indirect(job, own.given())?,
+        };
         (Named::Own(id), id)
     };
     if let Some(known) = frame.fonts.iter().find(|entry| entry.0 == key) {
@@ -269,13 +276,49 @@ fn font(
     Ok(name)
 }
 
+/// Whether `one` and `other` are one place.
+const fn is_near(one: Fixed, other: Fixed) -> bool {
+    one.minus(other).bits().unsigned_abs() <= NEAR.bits().unsigned_abs()
+}
+
+/// Writes what begins the line `line` before what `name` of `operands` shows, the text line matrix
+/// being another where `adrift` (9.4.2, 9.4.3).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for wrong operands.
+pub(super) fn led(
+    out: &mut String,
+    job: &Job<'_>,
+    (name, operands): (&[u8], &[Object]),
+    (line, adrift): (&Matrix, bool),
+) -> Result<(), PdfError> {
+    if name == b"\"" {
+        let set = numbers::<2>(job, operands.get(..2).unwrap_or_default())?;
+        for (value, operator) in set.into_iter().zip([" Tw ", " Tc "]) {
+            decimal(out, value);
+            out.push_str(operator);
+        }
+    }
+    if adrift {
+        placed(out, line);
+    } else if matches!(name, b"'" | b"\"") {
+        out.push_str("T* ");
+    } else {
+        // It shows on the line it is on.
+    }
+    Ok(())
+}
+
 /// The number of `TJ` that moves `long` along text space at `size` and `scale`; none where none does.
 fn moving(long: Fixed, size: Fixed, scale: Fixed) -> Option<Fixed> {
     if long == Fixed::default() {
         return Some(long);
     }
     let back = Fixed::default().minus(long).times(THOUSAND);
-    back.over(size.times(scale))
+    let number = back.over(size.times(scale))?;
+    let moved = number.times(size).over(THOUSAND)?.times(scale);
+    is_near(moved, Fixed::default().minus(long)).then_some(number)
 }
 
 /// Where the text matrix of `show` is, `moved` along its text space from `place`.
@@ -288,7 +331,7 @@ fn passed(show: &Show, place: Point, moved: Point) -> Point {
 }
 
 /// Writes `matrix` and `Tm`.
-fn placed(out: &mut String, matrix: &Matrix) {
+pub(super) fn placed(out: &mut String, matrix: &Matrix) {
     for term in matrix.terms {
         decimal(out, term);
         out.push(' ');
@@ -296,14 +339,14 @@ fn placed(out: &mut String, matrix: &Matrix) {
     out.push_str("Tm ");
 }
 
-/// Writes by `pen` what sets all as it was where it is not: the text line at `line`, the text matrix
-/// at `end`.
+/// Writes by `pen` what sets all as it was where it is not: the text line at `line`, where a number
+/// then moves to `end`, and the text matrix at `end`.
 ///
 /// # Errors
 ///
-/// [`ErrorCode::Unsupported`] where no operator does, else as [`font`].
+/// As [`font`], [`paint::restored`] and [`Pen::add`].
 fn restored(
-    run: &Run<'_, '_>,
+    run: &mut Run<'_, '_>,
     cx: &mut Context<'_>,
     frame: &mut Frame,
     (show, pen): (&Show, &mut Pen),
@@ -323,15 +366,21 @@ fn restored(
         );
     }
     if mem::take(&mut pen.colored) {
-        text.push_str(&frame.paint(job, settings.mode)?);
+        text.push_str(&paint::restored(run, cx, frame, settings.mode)?);
     }
-    placed(&mut text, line);
-    pen.add(job, Piece::Between(text))?;
-    let [_, _, _, _, across, down] = line.terms;
+    let [aa, bb, cc, dd, across, down] = line.terms;
     let long = between(line, Point { across, down }, end);
     let number = long.and_then(|found| moving(found, settings.size, settings.scale));
-    let moved = number.ok_or_else(|| job.unsupported())?;
-    if moved != Fixed::default() {
+    // Else the next operator to begin a line is told where.
+    frame.adrift = number.is_none();
+    if number.is_some() {
+        placed(&mut text, line);
+    } else {
+        let terms = [aa, bb, cc, dd, end.across, end.down];
+        placed(&mut text, &Matrix { terms });
+    }
+    pen.add(job, Piece::Between(text))?;
+    if let Some(moved) = number.filter(|found| *found != Fixed::default()) {
         pen.add(job, Piece::Move(moved))?;
     }
     Ok(())
@@ -344,7 +393,7 @@ fn restored(
 ///
 /// [`ErrorCode::Malformed`] for wrong operands, else as [`codes`].
 pub(super) fn rewritten(
-    run: &Run<'_, '_>,
+    run: &mut Run<'_, '_>,
     cx: &mut Context<'_>,
     frame: &mut Frame,
     (name, operands): (&[u8], &[Object]),
@@ -357,16 +406,8 @@ pub(super) fn rewritten(
         .get(index)
         .ok_or_else(|| job.objects.malformed())?;
     let mut out = String::new();
-    if name == b"\"" {
-        let set = numbers::<2>(job, operands.get(..2).unwrap_or_default())?;
-        for (value, operator) in set.into_iter().zip([" Tw ", " Tc "]) {
-            decimal(&mut out, value);
-            out.push_str(operator);
-        }
-    }
-    if matches!(name, b"'" | b"\"") {
-        out.push_str("T* ");
-    }
+    let adrift = matches!(name, b"'" | b"\"") && mem::take(&mut frame.adrift);
+    led(&mut out, job, (name, operands), (&line, adrift))?;
     let items = match operands.last() {
         Some(array) if name == b"TJ" => data::items(array).unwrap_or_default(),
         Some(_) | None => operands.last().map_or(&[][..], slice::from_ref),
@@ -380,9 +421,9 @@ pub(super) fn rewritten(
 ///
 /// # Errors
 ///
-/// As [`font`] and [`Frame::paint`].
+/// As [`font`] and [`paint::restored`].
 fn shown(
-    run: &Run<'_, '_>,
+    run: &mut Run<'_, '_>,
     cx: &mut Context<'_>,
     frame: &mut Frame,
     (show, pen): (&Show, &mut Pen),
@@ -394,7 +435,7 @@ fn shown(
     for code in anew {
         job.spend(1)?;
         let mut text = String::new();
-        let size = settings.size.times(code.factor);
+        let size = code.factor.size(settings.size);
         let wanted = (code.mark.font, code.factor);
         if wanted != pen.font.unwrap_or((None, WHOLE)) {
             sized(
@@ -409,7 +450,7 @@ fn shown(
             text.push_str(&if code.recolored {
                 cx.color(settings.mode)
             } else {
-                frame.paint(job, settings.mode)?
+                paint::restored(run, cx, frame, settings.mode)?
             });
         }
         let place = code.place;

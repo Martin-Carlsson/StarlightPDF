@@ -7,13 +7,78 @@ use crate::render::edit::plan::Plan;
 use crate::render::edit::request::Request;
 use crate::render::edit::view::{Mark, View};
 use crate::render::fixed::Fixed;
-use crate::render::grouping::{Item, push};
+use crate::render::geometry::Point;
+use crate::render::grouping::{Item, dot, push};
 use crate::render::interpret::Run;
 use crate::render::job::Job;
+use crate::render::math;
 use crate::store::Held;
 
+/// Once.
+pub(super) const ONE: Fixed = Fixed::from_i64(1);
+
 /// As it was.
-pub(super) const WHOLE: Fixed = Fixed::from_i64(1);
+pub(super) const WHOLE: Growth = Growth::By(Fixed::from_i64(1));
+
+/// How much larger text gets.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum Growth {
+    /// So many times.
+    By(Fixed),
+    /// From nothing to this font size.
+    To(Fixed),
+}
+
+impl Growth {
+    /// That of what `glyph`, of `size` as displayed, shows where `asked` is wanted.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) where no font size has it.
+    fn of(
+        job: &Job<'_>,
+        view: &View<'_>,
+        asked: Option<Fixed>,
+        (glyph, size): (usize, Fixed),
+    ) -> Result<Self, PdfError> {
+        let Some(wanted) = asked.filter(|_wanted| size == Fixed::default()) else {
+            return factor(job, asked, size).map(Self::By);
+        };
+        if wanted == size {
+            return Ok(WHOLE);
+        }
+        let Some((_, show)) = view.origin(glyph) else {
+            return Err(job.unsupported());
+        };
+        let [right, up] = [(1, 0), (0, 1)].map(|(across, down)| {
+            let one = Point {
+                across: Fixed::from_i64(across),
+                down: Fixed::from_i64(down),
+            };
+            show.matrix.linear(show.text.linear(one))
+        });
+        let lower = math::unit(right).map(math::turned);
+        let unit = lower.map_or(size, |axis| dot(up, axis));
+        let grown = wanted.over(unit.max(Fixed::default().minus(unit)));
+        grown.map(Self::To).ok_or_else(|| job.unsupported())
+    }
+
+    /// How many times larger what has a size gets.
+    pub(super) const fn ratio(self) -> Fixed {
+        match self {
+            Self::By(times) => times,
+            Self::To(_) => Fixed::from_i64(1),
+        }
+    }
+
+    /// What the font size `own` becomes.
+    pub(super) fn size(self, own: Fixed) -> Fixed {
+        match self {
+            Self::By(times) => own.times(times),
+            Self::To(size) => size,
+        }
+    }
+}
 
 /// What makes tokens.
 pub(super) struct Maker<'making, 'text> {
@@ -44,7 +109,7 @@ impl Maker<'_, '_> {
         let Some(insert) = self.change.insert.as_ref() else {
             return Ok(());
         };
-        let _line: &mut usize = tokens.first.get_or_insert(insert.line);
+        tokens.anew = true;
         if let Some((origin, _)) = self.view.origin(insert.style.glyph) {
             push(run.job, held, &mut self.plan.changed, origin.show)?;
         }
@@ -153,7 +218,7 @@ impl Maker<'_, '_> {
             let line = line_of(lines, at);
             if replaced {
                 self.remove(job, (at, true), held)?;
-                let _line: &mut usize = tokens.first.get_or_insert(line);
+                tokens.anew = true;
                 continue;
             }
             let shown = Style::of(view, lines, at);
@@ -161,12 +226,12 @@ impl Maker<'_, '_> {
                 continue;
             };
             let larger = if chosen {
-                factor(job, request.size, style.size)?
+                Growth::of(job, view, request.size, (style.glyph, style.size))?
             } else {
                 WHOLE
             };
             if chosen && (request.restyled || larger != WHOLE) {
-                let _line: &mut usize = tokens.first.get_or_insert(line);
+                tokens.anew = true;
             }
             if chosen && request.restyled {
                 self.remove(job, (at, false), held)?;
@@ -176,7 +241,7 @@ impl Maker<'_, '_> {
             }
             let space = matches!(view.groups.items.get(at), Some(&Item::Space(_)));
             let joins = lines.get(line).is_some_and(|own| at >= own.items[1]);
-            let what = if shown.is_none() && joins && tokens.first.is_some() {
+            let what = if shown.is_none() && joins {
                 self.joining(run, &mut tokens, style, held)?
             } else {
                 What::Old(at)
@@ -209,7 +274,8 @@ impl Maker<'_, '_> {
         (style, text, whole): (Style, &str, bool),
         held: &mut Held,
     ) -> Result<(), PdfError> {
-        let larger = factor(run.job, self.request.size, style.size)?;
+        let sized = (style.glyph, style.size);
+        let larger = Growth::of(run.job, self.view, self.request.size, sized)?;
         let own = self
             .view
             .origin(style.glyph)
@@ -240,7 +306,7 @@ impl Maker<'_, '_> {
 #[derive(Clone, Copy)]
 pub(super) struct Token {
     /// How much larger it gets.
-    pub factor: Fixed,
+    pub factor: Growth,
     /// Whether it takes the new color.
     pub recolored: bool,
     /// Whether a line may break at it.
@@ -254,8 +320,8 @@ pub(super) struct Token {
 /// A paragraph's text.
 #[derive(Default)]
 pub(super) struct Tokens {
-    /// The line that held the first token whose measure is new; none where none is.
-    pub first: Option<usize>,
+    /// Whether one measures anew.
+    pub anew: bool,
     /// Its parts.
     pub list: Vec<Token>,
     /// Its new codes.
@@ -288,19 +354,19 @@ pub(super) enum What {
     Old(usize),
 }
 
-/// How much larger a character of `size` gets where `asked` is wanted.
+/// How much larger what is of `size` gets where `asked` is wanted.
 ///
 /// # Errors
 ///
-/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for one without a size.
+/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for what has no size.
 pub(super) fn factor(job: &Job<'_>, asked: Option<Fixed>, size: Fixed) -> Result<Fixed, PdfError> {
     let Some(wanted) = asked else {
-        return Ok(WHOLE);
+        return Ok(ONE);
     };
     // What turning and scaling round off is no change.
     let apart = wanted.minus(size).bits().unsigned_abs();
     if apart <= size.bits().unsigned_abs() >> 20_u32 {
-        return Ok(WHOLE);
+        return Ok(ONE);
     }
     wanted.over(size).ok_or_else(|| job.unsupported())
 }

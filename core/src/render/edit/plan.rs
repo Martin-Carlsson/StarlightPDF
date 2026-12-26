@@ -1,8 +1,8 @@
 //! What an edit makes of the operators that show text (ISO 32000-2:2020, 9.4.3).
 
 use crate::PdfError;
+use crate::render::edit::tokens::Growth;
 use crate::render::edit::view::Mark;
-use crate::render::fixed::Fixed;
 use crate::render::geometry::Point;
 use crate::render::grouping::{push, sort};
 use crate::render::job::Job;
@@ -12,7 +12,7 @@ use crate::store::Held;
 /// A code to show at a new place.
 pub(super) struct Placed {
     /// How much larger than the operator's it is.
-    pub factor: Fixed,
+    pub factor: Growth,
     /// The code.
     pub mark: Mark,
     /// The first glyph of those shown after it; it itself may be past its operator's last.

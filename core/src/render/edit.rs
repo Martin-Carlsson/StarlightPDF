@@ -6,6 +6,7 @@ mod fonts;
 mod frame;
 mod host;
 mod layout;
+mod paint;
 mod plan;
 mod request;
 mod tokens;
@@ -29,7 +30,7 @@ use crate::render::edit::request::Request;
 use crate::render::edit::tokens::Maker;
 use crate::render::edit::view::View;
 use crate::render::edit::walk::{Context, WORDS, extended, rewriting};
-use crate::render::geometry::Area;
+use crate::render::geometry::{Area, Matrix};
 use crate::render::grouping::{Glyph, groups, push};
 use crate::render::interpret::Run;
 use crate::render::interpret::state::State;
@@ -52,7 +53,7 @@ type Drawn = (BTreeMap<usize, Codes>, Vec<Option<ObjectId>>);
 ///
 /// # Errors
 ///
-/// As [`Request::new`]; [`ErrorCode::InvalidArgument`] for a box without a character, [`ErrorCode::NotImplemented`] for text read from the right or downwards, [`ErrorCode::Unsupported`] for a character no font has or text it cannot place, [`ErrorCode::Malformed`] for a damaged object or, under strict, a deviation, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::StaleHandle`] once the document changed.
+/// As [`Request::new`]; [`ErrorCode::InvalidArgument`] for a box without a character, [`ErrorCode::NotImplemented`] for text read from the right or downwards, [`ErrorCode::Unsupported`] for a character no font has or text or a color it cannot set again, [`ErrorCode::Malformed`] for a damaged object or, under strict, a deviation, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::StaleHandle`] once the document changed.
 pub(crate) fn apply(
     target: &Subject<'_>,
     options: &EditTextOptions,
@@ -151,7 +152,7 @@ fn changed(
         }
         last = Some(index);
         let tokens = maker.tokens(run, index, held)?;
-        if tokens.first.is_some() || request.color.is_some() {
+        if tokens.anew || request.color.is_some() {
             layout::laid(
                 job,
                 &view,
@@ -198,7 +199,7 @@ fn written(
     (stage, held): (&mut Stage, &Held),
 ) -> Result<Vec<Option<ObjectId>>, PdfError> {
     let job = run.job;
-    run.state = State::new(job.device, Area::default());
+    run.state = State::new(Matrix::identity(), Area::default());
     let mut dictionary = stage.get(job, id)?;
     let contents = job.tolerate(
         display::streams(job.objects, &job.overlay, dictionary.get(b"Contents")),
@@ -207,9 +208,11 @@ fn written(
     )?;
     let items = contents.unwrap_or_default();
     let mut cx = Context {
+        direct: BTreeMap::new(),
         elements: Vec::new(),
         fonts: vec![None; request.fonts.len()],
         held,
+        kept: held.hold(0, OPERATION)?,
         last: None,
         moved: Vec::new(),
         origins,
