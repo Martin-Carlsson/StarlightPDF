@@ -27,7 +27,7 @@ use crate::{ErrorCode, PdfError};
 const LEAST: Fixed = Fixed::from_bits(1_i64 << 22_u32);
 
 /// How far apart two places are one, in units of text space: 2 to the -16.
-const NEAR: Fixed = Fixed::from_bits(1_i64 << 16_u32);
+pub(super) const NEAR: Fixed = Fixed::from_bits(1_i64 << 16_u32);
 
 /// The pieces of a `TJ` array, so that one never takes more than an operator may.
 const PIECES: usize = 4096;
@@ -277,7 +277,7 @@ fn font(
 }
 
 /// Whether `one` and `other` are one place.
-const fn is_near(one: Fixed, other: Fixed) -> bool {
+pub(super) const fn is_near(one: Fixed, other: Fixed) -> bool {
     one.minus(other).bits().unsigned_abs() <= NEAR.bits().unsigned_abs()
 }
 

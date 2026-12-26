@@ -6,6 +6,7 @@ Helvetica; G, Type 0; H, Type 3; form X; and layer L, form feeds between its str
 """
 
 from blocks import CATALOG, sans
+from edit_annotations import annotated, link
 from pdf import stream, write
 from redact import PAIR, SANS, type0
 from security import AESV2, IV, cbc, encrypted, object_key
@@ -271,6 +272,16 @@ def contents() -> dict[str, bytes]:
         ),
         "type3": seed(BOX, "CAB A", b"BT /H 10 Tf 20 160 Td (ABC) Tj ET"),
         "vertical": seed(ALL, "A", vertical()),
+        # Three annotations on brown, which moves.
+        "annotations": seed(
+            ALL,
+            "Then quick brown fox jumps",
+            annotated(
+                "/Subtype /Highlight /Rect [62 170 87 180] /AP << /N << >> >>",
+                link("/QuadPoints [62 180 87 180 62 170 87 170] ", "a"),
+                "/Subtype /Redact /Rect [62 170 87 180]",
+            ),
+        ),
         "tagged": seed("0 0 400 400", "Adam", tagged()),
         "encrypted": seed(f"{BOX} font=SLFox-Regular", "fox", sealed()),
     }

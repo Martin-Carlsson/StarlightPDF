@@ -1,0 +1,783 @@
+//! Links, text markup and redaction marks kept on the characters they cover
+//! (ISO 32000-2:2020, 12.5.6.5, 12.5.6.10, 12.5.6.23).
+
+use alloc::collections::BTreeSet;
+
+use crate::PdfError;
+use crate::annotations::{self, AnnotationKind, array, bounds, tolerated};
+use crate::objects::ObjectId;
+use crate::overlay::Object;
+use crate::page::display::{Affine, SCALE, display, units};
+use crate::render::data;
+use crate::render::edit::OPERATION;
+use crate::render::edit::host::{NEAR, is_near};
+use crate::render::edit::plan::{Placed, Plan};
+use crate::render::edit::request::Request;
+use crate::render::edit::view::View;
+use crate::render::fixed::{Fixed, quotient, saturated};
+use crate::render::geometry::{Matrix, Point};
+use crate::render::grouping::{Item, push, sort, union};
+use crate::render::job::Job;
+use crate::render::math;
+use crate::render::redact::marks::{cross, hull};
+use crate::render::rewrite::stage::Stage;
+use crate::render::text::font::THOUSAND;
+use crate::render::text::{Settings, scaled};
+use crate::store::Held;
+
+/// Work of reading a byte.
+const BYTE_WORK: u64 = 24;
+
+/// Work of drawing a byte.
+const DRAWN_WORK: u64 = 0x60;
+
+/// About the bytes a number of a quadrilateral takes: read, mapped, written and drawn.
+const NUMBER: u64 = 0x100;
+
+/// Work of writing such a number, or mapping eight.
+const NUMBER_WORK: u64 = 0x400;
+
+/// Work of following a reference.
+const REFERENCE_WORK: u64 = 0x600;
+
+/// Work of testing whether an area holds a character, or noting one it does.
+const TEST_WORK: u64 = 0x40;
+
+/// A character of a line before the edit.
+struct Character {
+    /// Its box's center as displayed.
+    middle: Point,
+    /// It moves or goes.
+    moved: bool,
+    /// Its places after, in [`Moves::ranks`], first and past the last; none where it goes.
+    places: [usize; 2],
+}
+
+/// What a link, text markup or redaction mark covers.
+struct Covering {
+    /// Its kind.
+    kind: AnnotationKind,
+    /// It has `QuadPoints`, or gets them.
+    listed: bool,
+    /// The quadrilaterals it covers in default user space, eight numbers each.
+    quads: Vec<i128>,
+}
+
+/// A paragraph and a line of it, as laid out.
+type Line = (usize, usize);
+
+/// The characters of a page's lines before and after an edit.
+struct Moves<'page> {
+    /// They after it, by line and along it.
+    after: Vec<Place>,
+    /// They before it, from the top.
+    before: Vec<Character>,
+    /// The lines after it, in order, and the box around the characters of each, as theirs.
+    lines: Vec<(Line, [Fixed; 4])>,
+    /// Where in `after` each is, as [`Character::places`] counts.
+    ranks: Vec<usize>,
+    /// What the page showed.
+    view: &'page View<'page>,
+}
+
+impl<'page> Moves<'page> {
+    /// Adds the characters `glyphs` of `line`, spaces where told, held in `held`, those shown again as
+    /// `anew` tells in the order of their glyphs.
+    ///
+    /// # Errors
+    ///
+    /// As [`push`] and [`Job::spend`].
+    fn add(
+        &mut self,
+        job: &Job<'_>,
+        (line, glyphs): (Line, impl Iterator<Item = (usize, bool)>),
+        (request, plan, anew): (&Request, &Plan, &[(usize, &Placed)]),
+        held: &mut Held,
+    ) -> Result<(), PdfError> {
+        let turn = turned(self.view, line.0);
+        for (index, space) in glyphs {
+            job.spend(1)?;
+            let Some(glyph) = self.view.glyphs.get(index) else {
+                continue;
+            };
+            let first = self.after.len();
+            let shape = glyph.shape.then(&turn);
+            let old = Place::new((line, first), &shape, glyph.corners, (space, true));
+            let edges = old.edges;
+            if plan.gone.binary_search(&index).is_err() {
+                push(job, held, &mut self.after, old)?;
+            }
+            let (mut moved, mut past) = (false, self.after.len());
+            let from = anew.partition_point(|entry| entry.0 < index);
+            let own = anew.get(from..).unwrap_or_default();
+            // Those that show it again are first.
+            for &(_, placed) in own.iter().take_while(|entry| entry.0 == index) {
+                job.spend(1)?;
+                let Some((map, corners)) = shown(self.view, request, placed, glyph.corners) else {
+                    continue;
+                };
+                let at = ((line.0, placed.line), self.after.len());
+                let is = (placed.space, placed.kept);
+                let new = Place::new(at, &map.then(&turn), corners, is);
+                if placed.kept {
+                    moved |= !edges
+                        .into_iter()
+                        .zip(new.edges)
+                        .all(|(one, next)| is_near(one, next));
+                    past = past.saturating_add(1);
+                }
+                push(job, held, &mut self.after, new)?;
+            }
+            moved |= past == first;
+            let [left, top, right, bottom] = glyph.extent;
+            let character = Character {
+                middle: Point {
+                    across: half(left, right),
+                    down: half(top, bottom),
+                },
+                moved,
+                places: [first, past],
+            };
+            push(job, held, &mut self.before, character)?;
+        }
+        Ok(())
+    }
+
+    /// Where the areas of `covering`, on a page displayed through `matrix`, go; none where no character
+    /// they cover moves or goes, none stays on the page or a coordinate overflows.
+    ///
+    /// Each run of the characters covered on a line gets one: a character that stayed and is neither
+    /// covered nor a space ends it. `noted` holds, for each of `after`, the last `number` that covered
+    /// it, and whether by an area replaced.
+    ///
+    /// # Errors
+    ///
+    /// As [`Held::take`] and [`Job::spend`].
+    fn areas(
+        &self,
+        job: &Job<'_>,
+        covering: &Covering,
+        matrix: &Affine,
+        (noted, number): (&mut [(usize, bool)], usize),
+        held: &mut Held,
+    ) -> Result<Option<Vec<i128>>, PdfError> {
+        let Some(shown) = annotations::transformed(matrix, &covering.quads, true) else {
+            return Ok(None);
+        };
+        let mut covered = Vec::new();
+        let mut stays = Vec::new();
+        let (mut kept, mut moved) = (false, false);
+        for (quad, own) in covering
+            .quads
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .zip(shown.as_chunks::<8>().0)
+        {
+            job.spend(NUMBER_WORK)?;
+            let Some(area) = polygon(own) else {
+                return Ok(None);
+            };
+            let low = area.iter().map(|point| point.down).min();
+            let high = area.iter().map(|point| point.down).max();
+            let from = self
+                .before
+                .partition_point(|found| Some(found.middle.down) < low);
+            let past = self
+                .before
+                .partition_point(|found| Some(found.middle.down) <= high);
+            let band = self.before.get(from..past).unwrap_or_default();
+            job.spend(data::wide(band.len()).saturating_mul(TEST_WORK))?;
+            let mut replaced = false;
+            for found in band.iter().filter(|found| holds(&area, found.middle)) {
+                replaced |= found.moved;
+                kept |= found.places[0] < found.places[1];
+            }
+            moved |= replaced;
+            if !replaced {
+                stays.extend(quad);
+            }
+            for found in band.iter().filter(|found| holds(&area, found.middle)) {
+                let [first, last] = found.places;
+                for &rank in self.ranks.get(first..last).unwrap_or_default() {
+                    job.spend(TEST_WORK)?;
+                    match noted.get_mut(rank) {
+                        Some(known) if known.0 == number => known.1 |= replaced,
+                        Some(known) => {
+                            *known = (number, replaced);
+                            push(job, held, &mut covered, rank)?;
+                        }
+                        None => {}
+                    }
+                }
+            }
+        }
+        if !(kept && moved) {
+            return Ok(None);
+        }
+        sort(job, &mut covered, |&rank| rank)?;
+        let mut places = Vec::new();
+        held.reserve(&mut places, covered.len(), OPERATION)?;
+        places.extend(
+            covered
+                .iter()
+                .filter_map(|&rank| Some((rank, self.after.get(rank)?, noted.get(rank)?.1))),
+        );
+        let mut made = Vec::new();
+        for run in places.chunk_by(|&(_, one, _), &(_, next, _)| {
+            one.line == next.line && next.solid[0] <= one.solid[1]
+        }) {
+            held.take(NUMBER.saturating_mul(8), OPERATION)?;
+            let clear = covering.kind == AnnotationKind::Redact;
+            made.extend(self.around(run, clear).into_iter().flatten());
+        }
+        Ok(
+            annotations::transformed(matrix, &made, false).map(|mut found| {
+                found.append(&mut stays);
+                found
+            }),
+        )
+    }
+
+    /// The corners of the least quadrilateral around the characters of `run` told to move, each by its
+    /// place in `after`: two sides along their line, the others leaning as the first and last do; none
+    /// where none is told to. The first two are along its upper edge, the others below them.
+    ///
+    /// Where `clear`, for a mark that takes all it meets, it is [`Self::cleared`].
+    fn around(&self, run: &[(usize, &Place, bool)], clear: bool) -> Option<[i128; 8]> {
+        let moving = run.iter().filter(|entry| entry.2).map(|entry| entry.1);
+        let (first, last) = (moving.clone().next()?, moving.clone().next_back()?);
+        let boxes = moving.map(|place| {
+            let [_, top, _, bottom] = place.edges;
+            let ([left, _], [_, right]) = (place.sides(first.slant), place.sides(last.slant));
+            [left[0], top, right[1], bottom]
+        });
+        let mut found = boxes.reduce(union)?;
+        if clear {
+            found = self.cleared(run, (first, last), found);
+        }
+        let [start, upper, end, lower] = found;
+        let [aa, bb, cc, dd, ee, ff] = turned(self.view, first.line.0).terms;
+        // The inverse of a turn.
+        let back = Matrix {
+            terms: [aa, cc, bb, dd, ee, ff],
+        };
+        let mut made = [0; 8];
+        let corners = [upper, lower].map(|down| {
+            [(start, first.slant), (end, last.slant)].map(|(along, slant)| Point {
+                across: along.plus(slant.times(down)),
+                down,
+            })
+        });
+        let slots = made.as_chunks_mut::<2>().0;
+        for (slot, &corner) in slots.iter_mut().zip(corners.as_flattened()) {
+            let point = back.apply(corner);
+            *slot = [point.across, point.down].map(|value| {
+                let scaled = i128::from(value.bits()).saturating_mul(SCALE);
+                quotient(scaled, 1_i128 << 32_u32).unwrap_or_default()
+            });
+        }
+        Some(made)
+    }
+
+    /// The box `found` around `run`, its sides leaning as `first` and `last` do, drawn in by a quarter
+    /// at most to clear the lines above and below and the characters beside it: one that may paint
+    /// past its box by that quarter.
+    fn cleared(
+        &self,
+        run: &[(usize, &Place, bool)],
+        (first, last): (&Place, &Place),
+        found: [Fixed; 4],
+    ) -> [Fixed; 4] {
+        let [mut left, mut top, mut right, mut bottom] = found;
+        let quarter = |from: Fixed, to: Fixed| Fixed::from_bits(to.minus(from).bits() >> 2_u32);
+        let beside = |rank: Option<usize>| {
+            let place = self.after.get(rank?)?;
+            (place.line == first.line).then_some(place)
+        };
+        let apart = |place: &Place, most: Fixed| {
+            if place.space { NEAR } else { most }
+        };
+        let before = run.first().and_then(|entry| entry.0.checked_sub(1));
+        if let Some(place) = beside(before) {
+            let most = quarter(first.edges[0], first.edges[2]);
+            let clear = place.sides(first.slant)[1][1].plus(apart(place, most));
+            left = left.max(clear.min(left.plus(most)));
+        }
+        let after = run.last().and_then(|entry| entry.0.checked_add(1));
+        if let Some(place) = beside(after) {
+            let most = quarter(last.edges[0], last.edges[2]);
+            let clear = place.sides(last.slant)[0][0].minus(apart(place, most));
+            right = right.min(clear.max(right.minus(most)));
+        }
+        let most = quarter(top, bottom);
+        let (paragraph, number) = first.line;
+        let line = |other: Option<usize>| {
+            let own = (paragraph, other?);
+            let at = self
+                .lines
+                .binary_search_by_key(&own, |entry| entry.0)
+                .ok()?;
+            Some(self.lines.get(at)?.1)
+        };
+        if let Some([_, _, _, lower]) = line(number.checked_sub(1)) {
+            top = top.max(lower.plus(NEAR).min(top.plus(most)));
+        }
+        if let Some([_, upper, _, _]) = line(number.checked_add(1)) {
+            bottom = bottom.min(upper.minus(NEAR).max(bottom.minus(most)));
+        }
+        [left, top, right, bottom]
+    }
+
+    /// The characters of what `view` shows, which `plan` changes as `request` asks.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::add`] and [`sort`].
+    fn new(
+        job: &Job<'_>,
+        view: &'page View<'page>,
+        (request, plan): (&Request, &Plan),
+        held: &mut Held,
+    ) -> Result<Self, PdfError> {
+        let mut anew = Vec::new();
+        for placed in &plan.placed {
+            job.spend(1)?;
+            push(job, held, &mut anew, (placed.glyph, placed))?;
+        }
+        sort(job, &mut anew, |entry| (entry.0, !entry.1.kept))?;
+        let mut made = Self {
+            after: Vec::new(),
+            before: Vec::new(),
+            lines: Vec::new(),
+            ranks: Vec::new(),
+            view,
+        };
+        for paragraph in 0..view.groups.paragraphs.len() {
+            for (number, line) in view.lines(paragraph).iter().enumerate() {
+                let [first, past] = line.items;
+                let items = view.groups.items.get(first..past).unwrap_or_default();
+                let shown = items.iter().filter_map(|item| match *item {
+                    Item::Character(member) => Some((member.glyph, false)),
+                    Item::Space(_) => None,
+                });
+                let blanks = line.leading[0]..line.trailing[1];
+                let spaces = blanks.filter_map(|at| Some((view.blank(at)?.glyph, true)));
+                let given = ((paragraph, number), shown.chain(spaces));
+                made.add(job, given, (request, plan, &anew), held)?;
+            }
+        }
+        sort(job, &mut made.before, |found| {
+            (found.middle.down, found.places)
+        })?;
+        sort(job, &mut made.after, |place| {
+            (place.line, place.middle(), place.index)
+        })?;
+        held.reserve(&mut made.ranks, made.after.len(), OPERATION)?;
+        made.ranks.resize(made.after.len(), 0);
+        let mut solid = 0_usize;
+        for (rank, place) in made.after.iter_mut().enumerate() {
+            job.spend(1)?;
+            let [_, own] = place.solid;
+            place.solid = [solid, solid.saturating_add(own)];
+            solid = place.solid[1];
+            if let Some(slot) = made.ranks.get_mut(place.index) {
+                *slot = rank;
+            }
+        }
+        for line in made.after.chunk_by(|one, next| one.line == next.line) {
+            job.spend(data::wide(line.len()))?;
+            let around = line.iter().map(|place| (place.line, place.edges));
+            if let Some(found) = around.reduce(|one, next| (one.0, union(one.1, next.1))) {
+                push(job, held, &mut made.lines, found)?;
+            }
+        }
+        Ok(made)
+    }
+}
+
+/// A character after the edit.
+struct Place {
+    /// Its box: left, top, right and bottom, its line being level and its sides upright.
+    edges: [Fixed; 4],
+    /// Its place in [`Moves::ranks`].
+    index: usize,
+    /// The line it is on.
+    line: Line,
+    /// How far along its line its sides lean, by how far down.
+    slant: Fixed,
+    /// How many characters that were on the page, but spaces, come before it, and up to it.
+    solid: [usize; 2],
+    /// Whether it is a space.
+    space: bool,
+}
+
+impl Place {
+    /// How far along its line its box's middle is.
+    fn middle(&self) -> Fixed {
+        let [left, top, right, bottom] = self.edges;
+        half(left, right).plus(self.slant.times(half(top, bottom)))
+    }
+
+    /// That of a glyph of the box `corners`, which `shape` maps to where `line` is level, a space or
+    /// not and on the page before or not.
+    fn new(
+        (line, index): (Line, usize),
+        shape: &Matrix,
+        corners: [Fixed; 4],
+        (space, kept): (bool, bool),
+    ) -> Self {
+        let [_, _, along, across, _, _] = shape.terms;
+        let slant = along.over(across).unwrap_or_default();
+        let (one, none) = (Fixed::from_i64(1), Fixed::default());
+        let upright = Matrix {
+            terms: [one, none, none.minus(slant), one, none, none],
+        };
+        Self {
+            edges: shape.then(&upright).extent(corners),
+            index,
+            line,
+            slant,
+            solid: [0, usize::from(kept && !space)],
+            space,
+        }
+    }
+
+    /// Its left and its right side, each the least and most, where lines leaning by `slant` through its
+    /// corners meet the origin's level.
+    fn sides(&self, slant: Fixed) -> [[Fixed; 2]; 2] {
+        let [left, top, right, bottom] = self.edges;
+        let [one, other] = [top, bottom].map(|down| self.slant.minus(slant).times(down));
+        [left, right].map(|side| [side.plus(one.min(other)), side.plus(one.max(other))])
+    }
+}
+
+/// What `annotation` covers; none for one of another kind or not valid.
+///
+/// Its `QuadPoints`, or its `Rect` without them or, of a link, where they go outside it
+/// (12.5.2, 12.5.6.5, 12.5.6.10, 12.5.6.23).
+///
+/// # Errors
+///
+/// As [`read`].
+fn covering(job: &Job<'_>, annotation: &Object) -> Result<Option<Covering>, PdfError> {
+    let Some(Object::Name(subtype)) = read(job, annotation, b"Subtype")? else {
+        return Ok(None);
+    };
+    let kind = annotations::kind(&subtype);
+    let follows = matches!(
+        kind,
+        AnnotationKind::Highlight
+            | AnnotationKind::Link
+            | AnnotationKind::Redact
+            | AnnotationKind::Squiggly
+            | AnnotationKind::Strikeout
+            | AnnotationKind::Underline
+    );
+    if !follows || !matches!(*annotation, Object::Dictionary(_)) {
+        return Ok(None);
+    }
+    let sides = read(job, annotation, b"Rect")?.and_then(|given| numbers(&given));
+    let Some(rect) = sides.filter(|found| found.len() == 4) else {
+        return Ok(None);
+    };
+    let [left, bottom, right, top] = bounds(&rect);
+    let whole = vec![left, top, right, top, left, bottom, right, bottom];
+    let Some(given) = read(job, annotation, b"QuadPoints")? else {
+        return Ok(None);
+    };
+    if matches!(given, Object::Null) {
+        return Ok(Some(Covering {
+            kind,
+            listed: kind != AnnotationKind::Link,
+            quads: whole,
+        }));
+    }
+    let Some(found) =
+        numbers(&given).filter(|found| !found.is_empty() && found.len().is_multiple_of(8))
+    else {
+        return Ok(None);
+    };
+    let [near, low, far, high] = bounds(&found);
+    let outside = near < left || low < bottom || far > right || high > top;
+    Ok(Some(Covering {
+        kind,
+        listed: true,
+        quads: if kind == AnnotationKind::Link && outside {
+            whole
+        } else {
+            found
+        },
+    }))
+}
+
+/// `value` followed through references, and the last; none where it cannot be read.
+///
+/// # Errors
+///
+/// As [`tolerated`] and [`Job::spend`].
+fn ended(job: &Job<'_>, value: Object) -> Result<Option<(Object, Option<ObjectId>)>, PdfError> {
+    let (mut found, mut last) = (value, None);
+    for _ in 0..=job.objects.depth_limit() {
+        let Object::Reference(id) = found else {
+            job.spend(data::size(&found).saturating_mul(BYTE_WORK))?;
+            return Ok(Some((found, last)));
+        };
+        job.spend(REFERENCE_WORK)?;
+        let next = job.overlay.resolve(job.objects, id).map(Some);
+        let Some(reached) = tolerated(job.objects, next, None)? else {
+            // Fails if no work was left to read it.
+            job.spend(1)?;
+            return Ok(None);
+        };
+        (found, last) = (reached, Some(id));
+    }
+    let unended = PdfError::unended(job.objects.operation());
+    tolerated(job.objects, Err(unended), None)
+}
+
+/// Puts the annotations of the page `id`, which showed `view`, on the characters they cover where
+/// `plan`, written in `stage`, has them, as `request` asks; one that cannot be read stays.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) under strict for a damaged object, else as
+/// [`Moves::new`], [`Moves::areas`] and [`Stage::set`].
+pub(super) fn followed(
+    job: &Job<'_>,
+    view: &View<'_>,
+    (id, request, plan): (ObjectId, &Request, &Plan),
+    (stage, held): (&mut Stage, &Held),
+) -> Result<(), PdfError> {
+    let (objects, overlay) = (job.objects, &*job.overlay);
+    let page = stage.get(job, id)?;
+    let found = annotations::annots(objects, overlay, &page);
+    let mut listed = tolerated(objects, found, Vec::new())?;
+    // Fails if no work was left to read them.
+    job.spend(1)?;
+    if listed.is_empty() {
+        return Ok(());
+    }
+    let matrix = display(objects, overlay, &page)?.matrix;
+    let mut lent = held.hold(0, OPERATION)?;
+    let moves = Moves::new(job, view, (request, plan), &mut lent)?;
+    let mut noted = Vec::new();
+    lent.reserve(&mut noted, moves.after.len(), OPERATION)?;
+    noted.resize(moves.after.len(), (0, false));
+    let mut seen = BTreeSet::new();
+    let mut direct = false;
+    for (number, item) in (1..).zip(&mut listed) {
+        lent.take(data::wide(size_of::<Object>()).saturating_mul(2), OPERATION)?;
+        job.spend(1)?;
+        if let Object::Reference(own) = *item
+            && !seen.insert(own.number)
+        {
+            continue;
+        }
+        let Some((annotation, own)) = ended(job, item.clone())? else {
+            continue;
+        };
+        let Some(covered) = covering(job, &annotation)? else {
+            continue;
+        };
+        let count = data::wide(covered.quads.len());
+        let mut scratch = held.hold(count.saturating_mul(NUMBER), OPERATION)?;
+        let Some(quads) =
+            moves.areas(job, &covered, &matrix, (&mut noted, number), &mut scratch)?
+        else {
+            continue;
+        };
+        job.spend(data::wide(quads.len()).saturating_mul(NUMBER_WORK))?;
+        let places = [
+            (b"QuadPoints".to_vec(), array(&quads)),
+            (b"Rect".to_vec(), array(&bounds(&quads))),
+        ];
+        let Some(look) = look(job, (&annotation, covered.kind), &places, &matrix)? else {
+            continue;
+        };
+        // As staged: it may be an object the text's change also set.
+        let mut made = match own {
+            Some(reached) => stage.get(job, reached)?,
+            None => annotation,
+        };
+        for (key, value) in places {
+            if covered.listed || key == b"Rect" {
+                made.set(&key, Some(value));
+            }
+        }
+        if !matches!(look, Object::Null) {
+            let drawn = stage.add(job, look)?;
+            made.set(b"AP", Some(annotations::appearances(drawn)));
+            made.set(b"AS", None);
+        }
+        if let Some(reached) = own {
+            stage.set(job, reached, made)?;
+        } else {
+            *item = made;
+            direct = true;
+        }
+    }
+    if direct {
+        let mut dictionary = stage.get(job, id)?;
+        dictionary.set(b"Annots", Some(Object::Array(listed)));
+        stage.set(job, id, dictionary)?;
+    }
+    Ok(())
+}
+
+/// The middle of `one` and `other`.
+const fn half(one: Fixed, other: Fixed) -> Fixed {
+    Fixed::from_bits(one.bits().midpoint(other.bits()))
+}
+
+/// Whether the convex polygon `area`, counterclockwise, holds `point`, on its edge too; one without
+/// an area holds none.
+fn holds(area: &[Point], point: Point) -> bool {
+    let next = area.iter().skip(1).chain(area.first());
+    area.len() > 2
+        && area
+            .iter()
+            .zip(next)
+            .all(|(&from, &to)| cross(from, to, point) >= 0)
+}
+
+/// The appearance of `annotation` of `kind` put at `places`, its new entries, on a page displayed
+/// through `matrix`; null where it has none or none is drawn here, none where it cannot be read
+/// (12.5.5).
+///
+/// # Errors
+///
+/// As [`read`].
+fn look(
+    job: &Job<'_>,
+    (annotation, kind): (&Object, AnnotationKind),
+    places: &[(Vec<u8>, Object)],
+    matrix: &Affine,
+) -> Result<Option<Object>, PdfError> {
+    let Some(old) = read(job, annotation, b"AP")? else {
+        return Ok(None);
+    };
+    let Some(normal) = read(job, &old, b"N")? else {
+        return Ok(None);
+    };
+    if !annotations::drawn(kind) || !matches!(normal, Object::Dictionary(_) | Object::Stream(..)) {
+        return Ok(Some(Object::Null));
+    }
+    // Read here, so charged.
+    let mut entries = places.to_vec();
+    for key in [b"C".as_slice(), b"CA"] {
+        let Some(value) = read(job, annotation, key)? else {
+            return Ok(None);
+        };
+        entries.push((key.to_vec(), value));
+    }
+    let shown = Object::Dictionary(entries);
+    let made = annotations::drawing(job.objects, &job.overlay, &shown, kind, matrix);
+    let Some(stream) = tolerated(job.objects, made.map(Some), None)? else {
+        return Ok(None);
+    };
+    job.spend(stream.held().saturating_mul(DRAWN_WORK))?;
+    Ok(Some(stream))
+}
+
+/// The numbers of the array `value` in fixed point; none when it is not an array of numbers.
+fn numbers(value: &Object) -> Option<Vec<i128>> {
+    let Object::Array(ref items) = *value else {
+        return None;
+    };
+    items.iter().map(units).collect()
+}
+
+/// The convex polygon around the points `quad`; none where a coordinate overflows.
+fn polygon(quad: &[i128; 8]) -> Option<Vec<Point>> {
+    let fixed = |units: i128| {
+        let bits = quotient(units.checked_mul(1_i128 << 32_u32)?, SCALE)?;
+        Some(Fixed::from_bits(saturated(bits)))
+    };
+    let points = quad.as_chunks::<2>().0.iter().map(|&[across, down]| {
+        Some(Point {
+            across: fixed(across)?,
+            down: fixed(down)?,
+        })
+    });
+    points.collect::<Option<_>>().map(hull)
+}
+
+/// The value of `key` of `object`, followed through references; null when missing, none where it
+/// cannot be read.
+///
+/// An array's items are followed too, one reached that is not a number becoming null.
+///
+/// # Errors
+///
+/// As [`ended`].
+fn read(job: &Job<'_>, object: &Object, key: &[u8]) -> Result<Option<Object>, PdfError> {
+    let value = object.get(key).unwrap_or(Object::Null);
+    let Some((mut found, _)) = ended(job, value)? else {
+        return Ok(None);
+    };
+    if let Object::Array(ref mut items) = found {
+        for item in items {
+            if let Object::Reference(_) = *item {
+                let Some((reached, _)) = ended(job, item.clone())? else {
+                    return Ok(None);
+                };
+                *item = units(&reached).map_or(Object::Null, |_number| reached);
+            }
+        }
+    }
+    Ok(Some(found))
+}
+
+/// The map to displayed points and the box there of what `placed` shows on the page of `view`, that
+/// of the glyph it shows again being `corners`; none for an operator or font not known.
+fn shown(
+    view: &View<'_>,
+    request: &Request,
+    placed: &Placed,
+    corners: [Fixed; 4],
+) -> Option<(Matrix, [Fixed; 4])> {
+    let show = view.origins.shows.get(placed.show)?;
+    let [_, bottom, _, top] = corners;
+    let [descent, ascent] = match placed.mark.font {
+        None => [bottom, top],
+        Some(index) => request.fonts.get(index)?.reach().map(|units| {
+            let thousandths = Fixed::from_bits(saturated(units.saturating_mul(1_i128 << 16_u32)));
+            thousandths.over(THOUSAND).unwrap_or_default()
+        }),
+    };
+    let settings = Settings {
+        size: placed.factor.size(show.settings.size),
+        ..show.settings.clone()
+    };
+    let [aa, bb, cc, dd, _, _] = show.text.terms;
+    let text = Matrix {
+        terms: [aa, bb, cc, dd, placed.place.across, placed.place.down],
+    };
+    let shape = scaled(&settings, [Fixed::default(); 2])
+        .then(&text)
+        .then(&show.matrix);
+    let wide = placed.mark.advance.over(placed.mark.divisor);
+    let end = wide.unwrap_or_default();
+    Some((shape, [Fixed::default(), descent, end, ascent]))
+}
+
+/// The map from displayed points to how far they are along the lines of `paragraph` of `view` and
+/// across them, downwards.
+fn turned(view: &View<'_>, paragraph: usize) -> Matrix {
+    let first = view.lines(paragraph).first();
+    first.map_or_else(Matrix::identity, |line| {
+        let (along, across) = (line.direction, math::turned(line.direction));
+        let none = Fixed::default();
+        Matrix {
+            terms: [
+                along.across,
+                across.across,
+                along.down,
+                across.down,
+                none,
+                none,
+            ],
+        }
+    })
+}

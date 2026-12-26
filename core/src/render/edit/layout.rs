@@ -154,11 +154,15 @@ impl Placer<'_, '_, '_> {
         }
         let placed = Placed {
             factor: token.factor,
+            glyph: style.glyph,
+            kept: token.kept,
+            line: place.map_or(style.line, |(_, number)| number),
             mark,
             next: style.glyph.saturating_add(usize::from(!style.ahead)),
             place: found,
             recolored: token.recolored,
             show: origin.show,
+            space: token.space,
             turn: self.plan.placed.len(),
         };
         push(self.job, self.held, &mut self.plan.placed, placed)

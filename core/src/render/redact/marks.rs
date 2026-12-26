@@ -180,7 +180,7 @@ fn built(areas: &mut [Entry], nodes: &mut Vec<[Fixed; 4]>, node: usize, across: 
 }
 
 /// Twice the signed area of the triangle `origin`, `first`, `second`, in squared bits.
-pub(super) fn cross(origin: Point, first: Point, second: Point) -> i128 {
+pub(crate) fn cross(origin: Point, first: Point, second: Point) -> i128 {
     let along = |to: Point| {
         (
             i128::from(to.across.bits()).saturating_sub(i128::from(origin.across.bits())),
@@ -234,7 +234,7 @@ pub(super) fn fill(marks: &[Mark]) -> String {
 }
 
 /// The convex hull of `points`, counterclockwise, the leftmost lowest first.
-pub(super) fn hull(mut points: Vec<Point>) -> Vec<Point> {
+pub(crate) fn hull(mut points: Vec<Point>) -> Vec<Point> {
     points.sort_by_key(|point| (point.across, point.down));
     points.dedup_by(|first, second| first.across == second.across && first.down == second.down);
     if points.len() < 3 {

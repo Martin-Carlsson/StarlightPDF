@@ -13,6 +13,12 @@ use crate::store::Held;
 pub(super) struct Placed {
     /// How much larger than the operator's it is.
     pub factor: Growth,
+    /// The glyph it shows again or, new, looks as.
+    pub glyph: usize,
+    /// Whether it shows that again.
+    pub kept: bool,
+    /// The line of its paragraph it is on.
+    pub line: usize,
     /// The code.
     pub mark: Mark,
     /// The first glyph of those shown after it; it itself may be past its operator's last.
@@ -23,6 +29,8 @@ pub(super) struct Placed {
     pub recolored: bool,
     /// The operator whose state it takes, and among whose codes it is shown.
     pub show: usize,
+    /// Whether it is a space.
+    pub space: bool,
     /// Its place among those before the same glyph.
     pub turn: usize,
 }

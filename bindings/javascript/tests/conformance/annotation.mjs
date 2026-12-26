@@ -49,7 +49,7 @@ const KINDS = [
   "Widget",
 ];
 /** The add keys and how each reads its value. @type {[string, (text: string) => unknown][]} */
-const ADD = [
+export const ADD = [
   ["add", oneOf(KINDS)],
   ["author", String],
   ["color", String],
@@ -114,6 +114,15 @@ function described(info) {
     `quads=${joined(info.quads)}`,
     `target=${info.target}`,
   ].join("|");
+}
+
+/** Each annotation of `page` as `described`, `;`-separated, or `none`. @type {(page: Page) => Promise<string>} */
+export async function infos(page) {
+  const found = [];
+  for (const annotation of await listed(page)) {
+    found.push(described(await annotation.info()));
+  }
+  return found.join(";") || "none";
 }
 
 /** The area of the rectangle `info` gives. @type {(info: AnnotationInfo) => Area} */

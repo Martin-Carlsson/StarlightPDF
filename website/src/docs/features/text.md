@@ -333,10 +333,13 @@ def edit_text(
   first character they replace, else of the one before them, else after. An embedded subset font often has only the
   letters already used; name a `fallback` for others.
 - **Layout:** a paragraph of several lines wraps again between its edges, keeping its alignment, first-line indent and
-  baseline distance; one of a single line grows or shrinks from its start. Lines added go below the last; nothing else
-  on the page moves. Each paragraph in the box is edited on its own.
+  baseline distance; one of a single line grows or shrinks from its start. Lines added go below the last; but for the
+  annotations below, nothing else on the page moves. Each paragraph in the box is edited on its own.
 - **Content:** the text keeps its place in the paint order, its clipping path, layer and marked content. Tagged content
   whose text changed loses its `ActualText` and `E` (ISO 32000-2:2020, 14.9.4, 14.9.5), which would give the old words.
+- **Annotations:** links, highlights, underlines, squigglies, strikeouts and redaction marks stay on the characters they
+  cover, with a quadrilateral per line, or several where others stand between them. One left with none of its
+  characters stays where it is, as do other kinds.
 
 A failed call leaves the page unchanged.
 
@@ -486,8 +489,8 @@ Fails with:
 - `convert_to` writes paragraphs and headings only: no images, tables, lists, links, bold or italic. Heading levels
   are per page, as `Page.blocks` gives them. Word, Excel, JSON and XML fail `NotImplemented`.
 - `edit_text` does not change the wrap width or alignment, wrap across paragraphs, columns or pages, hyphenate, kern or
-  form ligatures; a line it lays out again loses its glyph-by-glyph spacing. Annotations stay where they are; their
-  text, form fields' and text that is an image or outlines are not edited. Two justified lines count as start-aligned.
+  form ligatures; a line it lays out again loses its glyph-by-glyph spacing. The text of annotations and form fields and
+  text that is an image or outlines are not edited. Two justified lines count as start-aligned.
 - A search match stays within a page, and accents count.
 - A span's `layer` is always none; its `color` and `opacity` leave out soft masks and blend modes.
 - `Page.tables` and `Document.recognize` (OCR) exist in Rust only and fail `NotImplemented`. See
