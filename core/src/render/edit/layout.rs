@@ -209,13 +209,17 @@ pub(super) fn laid(
     // Where all measures as it did, the lines stay.
     let staying = if tokens.anew { &[][..] } else { lines };
     let base = lines.first().map_or(0, |line| line.items[0]);
-    let mut from = 0_usize;
+    let lead = usize::from(tokens.lead);
+    let mut from = lead;
     for line in staying {
-        let [start, past] = line.items.map(|item| item.saturating_sub(base));
+        let [start, past] = line
+            .items
+            .map(|item| item.saturating_sub(base).saturating_add(lead));
         let row = Row {
             from: start,
             kept: past.saturating_sub(start),
             moved: NONE,
+            short: false,
             spread: NONE,
             start: NONE,
             text: past,
@@ -237,6 +241,14 @@ pub(super) fn laid(
         job,
         plan,
     };
+    if let Some(token) = list.first().filter(|_token| tokens.lead) {
+        let first = rows.first();
+        let stays = first.is_none_or(|row| row.kept > 0 && row.moved == NONE);
+        let start = first.map_or_else(|| frame.starts(0), |row| row.start.plus(row.moved));
+        let [wide, _] = frame.token(token);
+        let place = (start.minus(wide), 0);
+        placer.put(token, place, stays && token.factor == WHOLE)?;
+    }
     for (number, row) in rows.iter().enumerate() {
         let level = lines
             .get(number)
@@ -249,17 +261,19 @@ pub(super) fn laid(
             };
             let kept = at.saturating_sub(row.from) < row.kept;
             let [begins, _] = frame.step(token, kept, &mut pen);
-            let stays = kept && level && row.moved == NONE;
+            let same = kept || (row.whole && token.factor == WHOLE && frame.trails(token, number));
+            let stays = same && level && row.moved == NONE;
             placer.put(token, (begins.plus(wider), number), stays)?;
             if token.space && !kept && at < row.text {
                 wider = wider.plus(row.spread);
             }
         }
     }
-    outside(&mut placer, (list, &rows))
+    outside(&mut placer, (list, &rows), tokens.lead)
 }
 
-/// Takes the blanks at the ends of lines away but where the text beside them stays.
+/// Takes the blanks at the ends of lines away but where the text beside them stays, or the first of
+/// `tokens` is a `lead`.
 ///
 /// # Errors
 ///
@@ -267,6 +281,7 @@ pub(super) fn laid(
 fn outside(
     placer: &mut Placer<'_, '_, '_>,
     (tokens, rows): (&[Token], &[Row]),
+    lead: bool,
 ) -> Result<(), PdfError> {
     let frame = placer.frame;
     let lines = frame.lines;
@@ -275,7 +290,7 @@ fn outside(
         let row = rows.get(number)?;
         (row.moved == NONE && line.baseline == frame.baseline(number)).then_some(row)
     };
-    let mut from = 0_usize;
+    let mut from = usize::from(lead);
     for number in 0..=rows.len() {
         let to = rows.get(number).map_or(tokens.len(), |row| row.from);
         for token in tokens.get(from..to).unwrap_or_default() {
@@ -309,12 +324,13 @@ fn outside(
     }
     let last = lines.len().saturating_sub(1);
     if let Some(line) = lines.last()
-        && (rows.len() != lines.len() || settled(last).is_none_or(|row| !row.whole))
+        && settled(last).is_none_or(|row| !row.whole)
     {
         placer.drop(line.trailing)?;
     }
     if let Some(line) = lines.first()
         && rows.is_empty()
+        && !lead
     {
         placer.drop(line.leading)?;
     }

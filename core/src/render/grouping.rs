@@ -102,7 +102,8 @@ impl Grouped {
 pub(crate) struct Groups {
     /// The white-space characters of the lines, line by line.
     pub blanks: Vec<Member>,
-    /// The paragraphs' text; a space that joins two lines lies between their items.
+    /// The paragraphs' text; a space that joins two lines lies between their items, one that blanks
+    /// show at a paragraph's start or end beside those of its first or last line.
     pub items: Vec<Item>,
     /// The lines.
     pub lines: Vec<LineGroup>,
@@ -551,6 +552,19 @@ fn emitted(
     Ok(made)
 }
 
+/// Adds the space that the blanks after the last line of `made` show, if any, to its items.
+///
+/// # Errors
+///
+/// As [`push`].
+fn ending(job: &Job<'_>, made: &mut Groups, scratch: &mut Held) -> Result<(), PdfError> {
+    let trailing = made.lines.last().map_or([0; 2], |line| line.trailing);
+    if trailing[0] == trailing[1] {
+        return Ok(());
+    }
+    push(job, scratch, &mut made.items, Item::Space(trailing))
+}
+
 /// The direction of `glyph`'s baseline, one long; across where it has none.
 fn forward(glyph: &Glyph) -> Point {
     let [aa, bb, ..] = glyph.shape.terms;
@@ -656,8 +670,12 @@ pub(crate) fn groups(
             let space = Item::Space([above.trailing[0], leading[1]]);
             push(job, scratch, &mut made.items, space)?;
         } else {
+            ending(job, &mut made, scratch)?;
             let next = made.lines.len();
             push(job, scratch, &mut made.paragraphs, [next, next])?;
+            if leading[0] != leading[1] {
+                push(job, scratch, &mut made.items, Item::Space(leading))?;
+            }
         }
         paragraph = Some(line.paragraph);
         let start = made.items.len();
@@ -687,6 +705,7 @@ pub(crate) fn groups(
             lines[1] = made.lines.len();
         }
     }
+    ending(job, &mut made, scratch)?;
     Ok(made)
 }
 

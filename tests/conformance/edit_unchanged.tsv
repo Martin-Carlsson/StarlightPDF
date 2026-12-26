@@ -9,3 +9,6 @@ edit_text	tests/corpus/edit/layout-spaced.pdf	x=20	y=22	width=64	height=38	text=
 # layout-justified.pdf of edit_wrap.tsv: on and the space after it stay, so ox begins at 35, where box did. ox no hub is 41
 #   wide and stretched to 85, its spaces gaining (50 - 41) / 2 = 4.5
 edit_text	tests/corpus/edit/layout-justified.pdf	x=20	y=22	width=65	height=38	text=on ox no hub noon upon box hub knob no	read=blocks	unit=Word	U+006F+U+006E 20 22 10 10;U+006F+U+0078 35 22 10 10;U+006E+U+006F 52.5 22 10 10;U+0068+U+0075+U+0062 70 22 15 10;U+006E+U+006F+U+006F+U+006E 20 36 20 10;U+0075+U+0070+U+006F+U+006E 45 36 20 10;U+0062+U+006F+U+0078 70 36 15 10;U+0068+U+0075+U+0062 20 50 15 10;U+006B+U+006E+U+006F+U+0062 38 50 20 10;U+006E+U+006F 61 50 10 10
+# box noon and noon box, both 38 wide, are justified, though the last line, 51, passes them; noon does not fit beside either. Only the
+#   last changes
+edit_text	-	add=tests/corpus/edit/fox.ttf	text=box noon\nnoon box\nnoon hub no	font=SLFox-Regular	font_size=10	x=20	y=20	edit	x=20	y=20	width=51	height=34	text=box noon noon box noon hub on	read=blocks	unit=Line	U+0062+U+006F+U+0078+U+0020+U+006E+U+006F+U+006F+U+006E 20 20 38 10;U+006E+U+006F+U+006F+U+006E+U+0020+U+0062+U+006F+U+0078 20 32 38 10;U+006E+U+006F+U+006F+U+006E+U+0020+U+0068+U+0075+U+0062+U+0020+U+006F+U+006E 20 44 51 10

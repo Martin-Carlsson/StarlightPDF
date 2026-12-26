@@ -68,11 +68,17 @@ impl<'page> View<'page> {
         held.iter().map(|member| member.glyph)
     }
 
-    /// The items of the paragraph at `index`, first and past the last.
+    /// The items of the paragraph at `index`, with the spaces at its ends, first and past the last.
     pub(super) fn items(&self, index: usize) -> [usize; 2] {
         let lines = self.lines(index);
-        let first = lines.first().map_or(0, |line| line.items[0]);
-        [first, lines.last().map_or(first, |line| line.items[1])]
+        let (Some(first), Some(last)) = (lines.first(), lines.last()) else {
+            return [0; 2];
+        };
+        let shown = |[start, past]: [usize; 2]| usize::from(start != past);
+        [
+            first.items[0].saturating_sub(shown(first.leading)),
+            last.items[1].saturating_add(shown(last.trailing)),
+        ]
     }
 
     /// The lines of the paragraph at `index`.

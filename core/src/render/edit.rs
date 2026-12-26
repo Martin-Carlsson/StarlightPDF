@@ -163,6 +163,7 @@ fn changed(
         }
     }
     let (mut fonts, mut plan) = (maker.fonts, maker.plan);
+    // Blanks of no line, which no element is, go too.
     if request.text.as_ref().is_some_and(String::is_empty) {
         job.spend(u64::try_from(glyphs.len()).unwrap_or(u64::MAX))?;
         for (index, _) in glyphs

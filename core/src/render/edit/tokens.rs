@@ -215,6 +215,11 @@ impl Maker<'_, '_> {
                 .is_some_and(|found| found.item == Some(at));
             let replaced = chosen && change.replaced.contains(&next);
             next = next.saturating_add(usize::from(chosen));
+            let leads = lines.first().is_some_and(|own| at < own.items[0]);
+            let trails = lines.last().is_some_and(|own| at >= own.items[1]);
+            if !chosen && (leads || trails) {
+                continue;
+            }
             let line = line_of(lines, at);
             if replaced {
                 self.remove(job, (at, true), held)?;
@@ -225,6 +230,7 @@ impl Maker<'_, '_> {
             let Some(style) = shown.or_else(|| Style::of(view, lines, at.checked_sub(1)?)) else {
                 continue;
             };
+            tokens.lead |= leads && tokens.list.is_empty();
             let larger = if chosen {
                 Growth::of(job, view, request.size, (style.glyph, style.size))?
             } else {
@@ -322,6 +328,8 @@ pub(super) struct Token {
 pub(super) struct Tokens {
     /// Whether one measures anew.
     pub anew: bool,
+    /// Whether the first is the space before its first line.
+    pub lead: bool,
     /// Its parts.
     pub list: Vec<Token>,
     /// Its new codes.

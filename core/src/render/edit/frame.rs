@@ -156,16 +156,9 @@ impl<'page> Frame<'page> {
         (from, number, kept): (usize, usize, usize),
     ) -> Result<(Row, usize), PdfError> {
         let rest = tokens.get(from..).unwrap_or_default();
-        let nominal = if number == 0 {
-            self.lines
-                .first()
-                .map_or(self.left, |line| self.reach(line)[0])
-        } else {
-            self.left
-        };
         let start = match rest.first().map(|token| token.what) {
             Some(What::Old(index)) if kept > 0 => self.begins(index),
-            _ => nominal,
+            _ => self.starts(number),
         };
         let edge = self.right.map(|right| match self.align {
             Align::Center | Align::End => start.plus(right.minus(self.left)),
@@ -181,6 +174,7 @@ impl<'page> Frame<'page> {
             from,
             kept,
             moved: NONE,
+            short: false,
             spread: NONE,
             start,
             text: from,
@@ -220,9 +214,7 @@ impl<'page> Frame<'page> {
             .get(number)
             .map_or(0, |line| line.items[1].saturating_sub(line.items[0]));
         row.whole = kept > 0 && kept == own && kept == count;
-        if !row.whole {
-            self.fit(&mut row, tokens, end, wrapped);
-        }
+        self.fit(&mut row, tokens, end, wrapped);
         Ok((row, next))
     }
 
@@ -235,6 +227,7 @@ impl<'page> Frame<'page> {
         let width = end.minus(start);
         let fits = width <= right.minus(self.left);
         match self.align {
+            Align::Center | Align::End if row.whole => {}
             Align::Center if fits => {
                 let half = Fixed::from_bits(width.bits() >> 1_u32);
                 row.moved = self.center.minus(half).minus(start);
@@ -242,12 +235,15 @@ impl<'page> Frame<'page> {
             Align::End if fits => row.moved = right.minus(end),
             Align::Center | Align::End => row.moved = self.left.minus(start),
             Align::Justify if wrapped && end < right => {
-                let first = row.from.saturating_add(row.kept);
-                let spaces = tokens.get(first..row.text).unwrap_or_default();
-                let count = spaces.iter().filter(|token| token.space).count();
-                let each = i64::try_from(count)
+                let count = |first: usize| {
+                    let spaces = tokens.get(first..row.text).unwrap_or_default();
+                    spaces.iter().filter(|token| token.space).count()
+                };
+                let each = i64::try_from(count(row.from.saturating_add(row.kept)))
                     .ok()
                     .and_then(|found| right.minus(end).bits().checked_div(found));
+                row.short =
+                    each.is_none() && count(row.from) > 0 && right.minus(end) > self.slack();
                 row.spread = Fixed::from_bits(each.unwrap_or_default());
             }
             Align::Justify | Align::Start => {}
@@ -334,8 +330,7 @@ impl<'page> Frame<'page> {
             view,
         };
         let edges: Vec<[Fixed; 2]> = lines.iter().map(|line| frame.reach(line)).collect();
-        let slack = Fixed::from_bits(first.size.bits().checked_div(20).unwrap_or_default());
-        let (align, left) = Self::aligned(job, &edges, slack)?;
+        let (align, left) = Self::aligned(job, &edges, frame.slack())?;
         (frame.align, frame.left) = (align, left);
         frame.center = edges.first().map_or(NONE, |edge| halfway(*edge));
         frame.pitch = if let Some(second) = lines.get(1) {
@@ -418,11 +413,32 @@ impl<'page> Frame<'page> {
         let rest = tokens.get(from..).unwrap_or_default();
         let kept = self.kept(rest, number);
         let made = self.broken(job, tokens, (from, number, kept))?;
-        // Aligned by its end or center, a line that changes moves as one.
-        if made.0.whole || kept == 0 || matches!(self.align, Align::Justify | Align::Start) {
+        // Where it would lose its alignment, it moves as one.
+        let anew = match self.align {
+            Align::Center | Align::End => !made.0.whole,
+            // But the last, the lines there were end at the edge.
+            Align::Justify => {
+                made.0.short && !(made.0.whole && number.saturating_add(1) < self.lines.len())
+            }
+            Align::Start => false,
+        };
+        if kept == 0 || !anew {
             return Ok(made);
         }
         self.broken(job, tokens, (from, number, 0))
+    }
+
+    /// How far apart edges that agree may be.
+    fn slack(&self) -> Fixed {
+        Fixed::from_bits(self.size.bits().checked_div(20).unwrap_or_default())
+    }
+
+    /// Where the line numbered `number` starts, laid out anew.
+    pub(super) fn starts(&self, number: usize) -> Fixed {
+        self.lines
+            .first()
+            .filter(|_line| number == 0)
+            .map_or(self.left, |line| self.reach(line)[0])
     }
 
     /// Where the token at `index` begins and its glyphs end, `pen` being past the one before, then
@@ -442,7 +458,7 @@ impl<'page> Frame<'page> {
     }
 
     /// How far `token` goes on, laid out anew, and how far without the spacing after it.
-    fn token(&self, token: &Token) -> [Fixed; 2] {
+    pub(super) fn token(&self, token: &Token) -> [Fixed; 2] {
         // Justified, a space is as wide as its line needs.
         let plain = token.space && self.align == Align::Justify;
         let gap = self.gap.times(token.factor.ratio());
@@ -479,6 +495,16 @@ impl<'page> Frame<'page> {
         }; 2]
     }
 
+    /// Whether `token` is the blanks after the last word of the line numbered `number`.
+    pub(super) fn trails(&self, token: &Token, number: usize) -> bool {
+        let What::Old(index) = token.what else {
+            return false;
+        };
+        let line = self.lines.get(number).filter(|own| own.items[1] == index);
+        let range = line.map(|own| own.trailing);
+        matches!(self.item(index), Some(Item::Space(own)) if Some(own) == range)
+    }
+
     /// The width of the space at `index`, within a line.
     fn wide(&self, index: usize) -> Fixed {
         self.begins(index.saturating_add(1))
@@ -495,6 +521,8 @@ pub(super) struct Row {
     pub kept: usize,
     /// How far it moves along.
     pub moved: Fixed,
+    /// Justified, it ends before the right edge, with a space among `kept` alone.
+    pub short: bool,
     /// How much wider each of its spaces past `kept` gets.
     pub spread: Fixed,
     /// Where it starts, before it moves.

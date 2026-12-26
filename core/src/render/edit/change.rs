@@ -192,7 +192,7 @@ pub(super) fn line_of(lines: &[LineGroup], item: usize) -> usize {
 }
 
 /// The text of the box `area`: the characters whose boxes' centers lie in it, and the spaces between
-/// two of them; else, and where the text goes, also the spaces one of whose blanks does.
+/// two of them.
 ///
 /// Its parts, held in `held`, are of whole paragraphs in reading order.
 ///
@@ -213,49 +213,40 @@ pub(super) fn selected(
     if !view.glyphs.iter().any(|glyph| inside(request.area, glyph)) {
         return Err(PdfError::new(ErrorCode::InvalidArgument, OPERATION));
     }
-    let emptied = request.text.as_ref().is_some_and(String::is_empty);
     let mut elements: Vec<Element> = Vec::new();
-    for alone in [false, true] {
-        for paragraph in 0..view.groups.paragraphs.len() {
-            let [first, past] = view.items(paragraph);
-            let shown = |index: usize| matches!(view.groups.items.get(index), Some(&Item::Character(member)) if holds(member.glyph));
-            for index in first..past {
-                job.spend(1)?;
-                let chosen = match view.groups.items.get(index) {
-                    Some(&Item::Space(range)) if alone || emptied => {
-                        job.spend(u64::try_from(range[1].abs_diff(range[0])).unwrap_or(u64::MAX))?;
-                        view.blanks(range).any(holds)
-                            || (index.checked_sub(1).is_some_and(shown)
-                                && shown(index.saturating_add(1)))
-                    }
-                    Some(&Item::Space(_)) => {
-                        index.checked_sub(1).is_some_and(shown) && shown(index.saturating_add(1))
-                    }
-                    Some(&Item::Character(_)) => !alone && shown(index),
-                    None => false,
-                };
-                if !chosen {
-                    continue;
-                }
-                let item = Some(index);
-                if elements
-                    .last()
-                    .is_none_or(|last| last.paragraph != paragraph)
-                {
-                    unread(job, view, paragraph)?;
-                    if !elements.is_empty() {
-                        let apart = Element {
-                            item: None,
-                            paragraph,
-                        };
-                        push(job, held, &mut elements, apart)?;
-                    }
-                }
-                push(job, held, &mut elements, Element { item, paragraph })?;
+    for paragraph in 0..view.groups.paragraphs.len() {
+        let [first, past] = view.items(paragraph);
+        let shown = |index: usize| {
+            (first..past).contains(&index)
+                && matches!(view.groups.items.get(index), Some(&Item::Character(member)) if holds(member.glyph))
+        };
+        for index in first..past {
+            job.spend(1)?;
+            let chosen = if let Some(&Item::Space(range)) = view.groups.items.get(index) {
+                job.spend(u64::try_from(range[1].abs_diff(range[0])).unwrap_or(u64::MAX))?;
+                view.blanks(range).any(holds)
+                    || (index.checked_sub(1).is_some_and(shown) && shown(index.saturating_add(1)))
+            } else {
+                shown(index)
+            };
+            if !chosen {
+                continue;
             }
-        }
-        if !elements.is_empty() {
-            break;
+            let item = Some(index);
+            if elements
+                .last()
+                .is_none_or(|last| last.paragraph != paragraph)
+            {
+                unread(job, view, paragraph)?;
+                if !elements.is_empty() {
+                    let apart = Element {
+                        item: None,
+                        paragraph,
+                    };
+                    push(job, held, &mut elements, apart)?;
+                }
+            }
+            push(job, held, &mut elements, Element { item, paragraph })?;
         }
     }
     Ok(elements)
