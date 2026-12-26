@@ -21,3 +21,7 @@ edit_text	tests/corpus/edit/fonts-type0.pdf	index=1	x=20	y=92	width=17	height=10
 edit_text	tests/corpus/edit/fonts-type3.pdf	x=20	y=92	width=17	height=10	text=AfiBBfi	read=blocks	unit=Character	U+0041 20 92 5 10;U+0066+U+0069 25 92 8 10;U+0042 33 92 4 10;U+0042 37 92 6 10;U+0066 43 92 3 10;U+0069 46 92 2 10
 # 9.6.2.2: not embedded, 12 points, each code 600 wide: C, 7.2, from 72 + 14.4
 edit_text	tests/corpus/blocks/ab.pdf	x=72	y=62.4	width=14.4	height=12	text=ABC	read=blocks	unit=Character	U+0041 72 62.4 7.2 12;U+0042 79.2 62.4 7.2 12;U+0043 86.4 62.4 7.2 12
+# 9.6.4: fonts-turned.pdf's Type 3 FontMatrix turns by the angle of cosine 0.96 and sine 0.28, so 50 units advance by 4.8 and rise by
+#   1.4 (as render.tsv has text-type3-turned.pdf); FontBBox [0 -20 100 80] reaches from 1.92 below to 2.8 + 7.68 above. C replaces the
+#   first A, as wide: B, A and the B 30 below, by Td, stay
+edit_text	tests/corpus/edit/fonts-turned.pdf	x=20	y=92	width=4.8	height=8	text=C	read=blocks	unit=Character	U+0043 20 89.52 4.8 12.4;U+0042 24.8 88.12 4.8 12.4;U+0041 29.6 86.72 4.8 12.4;U+0042 20 119.52 4.8 12.4

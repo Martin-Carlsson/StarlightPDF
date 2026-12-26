@@ -181,10 +181,29 @@ def drawn() -> bytes:
     )
 
 
+def turned() -> bytes:
+    """Return a page of AB, A and, 30 below, B in a Type 3 font its FontMatrix turns.
+
+    A, B and C are 50 units wide and turned by the angle of cosine 0.96 and sine 0.28.
+    """
+    return single(
+        f"{BOX} /Resources << /Font << /F 5 0 R >> >>",
+        b"BT /F 10 Tf 20 100 Td (AB) Tj (A) Tj 0 -30 Td (B) Tj ET",
+        (
+            "<< /Type /Font /Subtype /Type3 /FontBBox [0 -20 100 80] /FontMatrix "
+            "[0.0096 0.0028 -0.0028 0.0096 0 0] /FirstChar 65 /LastChar 67 "
+            "/Widths [50 50 50] /Encoding << /Differences [65 /A /B /C] >> "
+            "/CharProcs << /A 6 0 R /B 6 0 R /C 6 0 R >> /Resources << >> >>"
+        ),
+        content(b"50 0 0 0 40 70 d1 0 0 40 70 re f"),
+    )
+
+
 def files() -> dict[str, bytes]:
     """Return each file by its path under tests/corpus."""
     return {
         "edit/fonts-simple.pdf": names(),
+        "edit/fonts-turned.pdf": turned(),
         "edit/fonts-type0.pdf": composite(),
         "edit/fonts-type3.pdf": drawn(),
     }

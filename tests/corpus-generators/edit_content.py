@@ -200,6 +200,31 @@ def streams() -> bytes:
     )
 
 
+def inherited() -> bytes:
+    """Return a page drawing a form twice in a Separation only the page names.
+
+    Its tint 1, which the page sets, is red; the form sets no color.
+    """
+    return write(
+        [
+            CATALOG,
+            TREE,
+            sole(
+                "",
+                "/XObject << /Fm 8 0 R >> /ColorSpace << /S [/Separation /Spot "
+                "/DeviceRGB << /FunctionType 2 /Domain [0 1] /C0 [1 1 1] /C1 [1 0 0] "
+                "/N 1 >>] >>",
+            ),
+            stream(
+                "<< ",
+                b"/S cs 1 scn q 1 0 0 1 20 160 cm /Fm Do Q 1 0 0 1 20 110 cm /Fm Do",
+            ),
+            *simple(FOX, 5),
+            form("", FONT, shown(0, 5, "(The fox) Tj")),
+        ]
+    )
+
+
 def files() -> dict[str, bytes]:
     """Return each file by its path under tests/corpus."""
     return {
@@ -212,6 +237,7 @@ def files() -> dict[str, bytes]:
             )
         ),
         "edit/content-forms.pdf": forms(),
+        "edit/content-inherited.pdf": inherited(),
         "edit/content-painted.pdf": painted(),
         "edit/content-properties.pdf": properties(),
         "edit/content-shared.pdf": shared(),

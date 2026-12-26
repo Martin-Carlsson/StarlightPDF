@@ -21,3 +21,6 @@ edit_text	tests/corpus/edit/style-pattern.pdf	x=38	y=92	width=21	height=10	color
 edit_text	tests/corpus/edit/style-pattern.pdf	x=38	y=92	width=21	height=10	text=quickie	add=tests/corpus/edit/fox.ttf	font=SLFox-Regular	font_size=20	color=#ff0000	read=text	U+0054+U+0068+U+0065+U+0020 [ABCDEF+SLFox-Regular] 10 [] 1 20 92 15 10;U+0071+U+0075+U+0069+U+0063+U+006B+U+0069+U+0065+U+0020 [TAG+SLFox-Regular] 20 [#ff0000] 1 38 84 54 20;U+0062+U+0072+U+006F+U+0077+U+006E [ABCDEF+SLFox-Regular] 10 [] 1 95 92 25 10
 # 9.3.6: color is the stroke's of stroked text, still not filled: q at 38 to 44; T at 20 and o at 89 are filled
 edit_text	tests/corpus/edit/style-state.pdf	x=20	y=90	width=95	height=12	color=#00ff00	read=render	200x200 22,96=00ff00 38,94=00ff00 41,94=ffffff 91,96=00ff00
+# 8.6.3, 8.6.6.4, 8.10.1: content-inherited.pdf draws a form of The fox at 20, tops 27 and 77, in a Separation, red, that the page
+#   sets and only its resources name. The turns blue in the first; fox, after it, and the second stay red
+edit_text	tests/corpus/edit/content-inherited.pdf	x=20	y=27	width=15	height=10	color=#0000ff	read=render	200x200 22,30=0000ff 32,30=0000ff 39,30=ff0000 47,30=ff0000 22,80=ff0000 32,80=ff0000 39,80=ff0000 47,80=ff0000
