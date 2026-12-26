@@ -26,7 +26,10 @@ import RemoveAll from "./RemoveAll.svelte";
       <div class="panel-body">
         <p>Your browser does all the work, on this device. Your PDFs are never sent to us or to anyone else.</p>
         <p>
-          {#if keeper.state === "none" && keeper.holds}
+          {#if keeper.isNewer}
+            What it remembered is kept for a newer version of this page, in this browser’s own storage, also on this
+            device. Reload to get it.
+          {:else if keeper.state === "none" && keeper.holds}
             What it remembered cannot be read, and may still be in this browser’s own storage, also on this device. To
             delete it from there, remove all files.
           {:else if keeper.state === "none"}

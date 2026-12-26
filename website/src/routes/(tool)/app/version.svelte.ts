@@ -1,4 +1,4 @@
-// The copy of the site that the browser keeps (src/service-worker), and a newer version, which waits for the user.
+// The copy of the site that the browser keeps (src/service-worker), and one newer than the page, which waits for the user.
 import { version as here } from "$app/env";
 import { ask } from "../../../service.ts";
 import { desk } from "../desk/desk.svelte.ts";
@@ -61,8 +61,8 @@ class Version {
     }
     const { kept, version: its } = await ask<Answer>(newest, "keep a copy");
     this.offline = kept;
-    // The page may have come from the site, so be as new.
-    if (newest === waiting && its !== here && !this.waits) {
+    // Times. The page may have come from the site, so be as new, or from a copy, so be older than the active one.
+    if (Number(its) > Number(here) && !this.waits) {
       this.waits = true;
       desk.note = "New version ready";
     }
