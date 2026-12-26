@@ -17,6 +17,7 @@ use crate::render::edit::plan::{Plan, located};
 use crate::render::edit::request::Request;
 use crate::render::fixed::Fixed;
 use crate::render::geometry::Matrix;
+use crate::render::interpret::state::Selected;
 use crate::render::interpret::{self, Run, Taken, content, inline, name_operand, taken};
 use crate::render::job::{self, Job};
 use crate::render::origins::Origins;
@@ -34,7 +35,7 @@ use crate::syntax::write_name;
 pub(super) const ADDED: u64 = 0x200;
 
 /// Work of compressing a byte of text.
-const DEFLATE_WORK: u64 = 8;
+pub(super) const DEFLATE_WORK: u64 = 8;
 
 /// The most bytes of text a stream's changes write, so that no allocation for them is larger than
 /// 256 MiB as it doubles.
@@ -42,6 +43,9 @@ pub(super) const MOST: u64 = 1 << 27;
 
 /// What names of resources copies add start with.
 pub(super) const PREFIX: &str = "Edited";
+
+/// About the bytes a state `q` saved takes: itself, as their list doubles, and its parameters' list.
+const STATE: u64 = 0x800;
 
 /// The keys that tell the words of content that changes (14.9.4, 14.9.5).
 pub(super) const WORDS: [&[u8]; 2] = [b"ActualText", b"E"];
@@ -244,6 +248,8 @@ pub(super) struct Saved {
     matrix: Matrix,
     /// The colors.
     paints: [Paint; 2],
+    /// The spaces they are in.
+    spaces: [Selected; 2],
     /// The parameters.
     state: Rc<Parameters>,
 }
@@ -540,14 +546,15 @@ fn shown(
     if cx.plan.changed.binary_search(&index).is_ok() {
         touched(frame);
     }
-    host::rewritten(run, cx, frame, (name, operands), (index, block.line())).map(Some)
+    let made = host::rewritten(run, cx, frame, (name, operands), (index, block.line()));
+    whole(run.job, made).map(Some)
 }
 
 /// Runs the operator `name` as far as text needs: what it becomes, where changed.
 ///
 /// # Errors
 ///
-/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for wrong operands, else as [`shown`], [`form`] and [`ended`].
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for wrong operands, else as [`shown`], [`form`], [`ended`], [`paint::stated`] and [`paint::colored`].
 fn step(
     run: &mut Run<'_, '_>,
     cx: &mut Context<'_>,
@@ -566,16 +573,22 @@ fn step(
     match name {
         // Fewer deeper, so nesting does not multiply them.
         b"q" if frame.saved.len() >= job::SAVED >> run.depth.min(6) => return Err(job.capped()),
-        b"q" => frame.saved.push(Saved {
-            leading: run.state.text.leading,
-            matrix: run.state.matrix,
-            paints: frame.paints.clone(),
-            state: Rc::clone(&frame.state),
-        }),
+        b"q" => {
+            frame.held.take(STATE, job.objects.operation())?;
+            frame.saved.push(Saved {
+                leading: run.state.text.leading,
+                matrix: run.state.matrix,
+                paints: frame.paints.clone(),
+                spaces: [&run.state.fill_space, &run.state.stroke_space].map(Selected::clone),
+                state: Rc::clone(&frame.state),
+            });
+        }
         b"Q" => {
             if let Some(saved) = frame.saved.pop() {
                 (run.state.text.leading, run.state.matrix) = (saved.leading, saved.matrix);
+                [run.state.fill_space, run.state.stroke_space] = saved.spaces;
                 (frame.paints, frame.state) = (saved.paints, saved.state);
+                frame.held.give(STATE);
             }
         }
         b"cm" => {
@@ -604,7 +617,7 @@ fn step(
         b"Do" => {
             let key = name_operand(job, given, 0)?;
             if let Some(call) = located(&cx.plan.calls, frame.call, at) {
-                return form(run, cx, frame, (key, call));
+                return whole(job, form(run, cx, frame, (key, call)));
             }
         }
         b"BDC" | b"BMC" => {
@@ -624,14 +637,14 @@ fn step(
         }
         b"EMC" => {
             if let Some(level) = frame.marked.pop() {
-                ended(run, cx, frame, level)?;
+                whole(job, ended(run, cx, frame, level))?;
             }
         }
         b"cs" | b"CS" | b"g" | b"G" | b"k" | b"K" | b"rg" | b"RG" | b"sc" | b"SC" | b"scn"
         | b"SCN"
             if cx.request.color.is_some() =>
         {
-            paint::colored(frame, name, given);
+            paint::colored(run, cx.held, frame, (name, given))?;
         }
         _ => {}
     }
@@ -650,7 +663,7 @@ pub(super) fn stream(
 ) -> Result<Walked, PdfError> {
     let begun = Rc::new(Begun {
         base: run.state.matrix,
-        paints: Paint::initial(),
+        paints: Paint::initial(run.job, cx.held)?,
         scope: Rc::clone(&run.scope),
         state: Rc::default(),
     });
@@ -701,4 +714,13 @@ fn walk(
         held: frame.held,
     };
     Ok((walked, frame.changed))
+}
+
+/// `written`, whose error nothing tolerates: a change left out would leave the page half changed.
+///
+/// # Errors
+///
+/// Its own.
+fn whole<T>(job: &Job<'_>, written: Result<T, PdfError>) -> Result<T, PdfError> {
+    written.inspect_err(|_error| job.refused.set(true))
 }

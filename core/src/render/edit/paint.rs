@@ -10,13 +10,15 @@ use crate::objects::ObjectId;
 use crate::overlay::{Dictionary, Object};
 use crate::render::characters::real;
 use crate::render::data::{self, Category, Resolved, Scope};
-use crate::render::edit::walk::{ADDED, Context, Frame, PREFIX, extended};
+use crate::render::edit::walk::{ADDED, Context, DEFLATE_WORK, Frame, PREFIX, extended};
 use crate::render::fixed::Fixed;
 use crate::render::geometry::Matrix;
+use crate::render::interpret::paint::color;
 use crate::render::interpret::{self, Run};
 use crate::render::job::{self, Job};
 use crate::render::rewrite::content::Edit;
 use crate::render::rewrite::copy::{self, fresh};
+use crate::store::Held;
 
 /// The most color spaces within another: a pattern's, indexed, of a tint.
 const DEPTH: u8 = 4;
@@ -47,6 +49,10 @@ const PARAMETERS: [(&[u8], &[u8], &[u8]); 18] = [
 /// The text state parameters only operators set (9.3).
 const TEXT: [&[u8]; 6] = [b"TL", b"Tc", b"Tr", b"Ts", b"Tw", b"Tz"];
 
+/// About the bytes a value kept takes beside what it holds: a parameter, or a color operator and
+/// what the renderer reads of it.
+const VALUE: u64 = 0x200;
+
 /// How a stream begins, which the patterns it selects build on (8.7.2, 8.7.3.1).
 pub(super) struct Begun {
     /// From its space to the page's.
@@ -69,41 +75,78 @@ pub(super) struct Paint {
 }
 
 impl Paint {
-    /// The colors a page begins with (8.4.1).
-    pub(super) fn initial() -> [Self; 2] {
-        [b"g", b"G"].map(|name| Self {
-            color: None,
-            space: Rc::new(Set::new(None, (name, &[Object::Integer(0)]))),
-        })
+    /// The colors a page begins with (8.4.1), held beside `held`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Set::new`].
+    pub(super) fn initial(job: &Job<'_>, held: &Held) -> Result<[Self; 2], PdfError> {
+        let zero = |name| -> Result<Self, PdfError> {
+            let set = Set::new(job, held, None, (name, &[Object::Integer(0)]))?;
+            Ok(Self {
+                color: None,
+                space: Rc::new(set),
+            })
+        };
+        Ok([zero(b"g")?, zero(b"G")?])
+    }
+
+    /// Whether it is what a page begins with.
+    fn is_initial(&self) -> bool {
+        self.color.is_none() && self.space.begun.is_none()
     }
 }
 
+/// A parameter set.
+pub(super) struct Parameter {
+    /// What holds it.
+    _held: Held,
+    /// Its value.
+    value: Resolved,
+}
+
 /// The parameters of the graphics and text state set since the page began, by key or operator.
-pub(super) type Parameters = BTreeMap<&'static [u8], Resolved>;
+pub(super) type Parameters = BTreeMap<&'static [u8], Rc<Parameter>>;
 
 /// A color operator.
 pub(super) struct Set {
+    /// What holds it.
+    _held: Held,
     /// The stream it is in, its names and place; none for the initial color, the same in any.
     begun: Option<Rc<Begun>>,
     /// The operator.
     name: Vec<u8>,
     /// Its operands.
     operands: Vec<Object>,
-    /// All of it, white space after.
-    text: String,
 }
 
 impl Set {
-    /// `name` of `operands` in the stream `begun`.
-    fn new(begun: Option<Rc<Begun>>, (name, operands): (&[u8], &[Object])) -> Self {
-        let mut text = String::new();
-        written(&mut text, operands, name);
-        Self {
+    /// `name` of `operands` in the stream `begun`, held beside `held`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
+    fn new(
+        job: &Job<'_>,
+        held: &Held,
+        begun: Option<Rc<Begun>>,
+        (name, operands): (&[u8], &[Object]),
+    ) -> Result<Self, PdfError> {
+        let bytes = operands
+            .iter()
+            .map(|own| own.held().saturating_add(data::wide(size_of::<Object>())))
+            .fold(VALUE, u64::saturating_add);
+        Ok(Self {
+            _held: held.hold(bytes, job.objects.operation())?,
             begun,
             name: name.to_vec(),
             operands: operands.to_vec(),
-            text,
-        }
+        })
+    }
+
+    /// Writes it, white space after.
+    fn write(&self, out: &mut String) {
+        written(out, &self.operands, &self.name);
     }
 }
 
@@ -134,7 +177,7 @@ fn again(
                     frame.carried.push((Rc::clone(set), made));
                 }
             }
-            Some(_) | None => text.push_str(&set.text),
+            Some(_) | None => set.write(&mut text),
         }
     }
     Ok(text)
@@ -168,7 +211,7 @@ fn carried(
                 stored(job, &begun.scope, (Category::ColorSpace, given))?
             };
             match space(job, &value, scopes, 0)? {
-                None if direct => return Ok(set.text.clone()),
+                None if direct => set.write(&mut text),
                 found => {
                     let own = found.unwrap_or(value);
                     let made = named(run, frame, (Category::ColorSpace, b"ColorSpace"), own)?;
@@ -183,7 +226,8 @@ fn carried(
                 _ => b"DeviceCMYK",
             };
             let Some(own) = space(job, &Object::Name(device.to_vec()), scopes, 0)? else {
-                return Ok(set.text.clone());
+                set.write(&mut text);
+                return Ok(text);
             };
             let (selects, sets): (&[u8], &[u8]) =
                 if name.first().is_some_and(u8::is_ascii_uppercase) {
@@ -204,7 +248,7 @@ fn carried(
             }
             written(&mut text, &all, name);
         }
-        _ => return Ok(set.text.clone()),
+        _ => set.write(&mut text),
     }
     Ok(text)
 }
@@ -220,12 +264,11 @@ fn changed(job: &Job<'_>, from: &Begun, to: &Begun) -> Result<(Dictionary, Strin
     let mut text = String::new();
     for name in PARAMETERS.iter().map(|entry| entry.0).chain(TEXT) {
         let (first, now) = (from.state.get(name), to.state.get(name));
-        if first.map(|one| ptr::from_ref(one.value())) == now.map(|one| ptr::from_ref(one.value()))
-        {
+        if first.map(Rc::as_ptr) == now.map(Rc::as_ptr) {
             continue;
         }
         let Some(set) = first
-            .map(|one| one.value().clone())
+            .map(|one| one.value.value().clone())
             .or_else(|| default(name))
         else {
             continue;
@@ -240,8 +283,25 @@ fn changed(job: &Job<'_>, from: &Begun, to: &Begun) -> Result<(Dictionary, Strin
     Ok((state, text))
 }
 
-/// Follows the color operator `name` of `operands` in `frame` (8.6.8).
-pub(super) fn colored(frame: &mut Frame, name: &[u8], operands: &[Object]) {
+/// Follows the color operator `name` of `operands` in `frame`, held beside `held`, where the
+/// renderer does (8.6.8).
+///
+/// # Errors
+///
+/// As [`color`] and [`Set::new`].
+pub(super) fn colored(
+    run: &mut Run<'_, '_>,
+    held: &Held,
+    frame: &mut Frame,
+    (name, operands): (&[u8], &[Object]),
+) -> Result<(), PdfError> {
+    let job = run.job;
+    let done = color(run, name, operands);
+    let spacing = matches!(name, b"cs" | b"CS");
+    // A space that fails is lost, which its operator does again.
+    if done.is_err() && !spacing {
+        return done;
+    }
     let [ref mut fill, ref mut stroke] = frame.paints;
     let slot = if name.first().is_some_and(u8::is_ascii_uppercase) {
         stroke
@@ -249,24 +309,21 @@ pub(super) fn colored(frame: &mut Frame, name: &[u8], operands: &[Object]) {
         fill
     };
     let begun = Some(Rc::clone(&frame.begun));
-    let numbers = operands.iter().all(|own| Fixed::from_object(own).is_some());
-    match name {
-        b"sc" | b"SC" | b"scn" | b"SCN" => {
-            // The initial space is of the stream that first sets a color in it (8.6.5.6).
-            if slot.space.begun.is_none() {
-                let given = (slot.space.name.as_slice(), slot.space.operands.as_slice());
-                slot.space = Rc::new(Set::new(begun.clone(), given));
-            }
-            slot.color = Some(Rc::new(Set::new(begun, (name, operands))));
+    let set = Rc::new(Set::new(job, held, begun.clone(), (name, operands))?);
+    if matches!(name, b"sc" | b"SC" | b"scn" | b"SCN") {
+        // The initial space is of the stream that first sets a color in it (8.6.5.6).
+        if slot.space.begun.is_none() {
+            let given = (slot.space.name.as_slice(), slot.space.operands.as_slice());
+            slot.space = Rc::new(Set::new(job, held, begun, given)?);
         }
-        _ if numbers || matches!(name, b"cs" | b"CS") => {
-            *slot = Paint {
-                color: None,
-                space: Rc::new(Set::new(begun, (name, operands))),
-            };
-        }
-        _ => {}
+        slot.color = Some(set);
+    } else {
+        *slot = Paint {
+            color: None,
+            space: set,
+        };
     }
+    done
 }
 
 /// The value the graphics or text state parameter `key` begins with; none where that is the
@@ -451,7 +508,7 @@ fn space(
 ///
 /// # Errors
 ///
-/// As [`data::named`] and [`data::made`].
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, else as [`data::named`] and [`data::made`].
 pub(super) fn stated(
     run: &Run<'_, '_>,
     cx: &mut Context<'_>,
@@ -511,8 +568,12 @@ pub(super) fn stated(
     let state = Rc::make_mut(&mut frame.state);
     for (key, value) in set {
         job.spend(1)?;
-        let made = data::made(job, value, None)?;
-        let _old: Option<Resolved> = state.insert(key, made);
+        let bytes = value.held().saturating_add(VALUE);
+        let made = Parameter {
+            _held: cx.held.hold(bytes, job.objects.operation())?,
+            value: data::made(job, value, None)?,
+        };
+        let _old: Option<Rc<Parameter>> = state.insert(key, Rc::new(made));
     }
     Ok(())
 }
@@ -539,7 +600,7 @@ fn stored(
 ///
 /// # Errors
 ///
-/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for one without resources or whose stream began with a pattern, [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for no stream, else as [`copy::form`].
+/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for one without resources that needs some or whose stream began with a pattern, [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for no stream, else as [`copy::form`].
 fn tiled(
     run: &mut Run<'_, '_>,
     cx: &mut Context<'_>,
@@ -552,52 +613,57 @@ fn tiled(
         return Err(job.objects.malformed());
     }
     let resources = data::entry(job, &value, b"Resources")?;
-    if matches!(*resources.value(), Object::Null) {
-        return Err(job.unsupported());
-    }
+    // Without its own, it draws with those of what it paints, which a copy without does too.
+    let listed = Some(&resources).filter(|given| !matches!(*given.value(), Object::Null));
     let paint = data::entry(job, &value, b"PaintType")?;
     let colored = matches!(*paint.value(), Object::Integer(1));
     let copied = data::made(job, value, id)?;
-    let made = interpret::enter(
-        run,
-        (Matrix::identity(), Some(&resources)),
-        (None, 1),
-        |inside| {
-            let tile = Rc::new(Begun {
-                base,
-                paints: begun.paints.clone(),
-                scope: Rc::clone(&inside.scope),
-                state: Rc::clone(&begun.state),
-            });
-            let mut inner = Frame::new(job, cx.held, (None, tile))?;
-            let mut prefix = String::new();
-            if !state.is_empty() {
-                let own = Object::Dictionary(state);
-                let name = named(inside, &mut inner, (Category::ExtGState, b"ExtGState"), own)?;
-                written(&mut prefix, &[name], b"gs");
-            }
-            prefix.push_str(&text);
-            if colored {
-                for one in &begun.paints {
-                    // Inside, it would begin anew with each tile.
-                    let set = one.color.as_ref().and_then(|own| own.operands.last());
-                    if set.and_then(data::name).is_some() {
-                        return Err(job.unsupported());
-                    }
-                    prefix.push_str(&again(inside, cx, &mut inner, one)?);
+    let made = interpret::enter(run, (Matrix::identity(), listed), (None, 1), |inside| {
+        let tile = Rc::new(Begun {
+            base,
+            paints: begun.paints.clone(),
+            scope: Rc::clone(&inside.scope),
+            state: Rc::clone(&begun.state),
+        });
+        let mut inner = Frame::new(job, cx.held, (None, tile))?;
+        let mut prefix = String::new();
+        if !state.is_empty() {
+            let own = Object::Dictionary(state);
+            let name = named(inside, &mut inner, (Category::ExtGState, b"ExtGState"), own)?;
+            written(&mut prefix, &[name], b"gs");
+        }
+        prefix.push_str(&text);
+        if colored {
+            for one in &begun.paints {
+                // Inside, it would begin anew with each tile.
+                let set = one.color.as_ref().and_then(|own| own.operands.last());
+                if set.and_then(data::name).is_some() {
+                    return Err(job.unsupported());
                 }
+                prefix.push_str(&again(inside, cx, &mut inner, one)?);
             }
-            job.spend(data::wide(prefix.len()))?;
-            let edit = Edit {
-                from: 0,
-                text: prefix,
-                to: 0,
-            };
-            copy::form(inside, cx.stage, (&copied, &[edit]), |within| {
-                extended(within.job, resources.value(), &inner.added)
+        }
+        let plain = !colored || begun.paints.iter().all(Paint::is_initial);
+        if listed.is_none() && !(plain && inner.added.is_empty()) {
+            return Err(job.unsupported());
+        }
+        job.spend(data::wide(prefix.len()))?;
+        let edit = Edit {
+            from: 0,
+            text: prefix,
+            to: 0,
+        };
+        let before = job.work.get();
+        let made = copy::form(inside, cx.stage, (&copied, &[edit]), |within| {
+            listed.map_or(Ok(Object::Null), |given| {
+                extended(within.job, given.value(), &inner.added)
             })
-        },
-    )?;
+        })?;
+        // At least a unit a byte decoded, which is then compressed.
+        let decoded = before.saturating_sub(job.work.get());
+        job.spend(decoded.saturating_mul(DEFLATE_WORK))?;
+        Ok(made)
+    })?;
     Ok(Object::Reference(made))
 }
 

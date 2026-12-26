@@ -2,6 +2,7 @@
 
 from blocks import single, to_unicode
 from edit import BOX, FOX, lines, simple
+from edit_content import FONT, form, shown, tile
 from pdf import stream
 from redact import type0
 
@@ -26,6 +27,17 @@ def scripts() -> bytes:
     )
 
 
+def pattern() -> bytes:
+    """Return a page drawing a form, The in a pattern of a broken Matrix, fox black."""
+    return single(
+        f"{BOX} /Resources << /XObject << /Fm 8 0 R >> /Pattern << /P 9 0 R >> >>",
+        b"/Pattern cs /P scn 1 0 0 1 20 160 cm /Fm Do",
+        *simple(FOX, 5),
+        form("", FONT, shown(0, 5, "(The ) Tj 0 g (fox) Tj")),
+        tile("/Resources << >> /Matrix [1 0 0 1 0]"),
+    )
+
+
 def vertical() -> bytes:
     """Return a page of fox jumps and, right of it, a glyph in a vertical font."""
     return single(
@@ -39,6 +51,7 @@ def vertical() -> bytes:
 def files() -> dict[str, bytes]:
     """Return each file by its path under tests/corpus."""
     return {
+        "edit/failures-pattern.pdf": pattern(),
         "edit/failures-scripts.pdf": scripts(),
         "edit/failures-vertical.pdf": vertical(),
     }

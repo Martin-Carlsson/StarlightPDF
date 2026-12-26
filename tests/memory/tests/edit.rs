@@ -59,6 +59,9 @@ const STEP: u64 = 1 << 16;
 /// Switches between changed and kept characters in [`alternating`].
 const SWITCHES: usize = 1500;
 
+/// Drawings of a form in a pattern.
+const TILED: usize = 100;
+
 /// How an edit ended.
 struct Edited {
     /// The code it failed with.
@@ -418,6 +421,42 @@ fn resources_are_copied_once() -> Made<()> {
     Ok(())
 }
 
+/// What sets a state back is held of the memory budget while kept.
+///
+/// At each of [`MARKS`] `q`, a parameter `gs` sets; at each of [`SWITCHES`], a color space's name of [`LABEL`] bytes
+/// (ISO 32000-2:2020, 8.4.2, 8.4.5, 8.6.8).
+///
+/// # Errors
+///
+/// If an edit holds more or ends otherwise.
+#[test]
+fn saved_states_are_charged() -> Made<()> {
+    let label = "C".repeat(LABEL);
+    let mut limits = ResourcePolicyOptions::default();
+    let budget = u64::try_from(LABEL.saturating_mul(100))?;
+    limits.memory_budget = Some(budget);
+    let bound = budget.saturating_add(SPARE);
+    for (state, resources) in [
+        (
+            "/S gs q ".repeat(MARKS),
+            format!("/ExtGState << /S << /HT ({}) >> >>", "N".repeat(4000)),
+        ),
+        (
+            format!("/{label} cs q ").repeat(SWITCHES),
+            format!("/ColorSpace << /{label} /DeviceRGB >>"),
+        ),
+    ] {
+        let content = format!("{state}BT /G 1 Tf 20 700 Td (acb) Tj ET");
+        let bytes = page(&content, &resources, "", "", &[]);
+        let done = edited(&bytes, &limits, EVERY, red())?;
+        let (failed, held) = (done.failed, done.held);
+        if failed != Some(ErrorCode::BudgetExceeded) || u64::try_from(held)? > bound {
+            return Err(format!("{failed:?}, {held} bytes held at {budget}").into());
+        }
+    }
+    Ok(())
+}
+
 /// Structure is read once an edit, not again for each change.
 ///
 /// Neither the parent of [`MARKS`] elements that lose their `ActualText`, nor the parent tree's array that [`MARKS`]
@@ -479,6 +518,44 @@ fn structure_is_read_once() -> Made<()> {
         if total > bound {
             return Err(format!("{total} bytes allocated for one {what}, over {bound}").into());
         }
+    }
+    Ok(())
+}
+
+/// A tiling pattern's data is charged as work for each copy, compressing it too: 4 units a byte at least.
+///
+/// Each of [`TILED`] drawings of a form, in a line width of its own, needs a copy of the pattern its text that stays is
+/// painted with, whose data takes [`MUCH`] bytes (ISO 32000-2:2020, 8.7.3.1).
+///
+/// # Errors
+///
+/// If an edit charges less or ends otherwise.
+#[test]
+fn tiles_are_charged() -> Made<()> {
+    let drawings: Vec<_> = (1..=TILED)
+        .map(|width| format!("{width} w /X Do"))
+        .collect();
+    let form = stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 800 1600] /Resources << /Font << /G 5 0 R >> >>",
+        b"BT /G 1 Tf 20 700 Td (acb) Tj ET",
+    );
+    let tile = stream(
+        "/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 1 1] /XStep 1 /YStep 1 /Resources << >>",
+        "0 g ".repeat(MUCH.div_euclid(4)).as_bytes(),
+    );
+    let bytes = page(
+        &format!("/Pattern cs /P scn {}", drawings.join(" ")),
+        "/XObject << /X 6 0 R >> /Pattern << /P 7 0 R >>",
+        "",
+        "",
+        &[form, tile],
+    );
+    let limit = u64::try_from(TILED.saturating_mul(MUCH).saturating_mul(4))?;
+    let mut limits = ResourcePolicyOptions::default();
+    limits.work_limit = Some(limit);
+    let failed = edited(&bytes, &limits, EVERY, red())?.failed;
+    if failed != Some(ErrorCode::LimitExceeded) {
+        return Err(format!("{failed:?} at {limit} units").into());
     }
     Ok(())
 }

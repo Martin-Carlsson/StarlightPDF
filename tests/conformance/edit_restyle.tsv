@@ -24,3 +24,8 @@ edit_text	tests/corpus/edit/style-state.pdf	x=20	y=90	width=95	height=12	color=#
 # 8.6.3, 8.6.6.4, 8.10.1: content-inherited.pdf draws a form of The fox at 20, tops 27 and 77, in a Separation, red, that the page
 #   sets and only its resources name. The turns blue in the first; fox, after it, and the second stay red
 edit_text	tests/corpus/edit/content-inherited.pdf	x=20	y=27	width=15	height=10	color=#0000ff	read=render	200x200 22,30=0000ff 32,30=0000ff 39,30=ff0000 47,30=ff0000 22,80=ff0000 32,80=ff0000 39,80=ff0000 47,80=ff0000
+# 8.7.2, 8.7.3.1, 8.10.1: content-tiled.pdf draws the form at 23, tops 27 and 77, in tiling patterns the page sets and only its
+#   resources name: from the page's origin, bars 5 wide, red then green. The, 23 to 38, turns blue; o, 44 to 48, and x, 49 to 53, keep
+#   the page's bars. The second pattern has no Resources, though Table 74 requires them; its tile needs none
+edit_text	tests/corpus/edit/content-tiled.pdf	x=23	y=27	width=15	height=10	color=#0000ff	read=render	200x200 25,30=0000ff 31,30=0000ff 44,30=ff0000 46,30=00ff00 49,30=00ff00 51,30=ff0000
+edit_text	tests/corpus/edit/content-tiled.pdf	x=23	y=77	width=15	height=10	color=#0000ff	read=render	200x200 25,80=0000ff 31,80=0000ff 44,80=ff0000 46,80=00ff00 49,80=00ff00 51,80=ff0000

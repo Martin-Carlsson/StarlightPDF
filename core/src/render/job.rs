@@ -92,7 +92,8 @@ pub(crate) struct Job<'doc> {
     pub page: Area,
     /// The planes of this pass.
     pub planes: Planes,
-    /// A warning failed the render, under strict; nothing tolerates that.
+    /// A warning failed the render, under strict, or an edit's change cannot be written; nothing
+    /// tolerates that.
     pub refused: Cell<bool>,
     /// Whether work comes from a dictionary's shared pool, which no grant adds to.
     pub sharing: Cell<bool>,

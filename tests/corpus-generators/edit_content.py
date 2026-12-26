@@ -225,6 +225,38 @@ def inherited() -> bytes:
     )
 
 
+def tile(entries: str) -> bytes:
+    """Return a tiling pattern with `entries`: bars 5 wide, red then green."""
+    return stream(
+        f"<< /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 10 10] "
+        f"/XStep 10 /YStep 10 {entries} ",
+        b"1 0 0 rg 0 0 5 10 re f 0 1 0 rg 5 0 5 10 re f",
+    )
+
+
+def tiled() -> bytes:
+    """Return a page drawing a form in each of two tiling patterns only it names.
+
+    The second pattern has no Resources; the form sets no color.
+    """
+    return write(
+        [
+            CATALOG,
+            TREE,
+            sole("", "/XObject << /Fm 8 0 R >> /Pattern << /P 9 0 R /Q 10 0 R >>"),
+            stream(
+                "<< ",
+                b"/Pattern cs /P scn q 1 0 0 1 23 160 cm /Fm Do Q "
+                b"/Q scn 1 0 0 1 23 110 cm /Fm Do",
+            ),
+            *simple(FOX, 5),
+            form("", FONT, shown(0, 5, "(The fox) Tj")),
+            tile("/Resources << >>"),
+            tile(""),
+        ]
+    )
+
+
 def files() -> dict[str, bytes]:
     """Return each file by its path under tests/corpus."""
     return {
@@ -243,4 +275,5 @@ def files() -> dict[str, bytes]:
         "edit/content-shared.pdf": shared(),
         "edit/content-streams.pdf": streams(),
         "edit/content-structure.pdf": structure(),
+        "edit/content-tiled.pdf": tiled(),
     }
