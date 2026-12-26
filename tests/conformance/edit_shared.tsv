@@ -1,3 +1,17 @@
 # operation	arguments	expected
 # edit_text as edit_text.tsv says. Text in a form drawn twice, or in a content stream two pages share, changes only where the box
 #   is (ISO 32000-2:2020, 8.10)
+# The font is edit_text.tsv's: in 10 points fox is 13 wide, box 15 and fox jumps 40.
+# content-forms.pdf's form shows fox. Page 0 draws it at 20, tops 27 and 77, and in a form that draws it twice, 60 apart: at 20 and
+#   80, top 127, and in 20 points at 20 and 20 + 2 x 60, baseline 10 + 2 x 5, top 200 - (20 + 16) = 164. Page 1 draws it once
+edit_text	tests/corpus/edit/content-forms.pdf	x=20	y=77	width=13	height=10	text=fox jumps	read=text	U+0066+U+006F+U+0078 [ABCDEF+SLFox-Regular] 10 [#000000] 1 20 27 13 10;U+0066+U+006F+U+0078+U+0020+U+006A+U+0075+U+006D+U+0070+U+0073 [ABCDEF+SLFox-Regular] 10 [#000000] 1 20 77 40 10;U+0066+U+006F+U+0078 [ABCDEF+SLFox-Regular] 10 [#000000] 1 20 127 13 10;U+0066+U+006F+U+0078 [ABCDEF+SLFox-Regular] 10 [#000000] 1 80 127 13 10;U+0066+U+006F+U+0078 [ABCDEF+SLFox-Regular] 20 [#000000] 1 20 164 26 20;U+0066+U+006F+U+0078 [ABCDEF+SLFox-Regular] 20 [#000000] 1 140 164 26 20
+# In the nested form, once in each drawing of the outer one, to other words
+edit_text	tests/corpus/edit/content-forms.pdf	x=80	y=127	width=13	height=10	text=fox jumps	then	x=20	y=164	width=26	height=20	text=box	read=text	U+0066+U+006F+U+0078 [ABCDEF+SLFox-Regular] 10 [#000000] 1 20 27 13 10;U+0066+U+006F+U+0078 [ABCDEF+SLFox-Regular] 10 [#000000] 1 20 77 13 10;U+0066+U+006F+U+0078 [ABCDEF+SLFox-Regular] 10 [#000000] 1 20 127 13 10;U+0066+U+006F+U+0078+U+0020+U+006A+U+0075+U+006D+U+0070+U+0073 [ABCDEF+SLFox-Regular] 10 [#000000] 1 80 127 40 10;U+0062+U+006F+U+0078 [ABCDEF+SLFox-Regular] 20 [#000000] 1 20 164 30 20;U+0066+U+006F+U+0078 [ABCDEF+SLFox-Regular] 20 [#000000] 1 140 164 26 20
+edit_text	tests/corpus/edit/content-forms.pdf	x=80	y=127	width=13	height=10	text=fox jumps	then	x=20	y=164	width=26	height=20	text=box	read=pixels	except=80,127,40,10;20,164,30,20	same
+# Page 1 stays
+edit_text	tests/corpus/edit/content-forms.pdf	index=1	page=0	x=20	y=27	width=13	height=10	text=fox jumps	read=pixels	same
+# 7.7.3.3: content-shared.pdf's two pages share a stream that shows fox, top 27; page 1 shows it again 50 lower
+edit_text	tests/corpus/edit/content-shared.pdf	x=20	y=27	width=13	height=10	text=fox jumps	read=text	U+0066+U+006F+U+0078+U+0020+U+006A+U+0075+U+006D+U+0070+U+0073 [ABCDEF+SLFox-Regular] 10 [#000000] 1 20 27 40 10
+edit_text	tests/corpus/edit/content-shared.pdf	index=1	page=0	x=20	y=27	width=13	height=10	text=fox jumps	read=pixels	same
+edit_text	tests/corpus/edit/content-shared.pdf	index=1	x=20	y=77	width=13	height=10	text=fox jumps	read=text	U+0066+U+006F+U+0078 [ABCDEF+SLFox-Regular] 10 [#000000] 1 20 27 13 10;U+0066+U+006F+U+0078+U+0020+U+006A+U+0075+U+006D+U+0070+U+0073 [ABCDEF+SLFox-Regular] 10 [#000000] 1 20 77 40 10
+edit_text	tests/corpus/edit/content-shared.pdf	page=1	x=20	y=77	width=13	height=10	text=fox jumps	read=pixels	same

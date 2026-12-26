@@ -1,3 +1,26 @@
 # operation	arguments	expected
 # edit_text as edit_text.tsv says. Changed structure elements and marked-content sequences lose ActualText and E (ISO
 #   32000-2:2020, 14.9.4, 14.9.5)
+# content-structure.pdf's page has four P: fox, box, The and, in a form (14.7.5.2), quick, at 20, tops 27, 77, 127 and 177. The
+#   first property list is inline, the second named (14.6.2), both with ActualText and E. Two Sect hold two P each; each
+#   element has ActualText A, E E and Alt L and its number: Sect 1, its P 11 and 12, Sect 2, its P 21 and 22.
+# The changed sequence keeps its MCID, the others all
+edit_text	tests/corpus/edit/content-structure.pdf	x=20	y=27	width=13	height=10	text=fox jumps	read=marked	P [666f78206a756d7073] MCID=0;P [626f78] MCID=1 ActualText=<63> E=<64>;P [546865] MCID=2;P [717569636b] MCID=0
+edit_text	tests/corpus/edit/content-structure.pdf	x=20	y=77	width=15	height=10	text=box jumps	read=marked	P [666f78] MCID=0 ActualText=<61> E=<62>;P [626f78206a756d7073] MCID=1;P [546865] MCID=2;P [717569636b] MCID=0
+# P 11 and Sect 1, whose ActualText and E stand for all their content, lose both, not Alt (14.9.3); the others lose nothing
+edit_text	tests/corpus/edit/content-structure.pdf	x=20	y=27	width=13	height=10	text=fox jumps	read=object	at=StructTreeRoot/K/0/K/0/ActualText,StructTreeRoot/K/0/K/0/E,StructTreeRoot/K/0/K/0/Alt,StructTreeRoot/K/0/ActualText,StructTreeRoot/K/0/E,StructTreeRoot/K/0/Alt,StructTreeRoot/K/0/K/1/ActualText,StructTreeRoot/K/0/K/1/E,StructTreeRoot/K/1/ActualText,StructTreeRoot/K/1/E	none none (L11) none none (L1) (A12) (E12) (A2) (E2)
+# So with its text removed
+edit_text	tests/corpus/edit/content-structure.pdf	x=20	y=27	width=13	height=10	text=	read=object	at=StructTreeRoot/K/0/K/0/ActualText,StructTreeRoot/K/0/K/0/E,StructTreeRoot/K/0/ActualText	none none none
+# In the form, P 22 and Sect 2
+edit_text	tests/corpus/edit/content-structure.pdf	x=20	y=177	width=21	height=10	text=quick fox	read=object	at=StructTreeRoot/K/1/K/1/ActualText,StructTreeRoot/K/1/K/1/E,StructTreeRoot/K/1/ActualText,StructTreeRoot/K/1/K/0/ActualText,StructTreeRoot/K/0/ActualText	none none none (A21) (A1)
+# A new color changes no text
+edit_text	tests/corpus/edit/content-structure.pdf	x=20	y=27	width=13	height=10	color=#ff0000	read=object	at=StructTreeRoot/K/0/K/0/ActualText,StructTreeRoot/K/0/K/0/E,StructTreeRoot/K/0/ActualText	(A11) (E11) (A1)
+# content-properties.pdf, all Span: fox at 20 and box at 110, top 27, by one named list; The fox, 31 wide, top 77, in one sequence and
+#   each word in its own; fox box, 31 wide, top 127, each word in its own, the space in fox's.
+# Only the changed use of the named list loses them
+edit_text	tests/corpus/edit/content-properties.pdf	x=20	y=27	width=13	height=10	text=fox jumps	read=marked	Span [666f78206a756d7073];Span [626f78] ActualText=<61> E=<62>;Span [54686520666f78] ActualText=<63>;Span [54686520] E=<64>;Span [666f78] E=<65>;Span [666f7820] ActualText=<66>;Span [626f78] ActualText=<67>
+# jumps joins fox: its sequence and the outer one change, The's does not
+edit_text	tests/corpus/edit/content-properties.pdf	x=20	y=77	width=31	height=10	text=The fox jumps	read=marked	Span [666f78] ActualText=<61> E=<62>;Span [626f78] ActualText=<61> E=<62>;Span [54686520666f78206a756d7073];Span [54686520] E=<64>;Span [666f78206a756d7073];Span [666f7820] ActualText=<66>;Span [626f78] ActualText=<67>
+# jumps, after fox's space, is in its sequence; box only moves
+edit_text	tests/corpus/edit/content-properties.pdf	x=20	y=127	width=31	height=10	text=fox jumps box	read=marked	Span [666f78] ActualText=<61> E=<62>;Span [626f78] ActualText=<61> E=<62>;Span [54686520666f78] ActualText=<63>;Span [54686520] E=<64>;Span [666f78] E=<65>;Span [666f78206a756d707320];Span [626f78] ActualText=<67>
+edit_text	tests/corpus/edit/content-properties.pdf	x=20	y=27	width=13	height=10	color=#ff0000	read=marked	Span [666f78] ActualText=<61> E=<62>;Span [626f78] ActualText=<61> E=<62>;Span [54686520666f78] ActualText=<63>;Span [54686520] E=<64>;Span [666f78] E=<65>;Span [666f7820] ActualText=<66>;Span [626f78] ActualText=<67>

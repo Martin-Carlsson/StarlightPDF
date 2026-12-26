@@ -1,3 +1,23 @@
 # operation	arguments	expected
 # edit_text as edit_text.tsv says. New text is painted where the old was, in its clipping path, layer and marked-content sequence,
 #   invisible as it was (ISO 32000-2:2020, 8.5.4, 8.11.3.2, 9.3.6, 14.6)
+# The font and its advances are edit_text.tsv's: fox is 13 wide in 10 points, jumps 24, so fox jumps, one line, grows from 13 to 40.
+#   A glyph is solid from its baseline to 7 above and to 1 before its advance: j from x + 16 is 1 wide, m from x + 23 is 7.
+# content-painted.pdf shows fox at 20 four times, baselines 165, 115, 65 and 15: tops 27, 77, 127 and 177; glyph rows from 3 below.
+# 8.2, 11.2: in blue on yellow, then red from x 40 on over it: j, at 36, shows on the yellow, m, at 43, is covered
+edit_text	tests/corpus/edit/content-painted.pdf	x=20	y=27	width=13	height=10	text=fox jumps	read=render	200x200 36,30=0000ff 45,30=ff0000
+# 8.5.4: clipped to x 20 to 40: j is inside, m is not
+edit_text	tests/corpus/edit/content-painted.pdf	x=20	y=77	width=13	height=10	text=fox jumps	read=render	200x200 36,80=0000ff 45,80=ffffff
+# 8.11.3.2: in a layer that is off, it shows nothing, and is in the layer's sequence
+edit_text	tests/corpus/edit/content-painted.pdf	x=20	y=127	width=13	height=10	text=fox jumps	read=pixels	same
+edit_text	tests/corpus/edit/content-painted.pdf	x=20	y=127	width=13	height=10	text=fox jumps	read=marked	OC [666f78206a756d7073]
+# 9.3.6: in mode 3 it paints nothing, yet reads back; right of the first, fox and, 20 lower, The, in mode 7
+edit_text	tests/corpus/edit/content-painted.pdf	x=20	y=177	width=13	height=10	text=fox jumps	read=pixels	same
+edit_text	tests/corpus/edit/content-painted.pdf	x=20	y=177	width=13	height=10	text=fox jumps	read=text	U+0066+U+006F+U+0078 [ABCDEF+SLFox-Regular] 10 [#0000ff] 1 20 27 13 10;U+0066+U+006F+U+0078 [ABCDEF+SLFox-Regular] 10 [#0000ff] 1 20 77 13 10;U+0066+U+006F+U+0078 [ABCDEF+SLFox-Regular] 10 [#ff0000] 1 20 127 13 10;U+0066+U+006F+U+0078+U+0020+U+006A+U+0075+U+006D+U+0070+U+0073 [ABCDEF+SLFox-Regular] 10 [#ff0000] 1 20 177 40 10;U+0066+U+006F+U+0078 [ABCDEF+SLFox-Regular] 10 [#ff0000] 1 110 27 13 10;U+0054+U+0068+U+0065 [ABCDEF+SLFox-Regular] 10 [#ff0000] 1 110 47 15 10
+# 9.3.6: these two, of one text object, clip together the blue painted after it: m, at 133, and T, at 110, are blue, the space, 123
+#   to 126, is not
+edit_text	tests/corpus/edit/content-painted.pdf	x=110	y=27	width=13	height=10	text=fox jumps	read=render	200x200 135,30=0000ff 124,30=ffffff 111,50=0000ff
+# 9.4.2, 9.4.3: content-after.pdf's text object goes on after fox, 20 to 33: The at 33 + 60 by the same TJ, box at 108 + 60, quick
+#   40 lower by T*, top 67. They stay, in their size and color too: in 12 points fox jumps is 48 wide, top 200 - (165 + 9.6)
+edit_text	tests/corpus/edit/content-after.pdf	x=20	y=27	width=13	height=10	text=fox jumps	read=text	U+0066+U+006F+U+0078+U+0020+U+006A+U+0075+U+006D+U+0070+U+0073 [ABCDEF+SLFox-Regular] 10 [#000000] 1 20 27 40 10;U+0054+U+0068+U+0065 [ABCDEF+SLFox-Regular] 10 [#000000] 1 93 27 15 10;U+0062+U+006F+U+0078 [ABCDEF+SLFox-Regular] 10 [#000000] 1 168 27 15 10;U+0071+U+0075+U+0069+U+0063+U+006B [ABCDEF+SLFox-Regular] 10 [#000000] 1 20 67 21 10
+edit_text	tests/corpus/edit/content-after.pdf	x=20	y=27	width=13	height=10	text=fox jumps	font_size=12	color=#ff0000	read=text	U+0066+U+006F+U+0078+U+0020+U+006A+U+0075+U+006D+U+0070+U+0073 [ABCDEF+SLFox-Regular] 12 [#ff0000] 1 20 25.4 48 12;U+0054+U+0068+U+0065 [ABCDEF+SLFox-Regular] 10 [#000000] 1 93 27 15 10;U+0062+U+006F+U+0078 [ABCDEF+SLFox-Regular] 10 [#000000] 1 168 27 15 10;U+0071+U+0075+U+0069+U+0063+U+006B [ABCDEF+SLFox-Regular] 10 [#000000] 1 20 67 21 10
