@@ -1,7 +1,7 @@
 // The site as an app: installed, without a connection, given files by the system, and in a newer version.
 import assert from "node:assert/strict";
 import { it } from "node:test";
-import { COPIED, newer, type Read, readBuilt, serve } from "./browser.mts";
+import { COPIED, newer, OK, type Read, readBuilt, serve } from "./browser.mts";
 import { evaluate, withPage } from "./library.mts";
 import { type Asked, corpus, LIMIT, launching, onTool, onToolAt, type PdfPage, type ToolPage } from "./tool.mts";
 
@@ -37,6 +37,7 @@ const [ENTRY, DAMAGED] = [/immutable.entry.start.*\.js$/u, /SyntaxError/u];
 /** What the browser says of a page that is not there. */
 const MISSING = /404/u;
 const STYLES = /\.css$/u;
+const IMMUTABLE = /immutable/u;
 const HEADING = 'document.querySelector("h1")?.textContent.trim()';
 
 it("without a connection, a page loaded before opens, isolated, and works; so does the documentation", {
@@ -230,22 +231,34 @@ for (const [what, pattern, change, isOld] of [
   it(`the page opens from the site again if ${what} in its copy`, { timeout: LIMIT }, async () => {
     const next = await newer();
     let read: Read = readBuilt;
-    const site = await serve("", async (name) => read(name), false);
+    let isAway = false;
+    async function given(name: string): Promise<Uint8Array | string> {
+      if (isAway && name === "index.html") {
+        isAway = false;
+        throw new Error("the site has a fault");
+      }
+      return await read(name);
+    }
+    const site = await serve("", given, false);
+    function loads(): number {
+      return site.served.filter(({ path, status }) => path === "/" && status === OK).length;
+    }
     try {
       await onToolAt(`${site.origin}/`, async (page) => {
         await page.run(COPIED);
         assert.equal(await page.run(damage(pattern, change)), true);
         read = isOld ? next : read;
-        const before = site.served.filter(({ path }) => path === "/").length;
+        const before = loads();
+        // So the copy opens.
+        isAway = true;
         await page.reload("", false);
         await page.run(FROM_SITE);
         await page.choose(TARGET);
         assert.deepEqual(...(await page.desk(TWO)));
         // And is copied again.
         await page.run(COPIED);
-        const loads = site.served.filter(({ path }) => path === "/").length - before;
         // Whether the site answers, the page, and its copy: so it was loaded again once.
-        assert.equal(loads, 3);
+        assert.equal(loads() - before, 3);
         await site.close();
         await page.reload();
       });
@@ -286,9 +299,9 @@ for (const [what, pattern, change, ended, script] of [
         await page.run(damage(pattern, change));
         isLate = true;
         await page.reload('addEventListener("starlightpdf:failed", () => { globalThis.failed = true; });', false);
-        await page.run(`await until("the end of the page", () => ${ended});\n${script}`);
+        await page.run(`await until("the end of the page", () => ${ended});\nglobalThis.old = true;\n${script}`);
         come.resolve();
-        await page.run(FROM_SITE);
+        await page.run('await until("another page", () => !globalThis.old);');
         await page.choose(TARGET);
         assert.deepEqual(...(await page.desk(TWO)));
       });
@@ -298,6 +311,46 @@ for (const [what, pattern, change, ended, script] of [
     }
   });
 }
+
+it("the page of a copy opens from the site again though another tab has dropped the copy, and its version is gone", {
+  timeout: LIMIT,
+}, async () => {
+  const next = await newer();
+  const come = Promise.withResolvers<void>();
+  let read: Read = readBuilt;
+  let isAway = false;
+  const site = await serve(
+    "",
+    async (name) => {
+      if (isAway && name === "index.html") {
+        isAway = false;
+        throw new Error("the site has a fault");
+      }
+      await (read === next && name === "heal.js" ? come.promise : null);
+      return await read(name);
+    },
+    false,
+  );
+  try {
+    await onToolAt(`${site.origin}/`, async (page) => {
+      await page.run(COPIED);
+      // So nothing of the page but itself is of the copy.
+      assert.equal(await page.run(damage(IMMUTABLE, "await cache.delete(url)")), true);
+      read = next;
+      isAway = true;
+      await page.run("globalThis.old = true;\nlocation.reload();");
+      await page.run(`await until("the page of the copy", () => !globalThis.old && document.querySelector("[data-copy]"));
+for (const name of await caches.keys()) await caches.delete(name);`);
+      come.resolve();
+      await page.run(FROM_SITE);
+      await page.choose(TARGET);
+      assert.deepEqual(...(await page.desk(TWO)));
+    });
+  } finally {
+    come.resolve();
+    await site.close();
+  }
+});
 
 it("only copies of earlier versions are deleted", { timeout: LIMIT }, async () => {
   await onTool(async (page) => {
@@ -312,15 +365,95 @@ it("only copies of earlier versions are deleted", { timeout: LIMIT }, async () =
   });
 });
 
-it("the documentation is always the newest, and a newer tool waits until Reload is pressed, which loses nothing", {
-  timeout: LIMIT,
-}, async () => {
+/** Page expression: whether the page is of the version that `newer` gives. */
+const NEWER = '"newer" in (document.documentElement?.dataset ?? {})';
+/** Page expression: the key that is there once a version newer than the page is. */
+const RELOAD = `document.querySelector(".display-reload")?.textContent.trim() ?? null`;
+
+it("the newest version opens, though the browser has a copy of the one before", { timeout: LIMIT }, async () => {
   const next = await newer();
   let read: Read = readBuilt;
   const site = await serve("", async (name) => read(name));
-  const isNewer = '"newer" in (document.documentElement?.dataset ?? {})';
-  const key = `document.querySelector(".display-reload")?.textContent.trim() ?? null`;
+  try {
+    const problems = await onToolAt(`${site.origin}/`, async (page) => {
+      await page.run(COPIED);
+      await page.choose(TARGET);
+      assert.deepEqual(...(await page.desk(TWO)));
+      await page.run(REMEMBERED);
+      // The files of the version before are gone.
+      read = next;
+      await page.visit("/docs/installation");
+      assert.equal(await page.run(`return ${NEWER};`), true);
+      await page.run(`document.querySelector("a[href='/docs/quick-start']").click();`);
+      assert.equal(await page.settled(HEADING, "Quick start"), "Quick start");
+      await page.visit("/");
+      assert.equal(await page.run(`return ${NEWER};`), true);
+      assert.deepEqual(...(await page.desk(TWO)));
+    });
+    assert.deepEqual(problems, []);
+  } finally {
+    await site.close();
+  }
+});
+
+it("the copy opens if the site takes too long", { timeout: LIMIT }, async () => {
+  const late = Promise.withResolvers<void>();
+  let isLate = false;
+  const site = await serve("", async (name) => {
+    await (isLate && name === "index.html" ? late.promise : null);
+    return await readBuilt(name);
+  });
+  try {
+    const problems = await onToolAt(`${site.origin}/`, async (page) => {
+      await page.run(COPIED);
+      isLate = true;
+      await page.reload();
+      await page.choose(TARGET);
+      assert.deepEqual(...(await page.desk(TWO)));
+    });
+    assert.deepEqual(problems, []);
+  } finally {
+    late.resolve();
+    await site.close();
+  }
+});
+
+it("without a connection, the newest copy opens, and what it needs", { timeout: LIMIT }, async () => {
+  const next = await newer();
+  let read: Read = readBuilt;
+  const site = await serve("", async (name) => read(name));
+  try {
+    const problems = await onToolAt(`${site.origin}/`, async (page) => {
+      await page.run(COPIED);
+      read = next;
+      await page.run("await (await navigator.serviceWorker.ready).update();");
+      // Once the newer one is copied.
+      assert.equal(await page.settled(RELOAD, "Reload"), "Reload");
+      await site.close();
+      for (const path of ["/docs/installation", "/"]) {
+        await page.visit(path);
+        assert.equal(await page.run(`return ${NEWER};`), true, path);
+      }
+      await page.choose(TARGET);
+      assert.deepEqual(...(await page.desk(TWO)));
+    });
+    assert.deepEqual(problems, []);
+  } finally {
+    await site.close();
+  }
+});
+
+it("a version newer than the page waits until Reload is pressed, which loses nothing", { timeout: LIMIT }, async () => {
+  const next = await newer();
+  let read: Read = readBuilt;
+  const site = await serve("", async (name) => read(name));
   const copies = "return (await caches.keys()).length;";
+  /** Fails unless the page is of the version before and says that there is a newer one. */
+  async function outdated(page: ToolPage): Promise<void> {
+    assert.equal(await page.settled(RELOAD, "Reload"), "Reload");
+    assert.deepEqual(...(await page.display("target.pdf", "New version ready")));
+    assert.equal(await page.run(`return ${NEWER};`), false);
+  }
   /** Fails unless the page shows the file without the page deleted. */
   async function edited(page: ToolPage): Promise<void> {
     assert.deepEqual(...(await page.desk(["target.pdf", "Page 1, page 2 of target.pdf"])));
@@ -328,31 +461,31 @@ it("the documentation is always the newest, and a newer tool waits until Reload 
   try {
     const problems = await onToolAt(`${site.origin}/`, async (page) => {
       await page.run(COPIED);
-      // From the copy.
-      await page.reload();
       await page.choose(TARGET);
       assert.deepEqual(...(await page.desk(TWO)));
       await page.run(REMEMBERED);
-      // The files of the version before are gone.
-      read = next;
-      await page.visit("/docs/installation");
-      assert.equal(await page.run(`return ${isNewer};`), true);
-      await page.run(`document.querySelector("a[href='/docs/quick-start']").click();`);
-      assert.equal(await page.settled(HEADING, "Quick start"), "Quick start");
+      read = async (name) => {
+        if (name === "index.html") {
+          throw new Error("the site has a fault");
+        }
+        return await next(name);
+      };
       await page.run("await (await navigator.serviceWorker.ready).update();");
-      await page.visit("/");
-      assert.equal(await page.settled(key, "Reload"), "Reload");
-      assert.deepEqual(...(await page.display("target.pdf", "New version ready")));
-      assert.equal(await page.run(`return ${isNewer};`), false);
+      await outdated(page);
+      // From the copy.
+      await page.reload();
+      await outdated(page);
+      read = next;
       await page.pick("target.pdf", 1);
       await page.click("Delete");
       await page.run("globalThis.old = true;");
       await page.click("Reload for the new version");
       await page.run('await until("the new version", () => !globalThis.old);');
-      assert.equal(await page.settled(isNewer, true), true);
+      assert.equal(await page.settled(NEWER, true), true);
       await edited(page);
-      assert.equal(await page.settled(key, null), null);
-      // The older copy goes once no page is open that may need it.
+      assert.equal(await page.settled(RELOAD, null), null);
+      // The older copy goes once there is one of this and no page is open that may need it.
+      await page.run(COPY);
       assert.equal(await page.run(copies), 2);
       await page.run('location.href = "about:blank";');
       await page.visit(`${site.origin}/`);
@@ -445,6 +578,43 @@ ServiceWorker.prototype.postMessage = function (what, ...rest) {
   } finally {
     notices.resolve();
     styles.resolve();
+    await site.close();
+  }
+});
+
+it("a panel that fails before what is to notice came does not load the page again", { timeout: LIMIT }, async () => {
+  const come = Promise.withResolvers<void>();
+  let isLate = false;
+  const site = await serve(
+    "",
+    async (name) => {
+      await (isLate && name === "heal.js" ? come.promise : null);
+      return await readBuilt(name);
+    },
+    false,
+  );
+  try {
+    await onToolAt(`${site.origin}/`, async (page) => {
+      await page.run(COPIED);
+      isLate = true;
+      // As in a browser that is never idle, where the panels are not there before.
+      await page.reload("globalThis.requestIdleCallback = () => 0;");
+      await page.choose(TARGET);
+      assert.deepEqual(...(await page.desk(TWO)));
+      await page.block("*/_app/immutable/*");
+      await page.click("Split");
+      await page.run('await named("button", "Try again");');
+      await page.run('addEventListener("starlightpdf:reloads", () => { globalThis.reloads = true; });');
+      come.resolve();
+      // Once it has run, and its question is answered.
+      await page.run('await import("/heal.js");');
+      await page.run(`while ((await caches.keys()).length > 0) await new Promise((done) => setTimeout(done, 50));
+await new Promise((done) => setTimeout(done, 500));`);
+      assert.equal(await page.run("return globalThis.reloads;"), undefined);
+      await page.run('await named("button", "Try again");');
+    });
+  } finally {
+    come.resolve();
     await site.close();
   }
 });

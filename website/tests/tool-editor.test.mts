@@ -919,7 +919,7 @@ it("closing asks before it loses an image", { timeout: LIMIT }, async () => {
 const NEWER = `const waiting = new EventTarget();
 waiting.postMessage = (_, ports) => {
   if (ports) {
-    ports[0].postMessage({ kept: true, version: "newer" });
+    ports[0].postMessage({ kept: true, version: String(Number.MAX_SAFE_INTEGER) });
   } else {
     waiting.dispatchEvent(new Event("statechange"));
   }

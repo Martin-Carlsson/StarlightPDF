@@ -89,6 +89,8 @@ async function removeAll(): Promise<void> {
     <AlertDialogDescription>
       {#if keeper.state === "elsewhere" && keeper.wanted}
         This removes them from this page only: what this browser remembers belongs to the other tab.
+      {:else if keeper.isNewer}
+        This removes them from this page only: what this browser remembers is kept for the newer version of it.
       {:else}
         This removes them from this page{keeper.state === "on" || keeper.holds ? " and from this browser" : ""}.
       {/if}
