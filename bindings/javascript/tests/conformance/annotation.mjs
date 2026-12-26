@@ -25,7 +25,7 @@ import {
  */
 
 /** Each kind's name (ISO 32000-2:2020, 12.5.6.1). */
-const KINDS = [
+export const KINDS = [
   "Ellipse",
   "FileAttachment",
   "FreeText",
@@ -49,7 +49,7 @@ const KINDS = [
   "Widget",
 ];
 /** The add keys and how each reads its value. @type {[string, (text: string) => unknown][]} */
-const ADD = [
+export const ADD = [
   ["add", oneOf(KINDS)],
   ["author", String],
   ["color", String],
@@ -128,6 +128,15 @@ async function listed(page) {
     found.push(annotation);
   }
   return found;
+}
+
+/** Every property of each annotation `page` lists, `;`-separated, or `none`. @type {(page: Page) => Promise<string>} */
+export async function infos(page) {
+  const found = [];
+  for (const annotation of await listed(page)) {
+    found.push(described(await annotation.info()));
+  }
+  return found.join(";") || "none";
 }
 
 /** The annotation `page` lists `at`. @type {(page: Page, at: number) => Promise<Annotation>} */

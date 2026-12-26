@@ -115,34 +115,17 @@ impl Request {
             return None;
         }
         self.seen.push(String::from(key));
-        let real = |text: &str| decimal(text).filter(|found| found.is_finite());
         let text = |given: &str| Some(String::from(given));
         match (key, value) {
-            ("popup", None) => self.adding().popup = true,
             ("saved", None) => {}
-            ("add", Some(kind)) => self.adding().kind = lookup(&KINDS, kind)?,
             ("at", Some(at)) => self.at = Some(integer(at)?),
-            ("author", Some(given)) => given.clone_into(&mut self.adding().author),
-            ("color", Some(given)) => given.clone_into(&mut self.adding().color),
-            ("contents", Some(given)) => given.clone_into(&mut self.adding().contents),
             ("except", Some(given)) => {
                 self.except = given
                     .split(';')
                     .map(|item| places(item).map(|place| Area::of(&place)))
                     .collect::<Option<Vec<Area>>>()?;
             }
-            ("height", Some(given)) => self.adding().height = real(given)?,
-            ("icon", Some(given)) => given.clone_into(&mut self.adding().icon),
             ("index", Some(given)) => self.index = integer(given)?,
-            ("line_ending", Some(given)) => {
-                self.adding().line_ending = lookup(&LINE_ENDINGS, given)?;
-            }
-            ("name", Some(given)) => given.clone_into(&mut self.adding().name),
-            ("opacity", Some(given)) => self.adding().opacity = Some(real(given)?),
-            ("path", Some(given)) => given.clone_into(&mut self.adding().path),
-            ("quads", Some(given)) => {
-                self.adding().quads = given.split(',').map(real).collect::<Option<Vec<f64>>>()?;
-            }
             ("read", Some(given)) => {
                 READS.contains(&given).then_some(())?;
                 given.clone_into(&mut self.read);
@@ -156,11 +139,7 @@ impl Request {
             ("set_width", Some(given)) => self.setting().width = Some(real(given)?),
             ("set_x", Some(given)) => self.setting().x = Some(real(given)?),
             ("set_y", Some(given)) => self.setting().y = Some(real(given)?),
-            ("target", Some(given)) => given.clone_into(&mut self.adding().target),
-            ("width", Some(given)) => self.adding().width = real(given)?,
-            ("x", Some(given)) => self.adding().x = real(given)?,
-            ("y", Some(given)) => self.adding().y = real(given)?,
-            _ => return None,
+            _ => return set_adding(self.adding(), key, value),
         }
         Some(())
     }
@@ -368,6 +347,24 @@ fn edited(
     }
 }
 
+/// Every property of each annotation of page `index`, `;`-separated, or `none`.
+///
+/// # Errors
+///
+/// The failure of the first call that fails.
+pub(crate) fn infos(document: &Document, index: u32) -> Result<String, Failure> {
+    let all = page_at(document, index)?.annotations()?;
+    let mut found = Vec::new();
+    while let Some(annotation) = all.next()? {
+        found.push(described(&annotation.info()?));
+    }
+    Ok(if found.is_empty() {
+        String::from("none")
+    } else {
+        found.join(";")
+    })
+}
+
 /// What `call` gives; when it fails, its failure if a save gives the same bytes after as before, else
 /// `Err` of its code and ` changed`.
 ///
@@ -432,6 +429,42 @@ fn position(page: &Page, info: &AnnotationInfo) -> Result<usize, Failure> {
     Err(Failure::Case(String::from(
         "the page lists no such annotation",
     )))
+}
+
+/// The finite real `text`.
+fn real(text: &str) -> Option<f64> {
+    decimal(text).filter(|found| found.is_finite())
+}
+
+/// Sets `key`'s `value`, `add` its kind, in `options`; `None` when either is bad.
+pub(crate) fn set_adding(
+    options: &mut AddAnnotationOptions,
+    key: &str,
+    value: Option<&str>,
+) -> Option<()> {
+    let Some(given) = value else {
+        options.popup |= key == "popup";
+        return (key == "popup").then_some(());
+    };
+    match key {
+        "add" => options.kind = lookup(&KINDS, given)?,
+        "author" => given.clone_into(&mut options.author),
+        "color" => given.clone_into(&mut options.color),
+        "contents" => given.clone_into(&mut options.contents),
+        "height" => options.height = real(given)?,
+        "icon" => given.clone_into(&mut options.icon),
+        "line_ending" => options.line_ending = lookup(&LINE_ENDINGS, given)?,
+        "name" => given.clone_into(&mut options.name),
+        "opacity" => options.opacity = Some(real(given)?),
+        "path" => given.clone_into(&mut options.path),
+        "quads" => options.quads = given.split(',').map(real).collect::<Option<_>>()?,
+        "target" => given.clone_into(&mut options.target),
+        "width" => options.width = real(given)?,
+        "x" => options.x = real(given)?,
+        "y" => options.y = real(given)?,
+        _ => return None,
+    }
+    Some(())
 }
 
 /// The saved `bytes` opened strictly with `case`'s password.

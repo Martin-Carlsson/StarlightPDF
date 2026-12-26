@@ -121,9 +121,10 @@ impl Placer<'_, '_, '_> {
             return Ok(());
         };
         let mut found = origin.place;
+        let line = place.map_or(style.line, |(_, number)| number);
         if let Some((along, number)) = place {
-            let line = frame.lines.get(style.line);
-            let base = line.map_or(NONE, |own| own.baseline);
+            let was = frame.lines.get(style.line);
+            let base = was.map_or(NONE, |own| own.baseline);
             let mut down = frame.baseline(number).minus(base);
             if token.factor != WHOLE {
                 let own = frame.across(style.glyph).plus(frame.risen(style.glyph));
@@ -154,6 +155,7 @@ impl Placer<'_, '_, '_> {
         }
         let placed = Placed {
             factor: token.factor,
+            kept: token.kept.then_some((style.glyph, line)),
             mark,
             next: style.glyph.saturating_add(usize::from(!style.ahead)),
             place: found,

@@ -16,7 +16,7 @@ use crate::{ErrorCode, PdfError};
 const DEEPEST: u8 = 6;
 
 /// The direction of no turn.
-const EAST: Point = Point {
+pub(crate) const EAST: Point = Point {
     across: Fixed::from_i64(1),
     down: Fixed::from_i64(0),
 };

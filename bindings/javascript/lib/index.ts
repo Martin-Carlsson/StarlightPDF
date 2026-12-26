@@ -1417,8 +1417,9 @@ export class Page {
   }
 
   /**
-   * Replaces or restyles the text whose characters' centres lie in a box. An incremental save keeps the old words in the
-   * file; only redaction removes them. Without rendering fails `CapabilityMissing`.
+   * Replaces or restyles the text whose characters' centres lie in a box. Links, text markup and redaction marks stay on
+   * the characters kept. An incremental save keeps the old words in the file; only redaction removes them. Without
+   * rendering fails `CapabilityMissing`.
    */
   async editText(options: EditTextOptions = {}): Promise<void> {
     return call("editText", { options, page: handles.get(this) ?? 0 });

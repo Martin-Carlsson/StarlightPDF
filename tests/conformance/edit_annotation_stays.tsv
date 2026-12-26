@@ -1,0 +1,9 @@
+# operation	arguments	expected
+# edit_text as edit_text.tsv says. An annotation stays as it was when the edit keeps none of its characters, or leaves them all in
+#   place, when it covers none of the edited text, or when it is of another kind (ISO 32000-2:2020, 12.5.6.1)
+# Without quick the blue paragraph of fox.pdf is The brown fox and jumps. A highlight on quick, an underline on the red brown, a
+#   rectangle on fox, and a highlight on The, 1 past it but short of the space's center, 36.5, stay; only the last, on brown, goes
+#   from 62 to 38
+edit_text	tests/corpus/edit/fox.pdf	annotate=Highlight	x=38	y=22	width=21	height=10	then	annotate=Underline	x=62	y=72	width=25	height=10	then	annotate=Rectangle	x=20	y=34	width=13	height=10	color=#0000ff	then	annotate=Highlight	x=19	y=21	width=17	height=12	then	annotate=Strikeout	x=62	y=22	width=25	height=10	edit	x=20	y=22	width=67	height=22	text=The brown fox jumps	read=annotations	Highlight 38,22,21,10 q=38,22,59,22,38,32,59,32 c=ffff00;Underline 62,72,25,10 q=62,72,87,72,62,82,87,82 c=ff0000;Rectangle 20,34,13,10 c=0000ff;Highlight 19,21,17,12 q=19,21,36,21,19,33,36,33 c=ffff00;Strikeout 38,22,25,10 q=38,22,63,22,38,32,63,32 c=ff0000
+# 12.5.6.10: so does a highlight on brown whose QuadPoints are seven numbers, not eight, and the edit does not fail
+edit_text	tests/corpus/edit/annotated-damaged.pdf	x=20	y=22	width=67	height=22	text=The fox quick brown fox jumps	read=object	at=Pages/Kids/0/Annots/0/QuadPoints,Pages/Kids/0/Annots/0/Rect	[62 178 87 178 62 168 87] [62 168 87 178]

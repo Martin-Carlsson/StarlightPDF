@@ -1,0 +1,9 @@
+# operation	arguments	expected
+# edit_text as edit_text.tsv says. The Rect of an annotation that follows its text is the smallest rectangle around its
+#   quadrilaterals (ISO 32000-2:2020, 12.5.2)
+# One on the blue brown, which goes from 62, 22 to 20, 34 as edit_markup.tsv says, and one on the red, from 62, 72 to 87, 82, which
+#   stays
+edit_text	tests/corpus/edit/fox.pdf	annotate=Highlight	quads=62,22,87,22,62,32,87,32,62,72,87,72,62,82,87,82	edit	x=20	y=22	width=67	height=22	text=The fox quick brown fox jumps	read=annotations	Highlight 20,34,67,48 q=20,34,45,34,20,44,45,44,62,72,87,72,62,82,87,82 c=ffff00
+# layout-turned.pdf of edit_turned.tsv: a along the baseline and u up it is at 60 + 0.6a - 0.8u, 160 - 0.8a - 0.6u. upon goes from
+#   a 23 to 43 on the second line, u -6 to -16, to 0 to 20 on the third, -20 to -30
+edit_text	tests/corpus/edit/layout-turned.pdf	annotate=Highlight	quads=78.6,145.2,90.6,129.2,86.6,151.2,98.6,135.2	edit	x=50	y=110	width=60	height=70	text=book on hub noon honk upon box hub	read=annotations	Highlight 76,156,20,22 q=76,172,88,156,84,178,96,162 c=ffff00

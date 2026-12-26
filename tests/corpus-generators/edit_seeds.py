@@ -276,6 +276,54 @@ def contents() -> dict[str, bytes]:
     }
 
 
+def marked(annots: str, *others: str) -> bytes:
+    """Return a seed that moves words of a page of PARAGRAPH and annotations `annots`.
+
+    `others` are objects 6 on.
+    """
+    page: list[str | bytes] = [
+        CATALOG,
+        TREE[1],
+        (
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R "
+            f"/Resources << /Font << /F 5 0 R >> >> /Annots [{annots}] >>"
+        ),
+        stream("<< ", PARAGRAPH),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ]
+    return seed(BOX, "The red quick brown fox", write([*page, *others]))
+
+
+def annotations() -> dict[str, bytes]:
+    """Return seeds of annotations on text (12.5.6.5, 12.5.6.10, 12.5.6.23)."""
+    count = 200
+    start = "<< /Type /Annot /Rect [0 0 200 200] /Subtype"
+    whole, ones = "0 200 200 200 0 0 200 0 ", "1 " * 2000
+    again = "7 0 R " * count
+    each = "".join(f"{number} 0 R " for number in range(7, 7 + count))
+    kinds = ("/Highlight /AP << >>", "/Link", "/Redact", "/Squiggly /AP << >>")
+    return {
+        # Many quadrilaterals, each on all of the text.
+        "marks-many": marked(
+            "6 0 R", f"{start} /Highlight /QuadPoints [{whole * count}] >>"
+        ),
+        # One listed many times, the last of its numbers none; one of another kind.
+        "marks-again": marked(
+            again, f"[{ones}/X]", f"{start} /Highlight /QuadPoints 6 0 R >>"
+        ),
+        "marks-other": marked(again, "null", f"{start} /Square /Note [{ones}] >>"),
+        # Many of one array.
+        "marks-shared": marked(
+            each,
+            f"[{whole}{ones}]",
+            *(
+                f"{start} {kinds[number % len(kinds)]} /QuadPoints 6 0 R >>"
+                for number in range(count)
+            ),
+        ),
+    }
+
+
 def boxes() -> dict[str, bytes]:
     """Return seeds of boxes and texts at the edges of what an edit takes."""
     return {
@@ -293,5 +341,5 @@ def boxes() -> dict[str, bytes]:
 
 def files() -> dict[str, bytes]:
     """Return each file by its path under tests/corpus."""
-    seeds = layouts() | contents() | copies() | boxes()
+    seeds = layouts() | contents() | copies() | annotations() | boxes()
     return {f"edit-seeds/{name}.bin": data for name, data in seeds.items()}

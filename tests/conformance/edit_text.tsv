@@ -1,15 +1,19 @@
 # operation	arguments	expected
-# edit_text PDF|- [page_width=W] [page_height=H] [DRAW [then DRAW]... edit] [index=I] EDIT [then EDIT]... [KEYS OF open.tsv]
-#     [read=READ]: opens the PDF, or with - makes a new document of one page (default A4); draws each DRAW on page I; after a
-#   draw, or with -, saves and reopens; makes each EDIT on page I; then saves by rewrite and incrementally, each twice alike,
-#   reopens strict and reads page I (default 0; with - no index=): the value must be the same of both, with no warning.
-# DRAW is the options of a draw_text, with add=, whole and page=, as draw_text.tsv and draw_font_glyphs.tsv say.
+# edit_text PDF|- [page_width=W] [page_height=H] [STEP [then STEP]... edit] [index=I] EDIT [then EDIT]... [KEYS OF open.tsv]
+#     [redact] [read=READ]: opens the PDF, or with - makes a new document of one page (default A4); makes each STEP on page I;
+#   after a step, or with -, saves and reopens; makes each EDIT on page I; then saves by rewrite and incrementally, each twice
+#   alike, reopens strict, with redact applies the redaction marks, and reads page I (default 0; with - no index=): the value must
+#   be the same of both, with no warning.
+# STEP is the options of a draw_text, with add=, whole and page=, as draw_text.tsv and draw_font_glyphs.tsv say; or annotate=KIND
+#   and the options of an annotation to add, as add=KIND of annotation_info.tsv.
 # EDIT is key=value, named as the core names it: x= y= width= height=, the box, each 0 when left out; text=, font=, font_size=
 #   and color=, each kept when left out, where text= alone is the empty text, font= Helvetica and color= black; fallback=, a
-#   comma list. add=, whole and page= are as in a DRAW. text= takes \n, \\ and \uXXXX; a number may be NaN, Infinity or -Infinity.
+#   comma list. add=, whole and page= are as in a draw_text. text= takes \n, \\ and \uXXXX; a number may be NaN, Infinity or -Infinity.
 # An edit that fails gives its error code, once the document saves, both ways, as before that edit. Any other call that fails,
-#   a draw, the open or a read, is a fault no expected code matches.
+#   a step, the open or a read, is a fault no expected code matches.
 # READ, each number rounded to 4 fraction digits; without read= ok:
+#   annotations: the page's annotations as annotate in redact.tsv; info: all their properties as read=info in annotation_info.tsv,
+#     ;-separated, or none.
 #   blocks unit=Character|Column|Line|Paragraph|Word: the page's blocks as blocks.tsv describes.
 #   text [reading_order]: its spans as text.tsv describes; a subset tag (ISO 32000-2:2020, 9.9.2) but the corpus's ABCDEF is TAG.
 #   render [fit=N]: the pixels render.tsv describes, one a displayed point without fit=.
@@ -20,7 +24,8 @@
 #   marked: each marked-content sequence (14.6) of its content and the forms it draws, in the order begun, ;-separated, or
 #     none: TAG [CODES], the string bytes shown in it as hex, then MCID=, ActualText= and E= of its property list where it
 #     has them, a string as <hex>.
-# Without rendering a case passes when its first edit fails CapabilityMissing, the document unchanged; draws are left out.
+# Without rendering a case passes when its first edit fails CapabilityMissing, the document unchanged; draws are
+#   left out.
 # The fonts, made by tests/corpus-generators/edit.py, hold the letters used and a space, advances in 1/1,000 em (9.2.4): i j 200;
 #   space f r 300; c e s 400; b h k n o p q u x 500; T 600; w 700; m 800; 800 above the baseline, 200 below (9.8). So The is 1,500,
 #   quick 2,100, brown 2,500 and jumps 2,400: both The quick brown and The brown quick are 6,700, and fox jumps is 4,000.

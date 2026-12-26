@@ -1,0 +1,7 @@
+# operation	arguments	expected
+# edit_text as edit_text.tsv says: the runner compares what the document saves, annotations and all, before and after the edit that
+#   fails
+# No font here has U+4E2D, the last character of the second paragraph; the first would move quick and brown, marked and linked
+edit_text	tests/corpus/edit/fox.pdf	annotate=Highlight	x=38	y=22	width=21	height=10	then	annotate=Link	x=62	y=22	width=25	height=10	target=https://example.invalid/	then	annotate=Redact	x=62	y=22	width=25	height=10	edit	x=20	y=22	width=67	height=72	text=The fox quick brown fox jumps\nThe fox quick brown fox jumps\u4e2d	Unsupported
+# After an edit that moves the highlight, to 54, one that would move it back leaves it there
+edit_text	tests/corpus/edit/fox.pdf	annotate=Highlight	x=38	y=22	width=21	height=10	edit	x=20	y=22	width=67	height=22	text=The fox quick brown fox jumps	then	x=20	y=22	width=67	height=34	text=The quick brown fox jumps\u4e2d	Unsupported

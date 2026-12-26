@@ -2220,7 +2220,8 @@ impl Page {
     }
 
     /// Replaces or restyles the text in the box `x`, `y`, `width`, `height`, in points from the top-left; `None` keeps
-    /// what the text has. An incremental save keeps the old words in the file; only redaction removes them.
+    /// what the text has. Links, text markup and redaction marks stay on the characters kept. An incremental save keeps
+    /// the old words in the file; only redaction removes them.
     ///
     /// # Errors
     ///

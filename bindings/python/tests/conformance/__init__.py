@@ -76,6 +76,7 @@ FLAGS = {
     "inflate",
     "popup",
     "reading_order",
+    "redact",
     "saved",
     "sfnt_checksums",
     "sha256",

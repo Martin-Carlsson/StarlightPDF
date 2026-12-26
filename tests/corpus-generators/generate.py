@@ -18,6 +18,7 @@ import damaged
 import document
 import draw
 import edit
+import edit_annotations
 import edit_content
 import edit_failures
 import edit_fonts
@@ -75,6 +76,7 @@ def main() -> None:
         document.files(),
         draw.files(),
         edit.files(),
+        edit_annotations.files(),
         edit_content.files(),
         edit_failures.files(),
         edit_fonts.files(),

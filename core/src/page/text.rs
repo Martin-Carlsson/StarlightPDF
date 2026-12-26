@@ -17,6 +17,7 @@ use crate::font_program::encoding::{Base, ansi_code};
 use crate::font_program::script;
 use crate::objects::ObjectId;
 use crate::overlay::{Object, Overlay, fonts};
+use crate::render::fixed::{Fixed, quotient, saturated};
 use crate::render::latin;
 use crate::store::{Objects, work_limit};
 use crate::syntax::write_string;
@@ -73,6 +74,14 @@ impl Font {
         let mut entries = STANDARD.map(named).to_vec();
         entries.insert(2, named(("BaseFont", &self.name)));
         Some(Object::Dictionary(entries))
+    }
+
+    /// Descent and ascent of its characters' boxes at size 1 (9.8.1).
+    pub(crate) fn extent(&self) -> [Fixed; 2] {
+        self.reach().map(|units| {
+            let bits = quotient(units.saturating_mul(1_i128 << 32_u32), EM);
+            Fixed::from_bits(saturated(bits.unwrap_or_default()))
+        })
     }
 
     /// The glyph of `character`, in the font at `index`, its code put in `codes` where the font was
