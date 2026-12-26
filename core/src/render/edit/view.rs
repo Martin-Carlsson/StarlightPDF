@@ -2,8 +2,9 @@
 //! (ISO 32000-2:2020, 9.4.4).
 
 use crate::render::fixed::Fixed;
-use crate::render::geometry::Point;
-use crate::render::grouping::{Glyph, Groups, Item, LineGroup, Member};
+use crate::render::geometry::{Matrix, Point};
+use crate::render::grouping::{EAST, Glyph, Groups, Item, LineGroup, Member};
+use crate::render::math;
 use crate::render::origins::{Origin, Origins, Show};
 use crate::render::text::Settings;
 
@@ -62,6 +63,25 @@ pub(super) struct View<'page> {
 }
 
 impl<'page> View<'page> {
+    /// The turn from displayed points to those along the lines of the paragraph at `index`, and
+    /// across them, downwards; none where there is no such paragraph.
+    pub(super) fn along(&self, index: usize) -> Matrix {
+        let first = self.lines(index).first();
+        let forward = first.map_or(EAST, |line| line.direction);
+        let lower = math::turned(forward);
+        let none = Fixed::default();
+        Matrix {
+            terms: [
+                forward.across,
+                lower.across,
+                forward.down,
+                lower.down,
+                none,
+                none,
+            ],
+        }
+    }
+
     /// The blank at `index`.
     pub(super) fn blank(&self, index: usize) -> Option<Member> {
         self.groups.blanks.get(index).copied()

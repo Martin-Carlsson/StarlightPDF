@@ -1,0 +1,11 @@
+# operation	arguments	expected
+# edit_text as edit_text.tsv says, the edit as in edit_markup.tsv: quick goes from 38, 22 to 54, 22, brown from 62, 22 to 20, 34. A
+#   link (ISO 32000-2:2020, 12.5.6.5) follows as text markup does
+# Without QuadPoints its Rect does, and it gets none: on brown, then on quick brown, now on two lines, from 20, 22 to 75, 44
+edit_text	tests/corpus/edit/fox.pdf	annotate=Link	x=62	y=22	width=25	height=10	target=https://example.invalid/	then	annotate=Link	x=38	y=22	width=49	height=10	target=https://example.invalid/	edit	x=20	y=22	width=67	height=22	text=The fox quick brown fox jumps	read=annotations	Link 20,34,25,10;Link 20,22,55,22
+# annotated.pdf's, written directly in Annots, has them, on brown; its highlight is on quick, its underline on fox, from 20, 34 to
+#   48, 34
+edit_text	tests/corpus/edit/annotated.pdf	x=20	y=22	width=67	height=22	text=The fox quick brown fox jumps	read=annotations	Link 20,34,25,10 q=20,34,45,34,20,44,45,44;Highlight 54,22,21,10 q=54,22,75,22,54,32,75,32 c=00ff00;Popup 120,140,60,40;Underline 48,34,13,10 q=48,34,61,34,48,44,61,44 c=ff0000
+# From 62, 22 to 87, 82, on the blue brown and the red one, from 62, 72 to 87, 82, which is not edited: still on both, from 20, 34 to
+#   87, 82
+edit_text	tests/corpus/edit/fox.pdf	annotate=Link	x=62	y=22	width=25	height=60	target=https://example.invalid/	edit	x=20	y=22	width=67	height=22	text=The fox quick brown fox jumps	read=annotations	Link 20,34,67,48

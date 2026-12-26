@@ -13,6 +13,9 @@ use starlightpdf::limits::{ResourcePolicy, ResourcePolicyOptions};
 use starlightpdf_memory::pdf::{file, stream};
 use starlightpdf_memory::{Made, allocated, peak};
 
+/// A decoded limit: 4 MiB.
+const DECODED: u64 = 1 << 22;
+
 /// The box of [`alternating`]'s characters that change: the first of every three.
 const EVERY: [u32; 4] = [20, 0, 1, 1600];
 
@@ -83,6 +86,59 @@ fn alternating(operators: usize) -> Vec<u8> {
     let content = format!("/{label} cs 0 0 0 sc BT /G 1 Tf 20 700 Td {written}ET");
     let resources = format!("/ColorSpace << /{label} /DeviceRGB >>");
     page(&content, &resources, "", "", &[])
+}
+
+/// What an edit reads of annotations it reads once, though [`MARKS`] entries of `Annots` lead to it.
+///
+/// Each of [`MUCH`] numbers, a unit at least: a highlight listed again and again, the last of its `QuadPoints` no
+/// number; a square; `QuadPoints` that highlights share, damaged, then on text that moves; and an object that is no
+/// number, but an element of each one's `Rect`, `QuadPoints` or `C` (ISO 32000-2:2020, 7.3.10, 12.5.2, 12.5.6.10).
+///
+/// # Errors
+///
+/// If an edit charges more or fails.
+#[test]
+fn annotations_are_read_once() -> Made<()> {
+    let zeros = "0 ".repeat(MUCH);
+    let damaged = format!("[{zeros}/X]");
+    let covering = format!("[0 1600 800 1600 0 0 800 0 {zeros}]");
+    let highlight = "<< /Type /Annot /Subtype /Highlight /Rect [0 0 800 1600] /QuadPoints 7 0 R >>";
+    let square =
+        format!("<< /Type /Annot /Subtype /Square /Rect [0 0 800 1600] /Note {damaged} >>");
+    let element = |entries: &str| format!("<< /Type /Annot /Subtype /Highlight {entries} >>");
+    let rect = element("/Rect [7 0 R 0 800 1600]");
+    let quads = element("/Rect [0 0 800 1600] /QuadPoints [7 0 R 1600 800 1600 0 0 800 0]");
+    let color = element("/Rect [0 0 800 1600] /AP << >> /C [7 0 R 1 1]");
+    let again = "8 0 R ".repeat(MARKS);
+    let each = references(8, MARKS);
+    let bound = u64::try_from(MARKS.saturating_mul(MUCH))?;
+    for (what, listed, array, annotations) in [
+        ("a highlight", &again, &damaged, vec![highlight]),
+        ("a square", &again, &damaged, vec![square.as_str()]),
+        ("a damaged array", &each, &damaged, vec![highlight; MARKS]),
+        ("an array", &each, &covering, vec![highlight; MARKS]),
+        ("a Rect's element", &each, &damaged, vec![&rect; MARKS]),
+        (
+            "a QuadPoints' element",
+            &each,
+            &damaged,
+            vec![&quads; MARKS],
+        ),
+        ("a C's element", &each, &damaged, vec![&color; MARKS]),
+    ] {
+        let mut objects = vec![
+            format!("[{listed}]").into_bytes(),
+            array.clone().into_bytes(),
+        ];
+        objects.extend(annotations.iter().map(|text| text.as_bytes().to_vec()));
+        let shown = "BT /G 10 Tf 20 700 Td (aaa) Tj ET";
+        let bytes = page(shown, "", "/Annots 6 0 R", "", &objects);
+        let work = charged(&bytes, PAGE, "caaa").map_err(|error| format!("{what}: {error}"))?;
+        if work > bound {
+            return Err(format!("{work} units for {what}, over {bound}").into());
+        }
+    }
+    Ok(())
 }
 
 /// The work units an edit without limits of its own charges.
@@ -235,6 +291,47 @@ fn editing_is_charged_work() -> Made<()> {
     Ok(())
 }
 
+/// Annotations that follow the text take the work reading a page may, no less and no more.
+///
+/// Under a decoded limit of [`DECODED`] that is 2^24 units and 16 a byte, not the 2 a byte beside them that changed
+/// content may take.
+///
+/// Each of 20 highlights has [`MARKS`] quadrilaterals on all of 1,000 characters, whose reading takes less than a unit a
+/// byte of that limit (ISO 32000-2:2020, 12.5.6.10).
+///
+/// # Errors
+///
+/// If they take less or more, or the edit ends otherwise.
+#[test]
+fn following_ends_in_time() -> Made<()> {
+    let text = "a".repeat(1000);
+    let quads = "0 1600 800 1600 0 0 800 0 ".repeat(MARKS);
+    let highlight = format!(
+        "<< /Type /Annot /Subtype /Highlight /Rect [0 0 800 1600] /QuadPoints [{quads}] >>"
+    );
+    let listed = references(6, 20);
+    let bytes = page(
+        &format!("BT /G 1 Tf 20 700 Td ({text}) Tj ET"),
+        "",
+        &format!("/Annots [{listed}]"),
+        "",
+        &vec![highlight.into_bytes(); 20],
+    );
+    let mut limits = ResourcePolicyOptions::default();
+    limits.decoded_limit = Some(DECODED);
+    let edited = edit(&bytes, &limits, PAGE, &format!("c{text}"))?;
+    let least = DECODED.saturating_mul(16).saturating_add(1 << 24_u32);
+    let most = least.saturating_add(DECODED);
+    if edited.failed != Some(ErrorCode::LimitExceeded) || !(least..=most).contains(&edited.work) {
+        return Err(format!(
+            "{:?} at {} units, not {least} to {most}",
+            edited.failed, edited.work
+        )
+        .into());
+    }
+    Ok(())
+}
+
 /// The document of the file `bytes`, opened under `limits` with a policy of its own.
 ///
 /// # Errors
@@ -373,6 +470,15 @@ fn red() -> EditTextOptions {
     let mut options = EditTextOptions::default();
     options.color = Some("#f00".into());
     options
+}
+
+/// References to `count` objects from `first` on.
+fn references(first: usize, count: usize) -> String {
+    let each: Vec<_> = (first..)
+        .take(count)
+        .map(|number| format!("{number} 0 R"))
+        .collect();
+    each.join(" ")
 }
 
 /// The resources a copy adds to are copied once.

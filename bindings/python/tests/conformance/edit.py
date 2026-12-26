@@ -38,6 +38,7 @@ from conformance import (
     string_bytes,
     text,
 )
+from conformance.annotation import ADD_VALUES, GRAMMAR, add, infos
 from conformance.draw import (
     ADDS,
     SIZE,
@@ -55,6 +56,7 @@ from conformance.redact import (
     area,
     content_tokens,
     is_operator,
+    listing,
     rendered,
     same,
     snapshot,
@@ -70,7 +72,9 @@ if TYPE_CHECKING:
 
 # Each read= and the keys that only it takes; those it needs.
 READS = {
+    "annotations": set(),
     "blocks": {"unit"},
+    "info": set(),
     "marked": set(),
     "object": {"at"},
     "pixels": {"except"},
@@ -78,8 +82,8 @@ READS = {
     "text": {"reading_order"},
 }
 NEEDS = {"at", "unit"}
-# Of a case; its other keys are a draw's or an edit's.
-CASE = OPEN | SIZE | {"index", "read"} | set[str]().union(*READS.values())
+# Of a case; its other keys are a step's or an edit's.
+CASE = OPEN | SIZE | {"index", "read", "redact"} | set[str]().union(*READS.values())
 # The entries of a property list that `read=marked` gives.
 PROPERTIES = ("MCID", "ActualText", "E")
 # A subset tag but the corpus files' own (ISO 32000-2:2020, 9.9.2).
@@ -111,10 +115,10 @@ EDIT_VALUES: dict[str, Callable[[str], object]] = {
 
 
 class Request(NamedTuple):
-    """The keys of a case, and those of each of its draws and edits."""
+    """The keys of a case, and those of each of its steps before `edit` and edits."""
 
     given: dict[str, str]
-    draws: list[dict[str, str]]
+    steps: list[dict[str, str]]
     edits: list[dict[str, str]]
 
 
@@ -153,7 +157,10 @@ def outside(way: str) -> Iterator[None]:
 def parts(
     args: list[str], options: dict[str, Callable[[str], object]]
 ) -> list[dict[str, str]]:
-    """Return the keys of each part of `args`, split at each `then`, but the case's."""
+    """Return the keys of each part of `args`, split at each `then`, but the case's.
+
+    A part of `options` or, with `annotate=`, an annotation to add.
+    """
     found: list[list[str]] = [[]]
     for arg in args:
         if arg == "then":
@@ -161,7 +168,13 @@ def parts(
         elif arg.partition("=")[0] not in CASE:
             found[-1].append(arg)
     grammar = options | {"page": functools.partial(integer, most=U32)}
-    given = [parse(each, options.keys() | ADDS, set(), grammar) for each in found]
+    marking = GRAMMAR | {"annotate": GRAMMAR["add"]}
+    given = [
+        parse(each, ADD_VALUES.keys() | {"annotate"}, set(), marking)
+        if options is TEXT_VALUES and any(arg.startswith("annotate=") for arg in each)
+        else parse(each, options.keys() | ADDS, set(), grammar)
+        for each in found
+    ]
     if any("whole" in each and "add" not in each for each in given):
         msg = "whole needs add="
         raise ValueError(msg)
@@ -169,7 +182,7 @@ def parts(
 
 
 def requested(args: list[str]) -> Request:
-    """Return the request of `args`: any draws, before `edit`, and the edits."""
+    """Return the request of `args`: any steps, before `edit`, and the edits."""
     path, *options = args
     shared = [arg for arg in options if arg.partition("=")[0] in CASE]
     given = parse(shared, CASE, set(), {"read": one_of(set(READS))})
@@ -183,14 +196,14 @@ def requested(args: list[str]) -> Request:
         raise ValueError(msg)
     if at is None:
         return Request(given, [], parts(options, EDIT_VALUES))
-    draws = parts(options[:at], TEXT_VALUES)
-    return Request(given, draws, parts(options[at + 1 :], EDIT_VALUES))
+    steps = parts(options[:at], TEXT_VALUES)
+    return Request(given, steps, parts(options[at + 1 :], EDIT_VALUES))
 
 
 def begun(path: str, request: Request) -> starlightpdf.Document:
-    """Open the PDF at `path`, or make a new one of one page for `-`, and draw.
+    """Open the PDF at `path`, or make a new one of one page for `-`; take each step.
 
-    A new document, or one drawn on, is saved and opened again.
+    A new document, or one with a step, is saved and opened again.
     """
     given = request.given
     if path == "-":
@@ -199,11 +212,14 @@ def begun(path: str, request: Request) -> starlightpdf.Document:
     else:
         document = open_document(source("bytes", path), given)
     page = document.page(index=integer(given.get("index", "0")))
-    for each in request.draws:
+    for each in request.steps:
+        if "annotate" in each:
+            add(page, each["annotate"], each)
+            continue
         own = document.page(index=integer(each["page"])) if "page" in each else page
         added(document, each)
         own.draw_text(**cast("TextOptions", chosen(each, TEXT_VALUES)))
-    if path != "-" and not request.draws:
+    if path != "-" and not request.steps:
         return document
     return reopen(snapshot(document, {}), given)
 
@@ -251,7 +267,12 @@ def shown(
     before: decode.Image | None,
     expected: str,
 ) -> str:
-    """Read `read=` of `saved`, whose page rendered as `before` before the edits."""
+    """Read `read=` of `saved`, its marks applied with `redact`.
+
+    Its page rendered as `before` before the edits.
+    """
+    if "redact" in given:
+        saved.apply_redactions(None)
     index = integer(given.get("index", "0"))
     at = {"index": str(index)}
 
@@ -267,7 +288,9 @@ def shown(
 
     reads: dict[str, Callable[[], str]] = {
         "": lambda: "ok",
+        "annotations": lambda: listing(saved, index)[0],
         "blocks": lambda: blocks(saved, given | at, lambda: None),
+        "info": lambda: infos(saved, index),
         "marked": lambda: marked(saved, index),
         "object": reached,
         "pixels": pixels,

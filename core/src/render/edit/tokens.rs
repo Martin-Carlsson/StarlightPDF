@@ -114,7 +114,13 @@ impl Maker<'_, '_> {
             push(run.job, held, &mut self.plan.changed, origin.show)?;
         }
         let whole = self.request.restyled;
-        self.written(run, tokens, (insert.style, insert.text, whole), held)
+        self.written(
+            run,
+            tokens,
+            (insert.style, insert.text),
+            (whole, false),
+            held,
+        )
     }
 
     /// The space at `index`, which joined two lines and shows no blank, as one that may come within
@@ -223,6 +229,7 @@ impl Maker<'_, '_> {
                 continue;
             }
             let shown = Style::of(view, lines, at);
+            let kept = shown.is_some();
             let Some(style) = shown.or_else(|| Style::of(view, lines, at.checked_sub(1)?)) else {
                 continue;
             };
@@ -240,7 +247,7 @@ impl Maker<'_, '_> {
             if chosen && request.restyled {
                 self.remove(job, (at, false), held)?;
                 let text = view.text(view.groups.items.get(at));
-                self.written(run, &mut tokens, (style, text, true), held)?;
+                self.written(run, &mut tokens, (style, text), (true, kept), held)?;
                 continue;
             }
             let space = matches!(view.groups.items.get(at), Some(&Item::Space(_)));
@@ -252,6 +259,7 @@ impl Maker<'_, '_> {
             };
             let token = Token {
                 factor: larger,
+                kept,
                 recolored: chosen && request.color.is_some(),
                 space,
                 style,
@@ -266,7 +274,7 @@ impl Maker<'_, '_> {
     }
 
     /// Adds `text` to `tokens` as new characters of `style`, where `whole` in the fonts to draw in
-    /// alone.
+    /// alone, where `kept` in place of that of `style`.
     ///
     /// # Errors
     ///
@@ -275,7 +283,8 @@ impl Maker<'_, '_> {
         &mut self,
         run: &mut Run<'_, '_>,
         tokens: &mut Tokens,
-        (style, text, whole): (Style, &str, bool),
+        (style, text): (Style, &str),
+        (whole, kept): (bool, bool),
         held: &mut Held,
     ) -> Result<(), PdfError> {
         let sized = (style.glyph, style.size);
@@ -295,6 +304,7 @@ impl Maker<'_, '_> {
             };
             let token = Token {
                 factor: larger,
+                kept,
                 recolored: self.request.color.is_some(),
                 space: character == ' ',
                 style,
@@ -311,6 +321,8 @@ impl Maker<'_, '_> {
 pub(super) struct Token {
     /// How much larger it gets.
     pub factor: Growth,
+    /// Whether it shows the text of its style's glyph.
+    pub kept: bool,
     /// Whether it takes the new color.
     pub recolored: bool,
     /// Whether a line may break at it.

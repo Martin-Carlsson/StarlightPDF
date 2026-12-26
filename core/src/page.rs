@@ -596,7 +596,8 @@ impl Page {
     }
 
     /// Replaces or restyles the text whose characters' centers lie in a box, keeping its look and
-    /// place in the content; a paragraph of several lines wraps again between its edges.
+    /// place in the content; a paragraph of several lines wraps again between its edges. Links, text
+    /// markup and redaction marks stay on the characters kept (ISO 32000-2:2020, 12.5.6).
     ///
     /// An incremental save keeps the old words in the file's earlier bytes; only
     /// [redaction](crate::document::Document::apply_redactions) removes text for good.
