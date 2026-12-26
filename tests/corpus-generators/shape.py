@@ -400,6 +400,14 @@ def damaged() -> dict[str, bytes]:
     }
 
 
+def cut() -> bytes:
+    """Return a font of A and of B, whose outline ends early."""
+    face = Face("SLCut", letters("AB"))
+    own = truetype(face.font())
+    glyf, loca = own[b"glyf"][:-8], own[b"loca"]
+    return face.file(glyf=glyf, loca=loca[:-4] + len(glyf).to_bytes(4))
+
+
 def nested() -> dict[str, bytes]:
     """Return fonts of lookups for a that nest past the work limit."""
     face = Face("SLNested", ALTERNATES | letters("a"))
@@ -432,6 +440,7 @@ def files() -> dict[str, bytes]:
         "substitute.ttf": substituting(),
         "position.ttf": positioning(),
         "flags.ttf": flagged(),
+        "cut.ttf": cut(),
         **damaged(),
         **nested(),
     }

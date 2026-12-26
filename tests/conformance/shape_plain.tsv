@@ -9,3 +9,6 @@ edit_text	-	text=H	font_size=10	x=10	y=50	edit	x=10	y=50	width=7.22	height=11.7	
 edit_text	-	add=tests/corpus/shape/liga.ttf	text=f i	font=SLLiga-Regular	font_size=10	x=10	y=50	edit	x=10	y=50	width=7.5	height=10	text=fi	read=blocks	unit=Character	U+0066 10 50 3 10;U+0069 13 50 2 10
 # Nor SLKern-Regular, A and V 6 and 5 wide
 edit_text	-	add=tests/corpus/shape/kern.ttf	text=A V	font=SLKern-Regular	font_size=10	x=10	y=50	edit	x=10	y=50	width=13.5	height=10	text=AV	read=blocks	unit=Character	U+0041 10 50 6 10;U+0056 16 50 5 10
+# OpenType 1.9.1, glyf: the outline of B of SLCut-Regular ends early and the font lacks C. The text fails
+#   as its first character that cannot be drawn does: B Malformed, not C Unsupported
+draw_text	-	add=tests/corpus/shape/cut.ttf	text=ABC	font=SLCut-Regular	font_size=10	x=10	y=50	Malformed

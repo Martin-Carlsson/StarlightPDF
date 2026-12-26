@@ -93,6 +93,8 @@ impl Font {
     /// The code to draw `glyph` by as `text`, in the font at `index`, put in `codes` where the font was
     /// added.
     ///
+    /// [`Self::letter`] gave it what it has for each character of `text`.
+    ///
     /// # Errors
     ///
     /// As [`File::check`](crate::embedding::File::check) and [`Added::code`].
@@ -107,7 +109,10 @@ impl Font {
             return Ok(glyph);
         };
         let number = u32::from(glyph);
-        added.file().check(objects, number)?;
+        // That of a character is checked.
+        if only(text).and_then(|character| added.file().glyph(character)) != Some(glyph) {
+            added.file().check(objects, number)?;
+        }
         let own = codes.entry(index).or_default();
         let code = added.code(objects, (text, number), own)?;
         let _same = own.insert(code, (text.into(), number));
@@ -131,19 +136,32 @@ impl Font {
     }
 
     /// What it has for `character`, in the font at `index`; none where it lacks it.
-    pub(crate) fn letter(&self, character: char, index: usize) -> Option<Letter> {
-        let glyph = match self.face {
-            Face::Added(ref added) => added.file().glyph(character)?,
-            Face::Standard(ref metrics) => {
-                let code = ansi_code(character)?;
-                let _units: i64 = metrics.advance(code)?;
-                code.into()
+    ///
+    /// # Errors
+    ///
+    /// As [`File::check`](crate::embedding::File::check).
+    pub(crate) fn letter(
+        &self,
+        objects: Objects<'_>,
+        character: char,
+        index: usize,
+    ) -> Result<Option<Letter>, PdfError> {
+        let found = match self.face {
+            Face::Added(ref added) => {
+                let glyph = added.file().glyph(character);
+                if let Some(number) = glyph {
+                    added.file().check(objects, number.into())?;
+                }
+                glyph
             }
+            Face::Standard(ref metrics) => ansi_code(character)
+                .filter(|code| metrics.advance(*code).is_some())
+                .map(u16::from),
         };
-        Some(Letter {
+        Ok(found.map(|glyph| Letter {
             font: u32::try_from(index).unwrap_or(u32::MAX),
             glyph,
-        })
+        }))
     }
 
     /// Its name.
@@ -272,6 +290,8 @@ impl Font {
 
 /// A glyph laid out.
 pub(crate) struct Glyph<'text> {
+    /// As [`Shaped::behind`](crate::font_program::shape::Shaped::behind).
+    pub behind: usize,
     /// Its code in its font, once [`Font::code`] gave it.
     pub code: u16,
     /// Its font's index.
@@ -295,6 +315,7 @@ impl<'text> Glyph<'text> {
     /// That of `letter`, which shows `text` and moves on by `units`.
     const fn plain(letter: Letter, text: &'text str, units: i64) -> Self {
         Self {
+            behind: 0,
             code: 0,
             font: letter.font,
             number: letter.glyph,
@@ -446,6 +467,7 @@ impl<'fonts> Shapers<'fonts> {
                 .collect();
             for shaped in shaper.shape(objects, &own)? {
                 glyphs.push(Glyph {
+                    behind: shaped.behind,
                     code: 0,
                     font: index,
                     number: shaped.glyph,
@@ -608,20 +630,23 @@ impl Writer {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::Unsupported`] where none has it or it is [`script::refused`].
-    fn letter(&self, character: char) -> Result<Letter, PdfError> {
-        let mut fonts = self.fonts.iter().enumerate();
-        fonts
-            .find_map(|(index, font)| font.letter(character, index))
-            .filter(|_letter| !script::refused(character))
-            .ok_or_else(|| PdfError::new(ErrorCode::Unsupported, self.operation))
+    /// [`ErrorCode::Unsupported`] where none has it or it is [`script::refused`], else as [`Font::letter`].
+    fn letter(&self, objects: Objects<'_>, character: char) -> Result<Letter, PdfError> {
+        if !script::refused(character) {
+            for (index, font) in self.fonts.iter().enumerate() {
+                if let Some(letter) = font.letter(objects, character, index)? {
+                    return Ok(letter);
+                }
+            }
+        }
+        Err(PdfError::new(ErrorCode::Unsupported, self.operation))
     }
 
     /// `text` laid out.
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::Unsupported`] for a character no font has or one [`script::refused`], [`ErrorCode::InvalidArgument`] where a line starts past [`FARTHEST`], else as [`Font::code`] and [`Shapers::line`].
+    /// [`ErrorCode::Unsupported`] for a character no font has or one [`script::refused`], [`ErrorCode::InvalidArgument`] where a line starts past [`FARTHEST`], else as [`Font::letter`], [`Font::code`] and [`Shapers::line`].
     pub(super) fn lines(&self, objects: Objects<'_>, text: &str) -> Result<Text, PdfError> {
         // At size 0 all fits.
         let limit = self.layout.width.map_or(i128::MAX, |width| {
@@ -639,7 +664,7 @@ impl Writer {
                 .map(|character| {
                     Ok(match known.entry(character) {
                         Entry::Occupied(letter) => *letter.get(),
-                        Entry::Vacant(place) => *place.insert(self.letter(character)?),
+                        Entry::Vacant(place) => *place.insert(self.letter(objects, character)?),
                     })
                 })
                 .collect::<Result<Vec<Letter>, PdfError>>()?;
@@ -848,6 +873,14 @@ pub(super) fn draw(page: &Page, options: &DrawTextOptions) -> Result<(), PdfErro
 /// The font name `given`, Helvetica where empty.
 pub(crate) const fn named(given: &str) -> &str {
     if given.is_empty() { "Helvetica" } else { given }
+}
+
+/// The character `text` is, where it is one.
+pub(crate) fn only(text: &str) -> Option<char> {
+    let mut characters = text.chars();
+    characters
+        .next()
+        .filter(|_first| characters.next().is_none())
 }
 
 /// Where `options` put text, its first baseline at the top; none for a number negative, too large

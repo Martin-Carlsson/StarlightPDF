@@ -187,6 +187,8 @@ impl<'font> Lookup<'font> {
 /// A glyph of shaped text.
 #[derive(Clone, Copy)]
 pub(crate) struct Shaped {
+    /// How many glyphs after the one it marks it is, 0 where it marks none.
+    pub behind: usize,
     /// How many characters it shows, those after the glyph before it.
     pub characters: usize,
     /// Its number.
@@ -297,6 +299,7 @@ impl<'font> Shaper<'font> {
         let kerned = script != LEFTWARD && !self.kerning.is_empty();
         if substitutions.is_empty() && positions.is_empty() && !kerned {
             out.extend(letters.iter().map(|&(_, glyph)| Shaped {
+                behind: 0,
                 characters: 1,
                 glyph,
                 moved: 0,
@@ -379,6 +382,8 @@ impl<'font> Shaper<'font> {
 /// A character's place in a run: the glyph whose text starts with it, if one does.
 #[derive(Clone, Copy, Default)]
 struct Slot {
+    /// As [`Shaped::behind`].
+    behind: usize,
     /// How many characters the glyph shows, 0 where none starts here.
     characters: usize,
     /// Its class in GDEF.
@@ -661,12 +666,14 @@ impl<'font> Walk<'_, 'font> {
 
     /// Appends the glyphs to `out`, each placed from where it would be by the advances alone.
     fn settle(mut self, out: &mut Vec<Shaped>) {
-        let mut pen = 0_i64;
+        let (mut pen, mut before) = (0_i64, 0_usize);
+        // Where each glyph is by the advances alone, and how many are before it.
         let mut pens = Vec::new();
         if self.slots.iter().any(|slot| slot.link.is_some()) {
             for slot in &self.slots {
-                pens.push(pen);
+                pens.push((pen, before));
                 if slot.characters > 0 {
+                    before = before.saturating_add(1);
                     pen = pen
                         .saturating_add(self.width(slot.glyph))
                         .saturating_add(slot.moved.into());
@@ -683,16 +690,22 @@ impl<'font> Walk<'_, 'font> {
             }
             while let Some((own, link)) = chain.pop() {
                 let to = link.place();
-                let [across, up] = self.slots.get(to).map_or([0_i32; 2], |slot| slot.shift);
-                let right = match link {
-                    Link::Cursive(_) => 0_i32,
+                let marked = self.slots.get(to).copied().unwrap_or_default();
+                let [across, up] = marked.shift;
+                let (right, behind) = match link {
+                    Link::Cursive(_) => (0_i32, 0_usize),
                     Link::Mark(_) => {
-                        let [from, base] = [own, to].map(|place| pens.get(place).copied());
-                        let apart = base.unwrap_or(0).saturating_sub(from.unwrap_or(0));
-                        clamped(apart.saturating_add(across.into()))
+                        let [(from, count), (base, first)] =
+                            [own, to].map(|place| pens.get(place).copied().unwrap_or_default());
+                        let apart = base.saturating_sub(from);
+                        (
+                            clamped(apart.saturating_add(across.into())),
+                            count.saturating_sub(first).saturating_add(marked.behind),
+                        )
                     }
                 };
                 if let Some(slot) = self.slots.get_mut(own) {
+                    slot.behind = behind;
                     let [x, y] = slot.shift;
                     slot.shift = [x.saturating_add(right), y.saturating_add(up)];
                 }
@@ -700,6 +713,7 @@ impl<'font> Walk<'_, 'font> {
         }
         let shown = self.slots.iter().filter(|slot| slot.characters > 0);
         out.extend(shown.map(|slot| Shaped {
+            behind: slot.behind,
             characters: slot.characters,
             glyph: slot.glyph,
             moved: slot.moved,
