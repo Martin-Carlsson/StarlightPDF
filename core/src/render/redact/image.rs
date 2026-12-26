@@ -15,8 +15,8 @@ use crate::render::image::{self as images, Unpacked};
 use crate::render::interpret::{Run, content, inline};
 use crate::render::job::Job;
 use crate::render::redact::marks::{self, Mark, Marks};
-use crate::render::redact::stage::Stage;
 use crate::render::redact::{cut, mesh};
+use crate::render::rewrite::stage::Stage;
 
 /// Work of a sample's area, beside testing it against the marks.
 const CELL_WORK: u64 = 8;

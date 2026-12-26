@@ -13,23 +13,21 @@ use crate::page;
 use crate::page::display;
 use crate::part::Leaves;
 use crate::progress::Progress;
-use crate::pull::Pull;
 use crate::render::data::{self, Category, Scope};
 use crate::render::fixed::Fixed;
 use crate::render::geometry::{Area, Matrix, Point};
 use crate::render::interpret::annotations::{NO_ROTATE, upright};
-use crate::render::interpret::content::Joined;
 use crate::render::interpret::state::State;
 use crate::render::interpret::{Caches, Run};
 use crate::render::job::{Job, Pace, WORK_STEP};
-use crate::render::plane::Planes;
 use crate::render::redact::marks::{self, Mark, Marks};
 use crate::render::redact::shared::{self, Ids, Released, held};
-use crate::render::redact::stage::Stage;
-use crate::render::redact::structure;
+use crate::render::redact::structure::wordless;
 use crate::render::redact::walk::{self, Context, Found, Mode};
+use crate::render::rewrite::content::{Parts, rewritten};
+use crate::render::rewrite::stage::Stage;
+use crate::render::rewrite::{self, copy, number, structure};
 use crate::render::surface::Surface;
-use crate::rendering::RenderUsage;
 use crate::store::{Bounds, Objects, Store, allowed, work_limit};
 use crate::syntax::write_name;
 use crate::{ErrorCode, PdfError};
@@ -50,48 +48,6 @@ struct Kept {
     removed: Vec<ObjectId>,
     /// The widgets removed, and their parents.
     widgets: Vec<(ObjectId, Option<ObjectId>)>,
-}
-
-/// Content streams read as [`Joined`] reads them, noting where each ends.
-struct Parts<'run, 'doc, 'ends> {
-    /// The stream being read.
-    current: Option<Joined<'run, 'doc>>,
-    /// Where each stream read ends.
-    ends: &'ends RefCell<Vec<u64>>,
-    /// The streams.
-    items: &'ends [Object],
-    /// The job.
-    job: &'run Job<'doc>,
-    /// The bytes read.
-    read: u64,
-}
-
-impl Pull for Parts<'_, '_, '_> {
-    fn pass(&mut self, _count: u64) -> Result<u64, PdfError> {
-        Ok(0)
-    }
-
-    fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
-        if buf.is_empty() {
-            return Ok(0);
-        }
-        loop {
-            if let Some(part) = self.current.as_mut() {
-                let count = part.pull(buf)?;
-                if count > 0 {
-                    let more = u64::try_from(count).unwrap_or(u64::MAX);
-                    self.read = self.read.saturating_add(more);
-                    return Ok(count);
-                }
-                self.current = None;
-                self.ends.borrow_mut().push(self.read);
-            }
-            let Some(item) = self.items.get(self.ends.borrow().len()) else {
-                return Ok(0);
-            };
-            self.current = Some(part(self.job, item)?);
-        }
-    }
 }
 
 /// A job's objects as a stage changes them.
@@ -289,7 +245,7 @@ pub(crate) fn apply(
         let Some(id) = next else {
             break;
         };
-        let job = job(objects, (overlay, &pace));
+        let job = rewrite::job(objects, (overlay, &pace));
         changed |= redact(&job, (&mut stage, &mut released, &mut widgets), id)?;
         pace.done.set(pace.done.get().saturating_add(1));
         // A root Count below the pages found raises the total.
@@ -303,7 +259,7 @@ pub(crate) fn apply(
     let scan = work.saturating_add(u64::from(count).saturating_mul(SCAN_WORK));
     bounds.work.set(scan);
     pace.checkpoint.set(scan.saturating_sub(WORK_STEP));
-    let job = job(objects, (overlay, &pace));
+    let job = rewrite::job(objects, (overlay, &pace));
     forms::detach(
         &mut Staging {
             job: &job,
@@ -325,7 +281,7 @@ pub(crate) fn apply(
         surface: &mut surface,
     };
     released.release(&mut run, &mut stage)?;
-    stage.commit(&pace.overlay, OPERATION)
+    stage.commit(&pace.overlay, (true, false, &|_edits| Ok(())), OPERATION)
 }
 
 /// Walks the content of the page `id`, `dictionary`, for what `marks` meet: what it found, the
@@ -393,13 +349,7 @@ fn content(
         touched: known.unwrap_or_default(),
     };
     let ends = RefCell::new(Vec::new());
-    let parts = Box::new(Parts {
-        current: None,
-        ends: &ends,
-        items: &items,
-        job,
-        read: 0,
-    });
+    let parts = Box::new(Parts::new(job, &items, &ends));
     let held = Some(visible(job, dictionary)?);
     let mut found = walk::stream(&mut run, &mut cx, parts, Mode::Rewrite, (false, held))?;
     if first && cx.again {
@@ -410,8 +360,10 @@ fn content(
         return content(job, given, (id, dictionary, kept), Some(cx.touched));
     }
     cx.stage.keep();
-    let (rewritten, replaced) = if found.changed() {
-        rewrite(job, cx.stage, (&found, &items, &ends.into_inner()))?
+    let (made, replaced) = if found.changed() {
+        let edits = (&*found.edits.list, found.damaged);
+        let (made, replaced) = rewritten(job, cx.stage, edits, (&items, &ends.into_inner()))?;
+        (Some(made), replaced)
     } else {
         (None, Vec::new())
     };
@@ -426,10 +378,10 @@ fn content(
     if !found.added.is_empty() || !found.removed.is_empty() {
         let shown = shared::appearances(job, kept)?;
         let scope = Rc::clone(&run.scope);
-        let made = walk::resources_with(&mut run, (&scope, &shown), &found, &cx.measured)?;
-        dictionary.set(b"Resources", Some(made));
+        let own = walk::resources_with(&mut run, (&scope, &shown), &found, &cx.measured)?;
+        dictionary.set(b"Resources", Some(own));
     }
-    Ok((found, rewritten, items, overlays))
+    Ok((found, made, items, overlays))
 }
 
 /// Sets the `Contents` of the page `dictionary`: `rewritten` where changed, else its `items`,
@@ -476,36 +428,12 @@ fn filled(
     Ok(())
 }
 
-/// A job of `objects` and `overlay` that paints nothing, paced by `pace`.
-fn job<'job>(
-    objects: Objects<'job>,
-    (overlay, pace): (&Arc<Overlay>, &'job Pace<'job>),
-) -> Job<'job> {
-    Job {
-        area: Area::default(),
-        beside: Cell::new(0),
-        damaged: Cell::new(false),
-        device: Matrix::identity(),
-        known: RefCell::default(),
-        lent: RefCell::default(),
-        objects,
-        overlay: Reading::new(overlay),
-        pace,
-        page: Area::default(),
-        planes: Planes::new(true, OPERATION),
-        refused: Cell::new(false),
-        sharing: Cell::new(false),
-        usage: RenderUsage::Display,
-        work: pace.work,
-    }
-}
-
 /// Draws the overlays of `marks`, whose names `found` adds, and adds them to `released`
 /// (12.5.6.23).
 ///
 /// # Errors
 ///
-/// As [`walk::fresh`].
+/// As [`copy::fresh`].
 fn overlaid(
     run: &Run<'_, '_>,
     marks: &Marks,
@@ -514,11 +442,11 @@ fn overlaid(
     // Each overlay with its origin at its mark's corner (12.5.6.23).
     let mut overlays = String::new();
     for &(shown, corner) in marks.list().iter().filter_map(|mark| mark.overlay.as_ref()) {
-        let name = walk::fresh(run, &mut found.named, Category::XObject)?;
+        let name = copy::fresh(run, walk::PREFIX, &mut found.named, Category::XObject)?;
         overlays.push_str("q 1 0 0 1");
         for value in [corner.across, corner.down] {
             overlays.push(' ');
-            marks::decimal(&mut overlays, value);
+            number::decimal(&mut overlays, value);
         }
         overlays.push_str(" cm ");
         write_name(&mut overlays, &name);
@@ -529,16 +457,6 @@ fn overlaid(
         released.overlay(shown, Rc::clone(&run.scope));
     }
     Ok(overlays)
-}
-
-/// A reader of the content stream `item`, as [`Joined`] reads it.
-///
-/// # Errors
-///
-/// [`ErrorCode::LimitExceeded`] if the list does not fit or past the work limit, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
-fn part<'run, 'doc>(job: &'run Job<'doc>, item: &Object) -> Result<Joined<'run, 'doc>, PdfError> {
-    let listing = data::made(job, Object::Array(vec![item.clone()]), None)?;
-    Ok(Joined::new(job, listing))
 }
 
 /// The normalized `Rect` of `annotation`; none when it has none (7.9.5).
@@ -629,7 +547,7 @@ fn redact(
     // A form a mark touched is one content item, as an annotation is (14.7.5.3).
     kept.parents
         .extend(walked.0.elements.iter().map(|&key| (key, None)));
-    structure::clear(job, stage, &walked.0.struck, &kept.parents)?;
+    structure::clear(job, stage, (&walked.0.struck, &kept.parents), wordless)?;
     structure::moved(job, stage, &walked.0.moved)?;
     widgets.append(&mut kept.widgets);
     // What still refers to them, on any page, finds null (7.3.10).
@@ -653,81 +571,6 @@ fn redact(
     )?;
     stage.set(job, id, dictionary)?;
     Ok(true)
-}
-
-/// The content streams `items`, ending at `ends` as walked, with `found`'s edits made: each
-/// an edit reaches copied, the rest as they are, or one copy of all where damaged; and the
-/// streams of those replaced.
-///
-/// # Errors
-///
-/// [`ErrorCode::Malformed`] for damaged content data, [`ErrorCode::LimitExceeded`] past the room the stage has left or a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
-fn rewrite(
-    job: &Job<'_>,
-    stage: &mut Stage,
-    (found, items, ends): (&Found, &[Object], &[u64]),
-) -> Result<(Option<Vec<Object>>, Vec<Object>), PdfError> {
-    let add = |staged: &mut Stage, bytes: Vec<u8>| -> Result<Object, PdfError> {
-        let mut coded = Object::Stream(Vec::new(), Data::Bytes(Arc::from(bytes)));
-        coded.set(b"Filter", Some(Object::Name(b"FlateDecode".to_vec())));
-        Ok(Object::Reference(staged.add(job, coded)?))
-    };
-    if found.damaged || ends.len() != items.len() {
-        let listing = data::made(job, Object::Array(items.to_vec()), None)?;
-        let all = Box::new(Joined::new(job, listing));
-        let bytes = walk::emit(job, all, (found, 0, u64::MAX), (0, 0), stage.room(job))?;
-        return Ok((Some(vec![add(stage, bytes)?]), streams(job, items)?));
-    }
-    let (mut made, mut replaced) = (Vec::new(), Vec::new());
-    let (mut next, mut reach, mut from) = (0, 0, 0);
-    for (item, &to) in items.iter().zip(ends) {
-        job.spend(1)?;
-        let (mut reached, first, before) = (reach > from, next, reach);
-        while let Some(edit) = found.edits.list.get(next).filter(|edit| edit.from < to) {
-            (reached, reach, next) = (true, reach.max(edit.to), next.saturating_add(1));
-        }
-        if reached {
-            let data = Box::new(part(job, item)?);
-            let bytes = walk::emit(
-                job,
-                data,
-                (found, from, to),
-                (first, before),
-                stage.room(job),
-            )?;
-            made.push(add(stage, bytes)?);
-            replaced.push(item.clone());
-        } else {
-            made.push(item.clone());
-        }
-        from = to;
-    }
-    Ok((Some(made), replaced))
-}
-
-/// The references of `items` but those to an object that reads as no stream, such as a page: no
-/// content stream (7.7.3.3, 7.8.2).
-///
-/// # Errors
-///
-/// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
-fn streams(job: &Job<'_>, items: &[Object]) -> Result<Vec<Object>, PdfError> {
-    let mut found = Vec::new();
-    for item in items {
-        let Object::Reference(id) = *item else {
-            continue;
-        };
-        // What cannot be read may be a stream.
-        let other = match data::resolved(job, Object::Reference(id)) {
-            Ok(read) => !matches!(*read.value(), Object::Stream(..)),
-            Err(error) if error.code() == ErrorCode::Malformed => false,
-            Err(error) => return Err(error),
-        };
-        if !other {
-            found.push(Object::Reference(id));
-        }
-    }
-    Ok(found)
 }
 
 /// The annotation `item`, `value` read from object `id` where one, without its `IRT` and `Popup`

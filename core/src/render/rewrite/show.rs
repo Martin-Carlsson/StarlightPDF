@@ -1,0 +1,82 @@
+//! What an operator that shows text becomes (ISO 32000-2:2020, 9.4.3, 9.4.4).
+
+use crate::render::fixed::Fixed;
+use crate::render::rewrite::number;
+use crate::render::text::Settings;
+use crate::render::text::font::{Code, THOUSAND};
+use crate::syntax::write_string;
+
+/// Fraction digits of a gap: a glyph is a thousand units wide, so more show nowhere, but tell which
+/// widths were added up.
+pub(crate) const DIGITS: u32 = 3;
+
+/// What shows text: the strings and moves of `TJ` arrays, and what is between arrays.
+#[derive(Clone)]
+pub(crate) enum Piece {
+    /// Operators.
+    Between(String),
+    /// A move back, in thousandths of the size.
+    Move(Fixed),
+    /// Codes shown.
+    Shown(Vec<u8>),
+}
+
+/// The move back, in thousandths of `size`, as far as `code` of a font of `divisor` units per
+/// glyph space unit and `spacing` go; none where none goes as far (9.4.3, 9.4.4).
+pub(crate) fn backward(code: &Code, size: Fixed, divisor: Fixed, spacing: Fixed) -> Option<Fixed> {
+    let span = code
+        .advance
+        .times(size)
+        .over(divisor)
+        .unwrap_or_default()
+        .plus(spacing);
+    if span == Fixed::default() {
+        return Some(span);
+    }
+    let thousandths = span.times(THOUSAND).over(size);
+    thousandths.map(|found| Fixed::default().minus(found))
+}
+
+/// What `code` moves on beside its advance in `settings` (9.3.2, 9.3.3).
+pub(crate) const fn spacing(settings: &Settings, code: &Code) -> Fixed {
+    if code.spaced {
+        settings.character.plus(settings.word)
+    } else {
+        settings.character
+    }
+}
+
+/// `pieces` as `TJ` arrays, moves next to each other added up, and what is between.
+pub(crate) fn written(pieces: &[Piece]) -> String {
+    let mut merged: Vec<Piece> = Vec::new();
+    for piece in pieces.iter().cloned() {
+        match (merged.last_mut(), piece) {
+            (Some(&mut Piece::Move(ref mut total)), Piece::Move(more)) => *total = total.plus(more),
+            (_, other) => merged.push(other),
+        }
+    }
+    let mut out = String::new();
+    let mut within = false;
+    for piece in merged {
+        let between = matches!(piece, Piece::Between(_));
+        if within && between {
+            out.push_str("] TJ");
+        }
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        if !within && !between {
+            out.push('[');
+        }
+        within = !between;
+        match piece {
+            Piece::Between(text) => out.push_str(&text),
+            Piece::Move(moved) => number::rounded(&mut out, moved, DIGITS),
+            Piece::Shown(bytes) => write_string(&mut out, &bytes),
+        }
+    }
+    if within {
+        out.push_str("] TJ");
+    }
+    out
+}

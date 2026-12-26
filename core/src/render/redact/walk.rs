@@ -3,13 +3,12 @@
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::rc::Rc;
-use alloc::sync::Arc;
 use core::mem;
 use core::ops::ControlFlow;
 
-use crate::deflate::Deflate;
+use crate::metadata;
 use crate::objects::ObjectId;
-use crate::overlay::{Data, Object};
+use crate::overlay::Object;
 use crate::pull::Pull;
 use crate::render::data::{self, Category, Resolved, Scope};
 use crate::render::fixed::Fixed;
@@ -24,34 +23,23 @@ use crate::render::redact::gap::Gap;
 use crate::render::redact::glyph::{self, Outcome};
 use crate::render::redact::marks::{self, Marks};
 use crate::render::redact::shared;
-use crate::render::redact::stage::Stage;
-use crate::render::redact::stretch::{Kind, Listed, Parameter, Step, Stretch};
-use crate::render::redact::structure::{self, Level};
+use crate::render::redact::stretch::{Kind, Parameter, Step, Stretch};
+use crate::render::redact::structure::told;
 use crate::render::redact::{image, mesh};
+use crate::render::rewrite::content::{Edit, Edits, Listed};
+use crate::render::rewrite::copy::{self, Added, adding, fresh};
+use crate::render::rewrite::number;
+use crate::render::rewrite::stage::Stage;
+use crate::render::rewrite::structure::{self, Level};
 use crate::render::text::{self, Block};
-use crate::syntax::{is_white_space, write_name};
+use crate::syntax::write_name;
 use crate::{ErrorCode, PdfError};
+
+/// What names of resources copies add start with.
+pub(super) const PREFIX: &str = "Redacted";
 
 /// The resource categories copies replace entries of.
 const REPLACED: [&[u8]; 3] = [b"ExtGState", b"Properties", b"XObject"];
-
-/// Keys of a stream copy leaves out: its data is new, and what describes or holds the original
-/// goes (7.3.8.2, 8.10.4, 14.3.2, 14.5, 14.11.7, 14.13).
-const UNFILTERED: [&[u8]; 13] = [
-    b"AF",
-    b"DL",
-    b"DecodeParms",
-    b"F",
-    b"FDecodeParms",
-    b"FFilter",
-    b"Filter",
-    b"Length",
-    b"Metadata",
-    b"OPI",
-    b"PieceInfo",
-    b"PtData",
-    b"Ref",
-];
 
 /// What a walk needs beside the run.
 pub(super) struct Context<'cx> {
@@ -76,7 +64,7 @@ pub(super) struct Context<'cx> {
     pub procedures: BTreeMap<(u32, (u32, u8), i64, i64), Ink>,
     /// What is changed.
     pub stage: &'cx mut Stage,
-    /// The marked content with replacement text a mark touches, by [`Level::number`], as far as known.
+    /// The marked content with replacement text a mark touches, by [`Marking::number`], as far as known.
     pub touched: BTreeSet<u32>,
 }
 
@@ -104,24 +92,11 @@ struct Copy {
     value: Object,
 }
 
-/// A change to a stream: the bytes from `from` to `to` become `text`.
-pub(super) struct Edit {
-    /// The first byte.
-    pub from: u64,
-    /// What they become.
-    pub text: String,
-    /// Past the last byte.
-    pub to: u64,
-}
-
-/// Changes to a stream.
-type Edits = Listed<Edit>;
-
 /// What walking a stream found.
 #[derive(Default)]
 pub(super) struct Found {
-    /// Resources its copy adds: category, name and value.
-    pub added: Vec<(&'static [u8], Vec<u8>, Object)>,
+    /// Resources its copy adds.
+    pub added: Vec<Added>,
     /// Damage ended it.
     pub damaged: bool,
     /// Its changes, in order.
@@ -188,7 +163,7 @@ struct Frame {
     /// The `TL` to add if [`Self::passed`] stays.
     led: Edits,
     /// The marked-content levels open.
-    marked: Vec<Level>,
+    marked: Vec<Marking>,
     /// Whether it changes content or measures it.
     mode: Mode,
     /// A `BT` came in the text object: its lines stay as they are.
@@ -277,7 +252,7 @@ impl Frame {
 
     /// Whether the content is within marked content that structure keeps.
     fn kept(&self) -> bool {
-        self.inside || self.marked.iter().any(Level::kept)
+        self.inside || self.marked.iter().any(Marking::kept)
     }
 
     /// What the operator run draws moves by the leading, `leading`: a reader of the copy has it
@@ -465,6 +440,25 @@ impl Ink {
     }
 }
 
+/// A marked-content level open.
+struct Marking {
+    /// A space after removed glyphs stayed for its replacement text.
+    held: bool,
+    /// The level.
+    level: Level,
+    /// Which of the page's it is, as they are walked; 0 in content only measured.
+    number: u32,
+    /// Its replacement text is more than white space (14.9.4).
+    replaces: bool,
+}
+
+impl Marking {
+    /// Whether structure reads it.
+    const fn kept(&self) -> bool {
+        self.level.id.is_some() || self.level.properties.is_some()
+    }
+}
+
 /// Whether a walk changes content or measures where it paints.
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum Mode {
@@ -644,21 +638,6 @@ fn coloured(
     Ok(None)
 }
 
-/// The stream `owner` with `data`, Flate-coded, and `resources`.
-fn copied(owner: &Object, data: Vec<u8>, resources: Object) -> Object {
-    let entries = data::pairs(owner).map_or_else(Vec::new, |listed| {
-        listed
-            .iter()
-            .filter(|pair| !UNFILTERED.contains(&pair.0.as_slice()))
-            .cloned()
-            .collect()
-    });
-    let mut made = Object::Stream(entries, Data::Bytes(Arc::from(data)));
-    made.set(b"Filter", Some(Object::Name(b"FlateDecode".to_vec())));
-    made.set(b"Resources", Some(resources));
-    made
-}
-
 /// The corners of the rectangle `corners` under `matrix`.
 pub(super) fn corners(matrix: &Matrix, corners: [Fixed; 4]) -> Vec<Point> {
     marks::rectangle(corners)
@@ -687,7 +666,7 @@ fn drawing(
                 touched(run, frame)?;
                 let using = (cx.marks, &mut *cx.stage, &mut cx.meshes);
                 let made = image::inline(run, using, operations)?;
-                Some(made.map_or_else(|| Ok(String::new()), |copy| drawn(run, frame, copy))?)
+                Some(made.map_or_else(|| Ok(String::new()), |copy| draws(run, frame, copy))?)
             } else {
                 inline::pass(run, operations).map(|_named| None)?
             }
@@ -707,83 +686,13 @@ fn drawing(
 ///
 /// # Errors
 ///
-/// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit or when names run out, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
-fn drawn(run: &Run<'_, '_>, frame: &mut Frame, made: ObjectId) -> Result<String, PdfError> {
-    let name = fresh(run, &mut frame.found.named, Category::XObject)?;
-    let mut text = String::new();
-    write_name(&mut text, &name);
-    text.push_str(" Do");
-    frame
-        .found
-        .added
-        .push((b"XObject", name, Object::Reference(made)));
-    Ok(text)
+/// As [`copy::drawn`].
+fn draws(run: &Run<'_, '_>, frame: &mut Frame, made: ObjectId) -> Result<String, PdfError> {
+    let found = &mut frame.found;
+    copy::drawn(run, PREFIX, (&mut found.named, &mut found.added), made)
 }
 
-/// `data`, the bytes `from` up to `to` of what `found` walked, with the edits begun there made,
-/// Flate-coded within `room` bytes; white space at what is gone does not tell how much that was.
-///
-/// Its edits from `first` on begin at `from` or later; those before, written where they begin,
-/// reach `reach`.
-///
-/// # Errors
-///
-/// [`ErrorCode::Malformed`] for damaged data, [`ErrorCode::LimitExceeded`] past `room` bytes or a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
-pub(super) fn emit(
-    job: &job::Job<'_>,
-    data: Box<dyn Pull + '_>,
-    (found, from, to): (&Found, u64, u64),
-    (first, reach): (usize, u64),
-    room: u64,
-) -> Result<Vec<u8>, PdfError> {
-    let outer = job.damaged.get();
-    let mut reader = content::Ending::new(job, data);
-    let rest = found.edits.list.get(first..).unwrap_or_default();
-    let mut edits = rest.iter().take_while(|edit| edit.from < to).peekable();
-    let (mut out, mut buffer, mut plain) = (Vec::new(), vec![0; 0x4000], Vec::new());
-    let mut deflate = Deflate::new(&mut out);
-    // What those begun before replace is skipped here.
-    let (mut at, mut skipped) = (from, from.max(reach));
-    let (mut last, mut gone) = (b'\n', false);
-    loop {
-        let count = reader.pull(&mut buffer)?;
-        if count == 0 {
-            break;
-        }
-        for byte in buffer.get(..count).unwrap_or_default() {
-            while let Some(edit) = edits.next_if(|edit| edit.from <= at) {
-                gone = edit.text.is_empty();
-                if !gone || !is_white_space(last) {
-                    plain.push(b'\n');
-                }
-                plain.extend_from_slice(edit.text.as_bytes());
-                last = plain.last().copied().unwrap_or(last);
-                skipped = skipped.max(edit.to);
-            }
-            if at >= skipped && !(gone && is_white_space(*byte)) {
-                gone = false;
-                last = *byte;
-                plain.push(*byte);
-            }
-            at = at.saturating_add(1);
-        }
-        deflate.write(&plain, &mut out);
-        plain.clear();
-        if u64::try_from(out.len()).unwrap_or(u64::MAX) > room {
-            return Err(job.limit());
-        }
-    }
-    for edit in edits {
-        plain.push(b'\n');
-        plain.extend_from_slice(edit.text.as_bytes());
-    }
-    deflate.write(&plain, &mut out);
-    deflate.finish(&mut out);
-    job.damaged.set(outer);
-    Ok(out)
-}
-
-/// The marked-content level `level` closed: where content a mark meets is in it, its property
+/// The marked-content level `marking` closed: where content a mark meets is in it, its property
 /// list without its words, and its `MCID` struck (14.6, 14.7.4.4, 14.9.3 to 14.9.5).
 ///
 /// # Errors
@@ -793,46 +702,35 @@ fn ended(
     run: &Run<'_, '_>,
     cx: &mut Context<'_>,
     frame: &mut Frame,
-    level: Level,
+    marking: Marking,
 ) -> Result<(), PdfError> {
-    if level.touched && level.replaces {
-        cx.again |= level.held;
-        let _new: bool = cx.touched.insert(level.number);
+    let mut level = marking.level;
+    if level.touched && marking.replaces {
+        cx.again |= marking.held;
+        let _new: bool = cx.touched.insert(marking.number);
     }
     let listed = match (level.name.as_deref(), level.properties.as_ref()) {
         (Some(key), Some(list)) => listed(run, cx, key, list)?,
         _ => None,
     };
-    let named = level.name.map(|key| (&b"Properties"[..], key));
-    let mut rewritten = level
-        .properties
-        .filter(|_list| level.touched && frame.mode == Mode::Rewrite);
+    let named = level.name.take().map(|key| (&b"Properties"[..], key));
     if level.touched
         && let (Some(key), Some(id)) = (cx.parents, level.id)
     {
         frame.found.struck.push((key, id));
     }
-    // Visibility goes by an optional content object, so it keeps its number (8.11.3.2, 8.11.4).
-    if let Some(list) = rewritten.as_ref()
-        && let Some(id) = list.id()
-        && level.tag == b"OC"
-    {
-        let held = cx.stage.get(run.job, id)?;
-        if structure::worded(&held) {
-            cx.stage.set(run.job, id, structure::stripped(&held))?;
+    let relisted = match level.properties.take() {
+        Some(list) if level.touched && frame.mode == Mode::Rewrite => {
+            structure::relisted(run.job, cx.stage, (&level, &list), &told())?
         }
-        rewritten = None;
-    }
-    let Some(list) = rewritten else {
+        Some(_) | None => None,
+    };
+    let Some((mut text, made)) = relisted else {
         let _new: Option<bool> = named.map(|entry| frame.found.used.insert(entry));
         cx.drawn.extend(listed);
         return Ok(());
     };
     frame.found.lists.extend(listed);
-    let mut text = String::new();
-    write_name(&mut text, &level.tag);
-    text.push(' ');
-    let made = structure::stripped(list.value());
     if let Some(entry) = named {
         frame.replaced.push(entry);
         let copy = Copy {
@@ -943,43 +841,14 @@ fn form(
         left_out(job, frame, found)?;
         return Ok(Copied::Out);
     }
-    let reopened = data::open(job, &mut run.caches.streams, found)?;
-    let bytes = emit(
-        job,
-        reopened,
-        (&walked, 0, u64::MAX),
-        (0, 0),
-        cx.stage.room(job),
-    )?;
-    let own = resources_with(run, (&inner, &[]), &walked, &cx.measured)?;
-    let made = cx.stage.add(job, copied(owner, bytes, own))?;
+    let made = copy::form(run, cx.stage, (found, &walked.edits.list), |inside| {
+        resources_with(inside, (&inner, &[]), &walked, &cx.measured)
+    })?;
     if let Some(reached) = id {
         let keys = element.into_iter().chain(own_parents).collect();
         frame.found.moved.push((reached, Some(made), keys));
     }
     Ok(Copied::Made(made))
-}
-
-/// A name of `category` that `run`'s resources lack, numbered past `named`, which becomes its
-/// number.
-///
-/// # Errors
-///
-/// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit or when names run out, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
-pub(super) fn fresh(
-    run: &Run<'_, '_>,
-    named: &mut u32,
-    category: Category,
-) -> Result<Vec<u8>, PdfError> {
-    let job = run.job;
-    while let Some(number) = named.checked_add(1) {
-        *named = number;
-        let name = format!("Redacted{number}").into_bytes();
-        if data::named(job, &run.scope, category, &name)?.is_none() {
-            return Ok(name);
-        }
-    }
-    Err(job.limit())
 }
 
 /// `gs` of the `ExtGState` resource `key`: its parameters, and its soft mask's group walked as a
@@ -1078,7 +947,7 @@ pub(super) fn joined(area: Option<[Fixed; 4]>, more: [Fixed; 4]) -> [Fixed; 4] {
 /// Sets the leading `leading` before the operator at `at` (9.3.1).
 fn led(at: u64, leading: Fixed) -> Edit {
     let mut text = String::new();
-    marks::decimal(&mut text, leading);
+    number::decimal(&mut text, leading);
     text.push_str(" TL ");
     Edit {
         from: at,
@@ -1133,8 +1002,8 @@ fn marked(
 ) -> Result<(), PdfError> {
     match name {
         b"EMC" => match frame.marked.pop() {
-            Some(level) => {
-                ended(run, cx, frame, level)?;
+            Some(marking) => {
+                ended(run, cx, frame, marking)?;
                 frame.note(run.job, Kind::Unmark)?;
             }
             None => run.job.warn("14.6", "EMC without BMC or BDC")?,
@@ -1152,15 +1021,28 @@ fn marked(
             if frame.marked.len() >= job::SAVED {
                 return Err(run.job.limit());
             }
-            let mut level = structure::level(run, name, operands, frame.span)?;
+            let level = structure::level(run, (name, operands), frame.span, &told())?;
+            let mut marking = Marking {
+                held: false,
+                level,
+                number: 0,
+                replaces: false,
+            };
+            if let Some(list) = marking.level.properties.as_ref()
+                && let Object::String(ref text) =
+                    *data::entry(run.job, list.value(), b"ActualText")?.value()
+            {
+                marking.replaces =
+                    metadata::text(text).contains(|shown: char| !shown.is_whitespace());
+            }
             if frame.mode == Mode::Rewrite {
                 cx.levels = cx.levels.saturating_add(1);
-                level.number = cx.levels;
-                level.touched = level.replaces && cx.touched.contains(&level.number);
+                marking.number = cx.levels;
+                marking.level.touched = marking.replaces && cx.touched.contains(&marking.number);
             }
-            let kept = level.id.is_some();
+            let kept = marking.level.id.is_some();
             frame.found.ink.paints |= kept;
-            frame.marked.push(level);
+            frame.marked.push(marking);
             frame.note(run.job, Kind::Mark(kept))?;
         }
         _ => {}
@@ -1384,7 +1266,7 @@ fn renamed(
     let name = if let Some(known) = frame.renamed.get(&key) {
         known.clone()
     } else {
-        let name = fresh(run, &mut frame.found.named, Category::Pattern)?;
+        let name = fresh(run, PREFIX, &mut frame.found.named, Category::Pattern)?;
         let mut copy = pattern.small(run.job)?;
         copy.set(b"Shading", Some(Object::Reference(made)));
         frame.found.added.push((b"Pattern", name.clone(), copy));
@@ -1438,11 +1320,7 @@ pub(super) fn resources_with(
 ) -> Result<Object, PdfError> {
     let job = run.job;
     let base = scope.resources.value();
-    let mut made = if matches!(*base, Object::Dictionary(_)) {
-        base.clone()
-    } else {
-        Object::Dictionary(Vec::new())
-    };
+    let mut made = base.clone();
     let direct = |owner: &Object, key: &[u8]| {
         job.overlay
             .direct(job.objects, owner.get(key).unwrap_or(Object::Null))
@@ -1483,15 +1361,7 @@ pub(super) fn resources_with(
             .collect();
         made.set(key, Some(Object::Dictionary(kept)));
     }
-    for &(key, ref name, ref value) in &found.added {
-        let mut category = direct(&made, key)?;
-        if !matches!(category, Object::Dictionary(_)) {
-            category = Object::Dictionary(Vec::new());
-        }
-        category.set(name, Some(value.clone()));
-        made.set(key, Some(category));
-    }
-    Ok(made)
+    adding(job, made, &found.added)
 }
 
 /// `q`, or `Q` (8.4.2).
@@ -1612,7 +1482,7 @@ fn shaded(
                 if let Some(known) = frame.renamed.get(&reused) {
                     name.clone_from(known);
                 } else {
-                    name = fresh(run, &mut frame.found.named, Category::Shading)?;
+                    name = fresh(run, PREFIX, &mut frame.found.named, Category::Shading)?;
                     let value = Object::Reference(made);
                     frame.found.added.push((b"Shading", name.clone(), value));
                     let _none: Option<Vec<u8>> = frame.renamed.insert(reused, name.clone());
@@ -1644,7 +1514,7 @@ fn showing(
         run.state.text.character = character;
         let values = [(word, " Tw "), (character, " Tc ")];
         for (text, (value, operator)) in before.iter_mut().zip(values) {
-            marks::decimal(text, value);
+            number::decimal(text, value);
             text.push_str(operator);
         }
     }
@@ -1683,9 +1553,9 @@ fn showing(
     // Kept as it was where the operator fails.
     let mut gap = frame.gap.clone();
     let mut replaces = false;
-    for level in &mut frame.marked {
-        let own = level.replaces && !level.touched;
-        level.held |= own && gap.is_open();
+    for marking in &mut frame.marked {
+        let own = marking.replaces && !marking.level.touched;
+        marking.held |= own && gap.is_open();
         replaces |= own;
     }
     let given = (&*items, replaces);
@@ -1866,8 +1736,8 @@ pub(super) fn stream(
     let end = !frame.found.damaged;
     frame.settle(job, &[], end)?;
     frame.found.marked = frame.marked.len();
-    while let Some(level) = frame.marked.pop() {
-        ended(run, cx, &mut frame, level)?;
+    while let Some(marking) = frame.marked.pop() {
+        ended(run, cx, &mut frame, marking)?;
     }
     let gone = replaced(job, &mut frame)?;
     let stays = |from: u64| {
@@ -1877,7 +1747,7 @@ pub(super) fn stream(
     for copy in mem::take(&mut frame.copies).list {
         let (from, to) = copy.span;
         if stays(from) {
-            let name = fresh(run, &mut frame.found.named, copy.category.1)?;
+            let name = fresh(run, PREFIX, &mut frame.found.named, copy.category.1)?;
             let mut text = copy.before;
             write_name(&mut text, &name);
             text.push_str(copy.operator);
@@ -1969,8 +1839,8 @@ fn text_ended(run: &Run<'_, '_>, frame: &mut Frame) -> Result<Option<String>, Pd
 fn touched(run: &Run<'_, '_>, frame: &mut Frame) -> Result<(), PdfError> {
     run.job
         .spend(u64::try_from(frame.marked.len()).unwrap_or(u64::MAX))?;
-    for level in &mut frame.marked {
-        level.touched = true;
+    for marking in &mut frame.marked {
+        marking.level.touched = true;
     }
     frame.found.touched |= frame.inside;
     Ok(())
@@ -2163,5 +2033,5 @@ fn xobject(
         }
     };
     frame.replaced.push(entry);
-    drawn(run, frame, copied).map(Some)
+    draws(run, frame, copied).map(Some)
 }

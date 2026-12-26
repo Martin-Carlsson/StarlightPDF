@@ -15,9 +15,10 @@ use crate::render::data::{self, Category, Resolved, Scope};
 use crate::render::interpret::content::{self, Joined};
 use crate::render::interpret::{Run, inline};
 use crate::render::job::{self, Job};
-use crate::render::redact::stage::Stage;
-use crate::render::redact::structure;
+use crate::render::redact::structure::told;
 use crate::render::redact::walk::Found;
+use crate::render::rewrite::stage::Stage;
+use crate::render::rewrite::structure::stripped;
 use crate::{ErrorCode, PdfError};
 
 /// The dictionaries between an object holding a property list directly and the list, by how
@@ -487,7 +488,7 @@ impl Released {
             let Some((depth, ref name)) = *list else {
                 // A list keeps its number, which may be named elsewhere.
                 let made = if self.lists.contains(&(number, generation)) {
-                    structure::stripped(&stage.get(job, id)?)
+                    stripped(&stage.get(job, id)?, &told())
                 } else {
                     Object::Null
                 };

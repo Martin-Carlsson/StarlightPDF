@@ -10,16 +10,17 @@ use crate::render::fixed::Fixed;
 use crate::render::geometry::{Matrix, Point};
 use crate::render::interpret::{self, Run};
 use crate::render::job;
-use crate::render::redact::gap::{self, Closed, Gap, Place};
-use crate::render::redact::marks::{self, Marks};
-use crate::render::redact::stage::Stage;
-use crate::render::redact::walk::{self, Context, Edit, Ink, Mode};
+use crate::render::redact::gap::{Closed, Gap, Place};
+use crate::render::redact::marks::Marks;
+use crate::render::redact::walk::{self, Context, Ink, Mode};
 use crate::render::redact::{cut, mesh};
+use crate::render::rewrite::content::Edit;
+use crate::render::rewrite::show::{Piece, backward, spacing, written};
+use crate::render::rewrite::stage::Stage;
 use crate::render::stroke::Join;
 use crate::render::text::font::{Code, THOUSAND};
 use crate::render::text::type3::Procedures;
-use crate::render::text::{self, Block, Font, Settings};
-use crate::syntax::write_string;
+use crate::render::text::{self, Block, Font};
 use crate::{ErrorCode, PdfError};
 
 /// Work of a glyph.
@@ -185,33 +186,6 @@ impl Outcome {
         }
         Ok(())
     }
-}
-
-/// What shows text: the strings and moves of `TJ` arrays, and what is between arrays.
-#[derive(Clone)]
-enum Piece {
-    /// Operators.
-    Between(String),
-    /// A move back, in thousandths of the size.
-    Move(Fixed),
-    /// Codes shown.
-    Shown(Vec<u8>),
-}
-
-/// The move back, in thousandths of `size`, as far as `code` of a font of `divisor` units per
-/// glyph space unit and `spacing` go; none where none goes as far (9.4.3, 9.4.4).
-fn backward(code: &Code, size: Fixed, divisor: Fixed, spacing: Fixed) -> Option<Fixed> {
-    let span = code
-        .advance
-        .times(size)
-        .over(divisor)
-        .unwrap_or_default()
-        .plus(spacing);
-    if span == Fixed::default() {
-        return Some(span);
-    }
-    let thousandths = span.times(THOUSAND).over(size);
-    thousandths.map(|found| Fixed::default().minus(found))
 }
 
 /// A code of `shown` that moves as far at size 0 as one of `length` bytes, `spaced` or not, and is
@@ -562,48 +536,4 @@ fn spaces(
     };
     let ink = procedure(run, cx, (procedures, shown.id()), id)?;
     Ok(!ink.all && ink.area.is_none())
-}
-
-/// What `code` moves on beside its advance in `settings` (9.3.2, 9.3.3).
-const fn spacing(settings: &Settings, code: &Code) -> Fixed {
-    if code.spaced {
-        settings.character.plus(settings.word)
-    } else {
-        settings.character
-    }
-}
-
-/// `pieces` as `TJ` arrays, moves next to each other added up, and what is between.
-fn written(pieces: &[Piece]) -> String {
-    let mut merged: Vec<Piece> = Vec::new();
-    for piece in pieces.iter().cloned() {
-        match (merged.last_mut(), piece) {
-            (Some(&mut Piece::Move(ref mut total)), Piece::Move(more)) => *total = total.plus(more),
-            (_, other) => merged.push(other),
-        }
-    }
-    let mut out = String::new();
-    let mut within = false;
-    for piece in merged {
-        let between = matches!(piece, Piece::Between(_));
-        if within && between {
-            out.push_str("] TJ");
-        }
-        if !out.is_empty() {
-            out.push(' ');
-        }
-        if !within && !between {
-            out.push('[');
-        }
-        within = !between;
-        match piece {
-            Piece::Between(text) => out.push_str(&text),
-            Piece::Move(number) => marks::rounded(&mut out, number, gap::DIGITS),
-            Piece::Shown(bytes) => write_string(&mut out, &bytes),
-        }
-    }
-    if within {
-        out.push_str("] TJ");
-    }
-    out
 }

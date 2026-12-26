@@ -17,7 +17,7 @@ use crate::render::interpret::state::Fill;
 use crate::render::job::Job;
 use crate::render::redact::marks::{self, Marks};
 use crate::render::redact::shared::held;
-use crate::render::redact::stage::Stage;
+use crate::render::rewrite::stage::Stage;
 use crate::render::shading::{self, Reading, Writing, top};
 use crate::{ErrorCode, PdfError};
 

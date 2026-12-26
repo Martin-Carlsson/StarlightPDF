@@ -1,11 +1,11 @@
-//! What a redaction changes, held until all of it is known, then set at once.
+//! What a redaction or an edit changes, held until all of it is known, then set at once.
 
 use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
 
 use crate::PdfError;
 use crate::objects::ObjectId;
-use crate::overlay::{Data, Object, Overlay, Reading};
+use crate::overlay::{Data, Embed, Object, Overlay, Reading};
 use crate::render::data;
 use crate::render::job::Job;
 
@@ -14,7 +14,7 @@ type Past = (u64, BTreeMap<u32, Option<(u16, Object)>>);
 
 /// Objects changed and added, not yet in the overlay.
 #[derive(Default)]
-pub(super) struct Stage {
+pub(crate) struct Stage {
     /// About the bytes they hold.
     bytes: u64,
     /// The streams added, by dictionary and data, so that one made again is shared.
@@ -31,7 +31,7 @@ impl Stage {
     /// # Errors
     ///
     /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when numbers run out or past the decoded limit, [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object, [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
-    pub(super) fn add(&mut self, job: &Job<'_>, object: Object) -> Result<ObjectId, PdfError> {
+    pub(crate) fn add(&mut self, job: &Job<'_>, object: Object) -> Result<ObjectId, PdfError> {
         let key = if let Object::Stream(ref entries, Data::Bytes(ref bytes)) = object {
             let mut text = String::new();
             Object::Dictionary(entries.clone()).syntax(&mut text);
@@ -51,13 +51,18 @@ impl Stage {
         Ok(id)
     }
 
-    /// Sets them all in `reading`'s overlay at once; [`crate::ErrorCode::StaleHandle`] once it changed.
+    /// Sets them all in `reading`'s overlay at once, `how` as [`Reading::commit`] takes it.
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the overlay changed.
-    pub(super) fn commit(self, reading: &Reading, operation: &'static str) -> Result<(), PdfError> {
-        reading.commit(self.objects, operation)
+    /// As [`Reading::commit`].
+    pub(crate) fn commit(
+        self,
+        reading: &Reading,
+        how: (bool, bool, &Embed<'_>),
+        operation: &'static str,
+    ) -> Result<(), PdfError> {
+        reading.commit(self.objects, how, operation)
     }
 
     /// Object `id` as staged, else as `overlay` has it.
@@ -65,7 +70,7 @@ impl Stage {
     /// # Errors
     ///
     /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
-    pub(super) fn get(&self, job: &Job<'_>, id: ObjectId) -> Result<Object, PdfError> {
+    pub(crate) fn get(&self, job: &Job<'_>, id: ObjectId) -> Result<Object, PdfError> {
         let overlay: &Overlay = &job.overlay;
         match self.objects.get(&id.number) {
             Some(&(generation, ref object)) if generation == id.generation => Ok(object.clone()),
@@ -74,12 +79,12 @@ impl Stage {
     }
 
     /// [`Self::undo`] is not needed any more.
-    pub(super) fn keep(&mut self) {
+    pub(crate) fn keep(&mut self) {
         self.past = None;
     }
 
     /// The bytes more that fit within the decoded limit.
-    pub(super) fn room(&self, job: &Job<'_>) -> u64 {
+    pub(crate) fn room(&self, job: &Job<'_>) -> u64 {
         job.objects.decoded_limit().saturating_sub(self.bytes)
     }
 
@@ -89,7 +94,7 @@ impl Stage {
     /// # Errors
     ///
     /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the decoded limit, [`ErrorCode::Malformed`](crate::ErrorCode::Malformed), [`ErrorCode::Io`](crate::ErrorCode::Io), [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded), [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported), [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) reading its generation.
-    pub(super) fn set(
+    pub(crate) fn set(
         &mut self,
         job: &Job<'_>,
         id: ObjectId,
@@ -123,12 +128,12 @@ impl Stage {
     }
 
     /// [`Self::undo`] goes back to here.
-    pub(super) fn start(&mut self) {
+    pub(crate) fn start(&mut self) {
         self.past = Some((self.bytes, BTreeMap::new()));
     }
 
     /// Nothing was staged since [`Self::start`].
-    pub(super) fn undo(&mut self) {
+    pub(crate) fn undo(&mut self) {
         let Some((bytes, past)) = self.past.take() else {
             return;
         };

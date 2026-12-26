@@ -4,13 +4,11 @@ use crate::PdfError;
 use crate::objects::ObjectId;
 use crate::overlay::{Object, Overlay};
 use crate::render::fixed::Fixed;
-use crate::render::geometry::{Matrix, Point};
+use crate::render::geometry::Point;
 use crate::render::job::Job;
 use crate::render::redact::walk;
+use crate::render::rewrite::number;
 use crate::store::Objects;
-
-/// The fraction digits a number is written to; its last tells how sums and products rounded.
-const DIGITS: u32 = 10;
 
 /// The most areas a leaf of [`Marks`]' tree holds.
 const LEAF: usize = 4;
@@ -181,20 +179,6 @@ fn built(areas: &mut [Entry], nodes: &mut Vec<[Fixed; 4]>, node: usize, across: 
     }
 }
 
-/// Appends the terms of `matrix`, a product or sum of others: they tell nothing of how those
-/// rounded, and move nothing that shows.
-pub(super) fn combined(out: &mut String, matrix: &Matrix) {
-    let [first, second, third, fourth, across, down] = matrix.terms;
-    for term in [first, second, third, fourth] {
-        rounded(out, term, 8);
-        out.push(' ');
-    }
-    for term in [across, down] {
-        summed(out, term);
-        out.push(' ');
-    }
-}
-
 /// Twice the signed area of the triangle `origin`, `first`, `second`, in squared bits.
 pub(super) fn cross(origin: Point, first: Point, second: Point) -> i128 {
     let along = |to: Point| {
@@ -205,11 +189,6 @@ pub(super) fn cross(origin: Point, first: Point, second: Point) -> i128 {
     };
     let ((ax, ay), (bx, by)) = (along(first), along(second));
     ax.saturating_mul(by).saturating_sub(ay.saturating_mul(bx))
-}
-
-/// Appends `value` in decimal, to [`DIGITS`] fraction digits.
-pub(super) fn decimal(out: &mut String, value: Fixed) {
-    rounded(out, value, DIGITS);
 }
 
 /// The box of `points`: left, bottom, right and top; none where there are none.
@@ -235,7 +214,7 @@ pub(super) fn fill(marks: &[Mark]) -> String {
         out.push('q');
         for value in &mark.color {
             out.push(' ');
-            decimal(&mut out, *value);
+            number::decimal(&mut out, *value);
         }
         out.push(' ');
         out.push_str(operator);
@@ -243,7 +222,7 @@ pub(super) fn fill(marks: &[Mark]) -> String {
             for (at, point) in area.iter().enumerate() {
                 for value in [point.across, point.down] {
                     out.push(' ');
-                    decimal(&mut out, value);
+                    number::decimal(&mut out, value);
                 }
                 out.push_str(if at == 0 { " m" } else { " l" });
             }
@@ -427,29 +406,6 @@ pub(super) fn rectangle(corners: [Fixed; 4]) -> Vec<Point> {
         .to_vec()
 }
 
-/// Appends `value` in decimal, to `digits` fraction digits, 18 at most.
-pub(super) fn rounded(out: &mut String, value: Fixed, digits: u32) {
-    let unit = 10_u128.saturating_pow(digits);
-    let bits = i128::from(value.bits());
-    let scaled = bits
-        .unsigned_abs()
-        .saturating_mul(unit)
-        .saturating_add(1 << 31_u32)
-        >> 32_u32;
-    let whole = scaled.checked_div(unit).unwrap_or_default();
-    let fraction = scaled.checked_rem(unit).unwrap_or_default();
-    if bits < 0 && scaled > 0 {
-        out.push('-');
-    }
-    out.push_str(&whole.to_string());
-    if fraction > 0 {
-        let width = usize::try_from(digits).unwrap_or_default();
-        let shown = format!("{fraction:0width$}");
-        out.push('.');
-        out.push_str(shown.trim_end_matches('0'));
-    }
-}
-
 /// The least and most of `polygon` along `axis`.
 fn span(polygon: &[Point], axis: (i64, i64)) -> (i128, i128) {
     let (ax, ay) = (i128::from(axis.0), i128::from(axis.1));
@@ -461,11 +417,6 @@ fn span(polygon: &[Point], axis: (i64, i64)) -> (i128, i128) {
         found = (found.0.min(along), found.1.max(along));
     }
     found
-}
-
-/// Appends `value`, a sum of distances, as [`combined`] does.
-pub(super) fn summed(out: &mut String, value: Fixed) {
-    rounded(out, value, 5);
 }
 
 /// Whether the insides of the boxes `first` and `second` may overlap: neither ends before the
