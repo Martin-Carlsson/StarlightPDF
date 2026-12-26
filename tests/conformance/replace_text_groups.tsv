@@ -1,0 +1,17 @@
+# operation	arguments	expected
+# replace_text as replace_text.tsv says. With regex, $1, ${name} and $$ are a match's groups and a dollar, as in the
+#   regex crate's Captures::expand; without, themselves
+# Courier, 6 wide a character in 10 points. By number, by name, and all of the match
+replace_text	-	text=Ada Byron	font=Courier	font_size=10	replace	query=(ada) (byron)	regex	replacement=$2, $1	read=blocks	unit=Line	1 U+0042+U+0079+U+0072+U+006F+U+006E+U+002C+U+0020+U+0041+U+0064+U+0061 0 0 60 10.52
+replace_text	-	text=Ada Byron	font=Courier	font_size=10	replace	query=(?P<first>ada) (?P<last>byron)	regex	replacement=${last}, ${first}	read=blocks	unit=Line	1 U+0042+U+0079+U+0072+U+006F+U+006E+U+002C+U+0020+U+0041+U+0064+U+0061 0 0 60 10.52
+replace_text	-	text=Ada Byron	font=Courier	font_size=10	replace	query=byron	regex	replacement=[$0]	read=blocks	unit=Line	1 U+0041+U+0064+U+0061+U+0020+U+005B+U+0042+U+0079+U+0072+U+006F+U+006E+U+005D 0 0 66 10.52
+# A dollar, then a group; the longest name counts, and one the expression lacks is empty; a dollar no name follows is itself
+replace_text	-	text=Ada 5	font=Courier	font_size=10	replace	query=(\\d)	regex	replacement=$$$1	read=blocks	unit=Line	1 U+0041+U+0064+U+0061+U+0020+U+0024+U+0035 0 0 36 10.52
+replace_text	-	text=Ada 5	font=Courier	font_size=10	replace	query=(\\d)	regex	replacement=[$1a${1}a]	read=blocks	unit=Line	1 U+0041+U+0064+U+0061+U+0020+U+005B+U+0035+U+0061+U+005D 0 0 48 10.52
+replace_text	-	text=Ada 5	font=Courier	font_size=10	replace	query=(\\d)	regex	replacement=$.$1	read=blocks	unit=Line	1 U+0041+U+0064+U+0061+U+0020+U+0024+U+002E+U+0035 0 0 42 10.52
+# A group matches where the match stands in the text: \B before the b of ab, not before the second; a group with no part is empty
+replace_text	-	text=ab b	font=Courier	font_size=10	replace	query=(\\Bb)|b	regex	replacement=[$1]	read=blocks	unit=Line	2 U+0061+U+005B+U+0062+U+005D+U+0020+U+005B+U+005D 0 0 42 10.52
+# The text is that of NFKC (UAX #15): of U+FB01, whole, as search.tsv has ligature.pdf, a group is f
+replace_text	tests/corpus/search/ligature.pdf	query=(f)i	regex	replacement=$1$1	read=blocks	unit=Character	1 U+006F 20 92 5 10;U+0066 25 92 5 10;U+0066 30 92 5 10;U+0063 35 92 5 10;U+0065 40 92 5 10
+# As written
+replace_text	-	text=Ada 5	font=Courier	font_size=10	replace	query=5	replacement=$1${name}$$	read=blocks	unit=Line	1 U+0041+U+0064+U+0061+U+0020+U+0024+U+0031+U+0024+U+007B+U+006E+U+0061+U+006D+U+0065+U+007D+U+0024+U+0024 0 0 90 10.52

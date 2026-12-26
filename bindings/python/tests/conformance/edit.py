@@ -46,6 +46,7 @@ from conformance.draw import (
     attempt,
     blank,
     resaved,
+    unescaped,
 )
 from conformance.fonts import values
 from conformance.redact import (
@@ -60,6 +61,7 @@ from conformance.redact import (
     snapshot,
 )
 from conformance.render import render_options, shown_at
+from conformance.search import listed
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator
@@ -75,11 +77,14 @@ READS = {
     "object": {"at"},
     "pixels": {"except"},
     "render": {"fit"},
+    "search": {"find"},
     "text": {"reading_order"},
 }
-NEEDS = {"at", "unit"}
+NEEDS = {"at", "find", "unit"}
+# Of a new document.
+BLANK = SIZE | {"page_count"}
 # Of a case; its other keys are a draw's or an edit's.
-CASE = OPEN | SIZE | {"index", "read"} | set[str]().union(*READS.values())
+CASE = OPEN | BLANK | {"index", "read"} | set[str]().union(*READS.values())
 # The entries of a property list that `read=marked` gives.
 PROPERTIES = ("MCID", "ActualText", "E")
 # A subset tag but the corpus files' own (ISO 32000-2:2020, 9.9.2).
@@ -172,13 +177,21 @@ def requested(args: list[str]) -> Request:
     """Return the request of `args`: any draws, before `edit`, and the edits."""
     path, *options = args
     shared = [arg for arg in options if arg.partition("=")[0] in CASE]
-    given = parse(shared, CASE, set(), {"read": one_of(set(READS))})
+    grammar: dict[str, Callable[[str], object]] = {
+        "find": unescaped,
+        "page_count": integer,
+        "read": one_of(set(READS)),
+    }
+    given = parse(shared, CASE, set(), grammar)
     way = given.get("read", "")
     own = READS.get(way, set())
     others = set[str]().union(*READS.values()) - own
-    barred = others | ({"index"} if path == "-" else SIZE)
+    if path != "-":
+        others |= BLANK
+    elif "page_count" not in given:
+        others |= {"index"}
     at = options.index("edit") if "edit" in options else None
-    if barred & given.keys() or not own & NEEDS <= given.keys() or at == 0:
+    if others & given.keys() or not own & NEEDS <= given.keys() or at == 0:
         msg = "keys that do not go together"
         raise ValueError(msg)
     if at is None:
@@ -188,14 +201,15 @@ def requested(args: list[str]) -> Request:
 
 
 def begun(path: str, request: Request) -> starlightpdf.Document:
-    """Open the PDF at `path`, or make a new one of one page for `-`, and draw.
+    """Open the PDF at `path`, or make a new one of `page_count=` pages for `-`; draw.
 
     A new document, or one drawn on, is saved and opened again.
     """
     given = request.given
     if path == "-":
         document = starlightpdf.Document.create(policy_of(given))
-        blank(document, given)
+        for _ in range(integer(given.get("page_count", "1"))):
+            blank(document, given)
     else:
         document = open_document(source("bytes", path), given)
     page = document.page(index=integer(given.get("index", "0")))
@@ -229,6 +243,19 @@ def edit_text(args: list[str], expected: str) -> str:
             own.edit_text(**cast("EditOptions", chosen(each, EDIT_VALUES)))
 
         attempt(document, expected.partition(" ")[0], call, ("", "Incremental"))
+    return read_saved(document, given, before, expected)
+
+
+def read_saved(
+    document: starlightpdf.Document,
+    given: dict[str, str],
+    before: decode.Image | None,
+    expected: str,
+) -> str:
+    """Read `read=` of `document` saved, alike after a rewrite and an incremental save.
+
+    Its page rendered as `before` before the edits.
+    """
     kept = {key: value for key, value in given.items() if key in {"cmaps", "password"}}
     strict = kept | {"strict": ""}
 
@@ -272,6 +299,7 @@ def shown(
         "object": reached,
         "pixels": pixels,
         "render": lambda: shown_at(saved, index, render_options(given), expected),
+        "search": lambda: listed(saved.search(query=unescaped(given["find"]))),
         "text": lambda: TAG.sub("[TAG+", spans(saved, given | at, lambda: None)),
     }
     return reads[given.get("read", "")]()

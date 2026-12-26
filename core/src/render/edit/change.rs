@@ -1,33 +1,36 @@
-//! What of a box's text a new text changes.
+//! What of a page's text a new text changes.
 
+use alloc::borrow::Cow;
 use core::ops::Range;
 
-use crate::render::edit::OPERATION;
+use crate::drawing::is_control;
+use crate::render::data::wide;
 use crate::render::edit::request::{Request, is_backward};
 use crate::render::edit::view::View;
 use crate::render::fixed::Fixed;
 use crate::render::grouping::{Glyph, Item, LineGroup, push};
 use crate::render::job::Job;
+use crate::render::search::{Cover, TEXT_WORK};
 use crate::store::Held;
 use crate::{ErrorCode, PdfError};
 
-/// What changes of a box's text.
+/// What changes of a page's text.
 pub(super) struct Change<'text> {
-    /// The box's text.
+    /// The text chosen, in order.
     pub elements: Vec<Element>,
-    /// What comes in.
-    pub insert: Option<Insert<'text>>,
-    /// The elements that go.
-    pub replaced: Range<usize>,
+    /// What comes in, in order.
+    pub inserts: Vec<Insert<'text>>,
 }
 
-/// A part of a box's text.
+/// A part of the text chosen.
 #[derive(Clone, Copy)]
 pub(super) struct Element {
     /// The item it is; none for U+000A between two paragraphs.
     pub item: Option<usize>,
     /// Its paragraph.
     pub paragraph: usize,
+    /// Whether it goes.
+    pub replaced: bool,
 }
 
 /// New characters.
@@ -39,7 +42,7 @@ pub(super) struct Insert<'text> {
     /// The character they look as.
     pub style: Style,
     /// They.
-    pub text: &'text str,
+    pub text: Cow<'text, str>,
 }
 
 /// A character whose look another takes.
@@ -89,7 +92,7 @@ impl Style {
 pub(super) fn compared<'text>(
     job: &Job<'_>,
     view: &View<'_>,
-    elements: Vec<Element>,
+    mut elements: Vec<Element>,
     text: &'text str,
 ) -> Result<Change<'text>, PdfError> {
     let own = |index: usize| {
@@ -124,10 +127,12 @@ pub(super) fn compared<'text>(
     } else {
         inserted(view, (&elements, first..past), rest)
     };
+    for element in elements.get_mut(first..past).unwrap_or_default() {
+        element.replaced = true;
+    }
     Ok(Change {
         elements,
-        insert,
-        replaced: first..past,
+        inserts: insert.into_iter().collect(),
     })
 }
 
@@ -163,7 +168,7 @@ fn inserted<'text>(
         at: at.saturating_add(usize::from(after)),
         paragraph,
         style: Style { ahead, ..style },
-        text,
+        text: Cow::Borrowed(text),
     })
 }
 
@@ -192,6 +197,117 @@ pub(super) fn line_of(lines: &[LineGroup], item: usize) -> usize {
         .saturating_sub(1)
 }
 
+/// The item of each glyph, where it is a character of one, held in `held`.
+///
+/// # Errors
+///
+/// [`ErrorCode::BudgetExceeded`] when memory runs out, else as [`Job::spend`].
+fn places(job: &Job<'_>, view: &View<'_>, held: &mut Held) -> Result<Vec<Option<usize>>, PdfError> {
+    let (count, items) = (view.glyphs.len(), &view.groups.items);
+    job.spend(wide(count.saturating_add(items.len())))?;
+    let mut found = Vec::new();
+    held.reserve(&mut found, count, job.objects.operation())?;
+    found.resize(count, None);
+    for (index, item) in items.iter().enumerate() {
+        if let Item::Character(member) = *item
+            && let Some(place) = found.get_mut(member.glyph)
+        {
+            *place = Some(index);
+        }
+    }
+    Ok(found)
+}
+
+/// What `covers`, the matches of a page in order, change: each goes, its own text or `text` in its
+/// place in the look of its first character; held in `held`.
+///
+/// # Errors
+///
+/// [`ErrorCode::InvalidArgument`] for text with a control character but U+000A, [`ErrorCode::NotImplemented`] for text read from the right, new or in a paragraph that changes, [`ErrorCode::BudgetExceeded`] when memory runs out, else as [`Job::spend`].
+pub(super) fn replacing<'text>(
+    job: &Job<'_>,
+    view: &View<'_>,
+    (covers, text): (Vec<Cover>, &'text str),
+    held: &mut Held,
+) -> Result<Change<'text>, PdfError> {
+    let places = places(job, view, held)?;
+    let items = &view.groups.items;
+    let space = |index: usize| matches!(items.get(index), Some(&Item::Space(_)));
+    let mut change = Change {
+        elements: Vec::new(),
+        inserts: Vec::new(),
+    };
+    let mut paragraph = 0;
+    // Matches and paragraphs both come in the order read.
+    let reach = |at: &mut usize, item: usize| {
+        while *at < view.groups.paragraphs.len() && view.items(*at)[1] <= item {
+            job.spend(1)?;
+            *at = at.saturating_add(1);
+        }
+        Ok::<(), PdfError>(())
+    };
+    for cover in covers {
+        let [Some(first), Some(last)] =
+            (cover.glyphs).map(|glyph| places.get(glyph).copied().flatten())
+        else {
+            return Err(job.unsupported());
+        };
+        reach(&mut paragraph, first)?;
+        // What parts two words or lines is one space of the text searched, whatever shows it.
+        let mut from = first;
+        let [start, _] = view.items(paragraph);
+        while cover.spaces[0] && from > start && space(from.saturating_sub(1)) {
+            job.spend(1)?;
+            from = from.saturating_sub(1);
+        }
+        let own = if let Some(made) = cover.text {
+            Cow::Owned(made)
+        } else {
+            job.spend(wide(text.len()).saturating_mul(TEXT_WORK))?;
+            Cow::Borrowed(text)
+        };
+        if own.contains(is_backward) {
+            return Err(job.unimplemented());
+        }
+        if is_control(&own) {
+            let operation = job.objects.operation();
+            return Err(PdfError::new(ErrorCode::InvalidArgument, operation));
+        }
+        let lines = view.lines(paragraph);
+        let shown = (from..=first).find_map(|index| Style::of(view, lines, index));
+        if let Some(style) = shown.filter(|_style| !own.is_empty()) {
+            let insert = Insert {
+                at: from,
+                paragraph,
+                style,
+                text: own,
+            };
+            push(job, held, &mut change.inserts, insert)?;
+        }
+        for item in from..items.len() {
+            job.spend(1)?;
+            if item > last {
+                let [_, past] = view.items(paragraph);
+                if !cover.spaces[1] || item >= past || !space(item) {
+                    break;
+                }
+            }
+            reach(&mut paragraph, item)?;
+            let known = change.elements.last().map(|element| element.paragraph);
+            if known != Some(paragraph) {
+                unread(job, view, paragraph)?;
+            }
+            let element = Element {
+                item: Some(item),
+                paragraph,
+                replaced: true,
+            };
+            push(job, held, &mut change.elements, element)?;
+        }
+    }
+    Ok(change)
+}
+
 /// The text of the box `area`: the characters whose boxes' centers lie in it, and the spaces between
 /// two of them of which none does, one for each run.
 ///
@@ -212,7 +328,10 @@ pub(super) fn selected(
     };
     job.spend(u64::try_from(view.glyphs.len()).unwrap_or(u64::MAX))?;
     if !view.glyphs.iter().any(|glyph| inside(request.area, glyph)) {
-        return Err(PdfError::new(ErrorCode::InvalidArgument, OPERATION));
+        return Err(PdfError::new(
+            ErrorCode::InvalidArgument,
+            job.objects.operation(),
+        ));
     }
     let mut elements: Vec<Element> = Vec::new();
     for paragraph in 0..view.groups.paragraphs.len() {
@@ -254,11 +373,17 @@ pub(super) fn selected(
                     let apart = Element {
                         item: None,
                         paragraph,
+                        replaced: false,
                     };
                     push(job, held, &mut elements, apart)?;
                 }
             }
-            push(job, held, &mut elements, Element { item, paragraph })?;
+            let element = Element {
+                item,
+                paragraph,
+                replaced: false,
+            };
+            push(job, held, &mut elements, element)?;
         }
     }
     Ok(elements)

@@ -1,0 +1,19 @@
+# operation	arguments	expected
+# replace_text PDF|- [page_count=N] [page_width=W] [page_height=H] [DRAW [then DRAW]... replace] REPLACE [index=I] [KEYS OF open.tsv]
+#     [read=READ]: opens the PDF, or with - makes a new document of N pages (default 1, A4); draws each DRAW on page I; after a draw, or
+#   with -, saves and reopens; replaces; then saves by rewrite and incrementally, each twice alike, reopens strict and reads: the value
+#   must be the same of both, with no warning. index= is page I (default 0; with - it needs page_count=).
+# DRAW is the options of a draw_text, with add=, whole and page=, as edit_text.tsv says.
+# REPLACE is query= [replacement=] [regex] [case_sensitive] [whole_words] [pages=] [fallback=] [cancel | cancel=N] [add= [whole]]: the
+#   options, as search.tsv has them; replacement=, empty when left out, takes query='s escapes and \n; fallback= is a comma list. cancel=N
+#   has a progress callback let N calls through, then cancel; cancel none. add= the font files, a comma list, to add first, whole so.
+# Gives how many matches were replaced, then after a space what read= gives: blocks, text, render, marked or object as edit_text.tsv
+#   says, of page I, or search find=TEXT, the hits of TEXT in the document as search.tsv says.
+# A replacement that fails gives its error code. After one, or after 0, the document must save, both ways, and answer has_changes as
+#   before. Any other call that fails, a draw, the open or a read, is a fault no expected code matches.
+# Without rendering a case passes when the replacement fails CapabilityMissing, but one expecting InvalidArgument or with an empty
+#   pages=, which no page is read for, gives its value; draws are left out.
+# ISO 32000-2:2020, 9.6.2.2: Courier is 0.6 em a character, its box as draw_text.tsv has it 10.52 high in 10 points, the top at y; so
+#   Draft and Final, 5 characters, are 30 wide
+replace_text	-	page_count=2	page=0	text=Draft	font=Courier	font_size=10	x=20	y=20	then	page=1	text=Draft	font=Courier	font_size=10	x=20	y=20	replace	query=Draft	replacement=Final	read=search	find=Final	2 0 U+0046+U+0069+U+006E+U+0061+U+006C 20 20 30 10.52;1 U+0046+U+0069+U+006E+U+0061+U+006C 20 20 30 10.52
+replace_text	-	page_count=2	page=0	text=Draft	font=Courier	font_size=10	x=20	y=20	then	page=1	text=Draft	font=Courier	font_size=10	x=20	y=20	replace	query=Draft	replacement=Final	read=search	find=Draft	2 none

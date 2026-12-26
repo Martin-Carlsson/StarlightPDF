@@ -55,7 +55,7 @@ use starlightpdf::arrange::{
 };
 use starlightpdf::document::{CreateOptions, OpenOptions, PageOptions, SaveOptions};
 use starlightpdf::drawing::{DrawImageOptions, DrawPathOptions, DrawTextOptions, EditTextOptions};
-use starlightpdf::edit::{ApplyRedactionsOptions, StampOptions};
+use starlightpdf::edit::{ApplyRedactionsOptions, ReplaceTextOptions, StampOptions};
 use starlightpdf::extract::{BlocksOptions, ConvertToOptions, SearchOptions, TextOptions};
 use starlightpdf::fonts::AddFontOptions;
 use starlightpdf::forms::{DeleteFieldOptions, SetValueOptions};
@@ -1166,6 +1166,44 @@ impl Document {
             )
         });
         checked(result, &[callback.as_ref(), raising.as_deref()]).map(PendingSignature)
+    }
+
+    /// Replaces the matches of `query` on `pages`, `None` all, empty none; the count. An incremental save keeps the old
+    /// words in the file; only redaction removes them. `progress(done, total)` returns `True` to go on; anything else
+    /// cancels.
+    ///
+    /// # Errors
+    ///
+    /// The exception `progress` raised; a `TypeError` without `query`, for an unknown keyword or a value of the wrong type; else a `PdfError` from [`document::Document::replace_text`]: [`ErrorCode::InvalidArgument`] for a `query` or page [`Self::search`] refuses or a control character, [`ErrorCode::NotImplemented`] for another font or text not left to right, [`ErrorCode::Unsupported`] for a match of part of a character, a character the fonts lack or that needs shaping or text it cannot place again, [`ErrorCode::Cancelled`] when `progress` returns other than `True`, [`ErrorCode::CapabilityMissing`] without rendering built in, [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
+    #[pyo3(signature = (progress = None, *, query, **keywords))]
+    fn replace_text(
+        &self,
+        py: Python<'_>,
+        progress: Option<Py<PyAny>>,
+        query: String,
+        keywords: Option<Bound<'_, PyDict>>,
+    ) -> PyResult<u64> {
+        // `keywords` never holds `query`, so the table takes the argument.
+        let options = keywords!(keywords, |given, key| ReplaceTextOptions {
+            case_sensitive: given.get(key, false)?,
+            fallback: given.get(key, Vec::new())?,
+            pages: given
+                .get::<Option<Bound<'_, PyAny>>>(key, None)?
+                .map(|found| wholes(&found, "Document.replace_text", key))
+                .transpose()?,
+            query: given.get(key, query)?,
+            regex: given.get(key, false)?,
+            replacement: given.get(key, String::new())?,
+            whole_words: given.get(key, false)?,
+        });
+        let callback = progress.map(Callback::new);
+        let result = py.detach(|| {
+            self.inner.replace_text(
+                callback.as_ref().map::<&dyn Progress, _>(|each| each),
+                &options,
+            )
+        });
+        checked(result, &[callback.as_ref()])
     }
 
     /// Writes the document to `sink`; `progress(done, total)` returns `True` to go on; anything

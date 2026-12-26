@@ -5,6 +5,7 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use crate::PdfError;
 use crate::embedding::Codes;
 use crate::font_program::script;
+use crate::objects::ObjectId;
 use crate::page::text::Font;
 use crate::render::edit::view::Mark;
 use crate::render::fixed::Fixed;
@@ -16,10 +17,14 @@ use crate::render::text::font::{self, THOUSAND};
 pub(super) struct Fonts<'request> {
     /// The codes of the added fonts, by their index.
     pub codes: BTreeMap<usize, Codes>,
+    /// Their objects, once used, by their index.
+    pub ids: Vec<Option<ObjectId>>,
     /// The codes found in `list`, by character.
     pub known: BTreeMap<char, Mark>,
     /// The fonts to draw in, each for those characters the ones before lack.
     pub list: &'request [Font],
+    /// The codes shown, each after the index of its font.
+    pub shown: BTreeSet<(usize, [u8; 4])>,
 }
 
 impl<'request> Fonts<'request> {
@@ -54,8 +59,9 @@ impl<'request> Fonts<'request> {
         Err(run.job.unsupported())
     }
 
-    /// Keeps of the codes only those `shown`, each after the index of its font.
-    pub(super) fn keep(&mut self, shown: &BTreeSet<(usize, [u8; 4])>) {
+    /// Keeps of the codes only those shown.
+    pub(super) fn keep(&mut self) {
+        let shown = &self.shown;
         self.codes.retain(|index, own: &mut Codes| {
             own.retain(|code, _own| shown.contains(&(*index, bytes(*code, true))));
             !own.is_empty()
@@ -85,11 +91,13 @@ impl<'request> Fonts<'request> {
     }
 
     /// Those that draw in `list`.
-    pub(super) const fn new(list: &'request [Font]) -> Self {
+    pub(super) fn new(list: &'request [Font]) -> Self {
         Self {
             codes: BTreeMap::new(),
+            ids: vec![None; list.len()],
             known: BTreeMap::new(),
             list,
+            shown: BTreeSet::new(),
         }
     }
 }

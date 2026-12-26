@@ -1,0 +1,18 @@
+# operation	arguments	expected
+# replace_text as replace_text.tsv says. UAX #15: NFKC decomposes U+FB01 to f i. A match of both replaces the ligature
+#   whole; one of a part of a character is Unsupported
+# search.tsv describes ligature.pdf: o, U+FB01, c, e, 5 wide each
+replace_text	tests/corpus/search/ligature.pdf	query=fi	replacement=ce	read=blocks	unit=Character	1 U+006F 20 92 5 10;U+0063 25 92 5 10;U+0065 30 92 5 10;U+0063 35 92 5 10;U+0065 40 92 5 10
+replace_text	tests/corpus/search/ligature.pdf	query=fic	replacement=o	read=blocks	unit=Character	1 U+006F 20 92 5 10;U+006F 25 92 5 10;U+0065 30 92 5 10
+replace_text	tests/corpus/search/ligature.pdf	query=f	replacement=c	Unsupported
+replace_text	tests/corpus/search/ligature.pdf	query=of	replacement=c	Unsupported
+replace_text	tests/corpus/search/ligature.pdf	query=ic	replacement=c	Unsupported
+replace_text	tests/corpus/search/ligature.pdf	query=f|i	regex	replacement=c	Unsupported
+# edit_codes.tsv describes fonts-type3.pdf: A, 5 wide, a code that reads as f and i, 8, and B, 4; a new B is 6
+replace_text	tests/corpus/edit/fonts-type3.pdf	query=fi	replacement=B	read=blocks	unit=Character	1 U+0041 20 92 5 10;U+0042 25 92 6 10;U+0042 31 92 4 10
+replace_text	tests/corpus/edit/fonts-type3.pdf	query=f	replacement=B	Unsupported
+# A match of a part fails the call, whatever else matches: the f of fox, on the page too
+replace_text	tests/corpus/edit/fonts-type3.pdf	add=tests/corpus/edit/fox.ttf	text=fox	font=SLFox-Regular	font_size=10	x=20	y=20	replace	query=f	replacement=x	Unsupported
+# U+00BD, in Courier 6 wide in 10 points, is 1, U+2044 and 2
+replace_text	-	text=\u00bd	font=Courier	font_size=10	replace	query=1\u20442	replacement=5	read=blocks	unit=Character	1 U+0035 0 0 6 10.52
+replace_text	-	text=\u00bd	font=Courier	font_size=10	replace	query=1	replacement=5	Unsupported

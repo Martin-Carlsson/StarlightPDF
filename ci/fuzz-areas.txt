@@ -28,6 +28,7 @@ fuzz-fonts-4 fonts/* add-font 3000
 fuzz-rebuild *.pdf rebuild 12000
 fuzz-redact *.pdf,render/content*.txt redact 2000
 fuzz-render *.pdf render-file 3000
+fuzz-replace replace-seeds/*.bin replace-text 5000
 fuzz-save *.pdf:1/4 save 1100 save-part 1100 save-joined 1100
 fuzz-save-2 *.pdf:2/4 save 1100 save-part 1100 save-joined 1100
 fuzz-save-3 *.pdf:3/4 save 1100 save-part 1100 save-joined 1100

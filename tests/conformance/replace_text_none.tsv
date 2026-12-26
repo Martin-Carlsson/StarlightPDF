@@ -1,0 +1,7 @@
+# operation	arguments	expected
+# replace_text as replace_text.tsv says. No match gives 0 and changes nothing: the runner compares what the document saves
+replace_text	tests/corpus/edit/fox.pdf	query=cat	replacement=dog	0
+replace_text	tests/corpus/edit/fox.pdf	query=the	replacement=box	case_sensitive	0
+replace_text	tests/corpus/edit/fox.pdf	query=row	replacement=box	whole_words	0
+# Nor does what edit_text refuses on the page: its right-to-left text (edit_refused.tsv)
+replace_text	tests/corpus/blocks/rtl-word.pdf	query=fox	replacement=box	0

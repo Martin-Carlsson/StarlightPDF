@@ -1,7 +1,7 @@
 //! A paragraph's text as an edit leaves it, before it is laid out.
 
 use crate::PdfError;
-use crate::render::edit::change::{Change, Style, line_of};
+use crate::render::edit::change::{Change, Insert, Style, line_of};
 use crate::render::edit::fonts::{Fonts, beside};
 use crate::render::edit::plan::Plan;
 use crate::render::edit::request::Request;
@@ -81,11 +81,11 @@ impl Growth {
 }
 
 /// What makes tokens.
-pub(super) struct Maker<'making, 'text> {
+pub(super) struct Maker<'making, 'request> {
     /// What changes.
-    pub change: &'making Change<'text>,
+    pub change: &'making Change<'request>,
     /// The fonts of new characters.
-    pub fonts: Fonts<'making>,
+    pub fonts: &'making mut Fonts<'request>,
     /// What the edit makes of the content.
     pub plan: Plan,
     /// What is asked for.
@@ -95,7 +95,7 @@ pub(super) struct Maker<'making, 'text> {
 }
 
 impl Maker<'_, '_> {
-    /// Adds to `tokens` the characters that come in.
+    /// Adds to `tokens` the characters of `insert`.
     ///
     /// # Errors
     ///
@@ -103,18 +103,15 @@ impl Maker<'_, '_> {
     fn insert(
         &mut self,
         run: &mut Run<'_, '_>,
-        tokens: &mut Tokens,
+        (tokens, insert): (&mut Tokens, &Insert<'_>),
         held: &mut Held,
     ) -> Result<(), PdfError> {
-        let Some(insert) = self.change.insert.as_ref() else {
-            return Ok(());
-        };
         tokens.anew = true;
         if let Some((origin, _)) = self.view.origin(insert.style.glyph) {
             push(run.job, held, &mut self.plan.changed, origin.show)?;
         }
         let whole = self.request.restyled;
-        self.written(run, tokens, (insert.style, insert.text, whole), held)
+        self.written(run, tokens, (insert.style, &insert.text, whole), held)
     }
 
     /// The space at `index`, which joined two lines and shows no blank, as one that may come within
@@ -186,11 +183,16 @@ impl Maker<'_, '_> {
         let job = run.job;
         let (view, change, request) = (self.view, self.change, self.request);
         let lines = view.lines(index);
-        let coming = change
-            .insert
-            .as_ref()
-            .filter(|insert| insert.paragraph == index)
-            .map(|insert| insert.at);
+        let earlier = change
+            .inserts
+            .partition_point(|insert| insert.paragraph < index);
+        let mut coming = change
+            .inserts
+            .get(earlier..)
+            .unwrap_or_default()
+            .iter()
+            .take_while(|insert| insert.paragraph == index)
+            .peekable();
         let mut tokens = Tokens::default();
         let mut next = change
             .elements
@@ -206,18 +208,18 @@ impl Maker<'_, '_> {
         let [first, past] = view.items(index);
         for at in first..past {
             job.spend(1)?;
-            if coming == Some(at) {
-                self.insert(run, &mut tokens, held)?;
+            if let Some(insert) = coming.next_if(|insert| insert.at == at) {
+                self.insert(run, (&mut tokens, insert), held)?;
             }
-            let chosen = change
+            let element = change
                 .elements
                 .get(next)
-                .is_some_and(|found| found.item == Some(at));
-            let replaced = chosen && change.replaced.contains(&next);
+                .filter(|found| found.item == Some(at));
+            let chosen = element.is_some();
             next = next.saturating_add(usize::from(chosen));
             let leads = lines.first().is_some_and(|own| at < own.items[0]);
             let line = line_of(lines, at);
-            if replaced {
+            if element.is_some_and(|found| found.replaced) {
                 self.remove(job, (at, true), held)?;
                 tokens.anew = true;
                 continue;
@@ -259,8 +261,8 @@ impl Maker<'_, '_> {
             };
             push(job, held, &mut tokens.list, token)?;
         }
-        if coming == Some(past) {
-            self.insert(run, &mut tokens, held)?;
+        if let Some(insert) = coming.next() {
+            self.insert(run, (&mut tokens, insert), held)?;
         }
         Ok(tokens)
     }

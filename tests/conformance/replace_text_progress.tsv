@@ -1,0 +1,16 @@
+# operation	arguments	expected
+# replace_text as replace_text.tsv says. progress is told each page, returning false cancels, and a call that fails changes
+#   no page: the runner compares what the document saves
+# Draft on each of three pages: told each, it is called three times at least, so a second call let through is not the last
+replace_text	-	page_count=3	page=0	text=Draft	font=Courier	font_size=10	x=20	y=20	then	page=1	text=Draft	font=Courier	font_size=10	x=20	y=20	then	page=2	text=Draft	font=Courier	font_size=10	x=20	y=20	replace	query=Draft	replacement=Final	cancel=1000	3
+replace_text	-	page_count=3	page=0	text=Draft	font=Courier	font_size=10	x=20	y=20	then	page=1	text=Draft	font=Courier	font_size=10	x=20	y=20	then	page=2	text=Draft	font=Courier	font_size=10	x=20	y=20	replace	query=Draft	replacement=Final	cancel	Cancelled
+replace_text	-	page_count=3	page=0	text=Draft	font=Courier	font_size=10	x=20	y=20	then	page=1	text=Draft	font=Courier	font_size=10	x=20	y=20	then	page=2	text=Draft	font=Courier	font_size=10	x=20	y=20	replace	query=Draft	replacement=Final	cancel=1	Cancelled
+replace_text	-	page_count=3	page=0	text=Draft	font=Courier	font_size=10	x=20	y=20	then	page=1	text=Draft	font=Courier	font_size=10	x=20	y=20	then	page=2	text=Draft	font=Courier	font_size=10	x=20	y=20	replace	query=Draft	replacement=Final	cancel=2	Cancelled
+replace_text	-	page_count=3	page=0	text=Draft	font=Courier	font_size=10	x=20	y=20	then	page=1	text=Draft	font=Courier	font_size=10	x=20	y=20	then	page=2	text=Draft	font=Courier	font_size=10	x=20	y=20	replace	query=Draft	replacement=Final	pages=0,2	cancel=1	Cancelled
+# Each page is one without a match too
+replace_text	-	page_count=3	page=0	text=Draft	font=Courier	font_size=10	x=20	y=20	then	page=1	text=Draft	font=Courier	font_size=10	x=20	y=20	then	page=2	text=Draft	font=Courier	font_size=10	x=20	y=20	replace	query=Letter	replacement=Final	cancel=2	Cancelled
+# Courier has Z, page 1's font does not (draw_font_glyphs.tsv): page 0, done before, stays
+replace_text	-	page_count=2	page=0	text=A	font=Courier	then	page=1	add=tests/corpus/fonts/sans.ttf	text=A	font=SLSans-Regular	replace	query=A	replacement=Z	Unsupported
+replace_text	-	page_count=2	page=0	text=A	font=Courier	then	page=1	add=tests/corpus/fonts/sans.ttf	text=A	font=SLSans-Regular	replace	query=A	replacement=Z	pages=0	1
+# A fallback that lacks it too, though the font was added for other characters: SLWorld-Regular has U+03BC, not Z
+replace_text	-	page_count=2	page=0	text=A	font=Courier	then	page=1	add=tests/corpus/fonts/sans.ttf	text=A	font=SLSans-Regular	replace	query=A	replacement=\u03bcZ	add=tests/corpus/fonts/world.ttf	fallback=SLWorld-Regular	Unsupported

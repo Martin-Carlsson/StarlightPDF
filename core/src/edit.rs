@@ -2,6 +2,9 @@
 
 use crate::names::names;
 
+/// The operation errors of a replacement name.
+pub(crate) const REPLACE: &str = "Document::replace_text";
+
 /// Where on the page a stamp sits.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[non_exhaustive]
@@ -84,6 +87,8 @@ names!(Flattening {
 pub struct ReplaceTextOptions {
     /// Match case.
     pub case_sensitive: bool,
+    /// [Font names](crate::fonts#font-names) tried in order for each new character its font lacks.
+    pub fallback: Vec<String>,
     /// `None`: all pages.
     pub pages: Option<Vec<u32>>,
     /// The text to find.
@@ -92,6 +97,8 @@ pub struct ReplaceTextOptions {
     pub regex: bool,
     /// The new text.
     pub replacement: String,
+    /// Match whole words only.
+    pub whole_words: bool,
 }
 
 /// Options for [`Document::stamp`](crate::document::Document::stamp).

@@ -22,6 +22,16 @@ function shown(hit) {
   return `${hit.page} ${text} ${[hit.x, hit.y, hit.width, hit.height].map(rounded).join(" ")}`;
 }
 
+/** `hits` as `shown` gives them, `;`-separated, or `none`. @type {(hits: AsyncIterable<Hit>) => Promise<string>} */
+export async function listed(hits) {
+  /** @type {string[]} */
+  const found = [];
+  for await (const hit of hits) {
+    found.push(shown(hit));
+  }
+  return found.join(";") || "none";
+}
+
 /**
  * The hits of `query=` in the file first in `args`, limited by `pages=`, with `case_sensitive`, `regex` and
  * `whole_words`. Without rendering a case passes on `CapabilityMissing`, but one expecting `InvalidArgument` or with an
