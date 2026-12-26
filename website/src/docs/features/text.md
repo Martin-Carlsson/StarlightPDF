@@ -485,8 +485,9 @@ Fails with:
   the line, is left out with a warning.
 - `convert_to` writes paragraphs and headings only: no images, tables, lists, links, bold or italic. Heading levels
   are per page, as `Page.blocks` gives them. Word, Excel, JSON and XML fail `NotImplemented`.
-- `edit_text` does not change the wrap width or alignment, wrap across paragraphs, columns or pages, hyphenate, kern or
-  form ligatures; a line it lays out again loses its glyph-by-glyph spacing. Annotations stay where they are; their
+- `edit_text` does not change the wrap width or alignment, wrap across paragraphs, columns or pages, or hyphenate; a
+  line it lays out again loses its glyph-by-glyph spacing. It shapes only new characters in an
+  [added font](/docs/features/drawing#fonts) that `font` or `fallback` names. Annotations stay where they are; their
   text, form fields' and text that is an image or outlines are not edited. Two justified lines count as start-aligned.
 - A search match stays within a page, and accents count.
 - A span's `layer` is always none; its `color` and `opacity` leave out soft masks and blend modes.

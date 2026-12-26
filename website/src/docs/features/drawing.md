@@ -391,7 +391,9 @@ def info(self) -> FontInfo
 ### Fonts
 
 Names are exact. An added font goes by its PostScript name, before a standard font of that name, and has the characters
-its Unicode `cmap` maps.
+its Unicode `cmap` maps. Its OpenType tables kern the text, form ligatures, which read back as their characters, and
+place marks: the features `ccmp`, `locl`, `rlig`, `liga`, `clig`, `calt`, `kern`, `mark` and `mkmk` of the script's
+default language system.
 
 A standard font has the characters of WinAnsiEncoding (ISO 32000-2:2020, Annex D). It is not embedded; the viewer
 supplies it:
@@ -406,7 +408,9 @@ supplies it:
 
 - Gradients, `pattern`, `layer`, other fonts, stamps in an added font, and right-to-left and vertical text fail
   `NotImplemented`.
-- No kerning, ligatures or shaping. Characters of scripts that need shaping, such as the Indic scripts, Khmer, Myanmar
-  and, under `LeftToRight`, Arabic, fail `Unsupported`.
+- Text in a standard font and right-to-left characters are not shaped. You cannot choose features; device and variation
+  adjustments are ignored, and a substitution that would not read back as the text in order is not made.
+- Characters of scripts that need their own shaping engine, such as the Indic scripts, Khmer, Myanmar and, under
+  `LeftToRight`, Arabic, fail `Unsupported`.
 - `Page.draw_barcode` and `Page.draw_chart` exist in Rust only and fail `NotImplemented`. See
   [Not yet implemented](/docs/reference/unimplemented).
