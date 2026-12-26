@@ -137,6 +137,83 @@ REFUSED = [
     "Yezidi",
     "Zanabazar_Square",
 ]
+# The OpenType script tag of each other script, by Script property value (OpenType
+# 1.9.1, Script tags); none for characters that take their neighbor's (UAX #24, 5.1).
+TAGS = {
+    "Common": "\0\0\0\0",
+    "Inherited": "\0\0\0\0",
+    "Anatolian_Hieroglyphs": "hluw",
+    "Armenian": "armn",
+    "Avestan": "avst",
+    "Bamum": "bamu",
+    "Bassa_Vah": "bass",
+    "Bopomofo": "bopo",
+    "Braille": "brai",
+    "Canadian_Aboriginal": "cans",
+    "Carian": "cari",
+    "Caucasian_Albanian": "aghb",
+    "Cherokee": "cher",
+    "Coptic": "copt",
+    "Cuneiform": "xsux",
+    "Cypriot": "cprt",
+    "Cyrillic": "cyrl",
+    "Deseret": "dsrt",
+    "Elbasan": "elba",
+    "Ethiopic": "ethi",
+    "Georgian": "geor",
+    "Glagolitic": "glag",
+    "Gothic": "goth",
+    "Greek": "grek",
+    "Han": "hani",
+    "Hangul": "hang",
+    "Hatran": "hatr",
+    "Hebrew": "hebr",
+    "Hiragana": "kana",
+    "Imperial_Aramaic": "armi",
+    "Inscriptional_Pahlavi": "phli",
+    "Inscriptional_Parthian": "prti",
+    "Katakana": "kana",
+    "Lao": "lao ",
+    "Latin": "latn",
+    "Linear_A": "lina",
+    "Linear_B": "linb",
+    "Lisu": "lisu",
+    "Lycian": "lyci",
+    "Lydian": "lydi",
+    "Mende_Kikakui": "mend",
+    "Meroitic_Cursive": "merc",
+    "Meroitic_Hieroglyphs": "mero",
+    "Mro": "mroo",
+    "Nabataean": "nbat",
+    "New_Tai_Lue": "talu",
+    "Nushu": "nshu",
+    "Ogham": "ogam",
+    "Ol_Chiki": "olck",
+    "Old_Hungarian": "hung",
+    "Old_Italic": "ital",
+    "Old_North_Arabian": "narb",
+    "Old_Permic": "perm",
+    "Old_Persian": "xpeo",
+    "Old_South_Arabian": "sarb",
+    "Old_Turkic": "orkh",
+    "Osage": "osge",
+    "Osmanya": "osma",
+    "Palmyrene": "palm",
+    "Pau_Cin_Hau": "pauc",
+    "Phoenician": "phnx",
+    "Runic": "runr",
+    "Samaritan": "samr",
+    "Shavian": "shaw",
+    "SignWriting": "sgnw",
+    "Sora_Sompeng": "sora",
+    "Tangut": "tang",
+    "Thaana": "thaa",
+    "Thai": "thai",
+    "Ugaritic": "ugar",
+    "Vai": "vai ",
+    "Warang_Citi": "wara",
+    "Yi": "yi  ",
+}
 HEAD = (
     "Third-party data built into the starlightpdf crate's rendering feature: each"
     " source, its version, the license it is used under, its notices and that"
@@ -272,8 +349,8 @@ def ranges(script: str, table: str) -> list[tuple[int, int]]:
     match = re.search(array, table, re.DOTALL)
     if match is None:
         sys.exit(f"no script {script}")
-    body: str = match[1]
-    # Each end is the character itself or \u{HEX}.
+    # Each end is the character itself, \0 or \u{HEX}.
+    body: str = match[1].replace(r"\0", r"\u{0}")
     ends = [
         int(point, 16) if point else ord(character)
         for point, character in pairs(r"'(?:\\u\{([0-9a-f]+)\}|(.))'", body)
@@ -290,14 +367,20 @@ def pairs(pattern: str, text: str) -> list[tuple[str, str]]:
 
 
 def write_scripts(source: pathlib.Path) -> None:
-    """Write core/data/scripts.bin and its notices.
+    """Write core/data/scripts.bin, core/data/script-tags.bin and their notices.
 
-    It holds where each run of REFUSED's characters starts and where it has ended, in
-    order, each code point in three big-endian bytes.
+    The first holds where each run of REFUSED's characters starts and where it has
+    ended, in order, each code point in three big-endian bytes; the second where each
+    run of characters of one of TAGS starts, so too, and that tag, DFLT for any other.
     """
-    [table] = pinned([source], SCRIPTS_PIN)
+    [data] = pinned([source], SCRIPTS_PIN)
+    table = data.decode()
+    listed = {s.upper() for s in [*REFUSED, *TAGS]}
+    names: list[str] = re.findall(r"pub const (\w+): &'static \[\(char", table)
+    if listed != set(names):
+        sys.exit("a script is neither in REFUSED nor in TAGS, or not in the source")
     edges: list[int] = []
-    for first, last in sorted(r for s in REFUSED for r in ranges(s, table.decode())):
+    for first, last in sorted(r for s in REFUSED for r in ranges(s, table)):
         if edges and edges[-1] == first:
             edges.pop()
         else:
@@ -305,10 +388,24 @@ def write_scripts(source: pathlib.Path) -> None:
         edges.append(last + 1)
     DATA.mkdir(parents=True, exist_ok=True)
     (DATA / "scripts.bin").write_bytes(b"".join(e.to_bytes(3, "big") for e in edges))
+    tags = {
+        code: tag
+        for script, tag in TAGS.items()
+        for first, last in ranges(script, table)
+        for code in range(first, last + 1)
+    }
+    runs = bytearray()
+    before = ""
+    for code in range(sys.maxunicode + 1):
+        tag = tags.get(code, "DFLT")
+        if tag != before:
+            runs += code.to_bytes(3, "big") + tag.encode()
+        before = tag
+    (DATA / "script-tags.bin").write_bytes(runs)
     text = (ROOT / "LICENSES/Unicode-3.0.txt").read_text(encoding="utf-8")
     write_notice(
-        "Unicode Character Database 16.0, Scripts.txt, in core/data/scripts.bin:"
-        f" Unicode-3.0\n{text.strip()}"
+        "Unicode Character Database 16.0, Scripts.txt, in core/data/scripts.bin and"
+        f" core/data/script-tags.bin: Unicode-3.0\n{text.strip()}"
     )
 
 

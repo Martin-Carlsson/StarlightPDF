@@ -27,23 +27,26 @@ impl<'request> Fonts<'request> {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) where none has it, else as [`Font::glyph`].
+    /// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) where none has it, else as [`Font::code`].
     fn drawn(&mut self, run: &Run<'_, '_>, character: char) -> Result<Mark, PdfError> {
         if let Some(found) = self.known.get(&character) {
             return Ok(*found);
         }
         for (index, listed) in self.list.iter().enumerate() {
-            let objects = run.job.objects;
-            let found = listed.glyph(objects, character, index, &mut self.codes)?;
-            let Some(glyph) = found else {
+            let Some(letter) = listed.letter(character, index) else {
                 continue;
             };
+            let mut room = [0; 4];
+            let shown = (&*character.encode_utf8(&mut room), letter.glyph);
+            let code = listed.code(run.job.objects, shown, index, &mut self.codes)?;
             let composite = listed.is_added();
             let mark = Mark {
-                advance: Fixed::from_bits(glyph.units.saturating_mul(1_i64 << 16_u32)),
+                advance: Fixed::from_bits(
+                    listed.advance(letter.glyph).saturating_mul(1_i64 << 16_u32),
+                ),
                 divisor: THOUSAND,
                 font: Some(index),
-                given: bytes(glyph.code, composite),
+                given: bytes(code, composite),
                 length: if composite { 2 } else { 1 },
                 rise: Fixed::default(),
                 spaced: !composite && character == ' ',
@@ -67,7 +70,7 @@ impl<'request> Fonts<'request> {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) where no font has it or it is [`script::refused`], else as [`coded`] and [`Font::glyph`].
+    /// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) where no font has it or it is [`script::refused`], else as [`coded`] and [`Font::code`].
     pub(super) fn mark(
         &mut self,
         run: &mut Run<'_, '_>,

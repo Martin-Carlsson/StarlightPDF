@@ -33,7 +33,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ========================================================================
-Unicode Character Database 16.0, Scripts.txt, in core/data/scripts.bin: Unicode-3.0
+Unicode Character Database 16.0, Scripts.txt, in core/data/scripts.bin and core/data/script-tags.bin: Unicode-3.0
 UNICODE LICENSE V3
 
 COPYRIGHT AND PERMISSION NOTICE

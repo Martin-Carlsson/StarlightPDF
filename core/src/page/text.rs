@@ -1,6 +1,7 @@
 //! Drawing text in the standard Latin fonts and in added ones on a page (ISO 32000-2:2020, 9.3, 9.4,
 //! 9.6.2.2, 9.7).
 
+use alloc::collections::btree_map::Entry;
 use alloc::collections::{BTreeMap, BTreeSet};
 use core::cell::Cell;
 
@@ -8,13 +9,14 @@ use stringprep::tables::bidi_r_or_al;
 
 use super::Page;
 use super::append::{Resource, Stamp, append, opacity};
-use super::display::decimal;
+use super::display::{SCALE, decimal};
 use super::path::{FARTHEST, coloured, is_gradient, measured};
 use crate::drawing::{Align, BlendMode, DrawTextOptions, TextDirection};
 use crate::embedding::{Added, Codes};
 use crate::font_program::Program;
 use crate::font_program::encoding::{Base, ansi_code};
 use crate::font_program::script;
+use crate::font_program::shape::Shaper;
 use crate::objects::ObjectId;
 use crate::overlay::{Object, Overlay, fonts};
 use crate::render::latin;
@@ -29,14 +31,6 @@ const DRAW: &str = "Page::draw_text";
 /// The units of an advance in an em: a thousand, with 16 fraction bits.
 const EM: i128 = 1000 << 16;
 
-/// A line feed.
-const FEED: Glyph = Glyph {
-    code: 0,
-    font: 0,
-    part: Part::Feed,
-    units: 0,
-};
-
 /// The most bytes of a string shown, as some readers take no more (PDF Reference 1.7, Appendix C).
 const SHOWN: usize = 0x7FFF;
 
@@ -46,6 +40,19 @@ const STANDARD: [(&str, &str); 3] = [
     ("Subtype", "Type1"),
     ("Encoding", "WinAnsiEncoding"),
 ];
+
+/// Where a line may end: at a space or the end of a paragraph.
+#[derive(Clone, Copy, Default)]
+struct Break {
+    /// The advances of the glyphs that start before what follows it, [`EM`] units an em.
+    after: i128,
+    /// Those of the glyphs that end before it.
+    before: i128,
+    /// Its place in the text.
+    byte: usize,
+    /// How many characters are before it.
+    letter: usize,
+}
 
 /// What a font draws with.
 enum Face {
@@ -64,6 +71,49 @@ pub(crate) struct Font {
 }
 
 impl Font {
+    /// What it draws with, where it was added.
+    const fn added(&self) -> Option<&Added> {
+        match self.face {
+            Face::Added(ref added) => Some(added),
+            Face::Standard(_) => None,
+        }
+    }
+
+    /// The advance of the glyph of a [`Letter`] of it, [`EM`] units an em.
+    pub(crate) fn advance(&self, glyph: u16) -> i64 {
+        match self.face {
+            Face::Added(ref added) => added.file().advance(glyph.into()),
+            Face::Standard(ref metrics) => u8::try_from(glyph)
+                .ok()
+                .and_then(|code| metrics.advance(code))
+                .unwrap_or(0),
+        }
+    }
+
+    /// The code to draw `glyph` by as `text`, in the font at `index`, put in `codes` where the font was
+    /// added.
+    ///
+    /// # Errors
+    ///
+    /// As [`File::check`](crate::embedding::File::check) and [`Added::code`].
+    pub(crate) fn code(
+        &self,
+        objects: Objects<'_>,
+        (text, glyph): (&str, u16),
+        index: usize,
+        codes: &mut BTreeMap<usize, Codes>,
+    ) -> Result<u16, PdfError> {
+        let Some(added) = self.added() else {
+            return Ok(glyph);
+        };
+        let number = u32::from(glyph);
+        added.file().check(objects, number)?;
+        let own = codes.entry(index).or_default();
+        let code = added.code(objects, (text, number), own)?;
+        let _same = own.insert(code, (text.into(), number));
+        Ok(code)
+    }
+
     /// Its dictionary, where it is a standard font.
     pub(crate) fn dictionary(&self) -> Option<Object> {
         if self.is_added() {
@@ -75,50 +125,25 @@ impl Font {
         Some(Object::Dictionary(entries))
     }
 
-    /// The glyph of `character`, in the font at `index`, its code put in `codes` where the font was
-    /// added; none where it lacks it.
-    ///
-    /// # Errors
-    ///
-    /// As [`File::check`](crate::embedding::File::check) and [`Added::code`].
-    pub(crate) fn glyph(
-        &self,
-        objects: Objects<'_>,
-        character: char,
-        index: usize,
-        codes: &mut BTreeMap<usize, Codes>,
-    ) -> Result<Option<Glyph>, PdfError> {
-        let part = if character == ' ' {
-            Part::Space
-        } else {
-            Part::Letter
-        };
-        let made = |(code, units)| Glyph {
-            code,
-            font: u32::try_from(index).unwrap_or(u32::MAX),
-            part,
-            units,
-        };
-        match self.face {
-            Face::Added(ref added) => {
-                let Some((glyph, cid)) = added.file().glyph(character) else {
-                    return Ok(None);
-                };
-                added.file().check(objects, glyph)?;
-                let own = codes.entry(index).or_default();
-                let code = added.code(objects, (character, cid), own)?;
-                let _same = own.insert(code, (character, glyph));
-                Ok(Some(made((code, added.file().advance(glyph)))))
-            }
-            Face::Standard(ref metrics) => Ok(ansi_code(character)
-                .and_then(|code| Some((code.into(), metrics.advance(code)?)))
-                .map(made)),
-        }
-    }
-
     /// Whether it was added.
     pub(crate) const fn is_added(&self) -> bool {
-        matches!(self.face, Face::Added(_))
+        self.added().is_some()
+    }
+
+    /// What it has for `character`, in the font at `index`; none where it lacks it.
+    pub(crate) fn letter(&self, character: char, index: usize) -> Option<Letter> {
+        let glyph = match self.face {
+            Face::Added(ref added) => added.file().glyph(character)?,
+            Face::Standard(ref metrics) => {
+                let code = ansi_code(character)?;
+                let _units: i64 = metrics.advance(code)?;
+                code.into()
+            }
+        };
+        Some(Letter {
+            font: u32::try_from(index).unwrap_or(u32::MAX),
+            glyph,
+        })
     }
 
     /// Its name.
@@ -198,36 +223,86 @@ impl Font {
         }
     }
 
-    /// Appends to `out` the operators that show `glyphs`, all of it.
-    fn show(&self, glyphs: &[Glyph], out: &mut String) {
+    /// Appends to `out` the operators that show `glyphs`, laid out from `units` on, all of it; the
+    /// text position goes from `at` to what this gives.
+    fn show(&self, glyphs: &[Glyph<'_>], (at, units): (i128, i128), out: &mut String) -> i128 {
         let width = match self.face {
             Face::Added(_) => 2,
             Face::Standard(_) => 1,
         };
-        // No code is cut.
-        for part in glyphs.chunks(SHOWN.checked_div(width).unwrap_or(1)) {
-            let mut codes = Vec::with_capacity(part.len().saturating_mul(width));
-            for glyph in part {
-                highest_first(&mut codes, glyph.code.into(), width);
+        let (mut place, mut pen) = (at, units);
+        // The codes of each string after how far the text position goes back before it.
+        let mut strings: Vec<(i128, Vec<u8>)> = Vec::new();
+        for glyph in glyphs {
+            let [across, _] = glyph.shift;
+            let origin = pen.saturating_add(across.into());
+            let back = place.saturating_sub(origin);
+            // No code is cut.
+            let fits = strings
+                .last()
+                .is_some_and(|last| last.1.len().saturating_add(width) <= SHOWN);
+            if back != 0 || !fits {
+                strings.push((back, Vec::new()));
             }
-            out.push(' ');
-            write_string(out, &codes);
-            out.push_str(" Tj\n");
+            if let Some(last) = strings.last_mut() {
+                highest_first(&mut last.1, glyph.code.into(), width);
+            }
+            place = origin.saturating_add(self.advance(glyph.number).into());
+            pen = pen.saturating_add(glyph.units.into());
         }
+        if strings.iter().all(|string| string.0 == 0) {
+            for string in &strings {
+                out.push(' ');
+                write_string(out, &string.1);
+                out.push_str(" Tj\n");
+            }
+            return place;
+        }
+        out.push_str(" [");
+        for &(back, ref codes) in &strings {
+            if back != 0 {
+                out.push_str(&decimal(back.saturating_mul(SCALE) >> 16_u32));
+            }
+            write_string(out, codes);
+        }
+        out.push_str("] TJ\n");
+        place
     }
 }
 
-/// A character laid out.
-#[derive(Clone, Copy)]
-pub(crate) struct Glyph {
-    /// Its code in its font.
+/// A glyph laid out.
+pub(crate) struct Glyph<'text> {
+    /// Its code in its font, once [`Font::code`] gave it.
     pub code: u16,
     /// Its font's index.
     pub font: u32,
-    /// What it is.
-    pub part: Part,
-    /// Its advance, [`EM`] units an em.
+    /// Its number in an added font, its code in a standard one.
+    pub number: u16,
+    /// How far right and up it is drawn, [`EM`] units an em.
+    pub shift: [i64; 2],
+    /// The characters it shows.
+    pub text: &'text str,
+    /// How far it moves on, in the same units.
     pub units: i64,
+}
+
+impl<'text> Glyph<'text> {
+    /// Whether it shows U+0020.
+    fn is_space(&self) -> bool {
+        self.text == " "
+    }
+
+    /// That of `letter`, which shows `text` and moves on by `units`.
+    const fn plain(letter: Letter, text: &'text str, units: i64) -> Self {
+        Self {
+            code: 0,
+            font: letter.font,
+            number: letter.glyph,
+            shift: [0; 2],
+            text,
+            units,
+        }
+    }
 }
 
 /// Where text goes, in fixed point.
@@ -244,14 +319,23 @@ struct Layout {
     width: Option<i128>,
 }
 
+/// What a font has for a character.
+#[derive(Clone, Copy)]
+pub(crate) struct Letter {
+    /// The font's index.
+    pub font: u32,
+    /// As [`Glyph::number`].
+    pub glyph: u16,
+}
+
 /// A line.
 struct Line<'text> {
-    /// Its characters.
-    glyphs: &'text [Glyph],
+    /// Its glyphs.
+    glyphs: Vec<Glyph<'text>>,
+    /// The space it ends at for want of room, which is not shown.
+    space: Option<Glyph<'text>>,
     /// Its width, [`EM`] units an em.
     units: i128,
-    /// Whether it ends for want of room.
-    wrapped: bool,
 }
 
 /// What lays text out in a face.
@@ -286,17 +370,6 @@ impl Metrics {
     }
 }
 
-/// What a character is to a line.
-#[derive(Clone, Copy, Eq, PartialEq)]
-pub(crate) enum Part {
-    /// A line feed.
-    Feed,
-    /// Any other.
-    Letter,
-    /// U+0020.
-    Space,
-}
-
 /// The operators that show text, in parts, each in the font of an index.
 type Parts = Vec<(usize, String)>;
 
@@ -324,6 +397,75 @@ impl Pen {
             out.push_str(" Tw ");
         }
         Some(out)
+    }
+}
+
+/// What shapes text in fonts, by their index.
+pub(crate) struct Shapers<'fonts> {
+    /// The fonts.
+    fonts: &'fonts [Font],
+    /// What shapes text in each, once some is.
+    made: BTreeMap<u32, Shaper<'fonts>>,
+}
+
+impl<'fonts> Shapers<'fonts> {
+    /// The glyphs of `text`, all on one line, where the fonts have `letters` for its characters: shaped
+    /// where the font was added, without codes yet.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] out of work or past the most lookups inside each other.
+    pub(crate) fn line<'text>(
+        &mut self,
+        objects: Objects<'_>,
+        text: &'text str,
+        letters: &[Letter],
+    ) -> Result<Vec<Glyph<'text>>, PdfError> {
+        let mut glyphs = Vec::with_capacity(letters.len());
+        let mut rest = text;
+        for run in letters.chunk_by(|before, after| before.font == after.font) {
+            let index = run.first().map_or(0, |letter| letter.font);
+            let font = usize::try_from(index)
+                .ok()
+                .and_then(|at| self.fonts.get(at));
+            let Some(added) = font.and_then(Font::added) else {
+                for letter in run {
+                    let units = font.map_or(0, |own| own.advance(letter.glyph));
+                    glyphs.push(Glyph::plain(*letter, taken(&mut rest, 1), units));
+                }
+                continue;
+            };
+            let file = added.file();
+            let shaper = match self.made.entry(index) {
+                Entry::Occupied(known) => known.into_mut(),
+                Entry::Vacant(place) => place.insert(file.shaper(objects)?),
+            };
+            let own: Vec<(char, u16)> = rest
+                .chars()
+                .zip(run.iter().map(|letter| letter.glyph))
+                .collect();
+            for shaped in shaper.shape(objects, &own)? {
+                glyphs.push(Glyph {
+                    code: 0,
+                    font: index,
+                    number: shaped.glyph,
+                    shift: shaped.shift.map(|value| file.thousandths(value.into())),
+                    text: taken(&mut rest, shaped.characters),
+                    units: file
+                        .advance(shaped.glyph.into())
+                        .saturating_add(file.thousandths(shaped.moved.into())),
+                });
+            }
+        }
+        Ok(glyphs)
+    }
+
+    /// That of `fonts`.
+    pub(crate) const fn new(fonts: &'fonts [Font]) -> Self {
+        Self {
+            fonts,
+            made: BTreeMap::new(),
+        }
     }
 }
 
@@ -431,51 +573,87 @@ impl Writer {
         )
     }
 
-    /// The glyph of `character` in the first font that has it, or a line feed's.
+    /// Gives each glyph of `lines` its code: the codes of each added font, by its index.
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::Unsupported`] where none has it or it is [`script::refused`], else as [`Font::glyph`].
-    fn glyph(
+    /// As [`Font::code`].
+    fn coded(
         &self,
         objects: Objects<'_>,
-        character: char,
-        codes: &mut BTreeMap<usize, Codes>,
-    ) -> Result<Glyph, PdfError> {
-        if character == '\n' {
-            return Ok(FEED);
-        }
-        if !script::refused(character) {
-            for (index, font) in self.fonts.iter().enumerate() {
-                if let Some(glyph) = font.glyph(objects, character, index, codes)? {
-                    return Ok(glyph);
-                }
+        lines: &mut [Line<'_>],
+    ) -> Result<BTreeMap<usize, Codes>, PdfError> {
+        let mut codes = BTreeMap::new();
+        let mut known = BTreeMap::new();
+        for line in lines {
+            for glyph in line.glyphs.iter_mut().chain(&mut line.space) {
+                glyph.code = match known.entry((glyph.font, glyph.number, glyph.text)) {
+                    Entry::Occupied(code) => *code.get(),
+                    Entry::Vacant(place) => {
+                        let index = usize::try_from(glyph.font).unwrap_or(usize::MAX);
+                        let shown = (glyph.text, glyph.number);
+                        let code = match self.fonts.get(index) {
+                            Some(font) => font.code(objects, shown, index, &mut codes)?,
+                            None => glyph.number,
+                        };
+                        *place.insert(code)
+                    }
+                };
             }
         }
-        Err(PdfError::new(ErrorCode::Unsupported, self.operation))
+        Ok(codes)
+    }
+
+    /// What the first font that has `character` has for it.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Unsupported`] where none has it or it is [`script::refused`].
+    fn letter(&self, character: char) -> Result<Letter, PdfError> {
+        let mut fonts = self.fonts.iter().enumerate();
+        fonts
+            .find_map(|(index, font)| font.letter(character, index))
+            .filter(|_letter| !script::refused(character))
+            .ok_or_else(|| PdfError::new(ErrorCode::Unsupported, self.operation))
     }
 
     /// `text` laid out.
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::Unsupported`] for a character no font has or one [`script::refused`], [`ErrorCode::InvalidArgument`] where a line starts past [`FARTHEST`], else as [`Font::glyph`].
+    /// [`ErrorCode::Unsupported`] for a character no font has or one [`script::refused`], [`ErrorCode::InvalidArgument`] where a line starts past [`FARTHEST`], else as [`Font::code`] and [`Shapers::line`].
     pub(super) fn lines(&self, objects: Objects<'_>, text: &str) -> Result<Text, PdfError> {
-        let mut codes = BTreeMap::new();
-        let mut known: BTreeMap<char, Glyph> = BTreeMap::new();
-        let glyphs = text
-            .chars()
-            .map(|character| {
-                if let Some(glyph) = known.get(&character) {
-                    return Ok(*glyph);
-                }
-                let glyph = self.glyph(objects, character, &mut codes)?;
-                let _none = known.insert(character, glyph);
-                Ok(glyph)
-            })
-            .collect::<Result<Vec<Glyph>, PdfError>>()?;
+        // At size 0 all fits.
+        let limit = self.layout.width.map_or(i128::MAX, |width| {
+            width
+                .saturating_mul(EM)
+                .checked_div(self.layout.size)
+                .unwrap_or(i128::MAX)
+        });
+        let mut shapers = Shapers::new(&self.fonts);
+        let mut known: BTreeMap<char, Letter> = BTreeMap::new();
+        let mut lines = Vec::new();
+        for paragraph in text.split('\n') {
+            let letters = paragraph
+                .chars()
+                .map(|character| {
+                    Ok(match known.entry(character) {
+                        Entry::Occupied(letter) => *letter.get(),
+                        Entry::Vacant(place) => *place.insert(self.letter(character)?),
+                    })
+                })
+                .collect::<Result<Vec<Letter>, PdfError>>()?;
+            wrap(
+                objects,
+                &mut shapers,
+                (paragraph, &letters),
+                limit,
+                &mut lines,
+            )?;
+        }
+        let mut codes = self.coded(objects, &mut lines)?;
         let (pen, size) = self
-            .shown(&glyphs)
+            .shown(&lines)
             .ok_or_else(|| PdfError::new(ErrorCode::InvalidArgument, self.operation))?;
         // A space where a line breaks is not shown.
         codes.retain(|index, own: &mut Codes| {
@@ -540,18 +718,14 @@ impl Writer {
             Align::End => free,
             Align::Justify | Align::Start => 0,
         };
-        let wider = if self.align == Align::Justify && line.wrapped {
-            let spaces = line
-                .glyphs
-                .iter()
-                .filter(|glyph| glyph.part == Part::Space)
-                .count();
+        let wider = if self.align == Align::Justify && line.space.is_some() {
+            let spaces = line.glyphs.iter().filter(|glyph| glyph.is_space()).count();
             free.checked_div(i128::try_from(spaces).ok()?)
                 .unwrap_or_default()
         } else {
             0
         };
-        let font = |glyph: &Glyph| usize::try_from(glyph.font).ok();
+        let font = |glyph: &Glyph<'_>| usize::try_from(glyph.font).ok();
         let added = line.glyphs.iter().any(|glyph| {
             font(glyph)
                 .and_then(|index| self.fonts.get(index))
@@ -560,46 +734,52 @@ impl Writer {
         // `Tw` widens no code of two bytes (9.3.3): what follows a space is placed instead.
         let [spacing, gap] = if added { [0, wider] } else { [wider, 0] };
         let mut across = near(self.layout.left.saturating_add(shift))?;
-        let down = decimal(near(baseline)?);
-        let (mut placed, mut units) = (false, 0_i128);
+        let down = near(baseline)?;
+        let mut units = 0_i128;
+        // The text position, once set, and the height it is at.
+        let mut set: Option<(i128, i64)> = None;
         for run in line.glyphs.chunk_by(|before, after| {
-            before.font == after.font && (gap == 0 || before.part != Part::Space)
+            before.font == after.font
+                && before.shift[1] == after.shift[1]
+                && (gap == 0 || !before.is_space())
         }) {
-            let index = font(run.first()?)?;
+            let first = run.first()?;
+            let index = font(first)?;
             let out = pen.out(index, spacing)?;
-            if !placed {
+            let [right, up] = first.shift;
+            let from = if let Some((place, _)) = set.filter(|own| own.1 == up) {
+                place
+            } else {
+                let start = units.saturating_add(right.into());
+                let [left, rise] = [start, up.into()].map(|value| points(value, self.layout.size));
                 // Upright, as y goes down.
-                let left = decimal(across.saturating_add(points(units, self.layout.size)));
-                for operand in ["1 0 0 -1 ", &left, " ", &down, " Tm"] {
+                for operand in [
+                    "1 0 0 -1 ",
+                    &decimal(across.saturating_add(left)),
+                    " ",
+                    &decimal(down.saturating_sub(rise)),
+                    " Tm",
+                ] {
                     out.push_str(operand);
                 }
-            }
-            self.fonts.get(index)?.show(run, out);
+                start
+            };
+            let end = self.fonts.get(index)?.show(run, (from, units), out);
             pen.drawn
                 .extend(run.iter().map(|glyph| (index, glyph.code)));
             units = units.saturating_add(advance(run));
-            placed = gap == 0 || run.last()?.part != Part::Space;
-            if !placed {
+            let widens = gap != 0 && run.last().is_some_and(Glyph::is_space);
+            set = (!widens).then_some((end, up));
+            if widens {
                 across = across.saturating_add(gap);
             }
         }
         Some(())
     }
 
-    /// What shows `glyphs`, and [`Text::size`]; none where a line starts past [`FARTHEST`].
-    fn shown(&self, glyphs: &[Glyph]) -> Option<(Pen, [i128; 2])> {
+    /// What shows `lines`, and [`Text::size`]; none where one starts past [`FARTHEST`].
+    fn shown(&self, lines: &[Line<'_>]) -> Option<(Pen, [i128; 2])> {
         let layout = &self.layout;
-        // At size 0 all fits.
-        let limit = layout.width.map_or(i128::MAX, |width| {
-            width
-                .saturating_mul(EM)
-                .checked_div(layout.size)
-                .unwrap_or(i128::MAX)
-        });
-        let mut lines = Vec::new();
-        for paragraph in glyphs.split(|glyph| glyph.part == Part::Feed) {
-            wrap(paragraph, limit, &mut lines);
-        }
         let widest = lines.iter().map(|line| line.units).max();
         let width = points(widest.unwrap_or_default(), layout.size);
         let first = self.fonts.first()?;
@@ -612,7 +792,7 @@ impl Writer {
         let mut baseline = layout.baseline;
         for line in lines {
             if !line.glyphs.is_empty() {
-                self.show(&line, (layout.width.unwrap_or(width), baseline), &mut pen)?;
+                self.show(line, (layout.width.unwrap_or(width), baseline), &mut pen)?;
             }
             baseline = baseline.saturating_add(layout.leading);
         }
@@ -625,10 +805,30 @@ impl Writer {
 }
 
 /// The width of `glyphs`, [`EM`] units an em.
-fn advance(glyphs: &[Glyph]) -> i128 {
+fn advance(glyphs: &[Glyph<'_>]) -> i128 {
     glyphs
         .iter()
         .fold(0, |sum, glyph| sum.saturating_add(glyph.units.into()))
+}
+
+/// The spaces of the paragraph `glyphs` show, and its end.
+fn breaks(glyphs: &[Glyph<'_>]) -> Vec<Break> {
+    let mut found = Vec::new();
+    let mut at = Break::default();
+    for glyph in glyphs {
+        at.before = at.after;
+        at.after = at.after.saturating_add(glyph.units.into());
+        for character in glyph.text.chars() {
+            if character == ' ' {
+                found.push(at);
+            }
+            at.byte = at.byte.saturating_add(character.len_utf8());
+            at.letter = at.letter.saturating_add(1);
+        }
+    }
+    at.before = at.after;
+    found.push(at);
+    found
 }
 
 /// Draws on `page` as `options` say.
@@ -678,32 +878,79 @@ fn points(units: i128, size: i128) -> i128 {
         .unwrap_or_default()
 }
 
-/// Appends to `lines` those of `paragraph`, broken at the last space that fits in `limit`, or the
-/// first after a wider word.
-fn wrap<'text>(paragraph: &'text [Glyph], limit: i128, lines: &mut Vec<Line<'text>>) {
-    let (mut from, mut to, mut units) = (0_usize, 0_usize, 0_i128);
-    let line = |start, end, width, wrapped| Line {
-        glyphs: paragraph.get(start..end).unwrap_or_default(),
-        units: width,
-        wrapped,
-    };
-    for (at, word) in paragraph
-        .split(|glyph| glyph.part == Part::Space)
-        .enumerate()
-    {
-        let own = advance(word);
-        let next = to.saturating_add(usize::from(at > 0));
-        let space = advance(paragraph.get(to..next).unwrap_or_default());
-        let grown = units.saturating_add(space).saturating_add(own);
-        if at == 0 {
-            units = own;
-        } else if grown <= limit {
-            units = grown;
-        } else {
-            lines.push(line(from, to, units, true));
-            (from, units) = (next, own);
-        }
-        to = next.saturating_add(word.len());
+/// Takes the next `count` characters off `text`.
+fn taken<'text>(text: &mut &'text str, count: usize) -> &'text str {
+    let end = text
+        .char_indices()
+        .nth(count)
+        .map_or(text.len(), |(at, _)| at);
+    let (own, rest) = text.split_at_checked(end).unwrap_or_default();
+    *text = rest;
+    own
+}
+
+/// Appends to `lines` those of `paragraph`, a text and its letters, each shaped alone: broken at the
+/// last space that fits in `limit`, or the first after a wider word.
+///
+/// # Errors
+///
+/// As [`Shapers::line`].
+fn wrap<'text>(
+    objects: Objects<'_>,
+    shapers: &mut Shapers<'_>,
+    paragraph: (&'text str, &[Letter]),
+    limit: i128,
+    lines: &mut Vec<Line<'text>>,
+) -> Result<(), PdfError> {
+    let (text, letters) = paragraph;
+    let whole = shapers.line(objects, text, letters)?;
+    let units = advance(&whole);
+    if units <= limit {
+        lines.push(Line {
+            glyphs: whole,
+            space: None,
+            units,
+        });
+        return Ok(());
     }
-    lines.push(line(from, to, units, false));
+    let ends = breaks(&whole);
+    let mut rest = &*ends;
+    let mut from = Break::default();
+    while let Some((first, more)) = rest.split_first() {
+        // As shaped in the paragraph; a glyph over a break counts for no line.
+        let fitting = more
+            .iter()
+            .take_while(|end| end.before.saturating_sub(from.after) <= limit)
+            .count();
+        let mut kept = rest.get(..=fitting).unwrap_or_default();
+        loop {
+            let end = kept.last().unwrap_or(first);
+            let glyphs = shapers.line(
+                objects,
+                text.get(from.byte..end.byte).unwrap_or_default(),
+                letters.get(from.letter..end.letter).unwrap_or_default(),
+            )?;
+            let own = advance(&glyphs);
+            if own > limit && kept.len() > 1 {
+                kept = kept.split_last().map_or(kept, |(_, others)| others);
+                continue;
+            }
+            let space = text.get(end.byte..end.byte.saturating_add(1));
+            lines.push(Line {
+                glyphs,
+                space: space
+                    .zip(letters.get(end.letter))
+                    .map(|(blank, letter)| Glyph::plain(*letter, blank, 0)),
+                units: own,
+            });
+            from = Break {
+                byte: end.byte.saturating_add(1),
+                letter: end.letter.saturating_add(1),
+                ..*end
+            };
+            break;
+        }
+        rest = rest.get(kept.len()..).unwrap_or_default();
+    }
+    Ok(())
 }
