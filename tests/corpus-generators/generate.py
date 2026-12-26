@@ -22,6 +22,7 @@ import edit_content
 import edit_failures
 import edit_fonts
 import edit_layout
+import edit_seeds
 import edit_style
 import fallback
 import flate
@@ -78,6 +79,7 @@ def main() -> None:
         edit_failures.files(),
         edit_fonts.files(),
         edit_layout.files(),
+        edit_seeds.files(),
         edit_style.files(),
         fallback.files(),
         flate.files(),
