@@ -48,6 +48,7 @@ import save
 import search
 import security
 import seeds
+import shape
 import signatures
 import split
 import stamp
@@ -105,6 +106,7 @@ def main() -> None:
         search.files(),
         security.files(),
         seeds.files(),
+        shape.files(),
         signatures.files(),
         split.files(),
         stamp.files(),

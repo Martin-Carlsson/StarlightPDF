@@ -1,0 +1,23 @@
+# operation	arguments	expected
+# draw_text as draw_font_glyphs.tsv says, edit_text as edit_text.tsv does. The fonts are made by tests/corpus-generators/shape.py
+# OpenType 1.9.1, GSUB, GPOS, GDEF and kern. SLDamaged-Regular joins f i, 3 and 2 wide at size 10, to 4.5, makes x 6 wide and not
+#   5, and moves V after A, 6 wide, and F after E, 5 wide, 1 left, F over marks too.
+# GSUB's lists past its end: GPOS still applies
+draw_text	-	add=tests/corpus/shape/damaged-gsub.ttf	text=fiAV	font=SLDamaged-Regular	font_size=10	x=10	y=50	read=blocks	U+0066 10 50 3 10;U+0069 13 50 2 10;U+0041 15 50 6 10;U+0056 20 50 5 10
+# GPOS's: GSUB still applies
+draw_text	-	add=tests/corpus/shape/damaged-gpos.ttf	text=fiAV	font=SLDamaged-Regular	font_size=10	x=10	y=50	read=blocks	U+0066+U+0069 10 50 4.5 10;U+0041 14.5 50 6 10;U+0056 20.5 50 5 10
+# GDEF's classes past its end: the lookups apply with no glyph a mark
+draw_text	-	add=tests/corpus/shape/damaged-gdef.ttf	text=EFE\u0301F	font=SLDamaged-Regular	font_size=10	x=10	y=50	read=blocks	U+0045 10 50 5 10;U+0046 14 50 5 10;U+0045 19 50 5 10;U+0301 24 50 0 10;U+0046 24 50 5 10
+# kern of more pairs than it holds
+draw_text	-	add=tests/corpus/shape/damaged-kern.ttf	text=AV	font=SLDamaged-Regular	font_size=10	x=10	y=50	read=blocks	U+0041 10 50 6 10;U+0056 16 50 5 10
+# A subtable past the table's end, of the lookups for f i and A V: those for x and E F apply
+draw_text	-	add=tests/corpus/shape/damaged-lookup.ttf	text=fixAVEF	font=SLDamaged-Regular	font_size=10	x=10	y=50	read=blocks	U+0066 10 50 3 10;U+0069 13 50 2 10;U+0078 15 50 6 10;U+0041 21 50 6 10;U+0056 27 50 5 10;U+0045 32 50 5 10;U+0046 36 50 5 10
+# The same beside a sound subtable for f i: the whole lookup is skipped
+draw_text	-	add=tests/corpus/shape/damaged-half.ttf	text=fix	font=SLDamaged-Regular	font_size=10	x=10	y=50	read=blocks	U+0066 10 50 3 10;U+0069 13 50 2 10;U+0078 15 50 6 10
+# A ligature that is a glyph the font lacks
+draw_text	-	add=tests/corpus/shape/damaged-glyph.ttf	text=fix	font=SLDamaged-Regular	font_size=10	x=10	y=50	read=blocks	U+0066 10 50 3 10;U+0069 13 50 2 10;U+0078 15 50 6 10
+# SequenceContext lookups that apply themselves, and five deep that each apply the next 200 times
+draw_text	-	add=tests/corpus/shape/nested-self.ttf	text=a	font=SLNested-Regular	font_size=10	x=10	y=50	LimitExceeded
+draw_text	-	add=tests/corpus/shape/nested-self-position.ttf	text=a	font=SLNested-Regular	font_size=10	x=10	y=50	LimitExceeded
+draw_text	-	add=tests/corpus/shape/nested-fan.ttf	text=a	font=SLNested-Regular	font_size=10	x=10	y=50	LimitExceeded
+edit_text	-	add=tests/corpus/fonts/sans.ttf	text=A	font=SLSans-Regular	font_size=10	x=10	y=50	edit	x=10	y=50	width=6	height=10	add=tests/corpus/shape/nested-self.ttf	text=a	font=SLNested-Regular	LimitExceeded

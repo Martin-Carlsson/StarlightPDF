@@ -319,6 +319,17 @@ def blocks(document: starlightpdf.Document, given: dict[str, str], close: Close)
     return ";".join(found) or "none"
 
 
+def hit_text(hit: starlightpdf.Hit) -> str:
+    """`hit` as `PAGE TEXT X Y WIDTH HEIGHT`.
+
+    TEXT is its code points as `U+XXXX` joined by `+`, each number rounded to 4
+    fraction digits.
+    """
+    text = "+".join(f"U+{ord(character):04X}" for character in hit.text)
+    numbers = (hit.x, hit.y, hit.width, hit.height)
+    return " ".join([str(hit.page), text, *map(rounded, numbers)])
+
+
 def spans(document: starlightpdf.Document, given: dict[str, str], close: Close) -> str:
     """Give each span of the page as `TEXT [FONT] SIZE [COLOR] OPACITY X Y W H`.
 

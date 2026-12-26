@@ -1,0 +1,9 @@
+# operation	arguments	expected
+# draw_text as draw_font_glyphs.tsv says, edit_text as edit_text.tsv does. The fonts are made by tests/corpus-generators/shape.py
+# OpenType 1.9.1, GPOS LookupType 4 and feature mark: e, 5 wide at size 10, has an anchor for marks above at 260, 720 of 1,000
+#   units and U+0301 its own at 40, 500: its origin is 220, 220 from that of e, so 2.2 right and 2.2 up. It advances by nothing
+draw_text	-	add=tests/corpus/shape/mark.ttf	text=e\u0301e	font=SLMark-Regular	font_size=10	x=10	y=50	read=blocks	U+0065 10 50 5 10;U+0301 12.2 47.8 0 10;U+0065 15 50 5 10
+edit_text	-	add=tests/corpus/fonts/sans.ttf	text=A	font=SLSans-Regular	font_size=10	x=10	y=50	edit	x=10	y=50	width=6	height=10	add=tests/corpus/shape/mark.ttf	text=e\u0301e	font=SLMark-Regular	read=blocks	unit=Character	U+0065 10 50 5 10;U+0301 12.2 47.8 0 10;U+0065 15 50 5 10
+# Each class of mark has its anchor on the base: U+0323, below, goes from 230, -20, of anchor format 2, by its 50, 680, of format
+#   3, so 180 right and 700 down, and U+0301 after it to e, not to it
+draw_text	-	add=tests/corpus/shape/mark.ttf	text=e\u0323\u0301	font=SLMark-Regular	font_size=10	x=10	y=50	read=blocks	U+0065 10 50 5 10;U+0323 11.8 57 0 10;U+0301 12.2 47.8 0 10

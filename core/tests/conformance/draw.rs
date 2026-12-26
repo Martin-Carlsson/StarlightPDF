@@ -13,7 +13,7 @@ use starlightpdf::page::Page;
 use crate::render::{self, is_code};
 use crate::{
     Case, Failure, blocks, decimal, failed, fonts, from_bytes, image_read, integer, reopen,
-    save_bytes, stamp, twice, warnings,
+    save_bytes, search, stamp, twice, warnings,
 };
 
 /// One draw of a case.
@@ -108,6 +108,8 @@ struct Request {
     index: Option<u32>,
     /// `page_width=` and `page_height=`.
     page: InsertBlankPageOptions,
+    /// `query=`.
+    query: Option<String>,
     /// `read=`; empty: `ok`.
     read: String,
 }
@@ -152,8 +154,13 @@ impl Request {
             "index" => self.index = Some(integer(value)?),
             "page_height" => self.page.height = Some(decimal(value)?),
             "page_width" => self.page.width = Some(decimal(value)?),
+            "query" => self.query = Some(unescaped(value)?),
             "read" => {
-                matches!(value, "blocks" | "font" | "fonts" | "program" | "render").then_some(())?;
+                matches!(
+                    value,
+                    "blocks" | "font" | "fonts" | "program" | "render" | "search"
+                )
+                .then_some(())?;
                 self.read = String::from(value);
             }
             _ => return Some(false),
@@ -228,6 +235,7 @@ pub(crate) fn call(
                 && request.draws.iter().all(Draw::sound)
                 && request.at.is_empty() == (request.read != "font")
                 && request.find.is_empty() == (request.read != "program")
+                && request.query.is_none() == (request.read != "search")
                 && !(if relative == "-" {
                     request.index.is_some()
                 } else {
@@ -285,6 +293,10 @@ fn drawn(relative: &str, request: &Request, expected: &str) -> Result<String, Fa
         "font" => fonts::entries(saved, index, &request.at),
         "fonts" => fonts::held(saved),
         "program" => fonts::program(saved, index, &request.find),
+        "search" => Ok(search::listed(
+            saved,
+            request.query.as_deref().unwrap_or_default(),
+        )?),
         way => shown(saved, index, way, request.fit, expected),
     };
     let mut save = SaveOptions::default();

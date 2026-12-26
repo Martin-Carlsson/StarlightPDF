@@ -13,7 +13,7 @@ use crate::redact::{self, Area, DEPTH, content_tokens, contents, is_operator, is
 use crate::render::{self, is_code};
 use crate::{
     Case, Failure, OPEN, Object, blocks, entry, failed, fonts, from_bytes, hex, integer, kid,
-    object_at, open, parse, parse_object, reopen, resolve, save_bytes, string_bytes, text,
+    object_at, open, parse, parse_object, reopen, resolve, save_bytes, search, string_bytes, text,
 };
 
 /// The subset tag of the corpus files' own fonts, which a read leaves as it is.
@@ -255,6 +255,8 @@ struct Request {
     opening: Case,
     /// `page_width=` and `page_height=`.
     page: InsertBlankPageOptions,
+    /// `query=`.
+    query: String,
     /// `read=`; empty: `ok`.
     read: String,
     /// `reading_order`.
@@ -337,10 +339,11 @@ impl Request {
             "index" => self.index = Some(integer(value)?),
             "page_height" => self.page.height = Some(crate::decimal(value)?),
             "page_width" => self.page.width = Some(crate::decimal(value)?),
+            "query" => self.query = unescaped(value)?,
             "read" => {
                 matches!(
                     value,
-                    "blocks" | "marked" | "object" | "pixels" | "render" | "text"
+                    "blocks" | "marked" | "object" | "pixels" | "render" | "search" | "text"
                 )
                 .then_some(())?;
                 self.read = String::from(value);
@@ -356,6 +359,7 @@ impl Request {
         let has = |key: &str| self.seen.iter().any(|seen| seen == key);
         let read = self.read.as_str();
         has("at") == (read == "object")
+            && has("query") == (read == "search")
             && has("unit") == (read == "blocks")
             && (!has("except") || read == "pixels")
             && (!has("fit") || read == "render")
@@ -573,6 +577,7 @@ fn shown(
         }
         "pixels" => redact::same(before, saved, index, &request.except, expected),
         "render" => render::shown_at(saved, index, request.fit, expected),
+        "search" => Ok(search::listed(saved, &request.query)?),
         "text" => {
             let mut options = TextOptions::default();
             options.reading_order = request.reading_order;

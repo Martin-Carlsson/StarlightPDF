@@ -7,22 +7,11 @@ from __future__ import annotations
 
 import starlightpdf
 
-from conformance import OPEN, U32, integers, open_document, parse, rounded, source
+from conformance import OPEN, U32, hit_text, integers, open_document, parse, source
 from conformance.draw import unescaped
 
 # The search's flags.
 FLAGS = {"case_sensitive", "regex", "whole_words"}
-
-
-def shown(hit: starlightpdf.Hit) -> str:
-    """`hit` as `PAGE TEXT X Y WIDTH HEIGHT`.
-
-    TEXT is its code points as `U+XXXX` joined by `+`, each number rounded to 4
-    fraction digits.
-    """
-    text = "+".join(f"U+{ord(character):04X}" for character in hit.text)
-    numbers = (hit.x, hit.y, hit.width, hit.height)
-    return " ".join([str(hit.page), text, *map(rounded, numbers)])
 
 
 def search(kind: str, args: list[str]) -> str:
@@ -58,7 +47,7 @@ def search(kind: str, args: list[str]) -> str:
             regex="regex" in given,
             whole_words="whole_words" in given,
         )
-        found.extend(shown(hit) for hit in hits)
+        found.extend(hit_text(hit) for hit in hits)
     except starlightpdf.PdfError as error:
         found.append(error.code)
     return ";".join(found) or "none"

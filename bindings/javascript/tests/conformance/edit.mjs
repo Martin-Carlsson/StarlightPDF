@@ -4,6 +4,7 @@ import { DRAWS, WHOLE, attempt, number, prepared, request, resaved, unescaped } 
 import { values } from "./fonts.mjs";
 import { STRING, contentTokens, formAt, isOperator, renderedImage, same } from "./redact.mjs";
 import { missing, shownAt } from "./render.mjs";
+import { listed as hitsOf } from "./search.mjs";
 import { listed as spansOf } from "./text.mjs";
 import {
   OPEN,
@@ -51,7 +52,8 @@ const CASE = new Map(
     ["index", (value) => integer(value, U32)],
     ["page_height", real],
     ["page_width", real],
-    ["read", oneOf(["blocks", "marked", "object", "pixels", "render", "text"])],
+    ["query", unescaped],
+    ["read", oneOf(["blocks", "marked", "object", "pixels", "render", "search", "text"])],
     // Takes no value.
     ["reading_order", oneOf([])],
     ["unit", oneOf(UNITS)],
@@ -75,11 +77,12 @@ const EDIT = new Map(
 );
 /** What each key without a value means. @type {Map<string, unknown>} */
 const FLAGS = new Map([...WHOLE, ["reading_order", true]]);
-/** What only a `read=` of the case takes, which `object` and `blocks` need. */
+/** What only a `read=` of the case takes, which `object`, `search` and `blocks` need. */
 const NEEDS = /** @type {const} */ ([
   ["at", "object", true],
   ["except", "pixels", false],
   ["fit", "render", false],
+  ["query", "search", true],
   ["readingOrder", "text", false],
   ["unit", "blocks", true],
 ]);
@@ -240,6 +243,8 @@ async function shown(api, saved, asked, before, expected) {
       return same(api, before, saved, index, /** @type {Area[]} */ (asked.get("except") ?? []), expected);
     case "render":
       return shownAt(api, saved, index, /** @type {number | undefined} */ (asked.get("fit")), expected);
+    case "search":
+      return hitsOf(saved, /** @type {string} */ (asked.get("query")));
     case "text": {
       const spans = await spansOf(await saved.page({ index }), asked.has("readingOrder"));
       // A subset tag but the corpus files' own (ISO 32000-2:2020, 9.9.2).

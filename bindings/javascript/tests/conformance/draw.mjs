@@ -2,6 +2,7 @@
 import { listed } from "./blocks.mjs";
 import { entries, finds, held, program } from "./fonts.mjs";
 import { missing, shownAt } from "./render.mjs";
+import { listed as hitsOf } from "./search.mjs";
 import {
   FAMILIES,
   U32,
@@ -37,7 +38,8 @@ const CASE = new Map(
     ["index", (text) => integer(text, U32)],
     ["page_height", real],
     ["page_width", real],
-    ["read", oneOf(["blocks", "font", "fonts", "program", "render"])],
+    ["query", unescaped],
+    ["read", oneOf(["blocks", "font", "fonts", "program", "render", "search"])],
   ]),
 );
 /** The options of each operation's draw. @type {Map<string, Grammar>} */
@@ -134,11 +136,12 @@ const FLAGS = new Map(
   ]),
 );
 
-/** What only a `read=` of the case takes, which `font` and `program` need. */
+/** What only a `read=` of the case takes, which `font`, `program` and `search` need. */
 const NEEDS = /** @type {const} */ ([
   ["at", "font", true],
   ["find", "program", true],
   ["fit", "render", false],
+  ["query", "search", true],
 ]);
 
 /** `real`, or `NaN`, `Infinity` or `-Infinity`. @type {(text: string) => number} */
@@ -294,7 +297,7 @@ export async function draw(api, environment, operation, args, expected) {
   }
   const writes = operation === "draw_text";
   const { asked, draws } = request(rest, DRAWS.get(operation) ?? new Map(), writes ? WHOLE : undefined);
-  if (!writes && ["font", "fonts", "program"].includes(String(asked.get("read")))) {
+  if (!writes && ["font", "fonts", "program", "search"].includes(String(asked.get("read")))) {
     throw new Error("bad arguments");
   }
   const adds = draws.some((drawing) => drawing.has("add"));
@@ -431,7 +434,7 @@ export async function resaved(api, document, saving, strict, seen) {
  * Page `index` of `document`, `resaved` strict with the save options `saving`, read as `read=` of `asked` says: `render`,
  * its pixels as `shownAt` gives them, with `fit=`; `blocks`, its characters; `matrix`, the CTM at each `Do`; `artifact`,
  * as `artifact` gives; `font` with `at=`, `fonts` and `program` with `find=`, as `entries`, `held` and `program` do;
- * none, `ok`.
+ * `search`, the hits of `query=`; none, `ok`.
  * @type {(api: Api, document: Document, index: number, asked: Map<string, unknown>, expected: string, saving?: Map<string, string>) => Promise<string>}
  */
 export async function read(api, document, index, asked, expected, saving = new Map()) {
@@ -451,6 +454,8 @@ export async function read(api, document, index, asked, expected, saving = new M
         return held(api, saved);
       case "program":
         return program(api, saved, index, /** @type {Uint8Array[]} */ (asked.get("find")));
+      case "search":
+        return hitsOf(saved, /** @type {string} */ (asked.get("query")));
       default:
         return "ok";
     }

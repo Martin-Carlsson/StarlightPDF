@@ -5,7 +5,8 @@
 # read=font at=PATHS gives what each path, of a comma list, reaches from the one font the page's resources name: a value, dictionary
 #   for one or a stream, none; a subset tag (ISO 32000-2:2020, 9.9.2) is TAG+, and two that differ are a fault. read=program
 #   find=HEX,... gives present or absent for each byte string in that font's program. read=fonts lists the file's fonts but
-#   CIDFonts, font descriptors and programs beginning as an OpenType file does, sorted.
+#   CIDFonts, font descriptors and programs beginning as an OpenType file does, sorted. read=search query=TEXT gives the hits of
+#   TEXT, with the escapes of text=, as search.tsv describes.
 # The fonts, made by tests/corpus-generators/fonts.py, have rectangles standing on the baseline from x 0.
 # OpenType 1.9.1, glyf: A is 500 x 700 of 1,000 units an em, so 10 x 14 at size 20; ascender 800 puts the baseline 16 below y 4, at 20:
 #   it covers x 10 to 19 and y 6 to 19. The same of CFF outlines, by name (Adobe TN 5176); B, 300 wide, of CID-keyed ones

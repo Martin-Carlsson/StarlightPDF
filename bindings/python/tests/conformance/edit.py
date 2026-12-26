@@ -45,6 +45,7 @@ from conformance.draw import (
     added,
     attempt,
     blank,
+    hits,
     resaved,
 )
 from conformance.fonts import values
@@ -75,9 +76,10 @@ READS = {
     "object": {"at"},
     "pixels": {"except"},
     "render": {"fit"},
+    "search": {"query"},
     "text": {"reading_order"},
 }
-NEEDS = {"at", "unit"}
+NEEDS = {"at", "query", "unit"}
 # Of a case; its other keys are a draw's or an edit's.
 CASE = OPEN | SIZE | {"index", "read"} | set[str]().union(*READS.values())
 # The entries of a property list that `read=marked` gives.
@@ -272,6 +274,7 @@ def shown(
         "object": reached,
         "pixels": pixels,
         "render": lambda: shown_at(saved, index, render_options(given), expected),
+        "search": lambda: hits(saved, given["query"]),
         "text": lambda: TAG.sub("[TAG+", spans(saved, given | at, lambda: None)),
     }
     return reads[given.get("read", "")]()

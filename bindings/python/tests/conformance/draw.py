@@ -19,6 +19,7 @@ from conformance import (
     chosen,
     content,
     flag,
+    hit_text,
     image_read,
     integer,
     integers,
@@ -117,9 +118,9 @@ IMAGE = SIZE | {
     "y",
 }
 # Of a row; its other keys are a draw's.
-CASE = SIZE | {"at", "find", "fit", "index", "read"}
+CASE = SIZE | {"at", "find", "fit", "index", "query", "read"}
 # What only a `read=` of the fonts of `draw_text` takes.
-NEEDS = {"at": "font", "find": "program", "fit": "render"}
+NEEDS = {"at": "font", "find": "program", "fit": "render", "query": "search"}
 # The keys of a text draw besides its options.
 ADDS = {"add", "page", "whole"}
 # Text with no other escape, nor one of a surrogate; and an escape.
@@ -311,8 +312,8 @@ def read(
 
     By `read=` of `given`, `render`: the pixels `expected` names, rendered with
     `given`; `blocks`: its characters; `matrix`: as `image_read`; `artifact`: as
-    `artifact`; `font`, `fonts` and `program`: as `entries`, `held` and `program`; else
-    `ok`.
+    `artifact`; `font`, `fonts` and `program`: as `entries`, `held` and `program`;
+    `search`: the hits of `query=`; else `ok`.
     """
     characters = {"index": str(index), "unit": "Character"}
     reads: dict[str, Callable[[starlightpdf.Document], str]] = {
@@ -324,8 +325,15 @@ def read(
         "font": lambda kept: entries(kept, index, given["at"]),
         "fonts": held,
         "program": lambda kept: program(kept, index, finds(given["find"])),
+        "search": lambda kept: hits(kept, given["query"]),
     }
     return resaved(document, mode, {"strict": ""}, reads[given.get("read", "ok")])
+
+
+def hits(document: starlightpdf.Document, query: str) -> str:
+    """Give the hits of the case value `query`, `;`-separated, or `none`."""
+    found = document.search(query=unescaped(query))
+    return ";".join(map(hit_text, found)) or "none"
 
 
 def resaved(
@@ -391,7 +399,9 @@ def requested(
     barred = {"index"} if path == "-" else SIZE
     way = given.get("read")
     unread = any(key in given and way != need for key, need in NEEDS.items())
-    lacking = any(key not in given for key in ("at", "find") if way == NEEDS[key])
+    lacking = any(
+        key not in given for key in ("at", "find", "query") if way == NEEDS[key]
+    )
     if barred & given.keys() or unread or lacking:
         msg = "keys that do not go together"
         raise ValueError(msg)
@@ -413,7 +423,9 @@ def draw(operation: str, args: list[str], expected: str) -> str:
     path = args[0]
     writes = operation == "draw_text"
     values = TEXT_VALUES if writes else PATH_VALUES
-    reads = {"blocks", "render"} | ({"font", "fonts", "program"} if writes else set())
+    reads = {"blocks", "render"} | (
+        {"font", "fonts", "program", "search"} if writes else set()
+    )
     takes = values.keys() | (ADDS if writes else set())
     grammar = values | {"page": functools.partial(integer, most=U32)}
     given, drawings = requested(args, reads, takes, grammar)
