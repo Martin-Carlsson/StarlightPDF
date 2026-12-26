@@ -1,3 +1,20 @@
 # operation	arguments	expected
 # edit_text as edit_text.tsv says. Characters the old and new text share at the start and end keep their look; those between take
 #   that of the first they replace, else of the one before, else after (ISO 32000-2:2020, 9.3)
+# style-bold.pdf, 200 by 200, shows The quick brown from 20, 100: The and brown in 10 points, black, quick in 12, red, in a bold
+#   font of 600 a character, so 7.2 each, top 200 - 109.6 = 90.4; the space before it ends at 38, brown is 25 wide
+# quick replaced: fox is bold, 21.6 wide, and brown follows it and a space of 3
+edit_text	tests/corpus/edit/style-bold.pdf	x=20	y=90	width=83	height=13	text=The fox brown	read=text	U+0054+U+0068+U+0065+U+0020 [ABCDEF+SLFox-Regular] 10 [#000000] 1 20 92 15 10;U+0066+U+006F+U+0078+U+0020 [ABCDEF+SLFox-Bold] 12 [#ff0000] 1 38 90.4 21.6 12;U+0062+U+0072+U+006F+U+0077+U+006E [ABCDEF+SLFox-Regular] 10 [#000000] 1 62.6 92 25 10
+# e quic replaced by un, across both looks: un takes that of e, k keeps its own
+edit_text	tests/corpus/edit/style-bold.pdf	x=20	y=90	width=83	height=13	text=Thunk brown	read=text	U+0054+U+0068+U+0075+U+006E [ABCDEF+SLFox-Regular] 10 [#000000] 1 20 92 21 10;U+006B+U+0020 [ABCDEF+SLFox-Bold] 12 [#ff0000] 1 41 90.4 7.2 12;U+0062+U+0072+U+006F+U+0077+U+006E [ABCDEF+SLFox-Regular] 10 [#000000] 1 51.2 92 25 10
+# ie, between k and a space, replaces none: that of k, before it
+edit_text	tests/corpus/edit/style-bold.pdf	x=20	y=90	width=83	height=13	text=The quickie brown	read=text	U+0054+U+0068+U+0065+U+0020 [ABCDEF+SLFox-Regular] 10 [#000000] 1 20 92 15 10;U+0071+U+0075+U+0069+U+0063+U+006B+U+0069+U+0065+U+0020 [ABCDEF+SLFox-Bold] 12 [#ff0000] 1 38 90.4 50.4 12;U+0062+U+0072+U+006F+U+0077+U+006E [ABCDEF+SLFox-Regular] 10 [#000000] 1 91.4 92 25 10
+# un at the start of the box's text, quick alone: that of q, after it
+edit_text	tests/corpus/edit/style-bold.pdf	x=38	y=90	width=36	height=13	text=unquick	read=text	U+0054+U+0068+U+0065+U+0020 [ABCDEF+SLFox-Regular] 10 [#000000] 1 20 92 15 10;U+0075+U+006E+U+0071+U+0075+U+0069+U+0063+U+006B+U+0020 [ABCDEF+SLFox-Bold] 12 [#ff0000] 1 38 90.4 50.4 12;U+0062+U+0072+U+006F+U+0077+U+006E [ABCDEF+SLFox-Regular] 10 [#000000] 1 91.4 92 25 10
+# 9.3.2 to 9.3.4, 9.3.7, 9.4.4: style-state.pdf shows The quick fox jumps from 20, 100 in 10 points: quick and its space with
+#   Tc 1, Tw 2, Tz 150, Ts 2; jumps and the space before it with Tc 1, Tz 50. brown b replaces quick f: each is 1.5 x as wide,
+#   2 up, and advances by 1.5 x (width + 1), a space by 3 more; ox keeps none, jumps its own, 0.5 x (width + 1) apart
+edit_text	tests/corpus/edit/style-state.pdf	x=20	y=90	width=95	height=12	text=The brown box jumps	read=blocks	unit=Character	U+0054 20 92 6 10;U+0068 26 92 5 10;U+0065 31 92 4 10;U+0020 35 92 3 10;U+0062 38 90 7.5 10;U+0072 47 90 4.5 10;U+006F 53 90 7.5 10;U+0077 62 90 10.5 10;U+006E 74 90 7.5 10;U+0020 83 90 4.5 10;U+0062 92 90 7.5 10;U+006F 101 92 5 10;U+0078 106 92 5 10;U+0020 111 92 1.5 10;U+006A 113 92 1 10;U+0075 114.5 92 2.5 10;U+006D 117.5 92 4 10;U+0070 122 92 2.5 10;U+0073 125 92 2 10
+# 9.3.6: quick is stroked red, 2 wide, the rest filled blue: b at 38 to 44, w at 62 to 71 and b at 92 to 98 are stroked, white
+#   inside, and ox stays filled
+edit_text	tests/corpus/edit/style-state.pdf	x=20	y=90	width=95	height=12	text=The brown box jumps	read=render	200x200 22,96=0000ff 38,94=ff0000 41,94=ffffff 65,94=ffffff 71,94=ff0000 92,94=ff0000 95,94=ffffff 102,96=0000ff
