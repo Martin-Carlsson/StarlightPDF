@@ -116,7 +116,7 @@ const INLINE = /(?:(?<=[\0\t\n\f\r ])|^)ID[\0\t\n\f\r ][^]*?(?<=[\0\t\n\f\r ])EI
 /** A number (ISO 32000-2:2020, 7.3.3). */
 const NUMBER = /^[+-]?(?:\d+\.?\d*|\.\d+)$/u;
 /** A whole string token: literal, or hexadecimal (ISO 32000-2:2020, 7.3.4). */
-const STRING = /^(?:\([^]*\)|<[0-9A-Fa-f\0\t\n\f\r ]*>)$/u;
+export const STRING = /^(?:\([^]*\)|<[0-9A-Fa-f\0\t\n\f\r ]*>)$/u;
 
 /**
  * @typedef {{ api: Api, document: Document, marks: Area[] }} Scene A document and its marks in default user space.
@@ -324,9 +324,11 @@ function foundText(saved, needle) {
   return placesFound.some((place) => forms.some((form) => find(place, form, 0) >= 0)) ? "present" : "absent";
 }
 
-/** The tokens of `content`, inline images' data left out (ISO 32000-2:2020, 8.9.7). @type {(content: Uint8Array) => string[]} */
-function contentTokens(content) {
-  return tokens(new TextDecoder("latin1").decode(content).replace(INLINE, "ID EI"));
+/** The tokens of `content`, a character each byte, inline images' data left out (ISO 32000-2:2020, 8.9.7). @type {(content: Uint8Array) => string[]} */
+export function contentTokens(content) {
+  // TextDecoder's latin1 is windows-1252, which maps 0x80 to 0x9F elsewhere.
+  const characters = Array.from(content, (byte) => String.fromCharCode(byte)).join("");
+  return tokens(characters.replace(INLINE, "ID EI"));
 }
 
 /** The strings the operands of Tj, TJ, ' and " in `content` hold, joined in order (ISO 32000-2:2020, 9.4.3). @type {(content: Uint8Array) => Uint8Array} */
@@ -362,7 +364,7 @@ async function pageTokens(api, document, index, whole) {
 }
 
 /** Whether `word` is an operator (ISO 32000-2:2020, 7.8.2). @type {(word: string) => boolean} */
-function isOperator(word) {
+export function isOperator(word) {
   return /^[A-Za-z'"]/u.test(word);
 }
 
@@ -421,27 +423,36 @@ async function walk(scene, content, resources, ctm, depth) {
   return inside;
 }
 
-/** The points inside the marks of the form `label` names, if it is one (ISO 32000-2:2020, 8.10.1). @type {(scene: Scene, label: string, resources: Obj | undefined, ctm: number[], depth: number) => Promise<number>} */
-async function form(scene, label, resources, ctm, depth) {
-  const found = await named(scene.document, resources, "XObject", label);
+/** The dictionary and content of the form `label` names in `resources`, if it is one, drawn `depth` forms deep (ISO 32000-2:2020, 8.10.1). @type {(api: Api, document: Document, label: string, resources: Obj | undefined, depth: number) => Promise<{ content: Uint8Array, dictionary: Obj } | undefined>} */
+export async function formAt(api, document, label, resources, depth) {
+  const found = await named(document, resources, "XObject", label);
   if (found === undefined || !("ref" in found)) {
     throw new Error(`no XObject /${label}`);
   }
-  const dictionary = await objectAt(scene.document, found.ref);
+  const dictionary = await objectAt(document, found.ref);
   const subtype = entry(dictionary, "Subtype");
   if (subtype === undefined || !("name" in subtype) || subtype.name !== "Form") {
-    return 0;
+    return undefined;
   }
   if (depth >= DEPTH) {
     throw new Error("forms nest too deep");
   }
+  return { content: await decoded(api, document, found.ref), dictionary };
+}
+
+/** The points inside the marks of the form `label` names, if it is one (ISO 32000-2:2020, 8.10.1). @type {(scene: Scene, label: string, resources: Obj | undefined, ctm: number[], depth: number) => Promise<number>} */
+async function form(scene, label, resources, ctm, depth) {
+  const found = await formAt(scene.api, scene.document, label, resources, depth);
+  if (found === undefined) {
+    return 0;
+  }
+  const { content, dictionary } = found;
   const given = entry(dictionary, "Matrix");
   const matrix =
     given !== undefined && "array" in given ? given.array.map((item) => pdfNumber(text(item))) : [1, 0, 0, 1, 0, 0];
   if (matrix.length !== 6) {
     throw new Error("a Matrix not of 6 numbers");
   }
-  const content = await decoded(scene.api, scene.document, found.ref);
   return walk(scene, content, entry(dictionary, "Resources") ?? resources, product(matrix, ctm), depth + 1);
 }
 
@@ -587,9 +598,9 @@ export async function shownImage(api, document, index) {
   }
 }
 
-/** `same` when the renders before and after agree outside `excluded`, else how many pixels differ; `expected` without rendering. @type {(api: Api, applied: Applied, index: number, excluded: Area[], expected: string) => Promise<string>} */
-async function same(api, applied, index, excluded, expected) {
-  const [earlier, later] = [applied.before, await shownImage(api, applied.document, index)];
+/** `same` when `earlier` and the render of page `index` now agree outside `excluded`, else how many pixels differ; `expected` without rendering. @type {(api: Api, earlier: import("./decode.mjs").Image | undefined, document: Document, index: number, excluded: Area[], expected: string) => Promise<string>} */
+export async function same(api, earlier, document, index, excluded, expected) {
+  const later = await shownImage(api, document, index);
   if (later === undefined) {
     return expected;
   }
@@ -673,7 +684,7 @@ async function redactRead(api, applied, given, expected) {
     case "pixels": {
       const except = given.get("except");
       const excluded = except === undefined ? [] : listOf(places, ";", false)(except).map(area);
-      return same(api, applied, index, [...applied.marks, ...excluded], expected);
+      return same(api, applied.before, document, index, [...applied.marks, ...excluded], expected);
     }
     case "render": {
       const image = await shownImage(api, document, index);

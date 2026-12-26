@@ -13,6 +13,7 @@ import { bookmarks } from "./conformance/bookmarks.mjs";
 import { addFont } from "./conformance/fonts.mjs";
 import { fields } from "./conformance/forms.mjs";
 import { attempt, draw, number, read as readDrawn, stamp } from "./conformance/draw.mjs";
+import { editText } from "./conformance/edit.mjs";
 import { search } from "./conformance/search.mjs";
 import { sign } from "./conformance/sign.mjs";
 import { signatures } from "./conformance/signatures.mjs";
@@ -1855,6 +1856,7 @@ async function check(api, environment, operation, args, expected) {
       "draw_image",
       "draw_path",
       "draw_text",
+      "edit_text",
       "header_version",
       "insert_blank_page",
       "stamp",
@@ -1902,6 +1904,8 @@ async function check(api, environment, operation, args, expected) {
       actual = await drawn(api, environment, args, expected);
     } else if (operation === "draw_path" || operation === "draw_text") {
       actual = await draw(api, environment, operation, args, expected);
+    } else if (operation === "edit_text") {
+      actual = await editText(api, environment, args, expected);
     } else if (operation === "stamp") {
       actual = await stamp(api, environment, args, expected);
     } else if (args.length === 1 && args[0] !== undefined) {
