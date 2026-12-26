@@ -14,7 +14,6 @@ pub(crate) const DIGITS: u32 = 3;
 pub(crate) const EXACT: u32 = 10;
 
 /// What shows text: the strings and moves of `TJ` arrays, and what is between arrays.
-#[derive(Clone)]
 pub(crate) enum Piece {
     /// Operators.
     Between(String),
@@ -49,34 +48,36 @@ pub(crate) const fn spacing(settings: &Settings, code: &Code) -> Fixed {
     }
 }
 
-/// `pieces` as `TJ` arrays, moves next to each other added up and written to `digits` fraction digits,
-/// and what is between.
-pub(crate) fn written(pieces: &[Piece], digits: u32) -> String {
-    let mut merged: Vec<Piece> = Vec::new();
-    for piece in pieces.iter().cloned() {
-        match (merged.last_mut(), piece) {
-            (Some(&mut Piece::Move(ref mut total)), Piece::Move(more)) => *total = total.plus(more),
-            (_, other) => merged.push(other),
-        }
-    }
-    let mut out = String::new();
+/// `out`, then `pieces` as `TJ` arrays, moves next to each other added up and written to `digits`
+/// fraction digits, and what is between.
+pub(crate) fn written(mut out: String, pieces: &[Piece], digits: u32) -> String {
+    let start = out.len();
     let mut within = false;
-    for piece in merged {
-        let between = matches!(piece, Piece::Between(_));
+    let mut rest = pieces.iter().peekable();
+    while let Some(piece) = rest.next() {
+        let between = matches!(*piece, Piece::Between(_));
         if within && between {
             out.push_str("] TJ");
         }
-        if !out.is_empty() {
+        if out.len() > start {
             out.push(' ');
         }
         if !within && !between {
             out.push('[');
         }
         within = !between;
-        match piece {
-            Piece::Between(text) => out.push_str(&text),
-            Piece::Move(moved) => number::rounded(&mut out, moved, digits),
-            Piece::Shown(bytes) => write_string(&mut out, &bytes),
+        match *piece {
+            Piece::Between(ref text) => out.push_str(text),
+            Piece::Move(moved) => {
+                let mut total = moved;
+                while let Some(&Piece::Move(more)) =
+                    rest.next_if(|next| matches!(**next, Piece::Move(_)))
+                {
+                    total = total.plus(more);
+                }
+                number::rounded(&mut out, total, digits);
+            }
+            Piece::Shown(ref bytes) => write_string(&mut out, bytes),
         }
     }
     if within {

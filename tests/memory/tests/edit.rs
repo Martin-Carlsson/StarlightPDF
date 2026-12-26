@@ -11,10 +11,16 @@ use starlightpdf::extract::BlocksOptions;
 use starlightpdf::input::{BytesSourceOptions, Source};
 use starlightpdf::limits::{ResourcePolicy, ResourcePolicyOptions};
 use starlightpdf_memory::pdf::{file, stream};
-use starlightpdf_memory::{Made, peak};
+use starlightpdf_memory::{Made, allocated, peak};
+
+/// The box of [`alternating`]'s characters that change: the first of every three.
+const EVERY: [u32; 4] = [20, 0, 1, 1600];
 
 /// The box of the text whose font has few `ToUnicode` ranges in [`two_fonts`]: `x, y, width, height`.
 const FEW: [u32; 4] = [0, 170, 200, 30];
+
+/// Bytes of the name of [`alternating`]'s color space, which each switch back to it writes again.
+const LABEL: usize = 32_000;
 
 /// Characters of a line of [`paragraph`].
 const LINE: usize = 127;
@@ -24,6 +30,12 @@ const LINES: usize = 128;
 
 /// The box of the text whose font has [`RANGES`] `ToUnicode` ranges in [`two_fonts`].
 const MANY: [u32; 4] = [0, 70, 200, 30];
+
+/// Marked-content sequences or drawings on a page of [`marked`] or [`drawn`].
+const MARKS: usize = 2000;
+
+/// Bytes of an entry or items of an array that many changes reach.
+const MUCH: usize = 200_000;
 
 /// The box of [`paragraph`]'s page.
 const PAGE: [u32; 4] = [0, 0, 800, 1600];
@@ -44,6 +56,9 @@ const SPARE: u64 = 1 << 19;
 /// How close the least budget is found, in bytes: 64 KiB.
 const STEP: u64 = 1 << 16;
 
+/// Switches between changed and kept characters in [`alternating`].
+const SWITCHES: usize = 1500;
+
 /// How an edit ended.
 struct Edited {
     /// The code it failed with.
@@ -52,6 +67,19 @@ struct Edited {
     held: usize,
     /// The work units it charged.
     work: u64,
+}
+
+/// A page showing [`SWITCHES`] times three characters by `operators`, the first in [`EVERY`] and the others off it, in
+/// a color space whose name takes [`LABEL`] bytes.
+///
+/// So with the first in a new color, the operators become that name [`SWITCHES`] times (ISO 32000-2:2020, 8.6.8, 9.4.4).
+fn alternating(operators: usize) -> Vec<u8> {
+    let label = "C".repeat(LABEL);
+    let shown = "acb".repeat(SWITCHES.div_euclid(operators));
+    let written = format!("T* ({shown})Tj ").repeat(operators);
+    let content = format!("/{label} cs 0 0 0 sc BT /G 1 Tf 20 700 Td {written}ET");
+    let resources = format!("/ColorSpace << /{label} /DeviceRGB >>");
+    page(&content, &resources, "", "", &[])
 }
 
 /// The work units an edit without limits of its own charges.
@@ -66,17 +94,52 @@ fn charged(bytes: &[u8], area: [u32; 4], text: &str) -> Made<u64> {
     })
 }
 
+/// A page of [`MARKS`] drawings of a form, each in a gray of its own, which its text that stays must keep, so that each
+/// has a copy of its own; its resources hold a string of [`MUCH`] bytes.
+fn drawn() -> Vec<u8> {
+    let content: Vec<_> = (0..MARKS).map(|index| format!("{index} g /X Do")).collect();
+    let form = stream(
+        &format!(
+            "/Type /XObject /Subtype /Form /BBox [0 0 800 1600] /Resources << /Font << /G 5 0 R >> \
+             /Properties << /P << /Note ({}) >> >> >>",
+            "N".repeat(MUCH)
+        ),
+        b"BT /G 1 Tf 20 700 Td (acb) Tj ET",
+    );
+    page(
+        &content.join(" "),
+        "/XObject << /X 6 0 R >>",
+        "",
+        "",
+        &[form],
+    )
+}
+
 /// Sets the text of `area`, `x, y, width, height`, of the page of the file `bytes`, opened under `limits`, to `text`.
 ///
 /// # Errors
 ///
-/// If the file does not open, or the document has changes after a failure or none after a success.
+/// As [`edited`].
 fn edit(bytes: &[u8], limits: &ResourcePolicyOptions, area: [u32; 4], text: &str) -> Made<Edited> {
+    let mut options = EditTextOptions::default();
+    options.text = Some(text.into());
+    edited(bytes, limits, area, options)
+}
+
+/// Edits `area`, `x, y, width, height`, of the page of the file `bytes`, opened under `limits`, as `options` say.
+///
+/// # Errors
+///
+/// If the file does not open, or the document has changes after a failure or none after a success.
+fn edited(
+    bytes: &[u8],
+    limits: &ResourcePolicyOptions,
+    area: [u32; 4],
+    mut options: EditTextOptions,
+) -> Made<Edited> {
     let document = opened(bytes, limits)?;
     let page = document.page(&PageOptions::default())?;
-    let mut options = EditTextOptions::default();
     [options.x, options.y, options.width, options.height] = area.map(f64::from);
-    options.text = Some(text.into());
     let start = starlightpdf::work_spent();
     let (result, held) = peak(|| page.edit_text(&options));
     let work = starlightpdf::work_spent().saturating_sub(start);
@@ -184,6 +247,90 @@ fn opened(bytes: &[u8], limits: &ResourcePolicyOptions) -> Made<Document> {
     )?)
 }
 
+/// An operator written anew is charged as it is made.
+///
+/// The text that sets its state back at each of [`SWITCHES`] counts against the work limit, a unit a byte, and the
+/// memory budget, which the edit stays within but for [`SPARE`] and one more such text.
+///
+/// Without a limit it holds that text twice at most, in pieces and joined, and 4 KiB a character, by one operator or
+/// many.
+///
+/// # Errors
+///
+/// If an edit holds more or ends otherwise.
+#[test]
+fn operators_are_charged() -> Made<()> {
+    let written = u64::try_from(SWITCHES.saturating_mul(LABEL))?;
+    let within = |operators: usize, limits: &ResourcePolicyOptions| -> Made<Edited> {
+        edited(&alternating(operators), limits, EVERY, red())
+    };
+    let characters = u64::try_from(SWITCHES.saturating_mul(3))?;
+    let twice = written
+        .saturating_mul(2)
+        .saturating_add(characters.saturating_mul(4096));
+    for operators in [1, SWITCHES] {
+        let done = within(operators, &ResourcePolicyOptions::default())?;
+        if done.failed.is_some() || u64::try_from(done.held)? > twice {
+            return Err(
+                format!("{:?}, {} bytes held by {operators}", done.failed, done.held).into(),
+            );
+        }
+    }
+    let mut limits = ResourcePolicyOptions::default();
+    let half = written.div_euclid(2);
+    limits.work_limit = Some(half);
+    let worked = within(1, &limits)?;
+    if worked.failed != Some(ErrorCode::LimitExceeded) {
+        return Err(format!("{:?} at {half} units", worked.failed).into());
+    }
+    // Charged once made, all of it would be held.
+    if u64::try_from(worked.held)? > written {
+        return Err(format!("{} bytes held at {half} units", worked.held).into());
+    }
+    let budget = written.div_euclid(3);
+    limits = ResourcePolicyOptions::default();
+    limits.memory_budget = Some(budget);
+    let bound = budget
+        .saturating_add(SPARE)
+        .saturating_add(u64::try_from(LABEL)?);
+    for operators in [1, SWITCHES] {
+        let done = within(operators, &limits)?;
+        let failed = done.failed == Some(ErrorCode::BudgetExceeded);
+        if !failed || u64::try_from(done.held)? > bound {
+            let (code, held) = (done.failed, done.held);
+            return Err(format!("{code:?}, {held} bytes held by {operators} at {budget}").into());
+        }
+    }
+    Ok(())
+}
+
+/// A file of a page of `content`, with `resources` and `entries` of its own and `catalog` those of the catalog, then
+/// `others`, objects 6 on.
+///
+/// Its font G shows a 0.5, b -100.5 and c 100 sizes wide.
+fn page(
+    content: &str,
+    resources: &str,
+    entries: &str,
+    catalog: &str,
+    others: &[Vec<u8>],
+) -> Vec<u8> {
+    let first = [
+        format!("<< /Type /Catalog /Pages 2 0 R {catalog} >>").into_bytes(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 800 1600] /Contents 4 0 R {entries} \
+             /Resources << /Font << /G 5 0 R >> {resources} >> >>"
+        )
+        .into_bytes(),
+        stream("", content.as_bytes()),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding /FirstChar 97 \
+          /LastChar 99 /Widths [500 -100500 100000] >>"
+            .to_vec(),
+    ];
+    file("1.7", " \n", &[&first, others].concat())
+}
+
 /// A file of a page of one paragraph, and its text: [`LINES`] lines of [`LINE`] characters of Courier, words of 3 A
 /// and 3 B by turns.
 ///
@@ -216,6 +363,124 @@ fn read(bytes: &[u8]) -> Made<u64> {
     let start = starlightpdf::work_spent();
     drop(page.blocks(&BlocksOptions::default())?);
     Ok(starlightpdf::work_spent().saturating_sub(start))
+}
+
+/// Options that set the text in red.
+fn red() -> EditTextOptions {
+    let mut options = EditTextOptions::default();
+    options.color = Some("#f00".into());
+    options
+}
+
+/// The resources a copy adds to are copied once.
+///
+/// Of [`MARKS`] property lists that lose their `ActualText`, not all are copied again for each; and for each form
+/// copied their bytes are charged as work and held of the memory budget (ISO 32000-2:2020, 7.8.3, 8.10, 14.9.4).
+///
+/// A name and its list take 32 bytes at least.
+///
+/// # Errors
+///
+/// If an edit allocates more or ends otherwise.
+#[test]
+fn resources_are_copied_once() -> Made<()> {
+    let lists: Vec<_> = (0..MARKS)
+        .map(|index| format!("/P{index} << /ActualText (a) >>"))
+        .collect();
+    let content: Vec<_> = (0..MARKS)
+        .map(|index| format!("/Span /P{index} BDC BT /G 10 Tf 20 700 Td (a) Tj ET EMC"))
+        .collect();
+    let resources = format!("/Properties << {} >>", lists.join(" "));
+    let bytes = page(&content.join(" "), &resources, "", "", &[]);
+    let total = whole(&bytes)?;
+    let bound = MARKS.saturating_mul(MARKS).saturating_mul(32);
+    if total > bound {
+        return Err(format!("{total} bytes allocated for {MARKS} lists, over {bound}").into());
+    }
+    let mut limits = ResourcePolicyOptions::default();
+    // Read, then copied.
+    let copied = u64::try_from(MARKS.saturating_mul(MUCH).saturating_mul(2))?;
+    limits.work_limit = Some(copied);
+    let forms = drawn();
+    let worked = edited(&forms, &limits, EVERY, red())?.failed;
+    if worked != Some(ErrorCode::LimitExceeded) {
+        return Err(format!("{worked:?} at {copied} units").into());
+    }
+    limits = ResourcePolicyOptions::default();
+    limits.memory_budget = Some(ROOMY);
+    let done = edited(&forms, &limits, EVERY, red())?;
+    let (failed, held) = (done.failed, done.held);
+    // What is made before it is charged: a copy or two.
+    let most = ROOMY.saturating_add(SPARE.saturating_mul(4));
+    if failed != Some(ErrorCode::BudgetExceeded) || u64::try_from(held)? > most {
+        return Err(format!("{failed:?}, {held} bytes held at {ROOMY}").into());
+    }
+    Ok(())
+}
+
+/// Structure is read once an edit, not again for each change.
+///
+/// Neither the parent of [`MARKS`] elements that lose their `ActualText`, nor the parent tree's array that [`MARKS`]
+/// copies of a form lead to, each of [`MUCH`] items (ISO 32000-2:2020, 14.7.2, 14.7.5.4).
+///
+/// An item takes a byte at least.
+///
+/// # Errors
+///
+/// If an edit allocates more or fails.
+#[test]
+fn structure_is_read_once() -> Made<()> {
+    let nulls = " null".repeat(MUCH);
+    let catalog = "/MarkInfo << /Marked true >> /StructTreeRoot 6 0 R";
+    let content: Vec<_> = (0..MARKS)
+        .map(|index| format!("/P << /MCID {index} >> BDC BT /G 10 Tf 20 700 Td (a) Tj ET EMC"))
+        .collect();
+    let elements: Vec<_> = (0..MARKS)
+        .map(|index| format!("{} 0 R", index.saturating_add(9)))
+        .collect();
+    let mut objects = vec![
+        b"<< /Type /StructTreeRoot /ParentTree << /Nums [0 7 0 R] >> /K 8 0 R >>".to_vec(),
+        format!("[{}]", elements.join(" ")).into_bytes(),
+        format!(
+            "<< /Type /StructElem /S /Document /P 6 0 R /ActualText (a) /K [{}{nulls}] >>",
+            elements.join(" ")
+        )
+        .into_bytes(),
+    ];
+    objects.extend((0..MARKS).map(|index| {
+        format!("<< /Type /StructElem /S /Span /P 8 0 R /Pg 3 0 R /K {index} >>").into_bytes()
+    }));
+    let one_parent = page(
+        &content.join(" "),
+        "",
+        "/StructParents 0",
+        catalog,
+        &objects,
+    );
+    let form = stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 800 1600] /StructParents 0 /Resources << /Font << /G 5 0 R >> >>",
+        b"/P << /MCID 0 >> BDC BT /G 10 Tf 20 700 Td (a) Tj ET EMC",
+    );
+    let one_array = page(
+        &"q /X Do Q ".repeat(MARKS),
+        "/XObject << /X 9 0 R >>",
+        "",
+        catalog,
+        &[
+            b"<< /Type /StructTreeRoot /ParentTree << /Nums [0 7 0 R] >> /K 8 0 R >>".to_vec(),
+            format!("[8 0 R{nulls}]").into_bytes(),
+            b"<< /Type /StructElem /S /P /P 6 0 R /K << /Type /MCR /Stm 9 0 R /Pg 3 0 R /MCID 0 >> >>".to_vec(),
+            form,
+        ],
+    );
+    let bound = MARKS.saturating_mul(MUCH);
+    for (what, bytes) in [("parent", one_parent), ("array", one_array)] {
+        let total = whole(&bytes)?;
+        if total > bound {
+            return Err(format!("{total} bytes allocated for one {what}, over {bound}").into());
+        }
+    }
+    Ok(())
 }
 
 /// A `ToUnicode` `CMap` of `codes`, each a range of its own, to UTF-16 units (ISO 32000-2:2020, 9.10.3).
@@ -293,4 +558,20 @@ fn two_fonts() -> Vec<u8> {
         to_unicode(&ends),
     ];
     file("1.7", " \n", &objects)
+}
+
+/// The bytes that removing all text of the page of the file `bytes` allocates in all.
+///
+/// # Errors
+///
+/// If it fails.
+fn whole(bytes: &[u8]) -> Made<usize> {
+    let document = opened(bytes, &ResourcePolicyOptions::default())?;
+    let page = document.page(&PageOptions::default())?;
+    let mut options = EditTextOptions::default();
+    [options.x, options.y, options.width, options.height] = PAGE.map(f64::from);
+    options.text = Some(String::new());
+    let (result, total) = allocated(|| page.edit_text(&options));
+    result?;
+    Ok(total)
 }

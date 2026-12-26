@@ -129,7 +129,7 @@ impl Left {
             let _moved: Option<Piece> = self.pieces.pop();
             found = true;
         }
-        found.then(|| written(&self.pieces, DIGITS))
+        found.then(|| written(String::new(), &self.pieces, DIGITS))
     }
 }
 
@@ -505,7 +505,7 @@ pub(super) fn show(
         return Ok(outcome);
     }
     if left.less || outcome.removed || (begins && outcome.closed != Some(false)) {
-        outcome.text = Some(written(&left.pieces, DIGITS));
+        outcome.text = Some(written(String::new(), &left.pieces, DIGITS));
     }
     if marks.is_some() && outcome.closed.is_some() && !gap.is_open() {
         outcome.tail = left.tail(gap, (at, &run.state.text, vertical));

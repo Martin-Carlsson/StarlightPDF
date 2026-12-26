@@ -1,6 +1,7 @@
 //! Content walked again for the operators an edit writes anew (ISO 32000-2:2020, 7.8.2, 8.10, 9.4,
 //! 14.6).
 
+use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
 use core::mem;
 use core::ops::ControlFlow;
@@ -9,7 +10,7 @@ use crate::PdfError;
 use crate::objects::ObjectId;
 use crate::overlay::{Object, fonts};
 use crate::pull::Pull;
-use crate::render::data::{self, Category};
+use crate::render::data::{self, Category, Resolved, Scope};
 use crate::render::edit::host::{self, Named};
 use crate::render::edit::plan::{Plan, located};
 use crate::render::edit::request::Request;
@@ -22,7 +23,19 @@ use crate::render::rewrite::copy::{self, Added, adding, fresh};
 use crate::render::rewrite::stage::Stage;
 use crate::render::rewrite::structure::{self, Level};
 use crate::render::text::{self, Block};
+use crate::store::Held;
 use crate::syntax::write_name;
+
+/// About the bytes a resource added takes beside its value: its entry, among those added as they
+/// double, then in the copy, and its name in each.
+const ADDED: u64 = 0x200;
+
+/// Work of compressing a byte of text.
+const DEFLATE_WORK: u64 = 8;
+
+/// The most bytes of text a stream's changes write, so that no allocation for them is larger than
+/// 256 MiB as it doubles.
+pub(super) const MOST: u64 = 1 << 27;
 
 /// What names of resources copies add start with.
 pub(super) const PREFIX: &str = "Edited";
@@ -36,6 +49,10 @@ pub(super) struct Context<'cx> {
     pub elements: Vec<i64>,
     /// The objects of the fonts to draw in, once used.
     pub fonts: Vec<Option<ObjectId>>,
+    /// What the edit holds of the memory budget, beside which its text is held.
+    pub held: &'cx Held,
+    /// The form last copied, which one that becomes the same shares.
+    pub last: Option<Last>,
     /// Forms copied: each, its copy and the parent tree keys that lead to it.
     pub moved: Vec<(ObjectId, Option<ObjectId>, Vec<i64>)>,
     /// Where the characters come from.
@@ -104,6 +121,10 @@ pub(super) struct Frame {
     pub edits: Edits,
     /// The fonts it names anew.
     pub fonts: Vec<(Named, Vec<u8>)>,
+    /// What its changes hold.
+    pub held: Held,
+    /// The property lists named anew, by name and whether a layer's; none for one staged in place.
+    pub lists: BTreeMap<(Vec<u8>, bool), Option<Vec<u8>>>,
     /// The marked-content levels.
     pub marked: Vec<Level>,
     /// How many names were tried.
@@ -117,6 +138,24 @@ pub(super) struct Frame {
 }
 
 impl Frame {
+    /// Adds `edit`, holding its text.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past [`MOST`] bytes, else as [`Edits::add`].
+    fn add(&mut self, job: &Job<'_>, edit: Edit) -> Result<(), PdfError> {
+        // The list doubles, old and new held at once.
+        let bytes = size_of::<Edit>()
+            .saturating_mul(3)
+            .saturating_add(edit.text.capacity());
+        self.held.take(data::wide(bytes), job.objects.operation())?;
+        self.edits.add(job, edit)?;
+        if self.edits.texts > MOST {
+            return Err(job.limit());
+        }
+        Ok(())
+    }
+
     /// The operators that set the color of text in `mode` as it is.
     ///
     /// # Errors
@@ -128,6 +167,18 @@ impl Frame {
         let paint = own.as_ref().ok_or_else(|| job.unsupported())?;
         Ok([&*paint.space, &*paint.color].concat())
     }
+}
+
+/// A form copied.
+pub(super) struct Last {
+    /// The form.
+    from: ObjectId,
+    /// Its copy.
+    made: ObjectId,
+    /// The resources it ran in.
+    scope: Rc<Scope>,
+    /// What it became.
+    walked: Walked,
 }
 
 /// What set a color.
@@ -149,6 +200,8 @@ pub(super) struct Walked {
     pub damaged: bool,
     /// Its changes.
     pub edits: Edits,
+    /// What they hold.
+    pub held: Held,
 }
 
 /// Walks one stream.
@@ -195,7 +248,7 @@ impl content::Walker for Walking<'_, '_> {
         if let Some(text) = changed.flatten() {
             let to = operations.input().position();
             let edit = Edit { from, text, to };
-            self.frame.edits.add(run.job, edit)?;
+            self.frame.add(run.job, edit)?;
         }
         Ok(ControlFlow::Continue(()))
     }
@@ -255,7 +308,7 @@ fn colored(frame: &mut Frame, name: &[u8], operands: &[Object]) {
 ///
 /// # Errors
 ///
-/// As [`structure::relisted`] and [`fresh`].
+/// As [`structure::relisted`], [`fresh`] and [`Frame::add`].
 fn ended(
     run: &Run<'_, '_>,
     cx: &mut Context<'_>,
@@ -271,20 +324,50 @@ fn ended(
     let Some(list) = level.properties.take() else {
         return Ok(());
     };
-    let relisted = structure::relisted(run.job, cx.stage, (&level, &list), &WORDS)?;
-    let Some((mut text, made)) = relisted else {
-        return Ok(());
-    };
-    if level.name.is_some() {
-        let name = fresh(run, PREFIX, &mut frame.named, Category::Properties)?;
-        write_name(&mut text, &name);
-        frame.added.push((b"Properties", name, made));
-    } else {
+    let mut text = String::new();
+    if let Some(given) = level.name.take() {
+        // Each list once, as many levels may name it.
+        let key = (given, level.tag == b"OC");
+        let name = if let Some(known) = frame.lists.get(&key) {
+            known.clone()
+        } else {
+            let made = named(run, cx, frame, (&level, &list))?;
+            let _none: Option<Option<Vec<u8>>> = frame.lists.insert(key, made.clone());
+            made
+        };
+        let Some(own) = name else {
+            return Ok(());
+        };
+        write_name(&mut text, &level.tag);
+        text.push(' ');
+        write_name(&mut text, &own);
+    } else if let Some((tag, made)) =
+        structure::relisted(run.job, cx.stage, (&level, &list), &WORDS)?
+    {
+        text = tag;
         made.syntax(&mut text);
+    } else {
+        return Ok(());
     }
     text.push_str(" BDC");
     let (from, to) = level.span;
-    frame.edits.add(run.job, Edit { from, text, to })
+    frame.add(run.job, Edit { from, text, to })
+}
+
+/// `resources` with those `added`, the bytes copied charged as work.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) once work runs out, else as [`adding`].
+pub(super) fn extended(
+    job: &Job<'_>,
+    resources: &Object,
+    added: &[Added],
+) -> Result<Object, PdfError> {
+    job.spend(data::size(resources))?;
+    let made = adding(job, resources.clone(), added)?;
+    job.spend(data::size(&made))?;
+    Ok(made)
 }
 
 /// The form `XObject` resource `key` the call `call` draws: `Do` of its copy (8.10.1).
@@ -326,7 +409,7 @@ fn form(
         },
     );
     cx.parents = parents;
-    let ((walked, changed), inner) = result?;
+    let ((mut walked, changed), inner) = result?;
     if changed {
         touched(frame);
         cx.elements.extend(element);
@@ -334,19 +417,75 @@ fn form(
     if walked.edits.list.is_empty() {
         return Ok(None);
     }
-    let made = copy::form(run, cx.stage, (&found, &walked.edits.list), |inside| {
-        adding(inside.job, inner.resources.value().clone(), &walked.added)
-    })?;
+    let last = cx.last.as_ref().filter(|last| {
+        Some(last.from) == id
+            && (given.is_some() || Rc::ptr_eq(&last.scope, &inner))
+            && last.walked.added.is_empty()
+            && walked.added.is_empty()
+            && last.walked.edits.list == walked.edits.list
+    });
+    let made = if let Some(known) = last {
+        known.made
+    } else {
+        rewriting(job, &mut walked)?;
+        let made = copy::form(run, cx.stage, (&found, &walked.edits.list), |inside| {
+            extended(inside.job, inner.resources.value(), &walked.added)
+        })?;
+        cx.last = id.map(|from| Last {
+            from,
+            made,
+            scope: inner,
+            walked,
+        });
+        made
+    };
     if let Some(reached) = id {
         let keys = element.into_iter().chain(own).collect();
         cx.moved.push((reached, Some(made), keys));
     }
+    frame.held.take(ADDED, job.objects.operation())?;
     copy::drawn(run, PREFIX, (&mut frame.named, &mut frame.added), made).map(Some)
 }
 
 /// Whether `mode` strokes text alone (9.3.6).
 const fn is_stroked(mode: u8) -> bool {
     matches!(mode, 1 | 5)
+}
+
+/// The name of the property list `list` of `level` without its words, which `frame` adds; none where
+/// staged in place.
+///
+/// # Errors
+///
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, else as [`structure::relisted`] and [`fresh`].
+fn named(
+    run: &Run<'_, '_>,
+    cx: &mut Context<'_>,
+    frame: &mut Frame,
+    (level, list): (&Level, &Resolved),
+) -> Result<Option<Vec<u8>>, PdfError> {
+    let job = run.job;
+    let Some((_, made)) = structure::relisted(job, cx.stage, (level, list), &WORDS)? else {
+        return Ok(None);
+    };
+    let bytes = made.held().saturating_add(ADDED);
+    frame.held.take(bytes, job.objects.operation())?;
+    let name = fresh(run, PREFIX, &mut frame.named, Category::Properties)?;
+    frame.added.push((b"Properties", name.clone(), made));
+    Ok(Some(name))
+}
+
+/// Holds what writing the changes of `walked` takes: the data they become, at most their text,
+/// grown by doubling, then copied.
+///
+/// # Errors
+///
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, else as [`Job::spend`].
+pub(super) fn rewriting(job: &Job<'_>, walked: &mut Walked) -> Result<(), PdfError> {
+    let texts = walked.edits.texts;
+    job.spend(texts.saturating_mul(DEFLATE_WORK))?;
+    let bytes = texts.saturating_mul(3);
+    walked.held.take(bytes, job.objects.operation())
 }
 
 /// Runs the text operator `name` of `operands` that `block` holds, begun at `at`: what it becomes,
@@ -499,6 +638,7 @@ fn walk(
     (call, paints): (Option<usize>, [Option<Paint>; 2]),
 ) -> Result<(Walked, bool), PdfError> {
     let job = run.job;
+    let held = context.held.hold(0, job.objects.operation())?;
     let outer = job.damaged.replace(false);
     let mut operations = content::read(job, data);
     // Boxed: content nests, and the stack is small on WebAssembly.
@@ -510,6 +650,8 @@ fn walk(
             changed: false,
             edits: Edits::default(),
             fonts: Vec::new(),
+            held,
+            lists: BTreeMap::new(),
             marked: Vec::new(),
             named: 0,
             paints,
@@ -529,6 +671,7 @@ fn walk(
         added: frame.added,
         damaged,
         edits,
+        held: frame.held,
     };
     Ok((walked, frame.changed))
 }

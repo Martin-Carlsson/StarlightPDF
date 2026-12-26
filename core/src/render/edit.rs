@@ -28,7 +28,7 @@ use crate::render::edit::plan::Plan;
 use crate::render::edit::request::Request;
 use crate::render::edit::tokens::Maker;
 use crate::render::edit::view::View;
-use crate::render::edit::walk::{Context, WORDS};
+use crate::render::edit::walk::{Context, WORDS, extended, rewriting};
 use crate::render::geometry::Area;
 use crate::render::grouping::{Glyph, groups, push};
 use crate::render::interpret::Run;
@@ -36,7 +36,6 @@ use crate::render::interpret::state::State;
 use crate::render::job::Pace;
 use crate::render::origins::Origins;
 use crate::render::rewrite::content::{Parts, rewritten};
-use crate::render::rewrite::copy::adding;
 use crate::render::rewrite::stage::Stage;
 use crate::render::rewrite::structure;
 use crate::store::{Bounds, Held, allowed, work_limit};
@@ -67,7 +66,7 @@ pub(crate) fn apply(
     let work = allowed(objects, work_limit(objects, 0).saturating_add(decoded));
     let pace = Pace::new(&bounds, target.overlay, None, (work, OPERATION));
     let first = target.overlay.next();
-    let mut stage = Stage::default();
+    let mut stage = Stage::budgeted(held, OPERATION)?;
     let made = recorded(
         target,
         (&bounds, &pace),
@@ -182,12 +181,12 @@ fn changed(
         .filter_map(|placed| Some((placed.mark.font?, placed.mark.given)))
         .collect();
     fonts.keep(&shown);
-    let ids = written(run, (origins, &plan), (id, request), stage)?;
+    let ids = written(run, (origins, &plan), (id, request), (stage, held))?;
     Ok(Some((fonts.codes, ids)))
 }
 
-/// Writes the content of the page `id` as `plan` says, in `stage`: the objects of the fonts to draw
-/// in, by index, where used.
+/// Writes the content of the page `id` as `plan` says, in `stage`, its text held beside `held`: the
+/// objects of the fonts to draw in, by index, where used.
 ///
 /// # Errors
 ///
@@ -196,7 +195,7 @@ fn written(
     run: &mut Run<'_, '_>,
     (origins, plan): (&Origins, &Plan),
     (id, request): (ObjectId, &Request),
-    stage: &mut Stage,
+    (stage, held): (&mut Stage, &Held),
 ) -> Result<Vec<Option<ObjectId>>, PdfError> {
     let job = run.job;
     run.state = State::new(job.device, Area::default());
@@ -210,6 +209,8 @@ fn written(
     let mut cx = Context {
         elements: Vec::new(),
         fonts: vec![None; request.fonts.len()],
+        held,
+        last: None,
         moved: Vec::new(),
         origins,
         parents: structure::key(job, &dictionary, b"StructParents")?,
@@ -220,7 +221,8 @@ fn written(
     };
     let ends = RefCell::new(Vec::new());
     let parts = Box::new(Parts::new(job, &items, &ends));
-    let walked = walk::stream(run, &mut cx, parts)?;
+    let mut walked = walk::stream(run, &mut cx, parts)?;
+    rewriting(job, &mut walked)?;
     let edits = (&*walked.edits.list, walked.damaged);
     let (mut made, _) = rewritten(job, cx.stage, edits, (&items, &ends.into_inner()))?;
     // A form is one content item, as an annotation is (14.7.5.3).
@@ -233,8 +235,8 @@ fn written(
     )?;
     structure::moved(job, cx.stage, &cx.moved)?;
     if !walked.added.is_empty() {
-        let own = run.scope.resources.value().clone();
-        dictionary.set(b"Resources", Some(adding(job, own, &walked.added)?));
+        let own = extended(job, run.scope.resources.value(), &walked.added)?;
+        dictionary.set(b"Resources", Some(own));
     }
     let one = (made.len() == 1).then(|| made.pop()).flatten();
     dictionary.set(b"Contents", Some(one.unwrap_or(Object::Array(made))));

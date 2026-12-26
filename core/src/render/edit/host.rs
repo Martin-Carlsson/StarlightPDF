@@ -3,22 +3,24 @@
 
 use core::{mem, slice};
 
-use crate::PdfError;
 use crate::objects::ObjectId;
 use crate::overlay::Object;
 use crate::render::data::{self, Category};
 use crate::render::edit::plan::Placed;
 use crate::render::edit::tokens::WHOLE;
-use crate::render::edit::walk::{Context, Frame, PREFIX};
+use crate::render::edit::walk::{Context, Frame, MOST, PREFIX};
 use crate::render::fixed::Fixed;
 use crate::render::geometry::{Matrix, Point};
 use crate::render::interpret::{Run, numbers};
+use crate::render::job::Job;
 use crate::render::origins::Show;
 use crate::render::rewrite::copy::fresh;
 use crate::render::rewrite::number::decimal;
 use crate::render::rewrite::show::{EXACT, Piece, backward, spacing, written};
 use crate::render::text::font::THOUSAND;
+use crate::store::Held;
 use crate::syntax::write_name;
+use crate::{ErrorCode, PdfError};
 
 /// The least move written, in thousandths of the size: 2 to the -10.
 const LEAST: Fixed = Fixed::from_bits(1_i64 << 22_u32);
@@ -39,7 +41,6 @@ pub(super) enum Named {
 }
 
 /// What is written of an operator.
-#[derive(Default)]
 struct Pen {
     /// The new color is set.
     colored: bool,
@@ -47,31 +48,89 @@ struct Pen {
     font: Option<(Option<usize>, Fixed)>,
     /// Those of the array being written.
     held: usize,
+    /// What holds `pieces` and what they become.
+    lent: Held,
     /// What is written.
     pieces: Vec<Piece>,
     /// Where the text matrix is; none where the operator's goes on.
     place: Option<Point>,
+    /// The most bytes `pieces` become.
+    room: usize,
 }
 
 impl Pen {
-    /// Writes `piece`, codes joined to those before.
-    fn add(&mut self, piece: Piece) {
-        if let Piece::Shown(ref more) = piece
+    /// Writes `piece`, codes joined to those before, held first.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::LimitExceeded`] past [`MOST`] bytes or once work runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
+    fn add(&mut self, job: &Job<'_>, mut piece: Piece) -> Result<(), PdfError> {
+        let operation = job.objects.operation();
+        // Spaces, brackets, `TJ` and a number's digits, then two bytes a code's at most.
+        let (own, text) = match piece {
+            Piece::Between(ref mut text) => {
+                text.shrink_to_fit();
+                job.spend(data::wide(text.len()))?;
+                (text.capacity(), text.len())
+            }
+            Piece::Move(_) => (0, 0),
+            Piece::Shown(ref bytes) => (bytes.capacity(), bytes.len().saturating_mul(2)),
+        };
+        let more = text.saturating_add(32);
+        self.room = self.room.saturating_add(more);
+        if data::wide(self.room) > MOST {
+            return Err(job.limit());
+        }
+        self.lent.take(data::wide(more), operation)?;
+        if let Piece::Shown(ref codes) = piece
             && let Some(&mut Piece::Shown(ref mut last)) = self.pieces.last_mut()
         {
-            last.extend_from_slice(more);
-            return;
+            self.lent.reserve(last, codes.len(), operation)?;
+            last.extend_from_slice(codes);
+            return Ok(());
         }
+        self.lent.take(data::wide(own), operation)?;
         self.held = if matches!(piece, Piece::Between(_)) {
             0
         } else {
             self.held.saturating_add(1)
         };
+        // And one to end the array.
+        self.lent.reserve(&mut self.pieces, 2, operation)?;
         self.pieces.push(piece);
         if self.held >= PIECES {
             self.held = 0;
             self.pieces.push(Piece::Between(String::new()));
         }
+        Ok(())
+    }
+
+    /// `out`, then what is written.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::BudgetExceeded`] when memory runs out.
+    fn finish(self, job: &Job<'_>, mut out: String) -> Result<String, PdfError> {
+        out.try_reserve_exact(self.room)
+            .map_err(|_error| PdfError::new(ErrorCode::BudgetExceeded, job.objects.operation()))?;
+        Ok(written(out, &self.pieces, EXACT))
+    }
+
+    /// Nothing written, what will be held beside `held`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::BudgetExceeded`] when memory runs out.
+    fn new(job: &Job<'_>, held: &Held) -> Result<Self, PdfError> {
+        Ok(Self {
+            colored: false,
+            font: None,
+            held: 0,
+            lent: held.hold(0, job.objects.operation())?,
+            pieces: Vec::new(),
+            place: None,
+            room: 0,
+        })
     }
 }
 
@@ -99,7 +158,7 @@ fn between(matrix: &Matrix, from: Point, to: Point) -> Option<Fixed> {
 ///
 /// # Errors
 ///
-/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for a code that goes whose move no number makes, else as [`shown`] and [`restored`].
+/// [`ErrorCode::Unsupported`] for a code that goes whose move no number makes, else as [`shown`] and [`restored`].
 fn codes(
     run: &Run<'_, '_>,
     cx: &mut Context<'_>,
@@ -124,7 +183,7 @@ fn codes(
         job.spend(1)?;
         if let Some(number) = Fixed::from_object(item) {
             if pen.place.is_none() {
-                pen.add(Piece::Move(number));
+                pen.add(job, Piece::Move(number))?;
             }
             let back = number.times(settings.size).over(THOUSAND);
             let moved = Point {
@@ -151,11 +210,11 @@ fn codes(
             let extra = spacing(settings, code);
             if plan.gone.binary_search(&glyph).is_err() {
                 restored(run, cx, frame, (show, &mut *pen), (&line, origin.place))?;
-                pen.add(Piece::Shown(given.to_vec()));
+                pen.add(job, Piece::Shown(given.to_vec()))?;
             } else if pen.place.is_none() {
                 let back = backward(code, settings.size, divisor, extra)
                     .filter(|_found| code.rise == Fixed::default());
-                pen.add(Piece::Move(back.ok_or_else(|| job.unsupported())?));
+                pen.add(job, Piece::Move(back.ok_or_else(|| job.unsupported())?))?;
             } else {
                 // Its place is passed by what sets that of the next.
             }
@@ -170,7 +229,7 @@ fn codes(
         }
         if !rest.is_empty() {
             restored(run, cx, frame, (show, &mut *pen), (&line, end))?;
-            pen.add(Piece::Shown(rest.to_vec()));
+            pen.add(job, Piece::Shown(rest.to_vec()))?;
         }
     }
     shown(run, cx, frame, (show, &mut *pen), anew)?;
@@ -181,21 +240,22 @@ fn codes(
 ///
 /// # Errors
 ///
-/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for one without a name of its own or a number, else as [`fresh`] and [`Context::font`].
+/// [`ErrorCode::Unsupported`] for one without a name of its own or a number, else as [`fresh`] and [`Context::font`].
 fn font(
     run: &Run<'_, '_>,
     cx: &mut Context<'_>,
     frame: &mut Frame,
     (show, drawn): (&Show, Option<usize>),
 ) -> Result<Vec<u8>, PdfError> {
+    let job = run.job;
     let (key, id) = if let Some(index) = drawn {
-        (Named::Drawn(index), cx.font(run.job, index)?)
+        (Named::Drawn(index), cx.font(job, index)?)
     } else {
         if let Some(name) = show.name.as_ref() {
             return Ok(name.to_vec());
         }
         let own = show.settings.font.as_ref().and_then(|found| found.id());
-        let id = own.ok_or_else(|| run.job.unsupported())?;
+        let id = own.ok_or_else(|| job.unsupported())?;
         (Named::Own(id), id)
     };
     if let Some(known) = frame.fonts.iter().find(|entry| entry.0 == key) {
@@ -241,7 +301,7 @@ fn placed(out: &mut String, matrix: &Matrix) {
 ///
 /// # Errors
 ///
-/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) where no operator does, else as [`font`].
+/// [`ErrorCode::Unsupported`] where no operator does, else as [`font`].
 fn restored(
     run: &Run<'_, '_>,
     cx: &mut Context<'_>,
@@ -252,6 +312,7 @@ fn restored(
     if pen.place.take().is_none() {
         return Ok(());
     }
+    let job = run.job;
     let settings = &show.settings;
     let mut text = String::new();
     if pen.font.take().is_some_and(|set| set != (None, WHOLE)) {
@@ -262,16 +323,16 @@ fn restored(
         );
     }
     if mem::take(&mut pen.colored) {
-        text.push_str(&frame.paint(run.job, settings.mode)?);
+        text.push_str(&frame.paint(job, settings.mode)?);
     }
     placed(&mut text, line);
-    pen.add(Piece::Between(text));
+    pen.add(job, Piece::Between(text))?;
     let [_, _, _, _, across, down] = line.terms;
     let long = between(line, Point { across, down }, end);
     let number = long.and_then(|found| moving(found, settings.size, settings.scale));
-    let moved = number.ok_or_else(|| run.job.unsupported())?;
+    let moved = number.ok_or_else(|| job.unsupported())?;
     if moved != Fixed::default() {
-        pen.add(Piece::Move(moved));
+        pen.add(job, Piece::Move(moved))?;
     }
     Ok(())
 }
@@ -281,7 +342,7 @@ fn restored(
 ///
 /// # Errors
 ///
-/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for wrong operands, else as [`codes`].
+/// [`ErrorCode::Malformed`] for wrong operands, else as [`codes`].
 pub(super) fn rewritten(
     run: &Run<'_, '_>,
     cx: &mut Context<'_>,
@@ -310,10 +371,9 @@ pub(super) fn rewritten(
         Some(array) if name == b"TJ" => data::items(array).unwrap_or_default(),
         Some(_) | None => operands.last().map_or(&[][..], slice::from_ref),
     };
-    let mut pen = Pen::default();
+    let mut pen = Pen::new(job, cx.held)?;
     codes(run, cx, frame, (&mut pen, items), (index, show, line))?;
-    out.push_str(&written(&pen.pieces, EXACT));
-    Ok(out)
+    pen.finish(job, out)
 }
 
 /// Writes by `pen` the codes `anew` at their places.
@@ -328,10 +388,11 @@ fn shown(
     (show, pen): (&Show, &mut Pen),
     anew: &[Placed],
 ) -> Result<(), PdfError> {
+    let job = run.job;
     let settings = &show.settings;
     let [aa, bb, cc, dd, _, _] = show.text.terms;
     for code in anew {
-        run.job.spend(1)?;
+        job.spend(1)?;
         let mut text = String::new();
         let size = settings.size.times(code.factor);
         let wanted = (code.mark.font, code.factor);
@@ -348,7 +409,7 @@ fn shown(
             text.push_str(&if code.recolored {
                 cx.color(settings.mode)
             } else {
-                frame.paint(run.job, settings.mode)?
+                frame.paint(job, settings.mode)?
             });
         }
         let place = code.place;
@@ -359,10 +420,10 @@ fn shown(
         let mut at = place;
         if let Some(moved) = number {
             if !text.is_empty() {
-                pen.add(Piece::Between(text));
+                pen.add(job, Piece::Between(text))?;
             }
             if moved.bits().unsigned_abs() > LEAST.bits().unsigned_abs() {
-                pen.add(Piece::Move(moved));
+                pen.add(job, Piece::Move(moved))?;
             } else {
                 at = pen.place.unwrap_or(place);
             }
@@ -373,9 +434,9 @@ fn shown(
             }
             let terms = [aa, bb, cc, dd, place.across, place.down];
             placed(&mut text, &Matrix { terms });
-            pen.add(Piece::Between(text));
+            pen.add(job, Piece::Between(text))?;
         }
-        pen.add(Piece::Shown(code.mark.bytes().to_vec()));
+        pen.add(job, Piece::Shown(code.mark.bytes().to_vec()))?;
         let moved = code.mark.moves(settings, size, code.mark.spacing(settings));
         pen.place = Some(passed(show, at, moved));
     }

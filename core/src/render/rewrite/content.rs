@@ -15,10 +15,14 @@ use crate::render::rewrite::stage::Stage;
 use crate::syntax::is_white_space;
 use crate::{ErrorCode, PdfError};
 
+/// Bytes of changed content gathered before they are compressed.
+const GATHERED: usize = 0x1_0000;
+
 /// Bytes of a list of a stream held before they count against the decoded limit.
 const LENT: u64 = 0x4000;
 
 /// A change to a stream: the bytes from `from` to `to` become `text`.
+#[derive(PartialEq, Eq)]
 pub(crate) struct Edit {
     /// The first byte.
     pub from: u64,
@@ -197,6 +201,11 @@ pub(crate) fn emit(
                 plain.extend_from_slice(edit.text.as_bytes());
                 last = plain.last().copied().unwrap_or(last);
                 skipped = skipped.max(edit.to);
+                // Many edits in one read do not gather all their texts.
+                if plain.len() >= GATHERED {
+                    deflate.write(&plain, &mut out);
+                    plain.clear();
+                }
             }
             if at >= skipped && !(gone && is_white_space(*byte)) {
                 gone = false;
@@ -214,6 +223,8 @@ pub(crate) fn emit(
     for edit in edits {
         plain.push(b'\n');
         plain.extend_from_slice(edit.text.as_bytes());
+        deflate.write(&plain, &mut out);
+        plain.clear();
     }
     deflate.write(&plain, &mut out);
     deflate.finish(&mut out);

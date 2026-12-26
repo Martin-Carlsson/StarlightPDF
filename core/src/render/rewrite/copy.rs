@@ -1,6 +1,7 @@
 //! Copies of forms and resources that content which changes draws instead
 //! (ISO 32000-2:2020, 7.8.3, 8.10).
 
+use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
 
 use crate::PdfError;
@@ -34,7 +35,7 @@ const UNFILTERED: [&[u8]; 13] = [
 /// A resource a copy adds: its category, name and value.
 pub(crate) type Added = (&'static [u8], Vec<u8>, Object);
 
-/// `resources` with those `added`.
+/// `resources` with those `added`, each category copied once.
 ///
 /// # Errors
 ///
@@ -49,14 +50,39 @@ pub(crate) fn adding(
     } else {
         Object::Dictionary(Vec::new())
     };
-    for &(key, ref name, ref value) in added {
-        let held = made.get(key).unwrap_or(Object::Null);
-        let mut category = job.overlay.direct(job.objects, held)?;
-        if !matches!(category, Object::Dictionary(_)) {
-            category = Object::Dictionary(Vec::new());
+    // Each at the place of the last resource it gets.
+    let mut categories = Vec::new();
+    for &(key, _, _) in added.iter().rev() {
+        if !categories.contains(&key) {
+            categories.push(key);
         }
-        category.set(name, Some(value.clone()));
-        made.set(key, Some(category));
+    }
+    for key in categories.into_iter().rev() {
+        let given = || added.iter().enumerate().filter(|entry| entry.1.0 == key);
+        // The last of a name stays.
+        let last: BTreeMap<&[u8], usize> = given()
+            .map(|(at, entry)| (entry.1.as_slice(), at))
+            .collect();
+        let held = made.get(key).unwrap_or(Object::Null);
+        let mut entries = match job.overlay.direct(job.objects, held)? {
+            Object::Dictionary(entries) => entries,
+            Object::Array(_)
+            | Object::Boolean(_)
+            | Object::Integer(_)
+            | Object::Name(_)
+            | Object::Null
+            | Object::Real(_)
+            | Object::Reference(_)
+            | Object::Stream(..)
+            | Object::String(_) => Vec::new(),
+        };
+        entries.retain(|entry| !last.contains_key(entry.0.as_slice()));
+        entries.extend(
+            given()
+                .filter(|&(at, entry)| last.get(entry.1.as_slice()) == Some(&at))
+                .map(|(_, entry)| (entry.1.clone(), entry.2.clone())),
+        );
+        made.set(key, Some(Object::Dictionary(entries)));
     }
     Ok(made)
 }

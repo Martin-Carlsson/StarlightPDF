@@ -97,6 +97,119 @@ def sealed() -> bytes:
     )
 
 
+def repeated(
+    content: bytes, others: list[str | bytes], resources: str = "", page: str = ""
+) -> bytes:
+    """Return a page of `content`, its `resources` and entries `page`.
+
+    `others` are objects 6 on, 6 the structure tree's root where it has one. Its font F
+    shows a 0.5, b -100.5 and c 100 sizes wide.
+    """
+    return write(
+        [
+            (
+                "<< /Type /Catalog /Pages 2 0 R /MarkInfo << /Marked true >> "
+                "/StructTreeRoot 6 0 R >>"
+            ),
+            TREE[1],
+            (
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R "
+                f"{page}/Resources << /Font << /F 5 0 R >> {resources}>> >>"
+            ),
+            stream("<< ", content),
+            (
+                "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica "
+                "/Encoding /WinAnsiEncoding /FirstChar 97 /LastChar 99 "
+                "/Widths [500 -100500 100000] >>"
+            ),
+            *others,
+        ]
+    )
+
+
+def copies() -> dict[str, bytes]:
+    """Return seeds of much that one edit copies, charges or visits many times."""
+    count, nulls = 20, " null" * 100
+    root = "<< /Type /StructTreeRoot /ParentTree << /Nums [0 7 0 R] >> /K 8 0 R >>"
+    shown = b"BT /F 10 Tf 20 160 Td (a) Tj ET"
+    elements = " ".join(f"{number} 0 R" for number in range(9, 9 + count))
+    label = "C" * 200
+    red = "color=#f00"
+    return {
+        "drawings": seed(
+            f"{ALL} {red}",
+            None,
+            b"1 0 0 1 20 190 cm "
+            + b"".join(b"%d g 1 0 0 1 2 -6 cm /X Do " % gray for gray in range(count)),
+        ),
+        "lists": seed(
+            ALL,
+            "",
+            repeated(
+                b"".join(b"/Span /P%d BDC %s EMC " % (n, shown) for n in range(count)),
+                ["<< /Type /StructTreeRoot >>"],
+                "/Properties << "
+                + "".join(f"/P{n} << /ActualText (a) >> " for n in range(count))
+                + ">> ",
+            ),
+        ),
+        # The first of every three in the box, the others off the page.
+        "alternating": seed(
+            f"20 0 1 200 {red}",
+            None,
+            repeated(
+                f"/{label} cs 0 0 0 sc BT /F 1 Tf 20 160 Td ({'acb' * count}) Tj "
+                "ET".encode(),
+                ["<< /Type /StructTreeRoot >>"],
+                f"/ColorSpace << /{label} /DeviceRGB >> ",
+            ),
+        ),
+        "parent": seed(
+            ALL,
+            "",
+            repeated(
+                b"".join(
+                    b"/P << /MCID %d >> BDC %s EMC " % (n, shown) for n in range(count)
+                ),
+                [
+                    root,
+                    f"[{elements}]",
+                    (
+                        "<< /Type /StructElem /S /Document /P 6 0 R /ActualText (a) "
+                        f"/K [{elements}{nulls}] >>"
+                    ),
+                    *(
+                        f"<< /Type /StructElem /S /Span /P 8 0 R /Pg 3 0 R /K {n} >>"
+                        for n in range(count)
+                    ),
+                ],
+                page="/StructParents 0 ",
+            ),
+        ),
+        "parent-tree": seed(
+            ALL,
+            "",
+            repeated(
+                b"/X Do " * count,
+                [
+                    root,
+                    f"[8 0 R{nulls}]",
+                    (
+                        "<< /Type /StructElem /S /P /P 6 0 R /K << /Type /MCR "
+                        "/Stm 9 0 R /Pg 3 0 R /MCID 0 >> >>"
+                    ),
+                    stream(
+                        "<< /Type /XObject /Subtype /Form /BBox [0 0 200 200] "
+                        "/StructParents 0 ",
+                        b"/P << /MCID 0 >> BDC " + shown + b" EMC",
+                    ),
+                ],
+                "/XObject << /X 9 0 R >> ",
+            ),
+        ),
+    }
+
+
 def layouts() -> dict[str, bytes]:
     """Return seeds of how text is laid out and styled."""
     more = "The quick brown and red fox jumps over the dog"
@@ -180,5 +293,5 @@ def boxes() -> dict[str, bytes]:
 
 def files() -> dict[str, bytes]:
     """Return each file by its path under tests/corpus."""
-    seeds = layouts() | contents() | boxes()
+    seeds = layouts() | contents() | copies() | boxes()
     return {f"edit-seeds/{name}.bin": data for name, data in seeds.items()}

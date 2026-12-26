@@ -1,6 +1,8 @@
 //! What structure says of content that changes (ISO 32000-2:2020, 14.6, 14.7, 14.9.3 to 14.9.5).
 
+use alloc::borrow::Cow;
 use alloc::collections::{BTreeMap, BTreeSet};
+use core::slice;
 
 use crate::PdfError;
 use crate::objects::ObjectId;
@@ -29,6 +31,9 @@ pub(crate) struct Level {
     /// Content that changes is in it.
     pub touched: bool,
 }
+
+/// An object's number and generation.
+type Number = (u32, u16);
 
 /// What reaches structure elements: `StructParents` keys and `MCID`s, and `StructParent` keys and the
 /// annotations removed, none for one that stays (14.7.5.4).
@@ -59,13 +64,11 @@ pub(crate) fn clear(
         .map(|entry| entry.0)
         .chain(annotations.iter().map(|entry| entry.0));
     let found = numbers(job, &parent_tree(job)?, &keys.collect())?;
-    let mut elements = Vec::new();
-    let mut seen = BTreeSet::new();
+    // Each element once, with the annotations it loses.
+    let mut elements: BTreeMap<Number, BTreeSet<Number>> = BTreeMap::new();
     let mut add = |element: ObjectId, annotation: Option<ObjectId>| {
-        let key = (element.number, element.generation);
-        if seen.insert((key, annotation.map(|id| (id.number, id.generation)))) {
-            elements.push((element, annotation));
-        }
+        let removed = elements.entry(number(element)).or_default();
+        removed.extend(annotation.map(number));
     };
     for &(key, id) in struck {
         if let Some(&(_, Object::Array(ref items))) = found.get(&key)
@@ -80,13 +83,15 @@ pub(crate) fn clear(
             add(element, annotation);
         }
     }
-    for (element, annotation) in elements {
-        cleared(job, stage, (element, annotation), strip)?;
+    let mut above = BTreeMap::new();
+    for (element, removed) in elements {
+        cleared(job, stage, (element, &removed), (strip, &mut above))?;
     }
     Ok(())
 }
 
-/// Runs `strip` on `element` and its ancestors, and removes `annotation` from its kids.
+/// Runs `strip` on `element` and its ancestors, and leaves `removed` out of its kids; `above` holds
+/// how many levels each element passed has from it up, itself one, and those are not run again.
 ///
 /// # Errors
 ///
@@ -94,31 +99,63 @@ pub(crate) fn clear(
 fn cleared(
     job: &Job<'_>,
     stage: &mut Stage,
-    (element, annotation): (ObjectId, Option<ObjectId>),
-    strip: Strip,
+    (element, removed): (Number, &BTreeSet<Number>),
+    (strip, above): (Strip, &mut BTreeMap<Number, u32>),
 ) -> Result<(), PdfError> {
+    // As deep as objects nest, and the element itself.
+    let most = job.objects.depth_limit().saturating_add(1);
+    let mut path = Vec::new();
     let mut at = element;
-    let mut gone = annotation;
-    for _ in 0..=job.objects.depth_limit() {
-        job.spend(NODE_WORK)?;
-        let mut value = stage.get(job, at)?;
-        if !matches!(value, Object::Dictionary(_)) {
-            return Ok(());
+    let mut levels = 0_u32;
+    let rest = loop {
+        let known = above.get(&at).copied();
+        let own = path.is_empty();
+        if !own && let Some(found) = known {
+            break found;
         }
-        let mut changed = strip(job, stage, &mut value, at == element)?;
-        if let Some(removed) = gone.take() {
-            changed |= retargeted(job, stage, &mut value, (removed, None))?;
+        if levels >= most {
+            return Err(job.limit());
+        }
+        job.spend(NODE_WORK)?;
+        let id = ObjectId {
+            generation: at.1,
+            number: at.0,
+        };
+        let mut value = stage.get(job, id)?;
+        // Endless until its end is found.
+        let _old: Option<u32> = above.insert(at, known.unwrap_or(u32::MAX));
+        path.push(at);
+        levels = levels.saturating_add(1);
+        if !matches!(value, Object::Dictionary(_)) {
+            break 0;
+        }
+        let mut changed = strip(job, stage, &mut value, own)?;
+        if own && !removed.is_empty() {
+            let to = |kid: ObjectId| removed.contains(&number(kid)).then_some(None);
+            changed |= retargeted(job, stage, &mut value, to)?;
         }
         let parent = value.get(b"P");
         if changed {
-            stage.set(job, at, value)?;
+            stage.set(job, id, value)?;
+        }
+        // Its ancestors were run for one below it.
+        if known.is_some() {
+            return Ok(());
         }
         let Some(Object::Reference(next)) = parent else {
-            return Ok(());
+            break 0;
         };
-        at = next;
+        at = number(next);
+    };
+    let mut height = rest;
+    for passed in path.into_iter().rev() {
+        height = height.saturating_add(1);
+        let _endless: Option<u32> = above.insert(passed, height);
     }
-    Err(job.limit())
+    if height > most {
+        return Err(job.limit());
+    }
+    Ok(())
 }
 
 /// The parent tree key `key` of `owner`, a page or a form: `StructParents` or `StructParent`
@@ -196,27 +233,49 @@ pub(crate) fn moved(
     if moved.is_empty() {
         return Ok(());
     }
-    let wanted = moved.iter().flat_map(|entry| entry.2.iter().copied());
-    let found = numbers(job, &parent_tree(job)?, &wanted.collect())?;
+    // What takes the place of each, by the first of its copies, and the keys that lead to it.
+    let mut copies: BTreeMap<Number, (Option<ObjectId>, &[i64])> = BTreeMap::new();
+    let mut wanted = BTreeSet::new();
     for &(from, to, ref keys) in moved {
-        for key in keys {
-            let elements = found.get(key).map_or_else(Vec::new, |entry| {
-                if let Object::Array(ref items) = entry.1 {
-                    items.clone()
-                } else {
-                    vec![entry.0.clone()]
-                }
-            });
-            for item in elements {
-                let Object::Reference(element) = item else {
-                    continue;
-                };
-                job.spend(NODE_WORK)?;
-                let mut value = stage.get(job, element)?;
-                if retargeted(job, stage, &mut value, (from, to))? {
-                    stage.set(job, element, value)?;
-                }
-            }
+        let _first: &mut (Option<ObjectId>, &[i64]) =
+            copies.entry(number(from)).or_insert((to, keys));
+        wanted.extend(keys.iter().copied());
+    }
+    // Each element once, with the keys that lead to it.
+    let mut reached = BTreeSet::new();
+    for (key, (stored, followed)) in numbers(job, &parent_tree(job)?, &wanted)? {
+        let listed = data::items(&followed).unwrap_or_else(|| slice::from_ref(&stored));
+        reached.extend(listed.iter().filter_map(|item| match *item {
+            Object::Reference(element) => Some((number(element), key)),
+            Object::Array(_)
+            | Object::Boolean(_)
+            | Object::Dictionary(_)
+            | Object::Integer(_)
+            | Object::Name(_)
+            | Object::Null
+            | Object::Real(_)
+            | Object::Stream(..)
+            | Object::String(_) => None,
+        }));
+    }
+    let listed: Vec<(Number, i64)> = reached.into_iter().collect();
+    for keys in listed.chunk_by(|one, next| one.0 == next.0) {
+        let Some(&((element, generation), _)) = keys.first() else {
+            continue;
+        };
+        job.spend(NODE_WORK)?;
+        let id = ObjectId {
+            generation,
+            number: element,
+        };
+        let mut value = stage.get(job, id)?;
+        let to = |kid: ObjectId| {
+            let &(copy, own) = copies.get(&number(kid))?;
+            let leads = |key: &i64| keys.binary_search_by_key(key, |entry| entry.1).is_ok();
+            own.iter().any(leads).then_some(copy)
+        };
+        if retargeted(job, stage, &mut value, to)? {
+            stage.set(job, id, value)?;
         }
     }
     Ok(())
@@ -230,6 +289,11 @@ pub(crate) fn moved(
 pub(crate) fn named(run: &Run<'_, '_>, name: &[u8]) -> Result<Option<Resolved>, PdfError> {
     let found = data::named(run.job, &run.scope, Category::Properties, name)?;
     Ok(found.filter(|list| matches!(*list.value(), Object::Dictionary(_))))
+}
+
+/// The number and generation of `id`, by which ids are told apart and ordered.
+const fn number(id: ObjectId) -> Number {
+    (id.number, id.generation)
 }
 
 /// The values of `keys` in the number tree `tree`, as stored and followed, the first where one is
@@ -339,23 +403,32 @@ pub(crate) fn relisted(
     Ok(Some((text, stripped(list.value(), keys))))
 }
 
-/// Makes the kids of `element` that refer by `Obj` or `Stm` to `from` refer to `to`, staged where
-/// their own objects, or leaves them out where none; whether any did (14.7.2).
+/// Makes the kids of `element` that refer by `Obj` or `Stm` to what `to` tells of refer to what it
+/// gives, staged where their own objects, or leaves them out where that is none; whether any did
+/// (14.7.2).
 ///
 /// # Errors
 ///
 /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
-fn retargeted(
+fn retargeted<F>(
     job: &Job<'_>,
     stage: &mut Stage,
     element: &mut Object,
-    (from, to): (ObjectId, Option<ObjectId>),
-) -> Result<bool, PdfError> {
+    to: F,
+) -> Result<bool, PdfError>
+where
+    F: Fn(ObjectId) -> Option<Option<ObjectId>>,
+{
     let (objects, overlay) = (job.objects, &*job.overlay);
-    let found = element.get(b"K").unwrap_or(Object::Null);
-    let (items, single) = match overlay.direct(objects, found.clone())? {
-        Object::Array(items) => (items, false),
-        Object::Dictionary(_) => (vec![found], true),
+    let stored = data::stored(element, b"K");
+    let followed = if matches!(*stored, Object::Reference(_)) {
+        Cow::Owned(overlay.direct(objects, stored.clone())?)
+    } else {
+        Cow::Borrowed(stored)
+    };
+    let (items, single) = match *followed {
+        Object::Array(ref items) => (items.as_slice(), false),
+        Object::Dictionary(_) => (slice::from_ref(stored), true),
         Object::Boolean(_)
         | Object::Integer(_)
         | Object::Name(_)
@@ -365,11 +438,11 @@ fn retargeted(
         | Object::Stream(..)
         | Object::String(_) => return Ok(false),
     };
-    let mut changed = false;
-    let mut kept = Vec::new();
-    for item in items {
+    // Made once one changes.
+    let mut kept: Option<Vec<Object>> = None;
+    for (place, item) in items.iter().enumerate() {
         job.spend(NODE_WORK)?;
-        let own = match item {
+        let own = match *item {
             Object::Reference(id) => Some(id),
             Object::Array(_)
             | Object::Boolean(_)
@@ -381,42 +454,53 @@ fn retargeted(
             | Object::Stream(..)
             | Object::String(_) => None,
         };
-        let mut kid = match own {
-            Some(id) => stage.get(job, id)?,
-            None => item.clone(),
+        let kid = match own {
+            Some(id) => stage.look(job, id)?,
+            None => Cow::Borrowed(item),
         };
-        let keys = [&b"Obj"[..], b"Stm"];
-        let Some(key) = keys
-            .into_iter()
-            .find(|key| matches!(kid.get(key), Some(Object::Reference(id)) if id == from))
-        else {
-            kept.push(item);
-            continue;
-        };
-        changed = true;
-        let Some(copy) = to else {
-            continue;
-        };
-        kid.set(key, Some(Object::Reference(copy)));
-        match own {
-            Some(id) => {
-                stage.set(job, id, kid)?;
-                kept.push(item);
+        let mut found = Vec::new();
+        for key in [&b"Obj"[..], b"Stm"] {
+            if let Object::Reference(id) = *data::stored(&kid, key)
+                && let Some(copy) = to(id)
+            {
+                found.push((key, copy));
             }
-            None => kept.push(kid),
+        }
+        if found.is_empty() {
+            if let Some(ref mut listed) = kept {
+                listed.push(item.clone());
+            }
+            continue;
+        }
+        let mut made = kid.into_owned();
+        let listed = kept.get_or_insert_with(|| items.get(..place).unwrap_or_default().to_vec());
+        let mut stays = true;
+        for (key, copy) in found {
+            stays &= copy.is_some();
+            made.set(key, copy.map(Object::Reference));
+        }
+        if !stays {
+            continue;
+        }
+        if let Some(id) = own {
+            stage.set(job, id, made)?;
+            listed.push(item.clone());
+        } else {
+            listed.push(made);
         }
     }
-    if changed {
-        element.set(
-            b"K",
-            if single {
-                kept.pop()
-            } else {
-                Some(Object::Array(kept))
-            },
-        );
-    }
-    Ok(changed)
+    let Some(mut listed) = kept else {
+        return Ok(false);
+    };
+    element.set(
+        b"K",
+        if single {
+            listed.pop()
+        } else {
+            Some(Object::Array(listed))
+        },
+    );
+    Ok(true)
 }
 
 /// `list` without `keys`.
