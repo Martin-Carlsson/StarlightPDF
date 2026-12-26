@@ -22,6 +22,7 @@ mod job;
 pub(crate) mod lent;
 mod math;
 pub(crate) mod optimize;
+mod origins;
 mod output;
 mod path;
 mod plane;

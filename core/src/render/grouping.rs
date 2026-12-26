@@ -64,6 +64,8 @@ pub(crate) struct Glyph {
 
 /// Characters grouped into blocks.
 struct Grouped {
+    /// The directions.
+    frames: Vec<Point>,
     /// The lines.
     lines: Vec<Line>,
     /// The characters by line, those of words in the order read.
@@ -95,6 +97,28 @@ impl Grouped {
     }
 }
 
+/// The paragraphs [`blocks`] gives, by line and character, in reading order.
+#[derive(Default)]
+pub(crate) struct Groups {
+    /// The white-space characters of the lines, line by line.
+    pub blanks: Vec<Member>,
+    /// The paragraphs' text; a space that joins two lines lies between their items.
+    pub items: Vec<Item>,
+    /// The lines.
+    pub lines: Vec<LineGroup>,
+    /// The paragraphs' lines, first and past the last.
+    pub paragraphs: Vec<[usize; 2]>,
+}
+
+/// What a paragraph's text is made of.
+#[derive(Clone, Copy)]
+pub(crate) enum Item {
+    /// A character that is no white space.
+    Character(Member),
+    /// U+0020, and the blanks it stands for, first and past the last.
+    Space([usize; 2]),
+}
+
 /// Words along one baseline.
 #[derive(Clone, Copy)]
 struct Line {
@@ -112,6 +136,37 @@ struct Line {
     size: Fixed,
     /// Its words, first and past the last.
     words: [usize; 2],
+}
+
+/// A line of [`Groups`].
+#[derive(Clone, Copy)]
+pub(crate) struct LineGroup {
+    /// Where its words' boxes start and end along `direction`, from the origin of displayed space.
+    pub along: [Fixed; 2],
+    /// How far across `direction`, downwards, it lies from the origin of displayed space.
+    pub baseline: Fixed,
+    /// Its direction as displayed, one long.
+    pub direction: Point,
+    /// Its items, first and past the last.
+    pub items: [usize; 2],
+    /// The blanks before its first word, first and past the last.
+    pub leading: [usize; 2],
+    /// Its characters' most common font size as displayed.
+    pub size: Fixed,
+    /// The point on its baseline where it starts, as displayed.
+    pub start: Point,
+    /// The blanks after its last word, first and past the last; all of its blanks where a
+    /// character is read from the right.
+    pub trailing: [usize; 2],
+}
+
+/// A character of [`Groups`].
+#[derive(Clone, Copy)]
+pub(crate) struct Member {
+    /// Its glyph.
+    pub glyph: usize,
+    /// Its font size as displayed.
+    pub size: Fixed,
 }
 
 /// Lines one below another.
@@ -209,6 +264,24 @@ fn above(one: &Column, other: &Column) -> bool {
 /// The magnitude of `value`.
 const fn absolute(value: Fixed) -> Fixed {
     Fixed::from_bits(value.bits().saturating_abs())
+}
+
+/// Adds the characters `placed` to `blanks`: where they are there, first and past the last.
+///
+/// # Errors
+///
+/// As [`blocks`].
+fn blank(
+    job: &Job<'_>,
+    placed: &[Placed],
+    blanks: &mut Vec<Member>,
+    scratch: &mut Held,
+) -> Result<[usize; 2], PdfError> {
+    let first = blanks.len();
+    spend(job, placed.len())?;
+    scratch.reserve(blanks, placed.len(), job.objects.operation())?;
+    blanks.extend(placed.iter().map(member));
+    Ok([first, blanks.len()])
 }
 
 /// The blocks of `glyphs` in `unit`, in reading order, their bytes in `held`, what grouping holds
@@ -333,12 +406,16 @@ fn common(job: &Job<'_>, sizes: &mut [Fixed]) -> Result<Fixed, PdfError> {
 }
 
 /// `glyphs` placed in the frame of their direction; directions within [`TURN`] of the least of one,
-/// round the turn too, are one.
+/// round the turn too, are one. The directions follow.
 ///
 /// # Errors
 ///
 /// As [`blocks`].
-fn directed(job: &Job<'_>, glyphs: &[Glyph], scratch: &mut Held) -> Result<Vec<Placed>, PdfError> {
+fn directed(
+    job: &Job<'_>,
+    glyphs: &[Glyph],
+    scratch: &mut Held,
+) -> Result<(Vec<Placed>, Vec<Point>), PdfError> {
     let mut placed = Vec::new();
     scratch.reserve(&mut placed, glyphs.len(), job.objects.operation())?;
     let none = Fixed::default();
@@ -389,7 +466,7 @@ fn directed(job: &Job<'_>, glyphs: &[Glyph], scratch: &mut Held) -> Result<Vec<P
             located(item, glyph, frames.get(item.class).copied().unwrap_or(EAST));
         }
     }
-    Ok(placed)
+    Ok((placed, frames))
 }
 
 /// The length of `point` along `axis`.
@@ -499,7 +576,7 @@ fn grouped(
     unit: BlockUnit,
     scratch: &mut Held,
 ) -> Result<Grouped, PdfError> {
-    let mut placed = directed(job, glyphs, scratch)?;
+    let (mut placed, frames) = directed(job, glyphs, scratch)?;
     lined(job, &mut placed, scratch)?;
     let (words, mut lines) = split(job, glyphs, &mut placed, scratch)?;
     let mut sizes = Vec::new();
@@ -535,12 +612,95 @@ fn grouped(
         scratch,
     )?;
     Ok(Grouped {
+        frames,
         lines,
         placed,
         sequence,
         spans,
         words,
     })
+}
+
+/// The paragraphs [`blocks`] gives of `glyphs`, by line and character, held in `scratch`.
+///
+/// A white-space character of a line without words is in none.
+///
+/// # Errors
+///
+/// As [`blocks`].
+pub(crate) fn groups(
+    job: &Job<'_>,
+    glyphs: &[Glyph],
+    scratch: &mut Held,
+) -> Result<Groups, PdfError> {
+    let found = grouped(job, glyphs, BlockUnit::Line, scratch)?;
+    let placed = &found.placed;
+    let mut made = Groups::default();
+    let mut paragraph = None;
+    for (position, span) in found.spans.iter().enumerate() {
+        let mut words = found
+            .members(position)
+            .iter()
+            .filter_map(|&index| found.words.get(index));
+        let (Some(line), Some(head)) = (found.lines.get(span.key), words.next()) else {
+            continue;
+        };
+        let [first, mut past] = head.glyphs;
+        let number = placed.get(first).map(|item| item.line);
+        let own = |item: &&Placed| Some(item.line) == number;
+        let earlier = placed.get(..first).unwrap_or_default();
+        let count = earlier.iter().rev().take_while(own).count();
+        let before = earlier.get(first.saturating_sub(count)..);
+        let leading = blank(job, before.unwrap_or_default(), &mut made.blanks, scratch)?;
+        let joined = made
+            .lines
+            .last()
+            .filter(|_line| paragraph == Some(line.paragraph));
+        if let Some(above) = joined {
+            let space = Item::Space([above.trailing[0], leading[1]]);
+            push(job, scratch, &mut made.items, space)?;
+        } else {
+            let next = made.lines.len();
+            push(job, scratch, &mut made.paragraphs, [next, next])?;
+        }
+        paragraph = Some(line.paragraph);
+        let start = made.items.len();
+        members(job, &found, *head, (&mut made.items, scratch))?;
+        for word in words {
+            let [begins, ends] = word.glyphs;
+            let between = placed.get(past..begins).unwrap_or_default();
+            let space = Item::Space(blank(job, between, &mut made.blanks, scratch)?);
+            push(job, scratch, &mut made.items, space)?;
+            members(job, &found, *word, (&mut made.items, scratch))?;
+            past = ends;
+        }
+        let later = placed.get(past..).unwrap_or_default();
+        let rest = later.get(..later.iter().take_while(own).count());
+        let trailing = blank(job, rest.unwrap_or_default(), &mut made.blanks, scratch)?;
+        let direction = found.frames.get(line.class).copied().unwrap_or(EAST);
+        let lower = math::turned(direction);
+        let coordinate = |along: Fixed, across: Fixed| {
+            line.along[0].times(along).plus(line.baseline.times(across))
+        };
+        let group = LineGroup {
+            along: line.along,
+            baseline: line.baseline,
+            direction,
+            items: [start, made.items.len()],
+            leading,
+            size: line.size,
+            start: Point {
+                across: coordinate(direction.across, lower.across),
+                down: coordinate(direction.down, lower.down),
+            },
+            trailing,
+        };
+        push(job, scratch, &mut made.lines, group)?;
+        if let Some(lines) = made.paragraphs.last_mut() {
+            lines[1] = made.lines.len();
+        }
+    }
+    Ok(made)
 }
 
 /// How often `count` halves before none is left: the comparisons of a binary search.
@@ -712,6 +872,33 @@ fn located(item: &mut Placed, glyph: &Glyph, frame: Point) {
         },
         lower,
     ));
+}
+
+/// `item` as [`Groups`] has it.
+const fn member(item: &Placed) -> Member {
+    Member {
+        glyph: item.glyph,
+        size: item.size,
+    }
+}
+
+/// Adds the characters of `word` of `found` to `items`, which `scratch` holds.
+///
+/// # Errors
+///
+/// As [`blocks`].
+fn members(
+    job: &Job<'_>,
+    found: &Grouped,
+    word: Word,
+    (items, scratch): (&mut Vec<Item>, &mut Held),
+) -> Result<(), PdfError> {
+    let [first, past] = word.glyphs;
+    let placed = found.placed.get(first..past).unwrap_or_default();
+    spend(job, placed.len())?;
+    scratch.reserve(items, placed.len(), job.objects.operation())?;
+    items.extend(placed.iter().map(member).map(Item::Character));
+    Ok(())
 }
 
 /// The order of `lines`: by the rank of their column, then their paragraph top down, then top down

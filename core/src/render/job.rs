@@ -271,6 +271,11 @@ impl Job<'_> {
         }
     }
 
+    /// An [`ErrorCode::NotImplemented`] error.
+    pub(crate) fn unimplemented(&self) -> PdfError {
+        PdfError::new(ErrorCode::NotImplemented, self.objects.operation())
+    }
+
     /// An [`ErrorCode::Unsupported`] error.
     pub(crate) fn unsupported(&self) -> PdfError {
         PdfError::new(ErrorCode::Unsupported, self.objects.operation())

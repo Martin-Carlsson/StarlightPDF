@@ -9,6 +9,7 @@ use core::ops::ControlFlow;
 use crate::PdfError;
 use crate::annotations::css;
 use crate::extract::{Block, BlockUnit};
+use crate::objects::ObjectId;
 use crate::overlay::{Object, Reading};
 use crate::page::display::{self, SCALE};
 use crate::page::tree;
@@ -22,6 +23,7 @@ use crate::render::interpret::{
     self, Caches, Run, Taken, content, inline, name_operand, numbers, paint, taken,
 };
 use crate::render::job::{self, Job, Pace};
+use crate::render::origins::{Level, Origins, Recorder};
 use crate::render::plane::Planes;
 use crate::render::surface::Surface;
 use crate::render::text;
@@ -51,6 +53,8 @@ struct Found<'held> {
     held: &'held mut Held,
     /// The operation errors name.
     operation: &'static str,
+    /// Notes where the characters come from, where asked.
+    recorder: Option<Recorder>,
     /// The characters' styles, where read.
     styles: Option<Styles>,
 }
@@ -86,6 +90,44 @@ impl Found<'_> {
         self.held.take(text, self.operation)?;
         self.blocks.push(block);
         Ok(())
+    }
+
+    /// Where origins are noted, enters the content of the form `id`, drawn by the operation at
+    /// `at`; what [`Self::leave`] takes.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) where it does not fit.
+    fn enter(&mut self, at: u64, id: Option<ObjectId>) -> Result<Option<Level>, PdfError> {
+        let held = (&mut *self.held, self.operation);
+        self.recorder
+            .as_mut()
+            .map(|recorder| recorder.enter((at, id), held))
+            .transpose()
+    }
+
+    /// Goes back to `outer`, where origins are noted.
+    fn leave(&mut self, outer: Option<Level>) {
+        if let (Some(recorder), Some(level)) = (self.recorder.as_mut(), outer) {
+            recorder.leave(level);
+        }
+    }
+
+    /// Where origins are noted, notes that of `code`, the first of `bytes`, at `text`'s matrix.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) where it does not fit.
+    fn record(
+        &mut self,
+        run: &Run<'_, '_>,
+        text: &text::Block,
+        given: (&font::Code, &[u8]),
+    ) -> Result<(), PdfError> {
+        let held = (&mut *self.held, self.operation);
+        self.recorder.as_mut().map_or(Ok(()), |recorder| {
+            recorder.add((&run.state, text.matrix()), given, held)
+        })
     }
 
     /// Where styles are read, the place in their table of the style of text in `shown` now,
@@ -201,7 +243,7 @@ pub(crate) struct Styles {
 ///
 /// # Errors
 ///
-/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for a Type 3 font's code without a width and for a font that writes downwards, under strict also where `render` fails and for a font it cannot read; [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object or, under strict, a deviation, [`ErrorCode::Io`](crate::ErrorCode::Io) when the file cannot be read, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`.
+/// [`ErrorCode::NotImplemented`](crate::ErrorCode::NotImplemented) where origins are noted, for a font that writes downwards; [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for a Type 3 font's code without a width and for a font that writes downwards, under strict also where `render` fails and for a font it cannot read; [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object or, under strict, a deviation, [`ErrorCode::Io`](crate::ErrorCode::Io) when the file cannot be read, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`.
 fn codes(
     run: &mut Run<'_, '_>,
     found: &mut Found<'_>,
@@ -217,6 +259,9 @@ fn codes(
     }
     if text::skipped(job, text, &shown)? {
         return Ok(());
+    }
+    if found.recorder.is_some() && shown.is_vertical() {
+        return Err(job.unimplemented());
     }
     if !shown.is_readable() || shown.is_vertical() {
         return Err(job.unsupported());
@@ -243,6 +288,7 @@ fn codes(
             .then(&run.state.matrix);
         let wide = code.advance.over(divisor).unwrap_or_default();
         let corners = [Fixed::default(), descent, wide, ascent];
+        found.record(run, text, (&code, rest))?;
         found.add(
             Glyph {
                 corners,
@@ -294,12 +340,17 @@ fn colour(paint: &Fill, space: &Selected) -> String {
     format!("#{red:02x}{green:02x}{blue:02x}")
 }
 
-/// Walks the form `XObject` resource `key` where it is one, as `Do` draws it, on any layer (8.10).
+/// Walks the form `XObject` resource `key` where it is one, as the `Do` at `at` draws it, on any
+/// layer (8.10).
 ///
 /// # Errors
 ///
 /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) under strict where content nests too deep or runs itself, else those of walking it: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed), [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded), [`ErrorCode::Io`](crate::ErrorCode::Io), [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded), [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported), [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
-fn form(run: &mut Run<'_, '_>, found: &mut Found<'_>, key: &[u8]) -> Result<(), PdfError> {
+fn form(
+    run: &mut Run<'_, '_>,
+    found: &mut Found<'_>,
+    (key, at): (&[u8], u64),
+) -> Result<(), PdfError> {
     let job = run.job;
     let Some(stream) = data::named(job, &run.scope, Category::XObject, key)? else {
         return job.warn("7.8.3", "an XObject is missing");
@@ -330,12 +381,15 @@ fn form(run: &mut Run<'_, '_>, found: &mut Found<'_>, key: &[u8]) -> Result<(), 
     let matrix = data::matrix(job, owner, b"Matrix")?.then(&run.state.matrix);
     let opened = data::open(job, &mut run.caches.streams, &stream)?;
     let active = id.map(|number| (number, "8.10.1"));
-    interpret::enter(run, (matrix, listed.as_ref()), (active, 1), |inside| {
+    let outer = found.enter(at, id)?;
+    let walked = interpret::enter(run, (matrix, listed.as_ref()), (active, 1), |inside| {
         if found.styles.is_some() {
             interpret::retint(inside)?;
         }
         walk(inside, found, opened)
-    })
+    });
+    found.leave(outer);
+    walked
 }
 
 /// The blocks in `unit` of the page `target`, characters in content order, others in reading
@@ -388,7 +442,7 @@ pub(crate) fn paced(
 }
 
 /// Walks the page `target`, read through `objects` at `pace`, into `found`, then gives `then` the
-/// job, the blocks, the characters, their styles where read and what holds them (7.8.2).
+/// run and `found` (7.8.2).
 ///
 /// # Errors
 ///
@@ -400,7 +454,7 @@ fn page<T, F>(
     (found, then): (&mut Found<'_>, F),
 ) -> Result<T, PdfError>
 where
-    F: FnOnce(&Job<'_>, Vec<Block>, &[Glyph], Option<&Styles>, &mut Held) -> Result<T, PdfError>,
+    F: FnOnce(&mut Run<'_, '_>, &mut Found<'_>) -> Result<T, PdfError>,
 {
     let reading = Reading::new(target.overlay);
     let value = if reading.is_changed() {
@@ -466,14 +520,7 @@ where
         interpret::retint(&mut run)?;
     }
     walk(&mut run, found, Box::new(joined))?;
-    let blocks = mem::take(&mut found.blocks);
-    then(
-        &job,
-        blocks,
-        &found.glyphs,
-        found.styles.as_ref(),
-        found.held,
-    )
+    then(&mut run, found)
 }
 
 /// The value of `number`, through its decimal as other numbers leave the library.
@@ -483,6 +530,39 @@ pub(crate) fn real(number: Fixed) -> f64 {
         .and_then(|scaled| quotient(scaled, 1_i128 << 32_u32))
         .unwrap_or_default();
     display::decimal(units).parse().unwrap_or_default()
+}
+
+/// Walks the page `target` within `bounds` at `pace`, as [`Page::blocks`](crate::page::Page::blocks)
+/// does, noting origins, then gives `then` the run, the characters, each one's origin and `held`,
+/// which holds them.
+///
+/// The operation of `pace` names errors.
+///
+/// # Errors
+///
+/// As [`list`], but [`ErrorCode::NotImplemented`](crate::ErrorCode::NotImplemented) for text in a font that writes downwards, and those of `then`.
+pub(crate) fn recorded<T, F>(
+    target: &Subject<'_>,
+    (bounds, pace): (&Bounds, &Pace<'_>),
+    held: &mut Held,
+    then: F,
+) -> Result<T, PdfError>
+where
+    F: FnOnce(&mut Run<'_, '_>, &[Glyph], &Origins, &mut Held) -> Result<T, PdfError>,
+{
+    let mut found = Found {
+        blocks: Vec::new(),
+        glyphs: Vec::new(),
+        grouped: true,
+        held,
+        operation: pace.operation,
+        recorder: Some(Recorder::default()),
+        styles: None,
+    };
+    within(target, (bounds, pace), &mut found, |run, walked| {
+        let origins = walked.recorder.take().unwrap_or_default().finish();
+        then(run, &walked.glyphs, &origins, walked.held)
+    })
 }
 
 /// Runs a text operator `name` within `text` (9.4).
@@ -569,7 +649,12 @@ fn step(
             }
         }
         b"T*" | b"Td" | b"TD" | b"Tj" | b"TJ" | b"Tm" | b"'" | b"\"" => match frame.text.as_mut() {
-            Some(block) => shown(run, frame.found, block, (name, given))?,
+            Some(block) => {
+                if let Some(recorder) = frame.found.recorder.as_mut() {
+                    recorder.begin(operations.begun());
+                }
+                shown(run, frame.found, block, (name, given))?;
+            }
             None => job.warn("9.4.1", "a text operator outside a text object")?,
         },
         b"BI" => {
@@ -577,7 +662,10 @@ fn step(
         }
         b"BX" => frame.compatibility = frame.compatibility.saturating_add(1),
         b"EX" => frame.compatibility = frame.compatibility.saturating_sub(1),
-        b"Do" => form(run, frame.found, name_operand(job, given, 0)?)?,
+        b"Do" => {
+            let key = name_operand(job, given, 0)?;
+            form(run, frame.found, (key, operations.begun()))?;
+        }
         b"gs" => {
             let key = name_operand(job, given, 0)?;
             let Some(found) = data::named(job, &run.scope, Category::ExtGState, key)? else {
@@ -605,6 +693,9 @@ fn step(
         }
         b"cm" | b"q" | b"Q" | b"Tc" | b"Tf" | b"TL" | b"Tr" | b"Ts" | b"Tw" | b"Tz" => {
             state::operator(run, &mut frame.saved, name, given)?;
+            if let Some(recorder) = frame.found.recorder.as_mut() {
+                recorder.state(&run.state, name, given);
+            }
         }
         _ => {}
     }
@@ -650,17 +741,48 @@ pub(crate) fn walked<T, F>(
 where
     F: FnOnce(&Job<'_>, Vec<Block>, &[Glyph], Option<&Styles>, &mut Held) -> Result<T, PdfError>,
 {
-    let operation = pace.operation;
-    let objects = target.store.objects(operation).within(bounds).paced(pace);
     let mut found = Found {
         blocks: Vec::new(),
         glyphs: Vec::new(),
         grouped,
         held,
-        operation,
+        operation: pace.operation,
+        recorder: None,
         styles: styled.then(Styles::default),
     };
-    let listed = page(target, objects, pace, (&mut found, then));
+    within(target, (bounds, pace), &mut found, |run, walked| {
+        let blocks = mem::take(&mut walked.blocks);
+        then(
+            run.job,
+            blocks,
+            &walked.glyphs,
+            walked.styles.as_ref(),
+            walked.held,
+        )
+    })
+}
+
+/// Walks the page `target` within `bounds` at `pace` into `found`, then gives `then` the run and
+/// `found`.
+///
+/// # Errors
+///
+/// As [`list`], and those of `then`.
+fn within<T, F>(
+    target: &Subject<'_>,
+    (bounds, pace): (&Bounds, &Pace<'_>),
+    found: &mut Found<'_>,
+    then: F,
+) -> Result<T, PdfError>
+where
+    F: FnOnce(&mut Run<'_, '_>, &mut Found<'_>) -> Result<T, PdfError>,
+{
+    let objects = target
+        .store
+        .objects(pace.operation)
+        .within(bounds)
+        .paced(pace);
+    let listed = page(target, objects, pace, (found, then));
     // Its page found once, within the work left, for a walk that kept a deviation.
     if !bounds.noted.borrow().is_empty()
         && let Ok(Some(index)) = tree::index(objects, target.overlay, target.id)

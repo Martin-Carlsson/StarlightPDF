@@ -35,7 +35,7 @@ const GLYPH_WORK: u64 = 256;
 const KNOCKS: usize = 0x1_0000;
 
 /// The longest name a font is keyed by (Annex C).
-const NAME: usize = 127;
+pub(crate) const NAME: usize = 127;
 
 /// A text object (9.4).
 pub(crate) struct Block {
