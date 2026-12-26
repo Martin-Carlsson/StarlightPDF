@@ -41,6 +41,8 @@ const PIXELS = 96 / 72;
 const SLIP = 8;
 /** The same of a tap; further, UI SDK takes it for a drag. */
 const TAP = 3;
+/** How long after a finger is up the browser may still click what it was on, in milliseconds. */
+const LATE = 300;
 const ZOOM_STEP = 1.25;
 /** The least and most zoom, unless the whole page needs less, or more than a quarter of it. */
 const [LEAST_ZOOM, MOST_ZOOM] = [0.1, 8];
@@ -139,6 +141,18 @@ const NOWHERE: Size = { height: 1, width: 1 };
 /** Whether a pointer is where it was, but for a slip. */
 function stayed(from: PointerEvent, to: PointerEvent): boolean {
   return Math.hypot(to.clientX - from.clientX, to.clientY - from.clientY) < TAP;
+}
+
+/** Runs `act` once the click that follows a finger is done, or none came. */
+function afterClick(act: () => void): void {
+  const stop = new AbortController();
+  function done(): void {
+    stop.abort();
+    clearTimeout(late);
+    setTimeout(act);
+  }
+  const late = setTimeout(done, LATE);
+  globalThis.addEventListener("click", done, { capture: true, signal: stop.signal });
 }
 
 /** The board, for what is beside it. */
@@ -405,8 +419,9 @@ const board = definePrimitive({
             const tapped = tapping;
             tapping = null;
             if (tapped?.from.pointerId === pointerId && event.type === "pointerup" && stayed(tapped.from, event)) {
-              // Once the press has done all else it does.
-              setTimeout(() => tap(tapped));
+              // Once the press has done all else it does: its click would close what the tap opens.
+              const run = event.pointerType === "touch" ? afterClick : setTimeout;
+              run(() => tap(tapped));
             }
             fingers.delete(pointerId);
             held = false;

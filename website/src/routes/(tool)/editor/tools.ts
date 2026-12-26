@@ -12,6 +12,7 @@ interface Tool {
 export const TOOLS: readonly Tool[] = [
   { hint: "Move around the page", icon: "hand", label: "Hand", legend: "Hand", mode: "hand" },
   { hint: "Type on the page", icon: "text", label: "Text", legend: "Text", mode: "text" },
+  { hint: "Change text the page has", icon: "edit-text", label: "Edit text", legend: "Edit text", mode: "retype" },
   { hint: "Draw a box, an ellipse, a line or by hand", icon: "draw", label: "Draw", legend: "Draw", mode: "draw" },
   {
     hint: "Highlight, underline or strike out text",

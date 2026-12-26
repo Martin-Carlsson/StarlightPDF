@@ -51,6 +51,26 @@ interface TextContent extends TextLook {
   readonly text: string;
 }
 
+/** A font for text the page has. */
+export interface AddedFont {
+  /** The file it is in; null for a standard one. */
+  readonly file: { readonly blob: Blob; readonly id: string } | null;
+  /** The library's name of it. */
+  readonly name: string;
+}
+
+/** In place of a paragraph the page has, with the same `id` always; what it does not say of its look stays. */
+export interface RetypeContent {
+  /** The paragraph's number on its page, from 0. */
+  readonly at: number;
+  readonly color?: string;
+  readonly font?: AddedFont;
+  /** In points. */
+  readonly fontSize?: number;
+  readonly kind: "retype";
+  readonly text: string;
+}
+
 interface ShapeContent extends ShapeLook {
   readonly kind: "shape";
   /** Of a line or a pen, in fractions of its box. */
@@ -84,7 +104,15 @@ interface LinkContent {
 }
 
 export type Content =
-  BoxContent | CropContent | ImageContent | LinkContent | MarkingContent | NoteContent | ShapeContent | TextContent;
+  | BoxContent
+  | CropContent
+  | ImageContent
+  | LinkContent
+  | MarkingContent
+  | NoteContent
+  | RetypeContent
+  | ShapeContent
+  | TextContent;
 export type Kind = Content["kind"];
 
 /** Where an edit is. */
@@ -110,6 +138,8 @@ const PEN_STEP = 1;
 /** What becomes part of the page, not an annotation on it. */
 const DRAWN: ReadonlySet<Kind> = new Set(["image", "shape", "text"]);
 const ANNOTATIONS: ReadonlySet<Kind> = new Set(["link", "marking", "note"]);
+const BOLD = /bold|black|heavy/iu;
+const ITALIC = /italic|oblique/iu;
 const NAMES = {
   box: "Box",
   crop: "Crop",
@@ -121,6 +151,7 @@ const NAMES = {
   note: "Note",
   pen: "Pen line",
   rectangle: "Rectangle",
+  retype: "Text edit",
   Strikeout: "Strike out",
   text: "Text",
   Underline: "Underline",
@@ -132,6 +163,11 @@ export function isDrawn({ kind }: { readonly kind: Kind }): boolean {
 
 export function isAnnotation({ kind }: { readonly kind: Kind }): boolean {
   return ANNOTATIONS.has(kind);
+}
+
+/** Whether it stays where it is, on text of its page. */
+export function isOnText({ kind }: { readonly kind: Kind }): boolean {
+  return kind === "marking" || kind === "retype";
 }
 
 /** What `content` is called. */
@@ -221,9 +257,14 @@ export function pathOf(
 }
 
 /** The library's name of the font (ISO 32000-1:2008, 9.6.2.2). */
-function fontOf({ bold, family, italic }: TextLook): string {
+function fontOf({ bold, family, italic }: Pick<TextLook, "bold" | "family" | "italic">): string {
   const style = `${bold ? "Bold" : ""}${italic ? (family === "Times" ? "Italic" : "Oblique") : ""}`;
   return style === "" ? (family === "Times" ? "Times-Roman" : family) : `${family}-${style}`;
+}
+
+/** The standard font of `family` that is bold and italic as `name`, a font's, says. */
+export function fontLike(name: string, family: Family): string {
+  return fontOf({ bold: BOLD.test(name), family, italic: ITALIC.test(name) });
 }
 
 /** How the library draws the text `look`, from the top-left of `box`, wrapped in its width. */

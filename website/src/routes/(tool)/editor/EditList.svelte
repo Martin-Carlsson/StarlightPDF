@@ -10,7 +10,7 @@ import Icon from "../parts/Icon.svelte";
 import { sizeText } from "../parts/papers.ts";
 import SignatureNote from "../parts/SignatureNote.svelte";
 import { onlyAdds } from "./adds.ts";
-import { isAnnotation, isDrawn } from "./edits.ts";
+import { isAnnotation, isDrawn, isOnText } from "./edits.ts";
 import Form from "./Form.svelte";
 import { isOn, type SourceField, stateOf } from "./fields.ts";
 import { sameSize } from "./geometry.ts";
@@ -57,6 +57,7 @@ const DRAGS: Readonly<Record<Session["mode"], readonly [string, string]>> = {
   link: [`Drag a box where the link goes. ${MOVES}`, PANS],
   note: ["Press the page where the note goes. Drag a note to move it.", PANS],
   redact: [`Drag to draw a box. ${MOVES}`, PANS],
+  retype: ["Press a paragraph on the page to edit its text here.", ""],
   text: [`Press the page or drag a box where the text goes. ${MOVES}`, PANS],
 };
 /** What the key that adds without a pointer is called. */
@@ -78,7 +79,7 @@ const losing = $derived(
 const unchosen = $derived(
   busy ?? (session.chosen ? null : session.mode === "crop" ? "Crop the page first" : "Select an edit first"),
 );
-const marking = $derived(session.chosen?.kind === "marking" ? "It stays on its words" : null);
+const marking = $derived(session.chosen && isOnText(session.chosen) ? "It stays on its words" : null);
 /** Why nothing can be added by key. */
 const unadded = $derived(
   busy ??
@@ -109,6 +110,8 @@ function saying(edit: Listed): string | false {
     case "note":
     case "text":
       return edit.text;
+    case "retype":
+      return edit.text === "" ? "Emptied" : edit.text;
     case "link":
       return edit.leads === null
         ? edit.address
@@ -189,6 +192,8 @@ function putBack(held: HeldField | HeldNote, key: HTMLElement): void {
   <Look {session} />
   {#if session.mode === "forms"}
     <Form {busy} {session} />
+  {:else if session.textHere?.why}
+    <p class="hint">{session.textHere.why}</p>
   {/if}
   <Notes {busy} {onAsk} {session} />
 </div>
@@ -325,9 +330,11 @@ function putBack(held: HeldField | HeldNote, key: HTMLElement): void {
       Keyboard:
       {session.mode === "forms"
         ? "Tab goes from field to field."
-        : session.mode === "highlight"
-          ? "arrows move what is selected by a word, Shift and arrows lengthen or shorten it, Delete removes it."
-          : "arrows move what is selected, Shift and arrows resize it, Delete removes it."}
+        : session.mode === "retype"
+          ? "Tab goes from paragraph to paragraph, Enter edits one."
+          : session.mode === "highlight"
+            ? "arrows move what is selected by a word, Shift and arrows lengthen or shorten it, Delete removes it."
+            : "arrows move what is selected, Shift and arrows resize it, Delete removes it."}
       {session.mode === "crop" ? "Tab goes to its sides, which arrows move alone." : ""}
       + and − zoom, 0 is 100%.
     </p>

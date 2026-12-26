@@ -20,12 +20,14 @@ interface Props {
   min: number;
   /** Names the key that raises the value. */
   more?: string;
+  /** One that it may have though it is not such a number. */
+  now?: number | null;
   /** Null while empty; maybe one that `wholeProblem` refuses. */
   value: number | null;
 }
 
-let { label, less = "Decrease", max, min, more = "Increase", value = $bindable() }: Props = $props();
-const problem = $derived(wholeProblem(value, min, max));
+let { label, less = "Decrease", max, min, more = "Increase", now, value = $bindable() }: Props = $props();
+const problem = $derived(value === now ? undefined : wholeProblem(value, min, max));
 const invalid = steady(() => problem !== undefined);
 </script>
 
