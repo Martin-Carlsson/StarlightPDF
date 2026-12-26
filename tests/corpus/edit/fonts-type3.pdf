@@ -1,0 +1,105 @@
+%PDF-2.0
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Font << /F 5 0 R >> >> /Contents 4 0 R >>
+endobj
+4 0 obj
+<< /Length 42 >>
+stream
+0 0 0 rg BT /F 10 Tf 20 100 Td (A#b) Tj ET
+endstream
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type3 /FontBBox [0 -20 100 80] /FontMatrix [0.01 0 0 0.01 0 0] /FirstChar 33 /LastChar 105 /Widths [90 70 80 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 50 60 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 40 0 0 0 30 0 0 20] /Encoding << /BaseEncoding /WinAnsiEncoding /Differences [33 /zzzz 34 /E 35 /fi 65 /A 66 /B 98 /b 102 /f 105 /i] >> /CharProcs << /fi 7 0 R /A 8 0 R /B 9 0 R /b 10 0 R /f 11 0 R /i 12 0 R >> /Resources << >> /ToUnicode 6 0 R >>
+endobj
+6 0 obj
+<< /Length 406 >>
+stream
+/CIDInit /ProcSet findresource begin
+12 dict begin
+begincmap
+/CIDSystemInfo << /Registry (SL) /Ordering (UCS) /Supplement 0 >> def
+/CMapName /SL-UCS2 def
+/CMapType 2 def
+1 begincodespacerange
+<00> <FF>
+endcodespacerange
+8 beginbfchar
+<21> <0042>
+<22> <0042>
+<23> <00660069>
+<41> <0041>
+<42> <0042>
+<62> <0042>
+<66> <0066>
+<69> <0069>
+endbfchar
+endcmap
+CMapName currentdict /CMap defineresource pop
+end
+end
+
+endstream
+endobj
+7 0 obj
+<< /Length 32 >>
+stream
+80 0 0 0 70 70 d1 0 0 70 70 re f
+endstream
+endobj
+8 0 obj
+<< /Length 32 >>
+stream
+50 0 0 0 40 70 d1 0 0 40 70 re f
+endstream
+endobj
+9 0 obj
+<< /Length 32 >>
+stream
+60 0 0 0 50 70 d1 0 0 50 70 re f
+endstream
+endobj
+10 0 obj
+<< /Length 32 >>
+stream
+40 0 0 0 30 50 d1 0 0 30 50 re f
+endstream
+endobj
+11 0 obj
+<< /Length 32 >>
+stream
+30 0 0 0 20 70 d1 0 0 20 70 re f
+endstream
+endobj
+12 0 obj
+<< /Length 32 >>
+stream
+20 0 0 0 10 70 d1 0 0 10 70 re f
+endstream
+endobj
+xref
+0 13
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000121 00000 n 
+0000000246 00000 n 
+0000000338 00000 n 
+0000000861 00000 n 
+0000001318 00000 n 
+0000001400 00000 n 
+0000001482 00000 n 
+0000001564 00000 n 
+0000001647 00000 n 
+0000001730 00000 n 
+trailer
+<< /Size 13 /Root 1 0 R >>
+startxref
+1813
+%%EOF
