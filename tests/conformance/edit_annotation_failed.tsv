@@ -1,0 +1,4 @@
+# operation	arguments	expected
+# edit_text as edit_text.tsv says. An edit that fails leaves every annotation as it was, as the document saves the same
+# fox.pdf of edit_text.tsv: The brown fox jumps would move the highlighted brown from 62 to 38, but the second paragraph's last character is in no font
+edit_text	tests/corpus/edit/fox.pdf	annotate	add=Highlight	x=62	y=22	width=25	height=10	edit	x=20	y=22	width=67	height=72	text=The brown fox jumps\nThe quick brown fox jumps\u4e2d	Unsupported

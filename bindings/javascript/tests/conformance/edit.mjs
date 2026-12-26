@@ -1,4 +1,5 @@
 // Runs `edit_text` cases, and reads what a page gives after an edit, saved both ways and reopened strict.
+import { ADD, infos } from "./annotation.mjs";
 import { UNITS, listed as blocksOf } from "./blocks.mjs";
 import { DRAWS, WHOLE, attempt, number, prepared, request, resaved, unescaped } from "./draw.mjs";
 import { values } from "./fonts.mjs";
@@ -36,10 +37,10 @@ import {
  * @import { Image } from "./decode.mjs"
  * @import { Grammar } from "./draw.mjs"
  * @import { Area, Environment, Obj } from "../runner.mjs"
- * @import { Api, BlockUnit, Document, DrawTextOptions, EditTextOptions, Page } from "../api.mts"
+ * @import { AddAnnotationOptions, Api, BlockUnit, Document, DrawTextOptions, EditTextOptions, Page } from "../api.mts"
  * @typedef {{ codes: number[], properties: string, tag: string }} Sequence A marked-content sequence: the codes shown in it, its properties as ` KEY=value` each, and its tag.
  * @typedef {{ api: Api, document: Document, found: Sequence[], open: Sequence[] }} Marks The sequences begun so far and those not ended.
- * @typedef {{ asked: Map<string, unknown>, draws: Map<string, unknown>[], edits: Map<string, unknown>[], opening: Map<string, string> }} Request The case's values, its draws and edits, and how the PDF is opened.
+ * @typedef {{ annotations: AddAnnotationOptions[], asked: Map<string, unknown>, draws: Map<string, unknown>[], edits: Map<string, unknown>[], opening: Map<string, string> }} Request The annotations to add, the case's values, its draws and edits, and how the PDF is opened.
  */
 
 /** The keys of the case rather than of a draw or edit. @type {Grammar} */
@@ -51,9 +52,10 @@ const CASE = new Map(
     ["index", (value) => integer(value, U32)],
     ["page_height", real],
     ["page_width", real],
-    ["read", oneOf(["blocks", "marked", "object", "pixels", "render", "text"])],
-    // Takes no value.
+    ["read", oneOf(["blocks", "info", "marked", "object", "pixels", "render", "text"])],
+    // These take no value.
     ["reading_order", oneOf([])],
+    ["redacted", oneOf([])],
     ["unit", oneOf(UNITS)],
   ]),
 );
@@ -74,7 +76,13 @@ const EDIT = new Map(
   ]),
 );
 /** What each key without a value means. @type {Map<string, unknown>} */
-const FLAGS = new Map([...WHOLE, ["reading_order", true]]);
+const FLAGS = new Map([...WHOLE, ["reading_order", true], ["redacted", true]]);
+/** As `FLAGS`, of an annotation to add. @type {Map<string, unknown>} */
+const ADD_FLAGS = new Map([
+  ["popup", true],
+  ["reading_order", true],
+  ["redacted", true],
+]);
 /** What only a `read=` of the case takes, which `object` and `blocks` need. */
 const NEEDS = /** @type {const} */ ([
   ["at", "object", true],
@@ -96,25 +104,35 @@ function requested(path, args) {
   const at = args.indexOf("edit");
   /** @type {Map<string, unknown>} */
   const asked = new Map();
-  /** @type {(given: string[], options: Grammar | undefined) => Map<string, unknown>[]} */
-  const parts = (given, options = new Map()) =>
+  /** @type {(given: string[], options: Grammar | undefined, flags?: Map<string, unknown>) => Map<string, unknown>[]} */
+  const parts = (given, options = new Map(), flags = FLAGS) =>
     request(
       given.filter((arg) => !opens(arg)),
       options,
-      FLAGS,
+      flags,
       CASE,
       asked,
     ).draws;
-  const draws = at < 0 ? [] : parts(args.slice(0, at), DRAWS.get("draw_text"));
+  const before = args.slice(0, Math.max(at, 0));
+  const marked = before.indexOf("annotate");
+  const drawing = marked < 0 ? before : before.slice(0, marked);
+  const draws = drawing.length > 0 ? parts(drawing, DRAWS.get("draw_text")) : [];
+  const adds = marked < 0 ? [] : parts(before.slice(marked + 1), new Map(ADD), ADD_FLAGS);
   const edits = parts(args.slice(at + 1), EDIT);
   if (
     at === 0 ||
+    adds.some((given) => !given.has("add")) ||
+    (asked.has("redacted") && !asked.has("read")) ||
     NEEDS.some(([key, way, needed]) => (asked.get("read") === way ? needed && !asked.has(key) : asked.has(key))) ||
     (path === "-" ? asked.has("index") : asked.has("pageHeight") || asked.has("pageWidth"))
   ) {
     throw new Error("bad arguments");
   }
-  return { asked, draws, edits, opening };
+  const annotations = adds.map((given) => {
+    const { add: kind, ...options } = Object.fromEntries(given);
+    return /** @type {AddAnnotationOptions} */ ({ kind, ...options });
+  });
+  return { annotations, asked, draws, edits, opening };
 }
 
 /** What `step`, named `way`, gives; its failure as a plain error, so that no expected code matches it. @type {<T>(api: Api, way: string, step: () => Promise<T>) => Promise<T>} */
@@ -129,11 +147,12 @@ async function sure(api, way, step) {
 }
 
 /**
- * The PDF at `path`, or for `-` a new document of one page, with the draws made on its page, for a new document or after
- * a draw saved and opened again. Without rendering a draw must fail `CapabilityMissing` and leaves the page as it was.
+ * The PDF at `path`, or for `-` a new document of one page, with the draws made on its page and the annotations added,
+ * for a new document or after either saved and opened again. Without rendering a draw must fail `CapabilityMissing` and
+ * leaves the page as it was.
  * @type {(api: Api, environment: Environment, path: string, request: Request) => Promise<Document>}
  */
-async function begun(api, environment, path, { asked, draws, opening }) {
+async function begun(api, environment, path, { annotations, asked, draws, opening }) {
   const blank = path === "-";
   /** @type {Document} */
   let document;
@@ -153,7 +172,12 @@ async function begun(api, environment, path, { asked, draws, opening }) {
     const drawn = fonts().then(async () => on.drawText(null, /** @type {DrawTextOptions} */ (options)));
     await (capable ? drawn : missing(api, drawn, ""));
   }
-  return blank || draws.length > 0 ? reopen(api, await snapshot(api, document), opening) : document;
+  for (const options of annotations) {
+    await page.addAnnotation(null, options);
+  }
+  return blank || draws.length > 0 || annotations.length > 0
+    ? reopen(api, await snapshot(api, document), opening)
+    : document;
 }
 
 /** The page a case edits and reads. @type {(asked: Map<string, unknown>) => number} */
@@ -224,14 +248,20 @@ export async function editText(api, environment, args, expected) {
 }
 
 /**
- * What `read=` of `asked` gives of `saved`, whose page rendered as `before` before the edits; none: `ok`.
+ * What `read=` of `asked` gives of `saved`, whose page rendered as `before` before the edits, its redactions applied
+ * first if `redacted`; none: `ok`.
  * @type {(api: Api, saved: Document, asked: Map<string, unknown>, before: Image | undefined, expected: string) => Promise<string>}
  */
 async function shown(api, saved, asked, before, expected) {
   const index = indexOf(asked);
+  if (asked.has("redacted")) {
+    await saved.applyRedactions();
+  }
   switch (asked.get("read")) {
     case "blocks":
       return blocksOf(await saved.page({ index }), /** @type {BlockUnit} */ (asked.get("unit")));
+    case "info":
+      return infos(await saved.page({ index }));
     case "marked":
       return marked(api, saved, index);
     case "object":

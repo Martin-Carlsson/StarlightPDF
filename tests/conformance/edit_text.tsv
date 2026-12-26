@@ -1,16 +1,19 @@
 # operation	arguments	expected
-# edit_text PDF|- [page_width=W] [page_height=H] [DRAW [then DRAW]... edit] [index=I] EDIT [then EDIT]... [KEYS OF open.tsv]
-#     [read=READ]: opens the PDF, or with - makes a new document of one page (default A4); draws each DRAW on page I; after a
-#   draw, or with -, saves and reopens; makes each EDIT on page I; then saves by rewrite and incrementally, each twice alike,
-#   reopens strict and reads page I (default 0; with - no index=): the value must be the same of both, with no warning.
+# edit_text PDF|- [page_width=W] [page_height=H] [[DRAW [then DRAW]...] [annotate ADD [then ADD]...] edit] [index=I] EDIT
+#     [then EDIT]... [KEYS OF open.tsv] [[redacted] read=READ]: opens the PDF, or with - makes a new document of one page
+#   (default A4); makes each DRAW, then each ADD, on page I; after either, or with -, saves and reopens; makes each EDIT on page I;
+#   then saves by rewrite and incrementally, each twice alike, reopens strict, with redacted applies the redaction marks, and
+#   reads page I (default 0; with - no index=): the value must be the same of both, with no warning.
 # DRAW is the options of a draw_text, with add=, whole and page=, as draw_text.tsv and draw_font_glyphs.tsv say.
+# ADD is add=<Kind> and the properties of an annotation to add, as annotation_info.tsv says.
 # EDIT is key=value, named as the core names it: x= y= width= height=, the box, each 0 when left out; text=, font=, font_size=
 #   and color=, each kept when left out, where text= alone is the empty text, font= Helvetica and color= black; fallback=, a
 #   comma list. add=, whole and page= are as in a DRAW. text= takes \n, \\ and \uXXXX; a number may be NaN, Infinity or -Infinity.
 # An edit that fails gives its error code, once the document saves, both ways, as before that edit. Any other call that fails,
-#   a draw, the open or a read, is a fault no expected code matches.
+#   a draw, an add, the open or a read, is a fault no expected code matches.
 # READ, each number rounded to 4 fraction digits; without read= ok:
 #   blocks unit=Character|Column|Line|Paragraph|Word: the page's blocks as blocks.tsv describes.
+#   info: its annotations, each as read=info of annotation_info.tsv, ;-separated, or none.
 #   text [reading_order]: its spans as text.tsv describes; a subset tag (ISO 32000-2:2020, 9.9.2) but the corpus's ABCDEF is TAG.
 #   render [fit=N]: the pixels render.tsv describes, one a displayed point without fit=.
 #   pixels [except=x,y,w,h;...]: same when its render equals that before the edits but in those areas, else how many pixels

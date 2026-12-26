@@ -2,6 +2,7 @@
 //! written with what changes, staged and set at once (ISO 32000-2:2020, 9.4).
 
 mod change;
+mod follow;
 mod fonts;
 mod frame;
 mod host;
@@ -25,6 +26,7 @@ use crate::page::display;
 use crate::render::Subject;
 use crate::render::characters::recorded;
 use crate::render::edit::change::{Change, compared, inside, selected};
+use crate::render::edit::follow::followed;
 use crate::render::edit::fonts::Fonts;
 use crate::render::edit::plan::Plan;
 use crate::render::edit::request::Request;
@@ -184,7 +186,8 @@ fn changed(
         .filter_map(|placed| Some((placed.mark.font?, placed.mark.given)))
         .collect();
     fonts.keep(&shown);
-    let ids = written(run, (origins, &plan), (id, request), (stage, held))?;
+    let ids = written(run, (origins, &plan), (id, request), (&mut *stage, held))?;
+    followed(job, &view, (id, request, &plan), (stage, held))?;
     Ok(Some((fonts.codes, ids)))
 }
 

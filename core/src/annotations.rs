@@ -809,17 +809,17 @@ pub(crate) fn annots(
 }
 
 /// An `AP` dictionary of the normal appearance `id` (ISO 32000-2:2020, 12.5.5).
-fn appearances(id: ObjectId) -> Object {
+pub(crate) fn appearances(id: ObjectId) -> Object {
     Object::Dictionary(vec![(b"N".to_vec(), Object::Reference(id))])
 }
 
 /// The fixed-point `values` as an array of numbers.
-fn array(values: &[i128]) -> Object {
+pub(crate) fn array(values: &[i128]) -> Object {
     Object::Array(values.iter().map(|value| number(*value)).collect())
 }
 
 /// The least x and y and the greatest of the x, y pairs `points`.
-fn bounds(points: &[i128]) -> [i128; 4] {
+pub(crate) fn bounds(points: &[i128]) -> [i128; 4] {
     let mut found = [i128::MAX, i128::MAX, i128::MIN, i128::MIN];
     for pair in points.as_chunks::<2>().0 {
         let [x, y] = *pair;
@@ -1038,7 +1038,7 @@ fn described(
 /// # Errors
 ///
 /// [`ErrorCode::LimitExceeded`] for coordinates that overflow; as [`shape`].
-fn drawing(
+pub(crate) fn drawing(
     objects: Objects<'_>,
     overlay: &Overlay,
     annotation: &Object,
@@ -1056,7 +1056,7 @@ fn drawing(
 }
 
 /// Whether an annotation of `kind` added here has an appearance.
-const fn drawn(kind: AnnotationKind) -> bool {
+pub(crate) const fn drawn(kind: AnnotationKind) -> bool {
     !matches!(kind, AnnotationKind::Link | AnnotationKind::Redact) && subtype(kind).is_some()
 }
 
@@ -1185,7 +1185,7 @@ pub(crate) fn kept(objects: Objects<'_>, overlay: &Overlay) -> Option<(u64, bool
 }
 
 /// The kind of the annotation subtype `subtype` (ISO 32000-2:2020, 12.5.6.1).
-const fn kind(subtype: &[u8]) -> AnnotationKind {
+pub(crate) const fn kind(subtype: &[u8]) -> AnnotationKind {
     match subtype {
         b"3D" => AnnotationKind::Model3d,
         b"Circle" => AnnotationKind::Ellipse,
@@ -1842,7 +1842,7 @@ pub(crate) fn tolerated<T>(
 }
 
 /// The x, y pairs `points` mapped by `matrix`, or with `inverse` by its inverse.
-fn transformed(matrix: &Affine, points: &[i128], inverse: bool) -> Option<Vec<i128>> {
+pub(crate) fn transformed(matrix: &Affine, points: &[i128], inverse: bool) -> Option<Vec<i128>> {
     let mut found = Vec::with_capacity(points.len());
     for pair in points.as_chunks::<2>().0 {
         found.extend(if inverse {
