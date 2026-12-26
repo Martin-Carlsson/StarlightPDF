@@ -14,7 +14,7 @@ Each table lists methods that always fail. A cursor or item type you can only ge
 | ----------------------- | ------------------------------------------------------------------ |
 | `Page.tables`           | Tables                                                             |
 | `Document.recognize`    | OCR                                                                |
-| `Document.replace_text` | Replacing text                                                     |
+| `Document.replace_text` | Finding and replacing text                                         |
 | `Document.convert_from` | A document from HTML, Markdown, images, Office files or a template |
 
 ### Pages
@@ -128,6 +128,8 @@ These operations work, but the listed values fail `NotImplemented`. Columns JS a
 |                              | `color` a gradient                                                                                                                                      | Yes    | Yes    |
 |                              | `direction` `RightToLeft` or `Vertical`, or `Auto` with a right-to-left character                                                                       | Yes    | Yes    |
 |                              | `layer` set                                                                                                                                             | No     | No     |
+| `Page.edit_text`             | a `font`, `fallback` or `color` `Page.draw_text` fails it for                                                                                           | Yes    | Yes    |
+|                              | a right-to-left character in `text` or a paragraph edited; vertical writing on the page                                                                 | Yes    | Yes    |
 | `Document.stamp`             | `font` an added font; `font`, `color` or a character `Page.draw_text` fails it for                                                                      | Yes    | Yes    |
 | `Document.split`             | `by` `Bookmarks` or `Size`                                                                                                                              | Yes    | Yes    |
 | `Document.prepare_signature` | `kind` `DocumentTimestamp`                                                                                                                              | Yes    | Yes    |

@@ -598,10 +598,13 @@ impl Page {
     /// Replaces or restyles the text whose characters' centers lie in a box, keeping its look and
     /// place in the content; a paragraph of several lines wraps again between its edges.
     ///
+    /// An incremental save keeps the old words in the file's earlier bytes; only
+    /// [redaction](crate::document::Document::apply_redactions) removes text for good.
+    ///
     /// Right-to-left and vertical text is not implemented. A box holding no character, or a control
-    /// character other than U+000A in `text`, is [`ErrorCode::InvalidArgument`]; a new character no
-    /// font has, or of a script that needs shaping, [`ErrorCode::Unsupported`]. A failure changes
-    /// nothing.
+    /// character other than U+000A in `text`, is [`ErrorCode::InvalidArgument`]; a new character
+    /// neither its font nor a fallback has, or of a script that needs shaping, and text that cannot
+    /// be placed again, [`ErrorCode::Unsupported`]. A failure changes nothing.
     ///
     /// # Errors
     ///

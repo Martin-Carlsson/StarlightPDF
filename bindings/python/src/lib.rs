@@ -2220,11 +2220,11 @@ impl Page {
     }
 
     /// Replaces or restyles the text in the box `x`, `y`, `width`, `height`, in points from the top-left; `None` keeps
-    /// what the text has.
+    /// what the text has. An incremental save keeps the old words in the file; only redaction removes them.
     ///
     /// # Errors
     ///
-    /// A `TypeError` for an unknown keyword or a value of the wrong type; else a `PdfError` from [`page::Page::edit_text`]: [`ErrorCode::NotImplemented`] for another font, a gradient or text not left to right, [`ErrorCode::InvalidArgument`] for a colour or number not valid, a box holding no character or a control character, [`ErrorCode::Unsupported`] for a character the fonts lack or that needs shaping, [`ErrorCode::CapabilityMissing`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
+    /// A `TypeError` for an unknown keyword or a value of the wrong type; else a `PdfError` from [`page::Page::edit_text`]: [`ErrorCode::NotImplemented`] for another font, a gradient or text not left to right, [`ErrorCode::InvalidArgument`] for a colour or number not valid, a box holding no character or a control character, [`ErrorCode::Unsupported`] for a character the fonts lack or that needs shaping or text it cannot place again, [`ErrorCode::CapabilityMissing`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
     #[pyo3(signature = (**keywords))]
     fn edit_text(&self, py: Python<'_>, keywords: Option<Bound<'_, PyDict>>) -> PyResult<()> {
         let options = keywords!(keywords, |given, key| EditTextOptions {

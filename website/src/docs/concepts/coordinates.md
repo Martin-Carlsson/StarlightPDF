@@ -96,6 +96,7 @@ These use displayed coordinates:
 - `x`, `y`, `width`, `height` of [`Page.draw_image`](/docs/features/images).
 - The path data and lengths of [`Page.draw_path`](/docs/features/drawing).
 - `x`, `y`, `width` and the sizes of [`Page.draw_text`](/docs/features/drawing).
+- `x`, `y`, `width`, `height` and `font_size` of [`Page.edit_text`](/docs/features/text).
 - `margin`, `width`, `height` and `font_size` of [`Document.stamp`](/docs/features/drawing).
 - The pixels of [`Page.render`](/docs/features/render).
 
