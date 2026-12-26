@@ -2,7 +2,7 @@
 
 use crate::PdfError;
 use crate::render::edit::change::{Style, is_below, line_of};
-use crate::render::edit::frame::{Align, Frame, NONE, Row};
+use crate::render::edit::frame::{Frame, NONE, Row};
 use crate::render::edit::plan::{Placed, Plan};
 use crate::render::edit::request::Request;
 use crate::render::edit::tokens::{ONE, Token, Tokens, WHOLE, What};
@@ -44,51 +44,31 @@ impl Placer<'_, '_, '_> {
         mark.map_or(Ok(()), |shown| self.show(token, (style, shown), place))
     }
 
-    /// Shows the blanks `range` of the space at `index` again, as `token` says, at `place`; where
-    /// none, where they were.
+    /// Shows the blank at `at`, the space at `index`, again, as `token` says, at `place`; where none,
+    /// where it was.
     ///
     /// # Errors
     ///
     /// As [`Self::show`].
-    fn blanks(
+    fn blank(
         &mut self,
         token: &Token,
-        (index, [first, past]): (usize, [usize; 2]),
+        (index, at): (usize, usize),
         place: Option<(Fixed, usize)>,
     ) -> Result<(), PdfError> {
         let frame = self.frame;
+        let Some(blank) = frame.view.blank(at) else {
+            return Ok(());
+        };
         let line = line_of(frame.lines, index);
-        let plain = frame.align == Align::Justify;
-        let mut next = place;
-        for at in first..past {
-            let Some(blank) = frame.view.groups.blanks.get(at) else {
-                continue;
-            };
-            let below = is_below(frame.lines, line, (index, at));
-            let style = Style {
-                ahead: false,
-                glyph: blank.glyph,
-                line: line.saturating_add(usize::from(below)),
-                size: blank.size,
-            };
-            self.again(token, style, next)?;
-            let wide = frame.old(blank.glyph, token.factor, plain)[0];
-            next = next.map(|(along, number)| (along.plus(wide), number));
-        }
-        Ok(())
-    }
-
-    /// Takes the glyphs of the blanks `range` away.
-    ///
-    /// # Errors
-    ///
-    /// As [`push`] and [`Job::spend`].
-    fn drop(&mut self, range: [usize; 2]) -> Result<(), PdfError> {
-        for glyph in self.frame.view.blanks(range) {
-            self.job.spend(1)?;
-            push(self.job, self.held, &mut self.plan.gone, glyph)?;
-        }
-        Ok(())
+        let below = is_below(frame.lines, line, (index, at));
+        let style = Style {
+            ahead: false,
+            glyph: blank.glyph,
+            line: line.saturating_add(usize::from(below)),
+            size: blank.size,
+        };
+        self.again(token, style, place)
     }
 
     /// Puts `token` `along` the line of the number `number`; one that `stays` is where it was.
@@ -115,15 +95,12 @@ impl Placer<'_, '_, '_> {
         if stays && !token.recolored {
             return Ok(());
         }
-        let place = (!stays).then_some(number);
-        let range = match self.frame.item(index) {
-            Some(Item::Character(_)) => {
-                return self.again(token, token.style, place.map(|line| (along, line)));
-            }
-            Some(Item::Space(range)) => range,
-            None => return Ok(()),
-        };
-        self.blanks(token, (index, range), place.map(|line| (along, line)))
+        let place = (!stays).then_some((along, number));
+        match self.frame.item(index) {
+            Some(Item::Character(_)) => self.again(token, token.style, place),
+            Some(Item::Space(Some(at))) => self.blank(token, (index, at), place),
+            Some(Item::Space(None)) | None => Ok(()),
+        }
     }
 
     /// Shows `mark` as `style` is and `token` says, `along` the line of a number; where none is given,
@@ -193,7 +170,7 @@ impl Placer<'_, '_, '_> {
 ///
 /// # Errors
 ///
-/// As [`Placer::show`].
+/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for lines to lay out anew two of which share a baseline, else as [`Placer::show`].
 pub(super) fn laid(
     job: &Job<'_>,
     view: &View<'_>,
@@ -208,13 +185,9 @@ pub(super) fn laid(
     let mut rows: Vec<Row> = Vec::new();
     // Where all measures as it did, the lines stay.
     let staying = if tokens.anew { &[][..] } else { lines };
-    let base = lines.first().map_or(0, |line| line.items[0]);
-    let lead = usize::from(tokens.lead);
-    let mut from = lead;
+    let [base, _] = view.items(index);
     for line in staying {
-        let [start, past] = line
-            .items
-            .map(|item| item.saturating_sub(base).saturating_add(lead));
+        let [start, past] = line.items.map(|item| item.saturating_sub(base));
         let row = Row {
             from: start,
             kept: past.saturating_sub(start),
@@ -227,12 +200,21 @@ pub(super) fn laid(
             whole: true,
         };
         push(job, held, &mut rows, row)?;
-        from = past.saturating_add(1);
     }
+    let mut from = if tokens.anew { tokens.lead } else { list.len() };
     while from < list.len() {
         let (row, next) = frame.row(job, list, (from, rows.len()))?;
         push(job, held, &mut rows, row)?;
         from = next;
+    }
+    let level = |number: usize| {
+        let line = lines.get(number);
+        line.is_some_and(|own| own.baseline == frame.baseline(number))
+    };
+    // Lines beside each other are not laid out one below another.
+    let settled = |(number, row): (usize, &Row)| row.whole && level(number) || row.text == row.from;
+    if !rows.iter().enumerate().all(settled) && frame.shares(job)? {
+        return Err(job.unsupported());
     }
     let mut placer = Placer {
         frame: &frame,
@@ -241,28 +223,27 @@ pub(super) fn laid(
         job,
         plan,
     };
-    if let Some(token) = list.first().filter(|_token| tokens.lead) {
-        let first = rows.first();
-        let stays = first.is_none_or(|row| row.kept > 0 && row.moved == NONE);
-        let start = first.map_or_else(|| frame.starts(0), |row| row.start.plus(row.moved));
-        let [wide, _] = frame.token(token);
-        let place = (start.minus(wide), 0);
-        placer.put(token, place, stays && token.factor == WHOLE)?;
+    let leading = list.get(..tokens.lead).unwrap_or_default();
+    let first = rows.first();
+    let still = first.is_none_or(|row| row.kept > 0 && row.moved == NONE);
+    let start = first.map_or_else(|| frame.starts(0), |row| row.start.plus(row.moved));
+    let wide = |token: &Token| frame.token(token)[0];
+    let mut pen = start.minus(leading.iter().map(wide).fold(NONE, Fixed::plus));
+    for token in leading {
+        job.spend(1)?;
+        placer.put(token, (pen, 0), still && token.factor == WHOLE)?;
+        pen = pen.plus(wide(token));
     }
     for (number, row) in rows.iter().enumerate() {
-        let level = lines
-            .get(number)
-            .is_some_and(|line| line.baseline == frame.baseline(number));
-        let (mut pen, mut wider) = (row.start, row.moved);
+        let (mut reached, mut wider) = (row.start, row.moved);
         for at in row.from..row.to {
             job.spend(1)?;
             let Some(token) = list.get(at) else {
                 continue;
             };
             let kept = at.saturating_sub(row.from) < row.kept;
-            let [begins, _] = frame.step(token, kept, &mut pen);
-            let same = kept || (row.whole && token.factor == WHOLE && frame.trails(token, number));
-            let stays = same && level && row.moved == NONE;
+            let [begins, _] = frame.step(token, kept, &mut reached);
+            let stays = kept && level(number) && row.moved == NONE;
             placer.put(token, (begins.plus(wider), number), stays)?;
             if token.space && !kept && at < row.text {
                 wider = wider.plus(row.spread);
@@ -272,16 +253,16 @@ pub(super) fn laid(
     outside(&mut placer, (list, &rows), tokens.lead)
 }
 
-/// Takes the blanks at the ends of lines away but where the text beside them stays, or the first of
-/// `tokens` is a `lead`.
+/// Takes the blanks between `rows` away but where the text beside them stays; those before the first
+/// are `lead` of `tokens`.
 ///
 /// # Errors
 ///
-/// As [`Placer::drop`].
+/// As [`push`] and [`Job::spend`].
 fn outside(
     placer: &mut Placer<'_, '_, '_>,
     (tokens, rows): (&[Token], &[Row]),
-    lead: bool,
+    lead: usize,
 ) -> Result<(), PdfError> {
     let frame = placer.frame;
     let lines = frame.lines;
@@ -290,7 +271,7 @@ fn outside(
         let row = rows.get(number)?;
         (row.moved == NONE && line.baseline == frame.baseline(number)).then_some(row)
     };
-    let mut from = usize::from(lead);
+    let mut from = lead;
     for number in 0..=rows.len() {
         let to = rows.get(number).map_or(tokens.len(), |row| row.from);
         for token in tokens.get(from..to).unwrap_or_default() {
@@ -298,41 +279,31 @@ fn outside(
             let What::Old(index) = token.what else {
                 continue;
             };
-            let Some(Item::Space([first, past])) = frame.item(index) else {
+            let Some(Item::Space(Some(at))) = frame.item(index) else {
                 continue;
             };
             let line = line_of(lines, index);
             let joined = lines.get(line).filter(|own| index >= own.items[1]);
-            let Some(own) = joined.filter(|_line| line.checked_add(1) == Some(number)) else {
-                placer.drop([first, past])?;
-                continue;
-            };
-            let middle = own.trailing[1];
-            let above = settled(line).is_some_and(|row| row.whole);
-            let below = settled(number).is_some_and(|row| row.kept > 0);
-            for (range, stays) in [([first, middle], above), ([middle, past], below)] {
-                if !stays {
-                    placer.drop(range)?;
-                } else if token.recolored {
-                    placer.blanks(token, (index, range), None)?;
-                } else {
-                    // Where it was.
+            let stays = joined
+                .filter(|_line| line.checked_add(1) == Some(number))
+                .is_some_and(|own| {
+                    if at < own.trailing[1] {
+                        settled(line).is_some_and(|row| row.whole)
+                    } else {
+                        settled(number).is_some_and(|row| row.kept > 0)
+                    }
+                });
+            if !stays {
+                if let Some(blank) = frame.view.blank(at) {
+                    push(placer.job, placer.held, &mut placer.plan.gone, blank.glyph)?;
                 }
+            } else if token.recolored {
+                placer.blank(token, (index, at), None)?;
+            } else {
+                // Where it was.
             }
         }
         from = rows.get(number).map_or(to, |row| row.to);
-    }
-    let last = lines.len().saturating_sub(1);
-    if let Some(line) = lines.last()
-        && settled(last).is_none_or(|row| !row.whole)
-    {
-        placer.drop(line.trailing)?;
-    }
-    if let Some(line) = lines.first()
-        && rows.is_empty()
-        && !lead
-    {
-        placer.drop(line.leading)?;
     }
     Ok(())
 }

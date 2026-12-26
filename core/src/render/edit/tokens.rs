@@ -166,8 +166,8 @@ impl Maker<'_, '_> {
         };
         match view.groups.items.get(index) {
             Some(&Item::Character(member)) => gone(member.glyph),
-            Some(&Item::Space(range)) => view.blanks(range).try_for_each(gone),
-            None => Ok(()),
+            Some(&Item::Space(Some(at))) => view.blank(at).map_or(Ok(()), |own| gone(own.glyph)),
+            Some(&Item::Space(None)) | None => Ok(()),
         }
     }
 
@@ -216,10 +216,6 @@ impl Maker<'_, '_> {
             let replaced = chosen && change.replaced.contains(&next);
             next = next.saturating_add(usize::from(chosen));
             let leads = lines.first().is_some_and(|own| at < own.items[0]);
-            let trails = lines.last().is_some_and(|own| at >= own.items[1]);
-            if !chosen && (leads || trails) {
-                continue;
-            }
             let line = line_of(lines, at);
             if replaced {
                 self.remove(job, (at, true), held)?;
@@ -230,7 +226,9 @@ impl Maker<'_, '_> {
             let Some(style) = shown.or_else(|| Style::of(view, lines, at.checked_sub(1)?)) else {
                 continue;
             };
-            tokens.lead |= leads && tokens.list.is_empty();
+            if leads && tokens.list.len() == tokens.lead {
+                tokens.lead = tokens.lead.saturating_add(1);
+            }
             let larger = if chosen {
                 Growth::of(job, view, request.size, (style.glyph, style.size))?
             } else {
@@ -328,8 +326,8 @@ pub(super) struct Token {
 pub(super) struct Tokens {
     /// Whether one measures anew.
     pub anew: bool,
-    /// Whether the first is the space before its first line.
-    pub lead: bool,
+    /// How many of the first are the spaces before its first line.
+    pub lead: usize,
     /// Its parts.
     pub list: Vec<Token>,
     /// Its new codes.

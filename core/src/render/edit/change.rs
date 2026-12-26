@@ -66,8 +66,9 @@ impl Style {
                 line,
                 size: member.size,
             }),
-            Item::Space([first, past]) => {
-                let blank = view.groups.blanks.get(first..past)?.first()?;
+            Item::Space(shown) => {
+                let first = shown?;
+                let blank = view.blank(first)?;
                 Some(Self {
                     ahead: false,
                     glyph: blank.glyph,
@@ -192,7 +193,7 @@ pub(super) fn line_of(lines: &[LineGroup], item: usize) -> usize {
 }
 
 /// The text of the box `area`: the characters whose boxes' centers lie in it, and the spaces between
-/// two of them.
+/// two of them of which none does, one for each run.
 ///
 /// Its parts, held in `held`, are of whole paragraphs in reading order.
 ///
@@ -216,19 +217,30 @@ pub(super) fn selected(
     let mut elements: Vec<Element> = Vec::new();
     for paragraph in 0..view.groups.paragraphs.len() {
         let [first, past] = view.items(paragraph);
-        let shown = |index: usize| {
-            (first..past).contains(&index)
-                && matches!(view.groups.items.get(index), Some(&Item::Character(member)) if holds(member.glyph))
+        let own = |index: usize| {
+            let known = (first..past).contains(&index).then_some(index)?;
+            view.groups.items.get(known).copied()
+        };
+        let shown = |index: usize| matches!(own(index), Some(Item::Character(member)) if holds(member.glyph));
+        let space = |index: usize| matches!(own(index), Some(Item::Space(_)));
+        let blank = |index: usize| {
+            let Some(Item::Space(Some(at))) = own(index) else {
+                return false;
+            };
+            view.blank(at).is_some_and(|member| holds(member.glyph))
         };
         for index in first..past {
             job.spend(1)?;
-            let chosen = if let Some(&Item::Space(range)) = view.groups.items.get(index) {
-                job.spend(u64::try_from(range[1].abs_diff(range[0])).unwrap_or(u64::MAX))?;
-                view.blanks(range).any(holds)
-                    || (index.checked_sub(1).is_some_and(shown) && shown(index.saturating_add(1)))
-            } else {
-                shown(index)
-            };
+            let mut chosen = shown(index) || blank(index);
+            // Between two characters, one space at least.
+            if !chosen && space(index) && index.checked_sub(1).is_some_and(shown) {
+                let mut next = index;
+                while space(next) && !blank(next) {
+                    job.spend(1)?;
+                    next = next.saturating_add(1);
+                }
+                chosen = shown(next);
+            }
             if !chosen {
                 continue;
             }

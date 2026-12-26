@@ -133,14 +133,15 @@ impl<'page> Frame<'page> {
 
     /// Where the item at `index` begins.
     fn begins(&self, index: usize) -> Fixed {
-        match self.item(index) {
-            Some(Item::Character(member)) => self.along(member.glyph),
-            Some(Item::Space(_)) | None => index
-                .checked_sub(1)
-                .and_then(|before| self.glyph(before))
-                .map_or(NONE, |glyph| {
-                    self.along(glyph).plus(self.old(glyph, WHOLE, false)[0])
-                }),
+        let before = index.checked_sub(1).and_then(|own| self.glyph(own));
+        let after = |glyph: usize| self.along(glyph).plus(self.old(glyph, WHOLE, false)[0]);
+        match (self.item(index), before) {
+            (Some(Item::Character(member)), _) => self.along(member.glyph),
+            (Some(Item::Space(Some(at))), None) => {
+                let blank = self.view.blank(at);
+                blank.map_or(NONE, |member| self.along(member.glyph))
+            }
+            (Some(Item::Space(_)) | None, found) => found.map_or(NONE, after),
         }
     }
 
@@ -213,7 +214,7 @@ impl<'page> Frame<'page> {
             .lines
             .get(number)
             .map_or(0, |line| line.items[1].saturating_sub(line.items[0]));
-        row.whole = kept > 0 && kept == own && kept == count;
+        row.whole = own > 0 && kept >= own && count == own;
         self.fit(&mut row, tokens, end, wrapped);
         Ok((row, next))
     }
@@ -258,14 +259,25 @@ impl<'page> Frame<'page> {
         }
     }
 
+    /// Whether the space at `index` is after its line.
+    fn is_after(&self, index: usize) -> bool {
+        let line = self.lines.get(line_of(self.lines, index));
+        line.is_some_and(|own| index >= own.items[1])
+    }
+
     /// The item at `index`.
     pub(super) fn item(&self, index: usize) -> Option<Item> {
         self.view.groups.items.get(index).copied()
     }
 
-    /// How many of `tokens` are, in order, those of the line numbered `number`, as they were.
+    /// How many of `tokens` are, in order, those of the line numbered `number` and the blanks after
+    /// it, as they were.
     fn kept(&self, tokens: &[Token], number: usize) -> usize {
-        let [first, past] = self.lines.get(number).map_or([0, 0], |line| line.items);
+        let [first, past] = self.lines.get(number).map_or([0, 0], |line| {
+            let [start, end] = line.trailing;
+            let blanks = end.saturating_sub(start);
+            [line.items[0], line.items[1].saturating_add(blanks)]
+        });
         tokens
             .iter()
             .zip(first..past)
@@ -428,6 +440,17 @@ impl<'page> Frame<'page> {
         self.broken(job, tokens, (from, number, 0))
     }
 
+    /// Whether two of its lines share a baseline.
+    ///
+    /// # Errors
+    ///
+    /// As [`Job::spend`].
+    pub(super) fn shares(&self, job: &Job<'_>) -> Result<bool, PdfError> {
+        job.spend(u64::try_from(self.lines.len()).unwrap_or(u64::MAX))?;
+        let mut pairs = self.lines.iter().zip(self.lines.iter().skip(1));
+        Ok(pairs.any(|(one, next)| next.baseline.minus(one.baseline) <= self.slack()))
+    }
+
     /// How far apart edges that agree may be.
     fn slack(&self) -> Fixed {
         Fixed::from_bits(self.size.bits().checked_div(20).unwrap_or_default())
@@ -450,7 +473,7 @@ impl<'page> Frame<'page> {
         };
         let begins = old.map_or(*pen, |index| self.begins(index));
         let [wide, bare] = match old {
-            Some(index) if token.space => [self.wide(index); 2],
+            Some(index) if token.space && !self.is_after(index) => [self.wide(index); 2],
             Some(_) | None => self.token(token),
         };
         *pen = begins.plus(wide);
@@ -472,37 +495,23 @@ impl<'page> Frame<'page> {
             }
             What::Old(index) => index,
         };
-        let range = match self.item(index) {
+        match self.item(index) {
             Some(Item::Character(member)) => {
                 return self.old(member.glyph, token.factor, false);
             }
-            Some(Item::Space(range)) => range,
+            Some(Item::Space(Some(at))) => {
+                let blank = self.view.blank(at);
+                let wide = blank.map(|member| self.old(member.glyph, token.factor, plain)[0]);
+                return [wide.unwrap_or_default(); 2];
+            }
+            Some(Item::Space(None)) => {}
             None => return [NONE; 2],
-        };
-        if range[0] != range[1] {
-            let blanks = self.view.blanks(range);
-            let wide = blanks.map(|glyph| self.old(glyph, token.factor, plain)[0]);
-            return [wide.fold(NONE, Fixed::plus); 2];
         }
-        let joins = self
-            .lines
-            .get(line_of(self.lines, index))
-            .is_some_and(|line| index >= line.items[1]);
-        [if joins || plain {
+        [if self.is_after(index) || plain {
             gap
         } else {
             self.wide(index).times(token.factor.ratio())
         }; 2]
-    }
-
-    /// Whether `token` is the blanks after the last word of the line numbered `number`.
-    pub(super) fn trails(&self, token: &Token, number: usize) -> bool {
-        let What::Old(index) = token.what else {
-            return false;
-        };
-        let line = self.lines.get(number).filter(|own| own.items[1] == index);
-        let range = line.map(|own| own.trailing);
-        matches!(self.item(index), Some(Item::Space(own)) if Some(own) == range)
     }
 
     /// The width of the space at `index`, within a line.

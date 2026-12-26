@@ -102,8 +102,8 @@ impl Grouped {
 pub(crate) struct Groups {
     /// The white-space characters of the lines, line by line.
     pub blanks: Vec<Member>,
-    /// The paragraphs' text; a space that joins two lines lies between their items, one that blanks
-    /// show at a paragraph's start or end beside those of its first or last line.
+    /// The paragraphs' text; the spaces between two lines, or before the first or after the last, lie
+    /// beside their items.
     pub items: Vec<Item>,
     /// The lines.
     pub lines: Vec<LineGroup>,
@@ -116,8 +116,8 @@ pub(crate) struct Groups {
 pub(crate) enum Item {
     /// A character that is no white space.
     Character(Member),
-    /// U+0020, and the blanks it stands for, first and past the last.
-    Space([usize; 2]),
+    /// U+0020, and the blank it is; none where a gap or the end of a line stands for it.
+    Space(Option<usize>),
 }
 
 /// Words along one baseline.
@@ -562,7 +562,7 @@ fn ending(job: &Job<'_>, made: &mut Groups, scratch: &mut Held) -> Result<(), Pd
     if trailing[0] == trailing[1] {
         return Ok(());
     }
-    push(job, scratch, &mut made.items, Item::Space(trailing))
+    spaces(job, trailing, (&mut made.items, scratch))
 }
 
 /// The direction of `glyph`'s baseline, one long; across where it has none.
@@ -667,14 +667,14 @@ pub(crate) fn groups(
             .last()
             .filter(|_line| paragraph == Some(line.paragraph));
         if let Some(above) = joined {
-            let space = Item::Space([above.trailing[0], leading[1]]);
-            push(job, scratch, &mut made.items, space)?;
+            let between = [above.trailing[0], leading[1]];
+            spaces(job, between, (&mut made.items, scratch))?;
         } else {
             ending(job, &mut made, scratch)?;
             let next = made.lines.len();
             push(job, scratch, &mut made.paragraphs, [next, next])?;
             if leading[0] != leading[1] {
-                push(job, scratch, &mut made.items, Item::Space(leading))?;
+                spaces(job, leading, (&mut made.items, scratch))?;
             }
         }
         paragraph = Some(line.paragraph);
@@ -683,8 +683,8 @@ pub(crate) fn groups(
         for word in words {
             let [begins, ends] = word.glyphs;
             let between = placed.get(past..begins).unwrap_or_default();
-            let space = Item::Space(blank(job, between, &mut made.blanks, scratch)?);
-            push(job, scratch, &mut made.items, space)?;
+            let shown = blank(job, between, &mut made.blanks, scratch)?;
+            spaces(job, shown, (&mut made.items, scratch))?;
             members(job, &found, *word, (&mut made.items, scratch))?;
             past = ends;
         }
@@ -1175,6 +1175,27 @@ pub(crate) const fn spaced(character: char) -> char {
     } else {
         character
     }
+}
+
+/// Adds a space for each of the blanks from `first` to `past`, or one that is none, to `items`, which
+/// `scratch` holds.
+///
+/// # Errors
+///
+/// As [`blocks`].
+fn spaces(
+    job: &Job<'_>,
+    [first, past]: [usize; 2],
+    (items, scratch): (&mut Vec<Item>, &mut Held),
+) -> Result<(), PdfError> {
+    if first >= past {
+        return push(job, scratch, items, Item::Space(None));
+    }
+    let count = past.saturating_sub(first);
+    spend(job, count)?;
+    scratch.reserve(items, count, job.objects.operation())?;
+    items.extend((first..past).map(Some).map(Item::Space));
+    Ok(())
 }
 
 /// The blocks in `unit` of the lines in `order`, each its words in the sequence, with headings by

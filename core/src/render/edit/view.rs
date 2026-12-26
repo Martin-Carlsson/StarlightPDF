@@ -3,7 +3,7 @@
 
 use crate::render::fixed::Fixed;
 use crate::render::geometry::Point;
-use crate::render::grouping::{Glyph, Groups, Item, LineGroup};
+use crate::render::grouping::{Glyph, Groups, Item, LineGroup, Member};
 use crate::render::origins::{Origin, Origins, Show};
 use crate::render::text::Settings;
 
@@ -62,10 +62,9 @@ pub(super) struct View<'page> {
 }
 
 impl<'page> View<'page> {
-    /// The glyphs of the blanks `range`.
-    pub(super) fn blanks(&self, [first, past]: [usize; 2]) -> impl Iterator<Item = usize> {
-        let held = self.groups.blanks.get(first..past).unwrap_or_default();
-        held.iter().map(|member| member.glyph)
+    /// The blank at `index`.
+    pub(super) fn blank(&self, index: usize) -> Option<Member> {
+        self.groups.blanks.get(index).copied()
     }
 
     /// The items of the paragraph at `index`, with the spaces at its ends, first and past the last.
@@ -74,10 +73,10 @@ impl<'page> View<'page> {
         let (Some(first), Some(last)) = (lines.first(), lines.last()) else {
             return [0; 2];
         };
-        let shown = |[start, past]: [usize; 2]| usize::from(start != past);
+        let count = |[start, past]: [usize; 2]| past.saturating_sub(start);
         [
-            first.items[0].saturating_sub(shown(first.leading)),
-            last.items[1].saturating_add(shown(last.trailing)),
+            first.items[0].saturating_sub(count(first.leading)),
+            last.items[1].saturating_add(count(last.trailing)),
         ]
     }
 

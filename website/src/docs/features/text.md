@@ -350,8 +350,8 @@ Fails with:
 - `NotImplemented` for a right-to-left character in `text` or a paragraph edited, vertical writing on the page, a font
   neither added nor standard, or a gradient.
 - `Unsupported` for a new character that neither its font nor a `fallback` has or of a script that needs
-  [shaping](/docs/features/drawing#limits), text it cannot place again, such as of size 0, and what `Page.blocks`
-  fails so for.
+  [shaping](/docs/features/drawing#limits), text it cannot place again, such as of size 0, a paragraph to wrap again
+  two of whose lines share a baseline, and what `Page.blocks` fails so for.
 - `CapabilityMissing` without the [rendering capability](/docs/installation#rendering).
 - `LimitExceeded` past the [work limit](/docs/concepts/resource-limits), `BudgetExceeded` past the memory budget.
 - `Malformed` for a damaged page.
