@@ -1174,7 +1174,7 @@ impl Document {
     ///
     /// # Errors
     ///
-    /// The exception `progress` raised; a `TypeError` without `query`, for an unknown keyword or a value of the wrong type; else a `PdfError` from [`document::Document::replace_text`]: [`ErrorCode::InvalidArgument`] for a `query` or page [`Self::search`] refuses or a control character, [`ErrorCode::NotImplemented`] for another font or text not left to right, [`ErrorCode::Unsupported`] for a match of part of a character, a character the fonts lack or that needs shaping or text it cannot place again, [`ErrorCode::Cancelled`] when `progress` returns other than `True`, [`ErrorCode::CapabilityMissing`] without rendering built in, [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
+    /// The exception `progress` raised; a `TypeError` without `query`, for an unknown keyword or a value of the wrong type; else a `PdfError` from [`document::Document::replace_text`]: [`ErrorCode::InvalidArgument`] for a `query` or page [`Self::search`] refuses or, with a match, a control character, [`ErrorCode::NotImplemented`], with a match, for another font or text not left to right, [`ErrorCode::Unsupported`] for a character the fonts lack or that needs shaping or text it cannot place again, [`ErrorCode::Cancelled`] when `progress` returns other than `True`, [`ErrorCode::CapabilityMissing`] without rendering built in, [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
     #[pyo3(signature = (progress = None, *, query, **keywords))]
     fn replace_text(
         &self,

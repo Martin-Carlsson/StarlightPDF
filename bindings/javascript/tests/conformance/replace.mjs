@@ -37,7 +37,8 @@ const BARE = new Map(
  * Replaces as the options after the PDF first in `args`, or `-` for a new document, say, saves both ways, reopens strict
  * and reads: the count, then what `read=` gives. Only the failure of the replacement is a `PdfError`; one that fails or
  * finds no match must change nothing. Without rendering a case passes on `CapabilityMissing`, but one expecting
- * `InvalidArgument` or with an empty `pages=`, which no page is read for, gives its expected value.
+ * `InvalidArgument`, unless for a control character in `replacement=`, or with an empty `pages=`, which no page is read
+ * for, gives its expected value.
  * @type {(api: Api, environment: Environment, args: string[], expected: string) => Promise<string>}
  */
 export async function replaceText(api, environment, args, expected) {
@@ -85,7 +86,8 @@ export async function replaceText(api, environment, args, expected) {
     }
     return count;
   };
-  if (!capable && expected !== "InvalidArgument" && options.pages?.length !== 0) {
+  const refused = expected === "InvalidArgument" && !/[^\P{Cc}\n]/v.test(options.replacement ?? "");
+  if (!capable && !refused && options.pages?.length !== 0) {
     return missing(api, replacing(), expected);
   }
   const count = await replacing();

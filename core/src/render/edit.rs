@@ -251,23 +251,26 @@ fn pacing<'run>(
 ///
 /// # Errors
 ///
-/// As [`Request::replacing`] and [`page::find`]; for a page as [`search::hits`] and, where it has a match, as [`search::covers`] and [`apply`] for a box that holds them; [`ErrorCode::Cancelled`] when cancelled.
+/// As [`page::find`]; for a page as [`search::hits`] and, where it has a match, as [`Request::replacing`], [`search::covers`] and [`apply`] for a box that holds them; [`ErrorCode::Cancelled`] when cancelled.
 pub(crate) fn replace(
     (store, overlay): (&Arc<Store>, &Arc<Overlay>),
     progress: Option<&dyn Progress>,
     options: &ReplaceTextOptions,
     search: Search,
 ) -> Result<u64, PdfError> {
-    let request = Request::replacing(overlay, options)?;
+    let text = options.replacement.as_str();
+    let grouped = options.regex && text.contains('$');
+    // Its failure counts once there is a match.
+    let request = Request::replacing(overlay, &options.fallback, (!grouped).then_some(text))
+        .map_err(|error| error.code());
     let (first, reading) = (overlay.next(), Reading::new(overlay));
     let mut stage = Stage::budgeted(&store.hold(0, REPLACE)?, REPLACE)?;
-    let mut fonts = Fonts::new(&request.fonts);
-    let template = &options.replacement;
-    let grouped = options.regex && template.contains('$');
+    let listed = request.as_ref().map_or(&[][..], |checked| &checked.fonts);
+    let mut fonts = Fonts::new(listed);
     let replaced = replaced(
         (store, overlay, &reading),
         (progress, search),
-        (&request, template, grouped),
+        (&request, text, grouped),
         (&mut stage, &mut fonts),
     );
     let reserved = stage.reserved();
@@ -291,7 +294,7 @@ pub(crate) fn replace(
 fn replaced<'request>(
     (store, overlay, reading): (&Arc<Store>, &Arc<Overlay>, &Reading),
     (progress, mut search): (Option<&dyn Progress>, Search),
-    (request, text, grouped): (&'request Request, &'request str, bool),
+    (asked, text, grouped): (&'request Result<Request, ErrorCode>, &'request str, bool),
     (stage, fonts): (&mut Stage, &mut Fonts<'request>),
 ) -> Result<u64, PdfError> {
     let (total, objects) = (search.total(), store.objects(REPLACE));
@@ -315,12 +318,15 @@ fn replaced<'request>(
             continue;
         }
         let target = Subject { id, overlay, store };
-        let (within, asked) = ((&searched, &first), (search.matcher(), index));
-        let (hits, kept_hits) = search::paced(&target, within, asked, store.hold(0, REPLACE)?)?;
+        let (within, sought) = ((&searched, &first), (search.matcher(), index));
+        let (hits, kept_hits) = search::paced(&target, within, sought, store.hold(0, REPLACE)?)?;
         if hits.is_empty() {
             continue;
         }
         drop((hits, kept_hits));
+        let request = asked
+            .as_ref()
+            .map_err(|&code| PdfError::new(code, REPLACE))?;
         let bounds = Bounds::default();
         // Each deviation once.
         bounds.warned.swap(&searched.warned);

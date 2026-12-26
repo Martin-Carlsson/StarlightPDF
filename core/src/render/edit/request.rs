@@ -1,7 +1,7 @@
 //! What an edit asks for, checked (ISO 32000-2:2020, 8.6.8, 9.6.2.2).
 
-use crate::drawing::{EditTextOptions, is_control};
-use crate::edit::{REPLACE, ReplaceTextOptions};
+use crate::drawing::EditTextOptions;
+use crate::edit::REPLACE;
 use crate::overlay::Overlay;
 use crate::page::display::SCALE;
 use crate::page::path::{coloured, is_gradient, measured};
@@ -71,28 +71,44 @@ impl Request {
         })
     }
 
-    /// Checks `options`, whose replacement holds no control character, for `overlay`.
+    /// Checks the fonts `fallback` and the new `text`, where every match has the same, for `overlay`.
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::NotImplemented`] for text read from the right or a font neither added nor standard.
+    /// [`ErrorCode::NotImplemented`] for a font neither added nor standard, else as [`checked`].
     pub(super) fn replacing(
         overlay: &Overlay,
-        options: &ReplaceTextOptions,
+        fallback: &[String],
+        text: Option<&str>,
     ) -> Result<Self, PdfError> {
-        if options.replacement.contains(is_backward) {
-            return Err(PdfError::new(ErrorCode::NotImplemented, REPLACE));
-        }
+        let fonts = fonts(overlay, fallback.iter(), REPLACE)?;
+        checked(text.unwrap_or_default(), REPLACE)?;
         Ok(Self {
             area: [Fixed::default(); 4],
             color: None,
-            fonts: fonts(overlay, options.fallback.iter(), REPLACE)?,
+            fonts,
             readable: true,
             restyled: false,
             size: None,
             text: None,
         })
     }
+}
+
+/// Checks the new `text` of `operation`.
+///
+/// # Errors
+///
+/// [`ErrorCode::NotImplemented`] for text read from the right, [`ErrorCode::InvalidArgument`] for a control character but U+000A.
+pub(super) fn checked(text: &str, operation: &'static str) -> Result<(), PdfError> {
+    let code = if text.contains(is_backward) {
+        ErrorCode::NotImplemented
+    } else if is_control(text) {
+        ErrorCode::InvalidArgument
+    } else {
+        return Ok(());
+    };
+    Err(PdfError::new(code, operation))
 }
 
 /// The fonts `names` name, for `operation`.
@@ -113,6 +129,11 @@ fn fonts<'name>(
 /// Whether `character` is read from the right (UAX #9).
 pub(super) fn is_backward(character: char) -> bool {
     bidi::backward(bidi::class(character))
+}
+
+/// Whether `text` holds a control character but U+000A.
+fn is_control(text: &str) -> bool {
+    text.contains(|own: char| own.is_control() && own != '\n')
 }
 
 /// `value` where it may be a length.

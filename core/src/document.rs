@@ -20,7 +20,6 @@ use crate::compliance::{
     TagOptions, ValidateOptions,
 };
 use crate::decryption::Protection;
-use crate::drawing::is_control;
 use crate::edit::{
     ApplyRedactionsOptions, FlattenOptions, REPLACE, ReplaceTextOptions, StampOptions,
 };
@@ -1272,12 +1271,13 @@ impl Document {
 
     /// Replaces each match of `query`, those of [`Document::search`] but one over several lines a
     /// single match, as [`Page::edit_text`] does, in the look of its first character and where it
-    /// starts; returns how many. With `regex`, `$1`, `${name}` and `$$` in `replacement` are as the
-    /// `regex` crate expands them, over the text searched. All or nothing.
+    /// starts, a character matched in part whole; returns how many. With `regex`, `$1`, `${name}` and
+    /// `$$` in `replacement` are as the `regex` crate expands them, over the text searched. All or
+    /// nothing.
     ///
     /// # Errors
     ///
-    /// Those of [`Document::search`] and, for a page with a match, of [`Page::edit_text`]: [`ErrorCode::NotImplemented`] also for a right-to-left `replacement` or an unknown `fallback` font, [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`], [`ErrorCode::CapabilityMissing`] without rendering built in, [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`] also for a control character other than U+000A in `replacement`, [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`] also past a page's work limit, [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`] also for a match of a part of a character.
+    /// Those of [`Document::search`] and, for a page with a match, of [`Page::edit_text`] with `replacement` as `text`: [`ErrorCode::NotImplemented`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`], [`ErrorCode::CapabilityMissing`] without rendering built in, [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`] also past a page's work limit, [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     pub fn replace_text(
         &self,
         progress: Option<&dyn Progress>,
@@ -1292,9 +1292,6 @@ impl Document {
             whole_words: options.whole_words,
         };
         let search = Search::new(&asked, self.page_count()?, REPLACE)?;
-        if is_control(&options.replacement) {
-            return Err(PdfError::new(ErrorCode::InvalidArgument, REPLACE));
-        }
         if search.total() == 0 {
             return Ok(0);
         }

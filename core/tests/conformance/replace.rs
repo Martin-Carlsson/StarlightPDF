@@ -107,15 +107,17 @@ impl Replacement {
 
     /// Whether no page is read for it, so that it gives `expected` without rendering too.
     fn unread(&self, expected: &str) -> bool {
-        expected == "InvalidArgument" || self.options.pages.as_ref().is_some_and(Vec::is_empty)
+        let control = |own: char| own.is_control() && own != '\n';
+        expected == "InvalidArgument" && !self.options.replacement.contains(control)
+            || self.options.pages.as_ref().is_some_and(Vec::is_empty)
     }
 }
 
 /// Replaces as `args` say in the PDF at `relative`, or `-` for a new document, saves both ways, reopens strict and
 /// reads: the count, then what `read=` gives.
 ///
-/// Without rendering a case passes on `CapabilityMissing`, but one expecting `InvalidArgument` or with an empty
-/// `pages=`, which no page is read for, gives its expected value.
+/// Without rendering a case passes on `CapabilityMissing`, but one expecting `InvalidArgument`, unless for a control
+/// character in `replacement=`, or with an empty `pages=`, which no page is read for, gives its expected value.
 ///
 /// # Errors
 ///

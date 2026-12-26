@@ -535,7 +535,8 @@ def replace_text(
 `query`, `case_sensitive`, `pages`, `regex` and `whole_words` are as in `Document.search`.
 
 - **Matches:** those of `Document.search`, but one over several lines is one match, its replacement standing where it
-  starts. Replacements are not searched again.
+  starts. One of part of a character, such as `f` on the ligature U+FB01, replaces it whole. Replacements are not
+  searched again.
 - **Look:** a replacement takes the font, size and color of its match's first character; its paragraph wraps again as in
   `Page.edit_text`.
 - **Groups:** with `regex`, `$1` and `${name}` in `replacement` stand for the match's groups and `$$` for `$`
@@ -549,11 +550,11 @@ All or nothing: a failure, a cancel included, leaves every page unchanged. `prog
 
 Fails with:
 
-- `InvalidArgument` for what `Document.search` refuses, or a control character other than U+000A in `replacement`.
-- `NotImplemented` for a right-to-left character in `replacement` or a paragraph with a match, or a `fallback` neither
-  added nor standard.
-- `Unsupported` for a match that covers only part of a character, such as `f` on the ligature U+FB01, for what
-  `Page.blocks` fails so for and, on a page with a match, for what `Page.edit_text` does.
+- `InvalidArgument` for what `Document.search` refuses and, with a match, a control character other than U+000A in
+  `replacement`.
+- `NotImplemented`, with a match, for a right-to-left character in `replacement` or the match's paragraph, or a
+  `fallback` neither added nor standard.
+- `Unsupported` for what `Page.blocks` fails so for and, on a page with a match, for what `Page.edit_text` does.
 - `Cancelled` when `progress` returns `false`.
 - `CapabilityMissing` without the [rendering capability](/docs/installation#rendering).
 - `LimitExceeded` past a page's [work limit](/docs/concepts/resource-limits) whatever the pattern, `BudgetExceeded` past

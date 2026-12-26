@@ -208,7 +208,7 @@ impl Maker<'_, '_> {
         let [first, past] = view.items(index);
         for at in first..past {
             job.spend(1)?;
-            if let Some(insert) = coming.next_if(|insert| insert.at == at) {
+            while let Some(insert) = coming.next_if(|insert| insert.at == at) {
                 self.insert(run, (&mut tokens, insert), held)?;
             }
             let element = change

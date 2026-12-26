@@ -162,11 +162,12 @@ impl Text {
     }
 }
 
-/// What `range` of `text` covers; none for spaces joining words or lines alone.
+/// What `range` of `text` covers, widened to whole characters as [`hit`] does; none for spaces
+/// joining words or lines alone.
 ///
 /// # Errors
 ///
-/// [`ErrorCode::Unsupported`] for a part of a character, else as [`Job::spend`].
+/// As [`Job::spend`].
 fn cover(job: &Job<'_>, text: &Text, range: [usize; 2]) -> Result<Option<Cover>, PdfError> {
     job.spend(CHARACTER_WORK)?;
     let [from, to] = text.span(range);
@@ -178,21 +179,6 @@ fn cover(job: &Job<'_>, text: &Text, range: [usize; 2]) -> Result<Option<Cover>,
     ) else {
         return Ok(None);
     };
-    let parts = |at: usize| {
-        at < text.normalized.len()
-            && text
-                .chunks
-                .binary_search_by_key(&at, |chunk| chunk[0])
-                .is_err()
-    };
-    let shown = |index: usize| text.characters.get(index).and_then(glyph);
-    let cuts = |index: usize| {
-        let before = index.checked_sub(1).and_then(shown);
-        before.is_some() && before == shown(index)
-    };
-    if range.into_iter().any(parts) || cuts(from) || cuts(to) {
-        return Err(job.unsupported());
-    }
     let joins = |end: Option<&Character>| end.is_some_and(|character| character.glyph.is_none());
     Ok(Some(Cover {
         glyphs: [first, last],

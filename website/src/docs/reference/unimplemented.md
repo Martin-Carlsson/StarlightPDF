@@ -129,7 +129,7 @@ These operations work, but the listed values fail `NotImplemented`. Columns JS a
 |                              | `layer` set                                                                                                                                             | No     | No     |
 | `Page.edit_text`             | a `font`, `fallback` or `color` `Page.draw_text` fails it for                                                                                           | Yes    | Yes    |
 |                              | a right-to-left character in `text` or a paragraph edited; vertical writing on the page                                                                 | Yes    | Yes    |
-| `Document.replace_text`      | a `fallback` `Page.draw_text` fails it for; a right-to-left character in `replacement` or a paragraph with a match                                      | Yes    | Yes    |
+| `Document.replace_text`      | with a match: a `fallback` `Page.draw_text` fails it for; a right-to-left character in `replacement` or its paragraph                                   | Yes    | Yes    |
 | `Document.stamp`             | `font` an added font; `font`, `color` or a character `Page.draw_text` fails it for                                                                      | Yes    | Yes    |
 | `Document.split`             | `by` `Bookmarks` or `Size`                                                                                                                              | Yes    | Yes    |
 | `Document.prepare_signature` | `kind` `DocumentTimestamp`                                                                                                                              | Yes    | Yes    |

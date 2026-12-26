@@ -342,8 +342,3 @@ names!(TextDirection {
     RightToLeft,
     Vertical
 });
-
-/// Whether `text` holds a control character but U+000A.
-pub(crate) fn is_control(text: &str) -> bool {
-    text.contains(|own: char| own.is_control() && own != '\n')
-}

@@ -3,9 +3,8 @@
 use alloc::borrow::Cow;
 use core::ops::Range;
 
-use crate::drawing::is_control;
 use crate::render::data::wide;
-use crate::render::edit::request::{Request, is_backward};
+use crate::render::edit::request::{Request, checked, is_backward};
 use crate::render::edit::view::View;
 use crate::render::fixed::Fixed;
 use crate::render::grouping::{Glyph, Item, LineGroup, push};
@@ -218,12 +217,14 @@ fn places(job: &Job<'_>, view: &View<'_>, held: &mut Held) -> Result<Vec<Option<
     Ok(found)
 }
 
-/// What `covers`, the matches of a page in order, change: each goes, its own text or `text` in its
-/// place in the look of its first character; held in `held`.
+/// What `covers`, the matches of a page in order, change: each goes, its own text or `text`, which is
+/// checked, in its place in the look of its first character; held in `held`.
+///
+/// Where matches share characters, those go once.
 ///
 /// # Errors
 ///
-/// [`ErrorCode::InvalidArgument`] for text with a control character but U+000A, [`ErrorCode::NotImplemented`] for text read from the right, new or in a paragraph that changes, [`ErrorCode::BudgetExceeded`] when memory runs out, else as [`Job::spend`].
+/// As [`checked`] for a match's own text; [`ErrorCode::NotImplemented`] for a paragraph with text read from the right, [`ErrorCode::BudgetExceeded`] when memory runs out, else as [`Job::spend`].
 pub(super) fn replacing<'text>(
     job: &Job<'_>,
     view: &View<'_>,
@@ -237,7 +238,8 @@ pub(super) fn replacing<'text>(
         elements: Vec::new(),
         inserts: Vec::new(),
     };
-    let mut paragraph = 0;
+    // The paragraph, and past the last item that goes.
+    let (mut paragraph, mut gone) = (0, 0_usize);
     // Matches and paragraphs both come in the order read.
     let reach = |at: &mut usize, item: usize| {
         while *at < view.groups.paragraphs.len() && view.items(*at)[1] <= item {
@@ -261,18 +263,12 @@ pub(super) fn replacing<'text>(
             from = from.saturating_sub(1);
         }
         let own = if let Some(made) = cover.text {
+            checked(&made, job.objects.operation())?;
             Cow::Owned(made)
         } else {
             job.spend(wide(text.len()).saturating_mul(TEXT_WORK))?;
             Cow::Borrowed(text)
         };
-        if own.contains(is_backward) {
-            return Err(job.unimplemented());
-        }
-        if is_control(&own) {
-            let operation = job.objects.operation();
-            return Err(PdfError::new(ErrorCode::InvalidArgument, operation));
-        }
         let lines = view.lines(paragraph);
         let shown = (from..=first).find_map(|index| Style::of(view, lines, index));
         if let Some(style) = shown.filter(|_style| !own.is_empty()) {
@@ -284,7 +280,7 @@ pub(super) fn replacing<'text>(
             };
             push(job, held, &mut change.inserts, insert)?;
         }
-        for item in from..items.len() {
+        for item in from.max(gone)..items.len() {
             job.spend(1)?;
             if item > last {
                 let [_, past] = view.items(paragraph);
@@ -303,6 +299,7 @@ pub(super) fn replacing<'text>(
                 replaced: true,
             };
             push(job, held, &mut change.elements, element)?;
+            gone = item.saturating_add(1);
         }
     }
     Ok(change)
