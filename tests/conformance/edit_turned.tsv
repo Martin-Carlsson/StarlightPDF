@@ -1,0 +1,3 @@
+# operation	arguments	expected
+# edit_text as edit_text.tsv says. Turned and skewed text re-wraps along its own baseline; the box is in displayed coordinates
+#   (ISO 32000-2:2020, 7.7.3.3, 14.11.2)

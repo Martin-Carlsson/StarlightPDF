@@ -1,0 +1,3 @@
+# operation	arguments	expected
+# edit_text as edit_text.tsv says. A new character is written by the lowest of its font's codes that reads back as it and has a
+#   glyph (ISO 32000-2:2020, 9.2.4, 9.6.5, 9.10.3)

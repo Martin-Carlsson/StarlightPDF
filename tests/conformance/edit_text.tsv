@@ -1,0 +1,42 @@
+# operation	arguments	expected
+# edit_text PDF|- [page_width=W] [page_height=H] [DRAW [then DRAW]... edit] [index=I] EDIT [then EDIT]... [KEYS OF open.tsv]
+#     [read=READ]: opens the PDF, or with - makes a new document of one page (default A4); draws each DRAW on page I; after a
+#   draw, or with -, saves and reopens; makes each EDIT on page I; then saves by rewrite and incrementally, each twice alike,
+#   reopens strict and reads page I (default 0; with - no index=): the value must be the same of both, with no warning.
+# DRAW is the options of a draw_text, with add=, whole and page=, as draw_text.tsv and draw_font_glyphs.tsv say.
+# EDIT is key=value, named as the core names it: x= y= width= height=, the box, each 0 when left out; text=, font=, font_size=
+#   and color=, each kept when left out, where text= alone is the empty text, font= Helvetica and color= black; fallback=, a
+#   comma list. add=, whole and page= are as in a DRAW. text= takes \n, \\ and \uXXXX; a number may be NaN, Infinity or -Infinity.
+# An edit that fails gives its error code, once the document saves, both ways, as before that edit. Any other call that fails,
+#   a draw, the open or a read, is a fault no expected code matches.
+# READ, each number rounded to 4 fraction digits; without read= ok:
+#   blocks unit=Character|Column|Line|Paragraph|Word: the page's blocks as blocks.tsv describes.
+#   text [reading_order]: its spans as text.tsv describes; a subset tag (ISO 32000-2:2020, 9.9.2) but the corpus's ABCDEF is TAG.
+#   render [fit=N]: the pixels render.tsv describes, one a displayed point without fit=.
+#   pixels [except=x,y,w,h;...]: same when its render equals that before the edits but in those areas, else how many pixels
+#     differ. Another page than the edited: page= on the EDIT.
+#   object at=PATH[,PATH]...: what each path of /-separated keys and array indices reaches from the catalog: its syntax,
+#     dictionary for one or a stream, or none, space-separated.
+#   marked: each marked-content sequence (14.6) of its content and the forms it draws, in the order begun, ;-separated, or
+#     none: TAG [CODES], the string bytes shown in it as hex, then MCID=, ActualText= and E= of its property list where it
+#     has them, a string as <hex>.
+# Without rendering a case passes when its first edit fails CapabilityMissing, the document unchanged; draws are left out.
+# The fonts, made by tests/corpus-generators/edit.py, hold the letters used and a space, advances in 1/1,000 em (9.2.4): i j 200;
+#   space f r 300; c e s 400; b h k n o p q u x 500; T 600; w 700; m 800; 800 above the baseline, 200 below (9.8). So The is 1,500,
+#   quick 2,100, brown 2,500 and jumps 2,400: both The quick brown and The brown quick are 6,700, and fox jumps is 4,000.
+# fox.pdf, 200 by 200, shows in 10 points The quick brown over fox jumps from 20, 170, 12 apart, in blue, and the same from 20, 120
+#   in red. The paragraph's box: top 200 - 178 = 22, 67 wide, 12 + 10 high. The new first line fills its 67, so fox still
+#   begins the second; the red paragraph, top 72, stays
+edit_text	tests/corpus/edit/fox.pdf	x=20	y=22	width=67	height=22	text=The brown quick fox jumps	read=blocks	unit=Paragraph	U+0054+U+0068+U+0065+U+0020+U+0062+U+0072+U+006F+U+0077+U+006E+U+0020+U+0071+U+0075+U+0069+U+0063+U+006B+U+0020+U+0066+U+006F+U+0078+U+0020+U+006A+U+0075+U+006D+U+0070+U+0073 20 22 67 22;U+0054+U+0068+U+0065+U+0020+U+0071+U+0075+U+0069+U+0063+U+006B+U+0020+U+0062+U+0072+U+006F+U+0077+U+006E+U+0020+U+0066+U+006F+U+0078+U+0020+U+006A+U+0075+U+006D+U+0070+U+0073 20 72 67 22
+# 9.6.2.1, 8.6.4.3: its two lines keep font, size and color, blue; a span ends with its line
+edit_text	tests/corpus/edit/fox.pdf	x=20	y=22	width=67	height=22	text=The brown quick fox jumps	read=text	U+0054+U+0068+U+0065+U+0020+U+0062+U+0072+U+006F+U+0077+U+006E+U+0020+U+0071+U+0075+U+0069+U+0063+U+006B [ABCDEF+SLFox-Regular] 10 [#0000ff] 1 20 22 67 10;U+0066+U+006F+U+0078+U+0020+U+006A+U+0075+U+006D+U+0070+U+0073 [ABCDEF+SLFox-Regular] 10 [#0000ff] 1 20 34 40 10;U+0054+U+0068+U+0065+U+0020+U+0071+U+0075+U+0069+U+0063+U+006B+U+0020+U+0062+U+0072+U+006F+U+0077+U+006E [ABCDEF+SLFox-Regular] 10 [#ff0000] 1 20 72 67 10;U+0066+U+006F+U+0078+U+0020+U+006A+U+0075+U+006D+U+0070+U+0073 [ABCDEF+SLFox-Regular] 10 [#ff0000] 1 20 84 40 10
+# The red one, by its box, and only it
+edit_text	tests/corpus/edit/fox.pdf	x=20	y=72	width=67	height=22	text=The brown quick fox jumps	read=text	U+0054+U+0068+U+0065+U+0020+U+0071+U+0075+U+0069+U+0063+U+006B+U+0020+U+0062+U+0072+U+006F+U+0077+U+006E [ABCDEF+SLFox-Regular] 10 [#0000ff] 1 20 22 67 10;U+0066+U+006F+U+0078+U+0020+U+006A+U+0075+U+006D+U+0070+U+0073 [ABCDEF+SLFox-Regular] 10 [#0000ff] 1 20 34 40 10;U+0054+U+0068+U+0065+U+0020+U+0062+U+0072+U+006F+U+0077+U+006E+U+0020+U+0071+U+0075+U+0069+U+0063+U+006B [ABCDEF+SLFox-Regular] 10 [#ff0000] 1 20 72 67 10;U+0066+U+006F+U+0078+U+0020+U+006A+U+0075+U+006D+U+0070+U+0073 [ABCDEF+SLFox-Regular] 10 [#ff0000] 1 20 84 40 10
+# fox-large.pdf shows it in 20 points from 20, 100, 24 apart, black (8.6.4.2): top 200 - 116 = 84, 134 wide, 24 + 20 high. Each
+#   character advances by twice its width in 10 points
+edit_text	tests/corpus/edit/fox-large.pdf	x=20	y=84	width=134	height=44	text=The brown quick fox jumps	read=text	U+0054+U+0068+U+0065+U+0020+U+0062+U+0072+U+006F+U+0077+U+006E+U+0020+U+0071+U+0075+U+0069+U+0063+U+006B [ABCDEF+SLFox-Regular] 20 [#000000] 1 20 84 134 20;U+0066+U+006F+U+0078+U+0020+U+006A+U+0075+U+006D+U+0070+U+0073 [ABCDEF+SLFox-Regular] 20 [#000000] 1 20 108 80 20
+edit_text	tests/corpus/edit/fox-large.pdf	x=20	y=84	width=134	height=44	text=The brown quick fox jumps	read=blocks	unit=Character	U+0054 20 84 12 20;U+0068 32 84 10 20;U+0065 42 84 8 20;U+0020 50 84 6 20;U+0062 56 84 10 20;U+0072 66 84 6 20;U+006F 72 84 10 20;U+0077 82 84 14 20;U+006E 96 84 10 20;U+0020 106 84 6 20;U+0071 112 84 10 20;U+0075 122 84 10 20;U+0069 132 84 4 20;U+0063 136 84 8 20;U+006B 144 84 10 20;U+0066 20 108 6 20;U+006F 26 108 10 20;U+0078 36 108 10 20;U+0020 46 108 6 20;U+006A 52 108 4 20;U+0075 56 108 10 20;U+006D 66 108 16 20;U+0070 82 108 10 20;U+0073 92 108 8 20
+# 9.7, 9.9.2: drawn in a new document from 20, 20 in 10 points, lines 1.2 x 10 apart, in a Type 0 font of a subset the library
+#   makes: the box is 20, 20, 67 by 22
+edit_text	-	add=tests/corpus/edit/fox.ttf	text=The quick brown\nfox jumps	font=SLFox-Regular	font_size=10	color=#ff0000	x=20	y=20	edit	x=20	y=20	width=67	height=22	text=The brown quick fox jumps	read=blocks	unit=Paragraph	U+0054+U+0068+U+0065+U+0020+U+0062+U+0072+U+006F+U+0077+U+006E+U+0020+U+0071+U+0075+U+0069+U+0063+U+006B+U+0020+U+0066+U+006F+U+0078+U+0020+U+006A+U+0075+U+006D+U+0070+U+0073 20 20 67 22
+edit_text	-	add=tests/corpus/edit/fox.ttf	text=The quick brown\nfox jumps	font=SLFox-Regular	font_size=10	color=#ff0000	x=20	y=20	edit	x=20	y=20	width=67	height=22	text=The brown quick fox jumps	read=text	U+0054+U+0068+U+0065+U+0020+U+0062+U+0072+U+006F+U+0077+U+006E+U+0020+U+0071+U+0075+U+0069+U+0063+U+006B [TAG+SLFox-Regular] 10 [#ff0000] 1 20 20 67 10;U+0066+U+006F+U+0078+U+0020+U+006A+U+0075+U+006D+U+0070+U+0073 [TAG+SLFox-Regular] 10 [#ff0000] 1 20 32 40 10

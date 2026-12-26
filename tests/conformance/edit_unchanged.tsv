@@ -1,0 +1,2 @@
+# operation	arguments	expected
+# edit_text as edit_text.tsv says. A line left the same, and characters before the first changed one on its line, render as before

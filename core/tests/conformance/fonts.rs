@@ -108,39 +108,13 @@ pub(crate) fn call(relative: &str, args: &[&str], expected: &str) -> Result<Stri
     }
 }
 
-/// The values at `paths`, `,`-separated, of the one font page `index` of `document` names, space-separated.
-///
-/// Each is `none` where nothing is, `dictionary` for one or a stream, or its syntax, with a subset tag (ISO
-/// 32000-2:2020, 9.9.2) as `TAG+`.
+/// The [`values`] at `paths` of the one font page `index` of `document` names.
 ///
 /// # Errors
 ///
-/// The failure of the first call that fails, or a case failure if the page names no font or several or two subset tags
-/// differ.
+/// As [`values`], or a case failure if the page names no font or several.
 pub(crate) fn entries(document: &Document, index: u32, paths: &str) -> Result<String, Failure> {
-    let font = named(document, index)?;
-    let mut tags = BTreeSet::new();
-    let mut found = Vec::new();
-    for path in paths.split(',') {
-        found.push(match walked(document, font.clone(), path)? {
-            None => String::from("none"),
-            Some(Object::Dictionary(_)) => String::from("dictionary"),
-            Some(Object::Array(items)) => {
-                let shown: Vec<String> = items
-                    .into_iter()
-                    .map(|item| text(Some(item)))
-                    .collect::<Result<_, Failure>>()?;
-                format!("[{}]", shown.join(" "))
-            }
-            Some(value @ (Object::Name(_) | Object::Other(_) | Object::Reference(_))) => {
-                untagged(text(Some(value))?, &mut tags)
-            }
-        });
-    }
-    if tags.len() > 1 {
-        return Err(Failure::Case(format!("subset tags differ: {tags:?}")));
-    }
-    Ok(found.join(" "))
+    values(document, &named(document, index)?, paths)
 }
 
 /// Each of the hexadecimal byte strings of `value`, `,`-separated; `None` for another or an empty one.
@@ -273,6 +247,39 @@ fn untagged(token: String, tags: &mut BTreeSet<String>) -> String {
         return shown;
     }
     token
+}
+
+/// The values at `paths`, `,`-separated, from `start`, space-separated.
+///
+/// Each is `none` where nothing is, `dictionary` for one or a stream, or its syntax, with a subset tag (ISO
+/// 32000-2:2020, 9.9.2) as `TAG+`.
+///
+/// # Errors
+///
+/// The failure of the first call that fails, or a case failure if two subset tags differ.
+pub(crate) fn values(document: &Document, start: &Object, paths: &str) -> Result<String, Failure> {
+    let mut tags = BTreeSet::new();
+    let mut found = Vec::new();
+    for path in paths.split(',') {
+        found.push(match walked(document, start.clone(), path)? {
+            None => String::from("none"),
+            Some(Object::Dictionary(_)) => String::from("dictionary"),
+            Some(Object::Array(items)) => {
+                let shown: Vec<String> = items
+                    .into_iter()
+                    .map(|item| text(Some(item)))
+                    .collect::<Result<_, Failure>>()?;
+                format!("[{}]", shown.join(" "))
+            }
+            Some(value @ (Object::Name(_) | Object::Other(_) | Object::Reference(_))) => {
+                untagged(text(Some(value))?, &mut tags)
+            }
+        });
+    }
+    if tags.len() > 1 {
+        return Err(Failure::Case(format!("subset tags differ: {tags:?}")));
+    }
+    Ok(found.join(" "))
 }
 
 /// What `path`, `/`-separated keys and array indices, reaches from `start` through references; `None` where nothing is.

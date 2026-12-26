@@ -1,0 +1,3 @@
+# operation	arguments	expected
+# edit_text as edit_text.tsv says. A paragraph of several lines re-wraps between its edges, keeping its baseline distance, indent
+#   and alignment

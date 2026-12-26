@@ -1,0 +1,3 @@
+# operation	arguments	expected
+# edit_text as edit_text.tsv says. InvalidArgument: a bad box, one holding no character, a control character but U+000A; font,
+#   font_size, color and fallback as draw_text fails on them

@@ -1,0 +1,2 @@
+# operation	arguments	expected
+# edit_text as edit_text.tsv says. text unset keeps the text, an empty one removes it, U+000A starts a line
