@@ -26,6 +26,9 @@ const RANGES: u64 = 0x4_0000;
 /// Work of putting a range in a map, which may split others.
 const RANGE_WORK: u64 = 64;
 
+/// Work of holding a range against a text.
+const SEEK_WORK: u64 = 2;
+
 /// The most codespace ranges, as each code is held against all.
 const SPACES: usize = 256;
 
@@ -73,6 +76,26 @@ impl Cmap {
             )
     }
 
+    /// The keys whose text is `wanted`, ascending: found in each range, not by going through it
+    /// (9.10.3).
+    pub(super) fn codes(&self, wanted: &[u16]) -> impl Iterator<Item = u64> {
+        self.texts
+            .map
+            .iter()
+            .filter_map(|(first, &(last, (origin, start, length)))| {
+                let units = self.units.get(start..start.saturating_add(length))?;
+                let ((base, before), (end, lead)) = (units.split_last()?, wanted.split_last()?);
+                if before != lead {
+                    return None;
+                }
+                // The last unit counts up modulo 65,536.
+                let step = u64::from(end.wrapping_sub(*base));
+                let past = origin.wrapping_add(step).wrapping_sub(*first) & 0xFFFF;
+                Some((first.saturating_add(past)..=last).step_by(0x1_0000))
+            })
+            .flatten()
+    }
+
     /// Adds Identity.
     fn identify(&mut self, vertical: bool) {
         self.vertical = vertical;
@@ -100,6 +123,19 @@ impl Cmap {
     /// Whether it writes downwards.
     pub(super) const fn is_vertical(&self) -> bool {
         self.vertical
+    }
+
+    /// Whether the code `bytes` is in the codespace and has a CID (9.7.6.2, 9.7.6.3).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`.
+    pub(super) fn maps(&self, job: &Job<'_>, bytes: &[u8]) -> Result<bool, PdfError> {
+        job.spend(u64::try_from(self.spaces.len()).unwrap_or(u64::MAX))?;
+        let length = bytes.len();
+        let whole = |space: &Codespace| space.length == length && space.matched(bytes) == length;
+        let code = keyed(number(bytes), length);
+        Ok(self.spaces.iter().any(whole) && self.cids.find(code).is_some())
     }
 
     /// The predefined `CMap` `name`, Identity-H, Identity-V or one supplied, as
@@ -131,12 +167,7 @@ impl Cmap {
         // Whole, else the most bytes matched; then the shortest.
         let mut best: Option<(bool, usize, usize)> = None;
         for space in &self.spaces {
-            let matched = bytes
-                .iter()
-                .take(space.length)
-                .zip(space.low.iter().zip(&space.high))
-                .take_while(|pair| (*pair.1.0..=*pair.1.1).contains(pair.0))
-                .count();
+            let matched = space.matched(bytes);
             let found = (matched == space.length, matched, space.length);
             let better = best.is_none_or(|(whole, most, length)| {
                 if found.0 != whole {
@@ -185,6 +216,12 @@ impl Cmap {
             });
         }
         Ok(Some(cmap))
+    }
+
+    /// The work of [`Cmap::codes`].
+    pub(super) fn sought(&self) -> u64 {
+        let ranges = u64::try_from(self.texts.map.len()).unwrap_or(u64::MAX);
+        ranges.saturating_mul(SEEK_WORK)
     }
 
     /// The file supplied as `name`, `depth` down, with `held` bytes held above it, over those it
@@ -255,6 +292,13 @@ impl Cmap {
         Self::used(run, stream, 0, Kind::Unicode)
     }
 
+    /// The bytes of the code of `key`, from the first, and their count.
+    pub(super) fn unkeyed(key: u64) -> ([u8; 4], usize) {
+        let length = usize::try_from(key >> 32_u32).unwrap_or(0);
+        let code = u32::try_from(key & 0xFFFF_FFFF).unwrap_or(0);
+        (aligned(code, length), length)
+    }
+
     /// The `CMap` in `stream` over those it uses, `depth` down; as `kind` reads it.
     ///
     /// # Errors
@@ -320,6 +364,18 @@ struct Codespace {
     length: usize,
     /// The least of each byte.
     low: [u8; 4],
+}
+
+impl Codespace {
+    /// How many of the bytes that start `bytes` it holds.
+    fn matched(&self, bytes: &[u8]) -> usize {
+        bytes
+            .iter()
+            .take(self.length)
+            .zip(self.low.iter().zip(&self.high))
+            .take_while(|pair| (*pair.1.0..=*pair.1.1).contains(pair.0))
+            .count()
+    }
 }
 
 /// What a `CMap` maps codes to.

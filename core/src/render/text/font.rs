@@ -1,6 +1,7 @@
 //! Fonts: from codes to glyphs and advances (ISO 32000-2:2020, 9.6 to 9.9).
 
 mod cache;
+pub(crate) mod coding;
 mod composite;
 mod simple;
 
@@ -9,8 +10,9 @@ pub(crate) use cache::{Cache, HELD};
 pub(super) use simple::Encoding;
 pub(crate) use simple::latin;
 
+use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
-use core::cell::{Cell, OnceCell};
+use core::cell::{Cell, OnceCell, RefCell};
 
 use crate::font_program::encoding::{self, Base};
 use crate::font_program::{Outline, Program};
@@ -27,6 +29,7 @@ use crate::render::text::cmap::Cmap;
 use crate::render::text::type3::Procedures;
 use crate::{ErrorCode, PdfError};
 use cache::Embedded;
+use coding::Coded;
 use composite::{Composite, descendant};
 use simple::{holder, missing, named, simple, stand_in, untagged, widths};
 
@@ -138,6 +141,22 @@ impl Font {
         } else {
             THOUSAND
         }
+    }
+
+    /// The program `code` draws from: its own, or the face lent for its glyph.
+    ///
+    /// # Errors
+    ///
+    /// As `Cache::face`: [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`] under strict, [`ErrorCode::Cancelled`] or [`ErrorCode::StaleHandle`].
+    fn drawing(
+        &self,
+        job: &Job<'_>,
+        cache: &mut Cache,
+        code: &Code,
+    ) -> Result<Option<Rc<Embedded>>, PdfError> {
+        let index = usize::try_from(code.selector).unwrap_or(usize::MAX);
+        let lent = self.tables.lent.get(index).copied().flatten();
+        lent.map_or_else(|| Ok(self.program.clone()), |face| cache.face(job, face))
     }
 
     /// Descent and ascent, in text space units of size 1: the descriptor's, else its `FontBBox`'s
@@ -287,11 +306,7 @@ impl Font {
         cache: &mut Cache,
         code: &Code,
     ) -> Result<Option<(Rc<Traced>, Matrix)>, PdfError> {
-        let index = usize::try_from(code.selector).unwrap_or(usize::MAX);
-        let held = match self.tables.lent.get(index).copied().flatten() {
-            Some(face) => cache.face(job, face)?,
-            None => self.program.clone(),
-        };
+        let held = self.drawing(job, cache, code)?;
         let Some(embedded) = held.as_deref() else {
             return Ok(None);
         };
@@ -576,6 +591,8 @@ struct Tables {
     /// The encoding that names a simple font's codes for text where its own has no base: none for
     /// its program's (9.6.5).
     built_in: Option<Base>,
+    /// What `Font::coded` found, by character.
+    coded: RefCell<BTreeMap<char, Rc<Option<Coded>>>>,
     /// Its part as a Type 0 font.
     composite: Option<Composite>,
     /// `FontDescriptor` as given, read only for `Font::extent` (9.8).
