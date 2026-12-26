@@ -1,2 +1,7 @@
 # operation	arguments	expected
 # edit_text as edit_text.tsv says. A paragraph of one line does not wrap: it grows or shrinks from its start
+# layout-start.pdf of edit_wrap.tsv: book on hub, 51 wide, alone at 120, 152, below a paragraph of three lines. Grown to
+#   20 + 3 + 20 + 3 + 51 = 97 it passes the page's right edge, 200
+edit_text	tests/corpus/edit/layout-start.pdf	x=120	y=152	width=51	height=10	text=hunk upon book on hub	read=blocks	unit=Line	U+0062+U+006F+U+006F+U+006B+U+0020+U+006F+U+006E+U+0020+U+0068+U+0075+U+0062 20 22 51 10;U+006E+U+006F+U+006F+U+006E+U+0020+U+0075+U+0070+U+006F+U+006E+U+0020+U+0062+U+006F+U+0078 20 36 61 10;U+0068+U+0075+U+0062 20 50 15 10;U+0068+U+0075+U+006E+U+006B+U+0020+U+0075+U+0070+U+006F+U+006E+U+0020+U+0062+U+006F+U+006F+U+006B+U+0020+U+006F+U+006E+U+0020+U+0068+U+0075+U+0062 120 152 97 10
+# Without its first word, 28 wide, from the same start
+edit_text	tests/corpus/edit/layout-start.pdf	x=120	y=152	width=51	height=10	text=on hub	read=blocks	unit=Line	U+0062+U+006F+U+006F+U+006B+U+0020+U+006F+U+006E+U+0020+U+0068+U+0075+U+0062 20 22 51 10;U+006E+U+006F+U+006F+U+006E+U+0020+U+0075+U+0070+U+006F+U+006E+U+0020+U+0062+U+006F+U+0078 20 36 61 10;U+0068+U+0075+U+0062 20 50 15 10;U+006F+U+006E+U+0020+U+0068+U+0075+U+0062 120 152 28 10

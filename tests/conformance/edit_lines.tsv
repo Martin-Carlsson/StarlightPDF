@@ -1,2 +1,10 @@
 # operation	arguments	expected
 # edit_text as edit_text.tsv says. More lines go below the last, fewer leave their space empty; nothing else moves
+# layout-start.pdf of edit_wrap.tsv: three lines 61 wide at most, 14 apart, tops 22 to 50; the line at 120, 152 is placed from
+#   the last (ISO 32000-2:2020, 9.4.2). noon honk is 43 (with upon 66), upon box hub 56 (with no 69), no knob box 51 (with
+#   hub 69), hub on 28: two more lines, tops 64 and 78
+edit_text	tests/corpus/edit/layout-start.pdf	x=20	y=22	width=61	height=38	text=book on hub noon honk upon box hub no knob box hub on	read=blocks	unit=Line	U+0062+U+006F+U+006F+U+006B+U+0020+U+006F+U+006E+U+0020+U+0068+U+0075+U+0062 20 22 51 10;U+006E+U+006F+U+006F+U+006E+U+0020+U+0068+U+006F+U+006E+U+006B 20 36 43 10;U+0075+U+0070+U+006F+U+006E+U+0020+U+0062+U+006F+U+0078+U+0020+U+0068+U+0075+U+0062 20 50 56 10;U+006E+U+006F+U+0020+U+006B+U+006E+U+006F+U+0062+U+0020+U+0062+U+006F+U+0078 20 64 51 10;U+0068+U+0075+U+0062+U+0020+U+006F+U+006E 20 78 28 10;U+0062+U+006F+U+006F+U+006B+U+0020+U+006F+U+006E+U+0020+U+0068+U+0075+U+0062 120 152 51 10
+# Outside those five lines the page, with a bar from top 90 just below them, renders as before
+edit_text	tests/corpus/edit/layout-start.pdf	x=20	y=22	width=61	height=38	text=book on hub noon honk upon box hub no knob box hub on	read=pixels	except=20,22,61,66	same
+# One line of the three is left, the line below stays
+edit_text	tests/corpus/edit/layout-start.pdf	x=20	y=22	width=61	height=38	text=hub box	read=blocks	unit=Line	U+0068+U+0075+U+0062+U+0020+U+0062+U+006F+U+0078 20 22 33 10;U+0062+U+006F+U+006F+U+006B+U+0020+U+006F+U+006E+U+0020+U+0068+U+0075+U+0062 120 152 51 10
