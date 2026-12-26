@@ -32,6 +32,7 @@
 #          Exiting 0, they print main's latest CI result on stderr unless it is success, and run ci/setup.sh, printing only a failure's
 #          log path and last 20 lines.
 # merge: label and squash-merge the PR if every condition holds; else name each failed one and exit 1.
+#        paths fails on the gate, a dependency file or a tool's config, leaving the rest of ci/, LICENSES/ and .toml files to the verdict;
 #        tests fails on a test line main has, changed or removed, whose file the body does not name or, an assertion line, whose text it
 #        does not quote; threads on an unresolved review thread;
 #        api and dependencies on a dependency, or an API line its labels disagree with; decisions only on no single Decisions line;
@@ -336,11 +337,18 @@ if [ "$1" = merge ]; then
   base=origin/main...HEAD
 
   paths=$(git -c core.quotePath=false diff --name-only --no-renames "${base}")
-  # Refused: the gate, .claude/ but skills/NAME/SKILL.md and mods/ but typecheck.sh, tool configs, and quoted paths.
-  bad=$(printf '%s\n' "${paths}" | awk '/^(CLAUDE\.md|(.*\/)?Cargo\.lock|LICENSE|(\.github|ci|supply-chain|LICENSES)\/.*|.*\.toml|\.claude\/mods\/typecheck\.sh|".*)$/ ||
+  # Refused: the gate, .claude/ but skills/NAME/SKILL.md and mods/ but typecheck.sh, dependency files, tool configs, and quoted paths.
+  bad=$(printf '%s\n' "${paths}" | awk '/^(CLAUDE\.md|(.*\/)?Cargo\.lock|LICENSE|(\.github|supply-chain)\/.*|(.*\/)?(\.?(clippy|ruff|rustfmt)|deny|rust-toolchain|\.cargo\/config)\.toml|ci\/(setup\.sh|tools\/.*\.toml)|\.claude\/mods\/typecheck\.sh|".*)$/ ||
     /^(website\/(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|wrangler\.jsonc|biome\.jsonc|CLAUDE\.md)|bindings\/(javascript\/package\.json|python\/requirements-dev\.txt)|\.mcp\.json|\.gitignore|\.claude-plugin\/marketplace\.json)$/ ||
     /^\.claude\// && !/^\.claude\/(skills\/[^\/]+\/SKILL\.md|mods\/.*)$/')
-  if [ -n "${bad}" ]; then no paths "not allowed: ${bad}"; else ok paths "${paths}"; fi
+  judged=$(printf '%s\n' "${paths}" | awk '/^(ci|LICENSES)\/|\.toml$/')
+  if [ -n "${bad}" ]; then
+    no paths "not allowed: ${bad}"
+  elif [ -n "${judged}" ]; then
+    ok paths "left to the verdict: ${judged}"
+  else
+    ok paths "${paths}"
+  fi
 
   t=':(glob)**/tests/**'
   gone=$(git diff --name-only --no-renames --diff-filter=D "${base}" -- "${t}")

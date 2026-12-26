@@ -2185,8 +2185,7 @@ fi
 want "merge refuses when a condition fails"
 if [ "${on}" -eq 1 ]; then
   pr_base
-  mkdir "${proj}/ci"
-  echo x >"${proj}/ci/x"
+  echo x >"${proj}/CLAUDE.md"
   pr_ready
   unset_verdict
   good=1
@@ -2209,7 +2208,7 @@ if [ "${on}" -eq 1 ]; then
   expect -n "merge removes the label when GitHub refuses" test "${good}" -eq 1
 fi
 
-# Paths: the gate and .claude/ are refused, each named; all else merges.
+# Paths: the gate, dependency files, tool configs and .claude/ are refused, each named; all else merges.
 # changes PATHS: create or append to each of the space-separated PATHS on the branch.
 changes() {
   for p in $1; do
@@ -2217,7 +2216,8 @@ changes() {
     echo "# x" >>"${proj}/${p}"
   done
 }
-refused='CLAUDE.md Cargo.lock core/Cargo.lock LICENSE core/Cargo.toml .github/é.yml ci/x supply-chain/x LICENSES/x
+refused='CLAUDE.md Cargo.lock core/Cargo.lock LICENSE .github/é.yml ci/setup.sh supply-chain/x
+  ci/tools/x/exceptions.toml clippy.toml deny.toml ruff.toml rust-toolchain.toml core/clippy.toml .cargo/config.toml
   .claude/skills/build/hook.sh .claude/settings.json .claude/mods/typecheck.sh .claude/skills/x/sub/SKILL.md'
 want "merge paths refuses the gate and names each" "merge paths refuses .claude but skills SKILL.md and mods" \
   "merge paths holds for other paths"
@@ -2235,6 +2235,25 @@ if [ "${on}" -eq 1 ]; then
   expect -n "merge paths refuses the gate and names each" test "${good}" -eq 1
   expect -n "merge paths refuses .claude but skills SKILL.md and mods" test "${good}" -eq 1
   expect -n "merge paths holds for other paths" test "${good}" -eq 1
+fi
+
+judged='ci/x LICENSES/x REUSE.toml core/Cargo.toml'
+want "merge: paths leaves ci, LICENSES and manifests to the verdict but for a refused path beside them"
+if [ "${on}" -eq 1 ]; then
+  pr_base
+  changes "${judged}"
+  pr_ready
+  good=1
+  merges
+  grep -q '^paths: left to the verdict: ' "${tmp}/out" || good=0
+  names paths "${judged}"
+  pr_base
+  changes "${judged} ci/setup.sh"
+  pr_ready
+  stops paths
+  grep -qE '^paths: not allowed: ci/setup\.sh *$' "${tmp}/out" || good=0
+  expect -n "merge: paths leaves ci, LICENSES and manifests to the verdict but for a refused path beside them" \
+    test "${good}" -eq 1
 fi
 
 protected='website/package.json website/pnpm-lock.yaml website/pnpm-workspace.yaml website/wrangler.jsonc
