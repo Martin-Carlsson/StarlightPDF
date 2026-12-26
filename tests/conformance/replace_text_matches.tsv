@@ -1,0 +1,29 @@
+# operation	arguments	expected
+# replace_text as replace_text.tsv says. The matches are those of search, but one over several lines is one
+# Courier, 6 wide a character in 10 points. Without regard to case, Draft, draft and the end of redraft match; case_sensitive leaves out
+#   the first, whole_words the last. In a regular expression . is any character; else it is a full stop
+replace_text	-	text=Draft draft redraft	font=Courier	font_size=10	replace	query=draft	replacement=X	read=blocks	unit=Line	3 U+0058+U+0020+U+0058+U+0020+U+0072+U+0065+U+0058 0 0 42 10.52
+replace_text	-	text=Draft draft redraft	font=Courier	font_size=10	replace	query=draft	replacement=X	case_sensitive	read=blocks	unit=Line	2 U+0044+U+0072+U+0061+U+0066+U+0074+U+0020+U+0058+U+0020+U+0072+U+0065+U+0058 0 0 66 10.52
+replace_text	-	text=Draft draft redraft	font=Courier	font_size=10	replace	query=draft	replacement=X	whole_words	read=blocks	unit=Line	2 U+0058+U+0020+U+0058+U+0020+U+0072+U+0065+U+0064+U+0072+U+0061+U+0066+U+0074 0 0 66 10.52
+replace_text	-	text=Draft draft redraft	font=Courier	font_size=10	replace	query=draft	replacement=X	case_sensitive	whole_words	read=blocks	unit=Line	1 U+0044+U+0072+U+0061+U+0066+U+0074+U+0020+U+0058+U+0020+U+0072+U+0065+U+0064+U+0072+U+0061+U+0066+U+0074 0 0 90 10.52
+replace_text	-	text=Draft draft redraft	font=Courier	font_size=10	replace	query=d.a	replacement=X	regex	read=blocks	unit=Line	3 U+0058+U+0066+U+0074+U+0020+U+0058+U+0066+U+0074+U+0020+U+0072+U+0065+U+0058+U+0066+U+0074 0 0 78 10.52
+replace_text	-	text=Draft draft redraft	font=Courier	font_size=10	replace	query=d.a	replacement=X	0
+# Matches do not overlap
+replace_text	-	text=aaaaa	font=Courier	font_size=10	replace	query=aa	replacement=b	read=blocks	unit=Line	2 U+0062+U+0062+U+0061 0 0 18 10.52
+# search.tsv describes ada.pdf, 5 a character: UAX #15, NFKC composes E and U+0301 to its second word
+replace_text	tests/corpus/search/ada.pdf	query=E\u0301	replacement=d	case_sensitive	read=blocks	unit=Line	1 U+0041+U+0064+U+0061+U+0020+U+0064 20 92 25 10
+# Every drawing of a form counts (ISO 32000-2:2020, 8.10): edit_shared.tsv has fox, 13 wide in 10 points, six times on page 0 and once on
+#   page 1; box is 15
+replace_text	tests/corpus/edit/content-forms.pdf	query=fox	replacement=box	read=search	find=box	7 0 U+0062+U+006F+U+0078 20 27 15 10;0 U+0062+U+006F+U+0078 20 77 15 10;0 U+0062+U+006F+U+0078 20 127 15 10;0 U+0062+U+006F+U+0078 20 164 30 20;0 U+0062+U+006F+U+0078 80 127 15 10;0 U+0062+U+006F+U+0078 140 164 30 20;1 U+0062+U+006F+U+0078 20 27 15 10
+# edit_text.tsv describes fox.pdf, two paragraphs of The quick brown over fox jumps, 67 wide at most. brown fox runs over both lines: one
+#   match a paragraph, box on the first, 39 + 3 + 15 = 57 wide; jumps, 24, does not fit beside it
+replace_text	tests/corpus/edit/fox.pdf	query=brown fox	replacement=box	read=blocks	unit=Line	2 U+0054+U+0068+U+0065+U+0020+U+0071+U+0075+U+0069+U+0063+U+006B+U+0020+U+0062+U+006F+U+0078 20 22 57 10;U+006A+U+0075+U+006D+U+0070+U+0073 20 34 24 10;U+0054+U+0068+U+0065+U+0020+U+0071+U+0075+U+0069+U+0063+U+006B+U+0020+U+0062+U+006F+U+0078 20 72 57 10;U+006A+U+0075+U+006D+U+0070+U+0073 20 84 24 10
+# The space between two lines is of the match, so boxfox is one word, which The quick, 39, has no room for
+replace_text	tests/corpus/edit/fox.pdf	query=brown 	replacement=box	read=blocks	unit=Line	2 U+0054+U+0068+U+0065+U+0020+U+0071+U+0075+U+0069+U+0063+U+006B 20 22 39 10;U+0062+U+006F+U+0078+U+0066+U+006F+U+0078+U+0020+U+006A+U+0075+U+006D+U+0070+U+0073 20 34 55 10;U+0054+U+0068+U+0065+U+0020+U+0071+U+0075+U+0069+U+0063+U+006B 20 72 39 10;U+0062+U+006F+U+0078+U+0066+U+006F+U+0078+U+0020+U+006A+U+0075+U+006D+U+0070+U+0073 20 84 55 10
+# From one paragraph into the next: on stands in the first, and the second, of what is left, wraps between its own edges: quick brown fox
+#   is 65
+replace_text	tests/corpus/edit/fox.pdf	query=jumps The 	replacement=on	read=blocks	unit=Line	1 U+0054+U+0068+U+0065+U+0020+U+0071+U+0075+U+0069+U+0063+U+006B+U+0020+U+0062+U+0072+U+006F+U+0077+U+006E 20 22 67 10;U+0066+U+006F+U+0078+U+0020+U+006F+U+006E 20 34 26 10;U+0071+U+0075+U+0069+U+0063+U+006B+U+0020+U+0062+U+0072+U+006F+U+0077+U+006E+U+0020+U+0066+U+006F+U+0078 20 72 65 10;U+006A+U+0075+U+006D+U+0070+U+0073 20 84 24 10
+# What gives no hit is no match: spaces alone, and no character
+replace_text	tests/corpus/edit/fox.pdf	query= 	replacement=on	0
+replace_text	tests/corpus/edit/fox.pdf	query=x*	regex	replacement=on	read=blocks	unit=Line	2 U+0054+U+0068+U+0065+U+0020+U+0071+U+0075+U+0069+U+0063+U+006B+U+0020+U+0062+U+0072+U+006F+U+0077+U+006E 20 22 67 10;U+0066+U+006F+U+006F+U+006E+U+0020+U+006A+U+0075+U+006D+U+0070+U+0073 20 34 45 10;U+0054+U+0068+U+0065+U+0020+U+0071+U+0075+U+0069+U+0063+U+006B+U+0020+U+0062+U+0072+U+006F+U+0077+U+006E 20 72 67 10;U+0066+U+006F+U+006F+U+006E+U+0020+U+006A+U+0075+U+006D+U+0070+U+0073 20 84 45 10
+replace_text	tests/corpus/edit/fox.pdf	query=y*	regex	replacement=on	0

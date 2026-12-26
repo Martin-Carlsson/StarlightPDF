@@ -13,7 +13,7 @@ use crate::render::edit::walk::{Context, Frame, MOST, PREFIX};
 use crate::render::fixed::Fixed;
 use crate::render::geometry::{Matrix, Point};
 use crate::render::interpret::{Run, numbers};
-use crate::render::job::Job;
+use crate::render::job::{Job, OPERANDS_HELD};
 use crate::render::origins::Show;
 use crate::render::rewrite::copy::fresh;
 use crate::render::rewrite::number::decimal;
@@ -23,6 +23,9 @@ use crate::store::Held;
 use crate::syntax::write_name;
 use crate::{ErrorCode, PdfError};
 
+/// The most bytes an object read takes, on any platform.
+const ITEM: usize = 48;
+
 /// The least move written, in thousandths of the size: 2 to the -10.
 const LEAST: Fixed = Fixed::from_bits(1_i64 << 22_u32);
 
@@ -31,6 +34,8 @@ const NEAR: Fixed = Fixed::from_bits(1_i64 << 16_u32);
 
 /// The pieces of a `TJ` array, so that one never takes more than an operator may.
 const PIECES: usize = 4096;
+
+const _: () = assert!(size_of::<Object>() <= ITEM, "an object takes more");
 
 /// A font a stream names.
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -115,6 +120,26 @@ impl Pen {
         out.try_reserve_exact(self.room)
             .map_err(|_error| PdfError::new(ErrorCode::BudgetExceeded, job.objects.operation()))?;
         Ok(written(out, &self.pieces, EXACT))
+    }
+
+    /// Whether strict reading takes every array of `pieces`: a string counts as an object and the
+    /// room its bytes were read into, which may double.
+    fn is_readable(&self) -> bool {
+        self.pieces
+            .split(|piece| matches!(*piece, Piece::Between(_)))
+            .all(|array| {
+                let held = array.iter().fold(ITEM, |held, piece| {
+                    let own = match *piece {
+                        Piece::Shown(ref codes) => {
+                            let room = codes.len().saturating_mul(2).max(8);
+                            room.saturating_add(ITEM)
+                        }
+                        Piece::Between(_) | Piece::Move(_) => 0,
+                    };
+                    held.saturating_add(own).saturating_add(ITEM)
+                });
+                held <= OPERANDS_HELD
+            })
     }
 
     /// Nothing written, what will be held beside `held`.
@@ -391,7 +416,7 @@ fn restored(
 ///
 /// # Errors
 ///
-/// [`ErrorCode::Malformed`] for wrong operands, else as [`codes`].
+/// [`ErrorCode::Malformed`] for wrong operands, [`ErrorCode::LimitExceeded`] for an array [`Request::readable`](crate::render::edit::request::Request::readable) refuses, else as [`codes`].
 pub(super) fn rewritten(
     run: &mut Run<'_, '_>,
     cx: &mut Context<'_>,
@@ -414,6 +439,9 @@ pub(super) fn rewritten(
     };
     let mut pen = Pen::new(job, cx.held)?;
     codes(run, cx, frame, (&mut pen, items), (index, show, line))?;
+    if cx.request.readable && !pen.is_readable() {
+        return Err(job.limit());
+    }
     pen.finish(job, out)
 }
 

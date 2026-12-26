@@ -1,8 +1,8 @@
 # Text
 
 Read a page's text as characters, words, lines, paragraphs or columns, with their positions, or as spans with their
-font, size and color, edit a paragraph in place, find text in a document, or convert a document's text to plain text,
-Markdown or HTML.
+font, size and color, edit a paragraph in place, find and replace text in a document, or convert a document's text to
+plain text, Markdown or HTML.
 
 ```rust
 use std::io::{self, Write as _};
@@ -188,6 +188,28 @@ for hit in document.search(query="B"):
     sys.stdout.write(
         f"page {hit.page}: {hit.text} at {hit.x}, {hit.y}: {hit.width} x {hit.height}\n"
     )
+```
+
+### Replace text
+
+Each match is replaced in its own look; the call returns how many. Save afterwards.
+
+```rust
+use starlightpdf::edit::ReplaceTextOptions;
+
+let mut change = ReplaceTextOptions::default();
+change.query = "B".into();
+change.replacement = "BA".into();
+let count = document.replace_text(None, &change)?;
+writeln!(io::stdout(), "{count}")?; // 1
+```
+```ts
+const count = await document.replaceText(null, { query: "B", replacement: "BA" });
+console.log(count); // 1
+```
+```python
+count = document.replace_text(query="B", replacement="BA")
+sys.stdout.write(f"{count}\n")  # 1
 ```
 
 ## API reference
@@ -476,6 +498,68 @@ Fails with:
 - From the cursor, `LimitExceeded` past the page's [work limit](/docs/concepts/resource-limits) whatever the pattern,
   and what `Page.blocks` fails with for the page it reads.
 
+### `Document.replace_text`
+
+Replaces every match of `query` as `Page.edit_text` replaces text, and returns how many.
+
+```rust
+pub fn replace_text(
+    &self,
+    progress: Option<&dyn Progress>,
+    options: &ReplaceTextOptions,
+) -> Result<u64, PdfError>
+```
+```ts
+replaceText(progress?: Progress | null, options?: ReplaceTextOptions): Promise<number>
+```
+```python
+def replace_text(
+    self,
+    progress: Callable[[int, int], bool] | None = None,
+    *,
+    query: str,
+    replacement: str = "",
+    case_sensitive: bool = False,
+    fallback: list[str] = [],
+    pages: list[int] | None = None,
+    regex: bool = False,
+    whole_words: bool = False,
+) -> int
+```
+
+| Option        | Type            | Default | Description                                                                                     |
+| ------------- | --------------- | ------- | ----------------------------------------------------------------------------------------------- |
+| `replacement` | string          | empty   | The new text, U+000A starting a line; empty removes each match.                                 |
+| `fallback`    | list of strings | empty   | [Fonts](/docs/features/drawing#fonts) tried in order for each character the match's font lacks. |
+
+`query`, `case_sensitive`, `pages`, `regex` and `whole_words` are as in `Document.search`.
+
+- **Matches:** those of `Document.search`, but one over several lines is one match, its replacement standing where it
+  starts. Replacements are not searched again.
+- **Look:** a replacement takes the font, size and color of its match's first character; its paragraph wraps again as in
+  `Page.edit_text`.
+- **Groups:** with `regex`, `$1` and `${name}` in `replacement` stand for the match's groups and `$$` for `$`
+  ([syntax](https://docs.rs/regex/1.13.2/regex/struct.Captures.html#method.expand)); without, they stand for themselves.
+
+All or nothing: a failure, a cancel included, leaves every page unchanged. `progress` counts pages; see
+[Progress and cancellation](/docs/concepts/long-operations).
+
+> As with `Page.edit_text`, an incremental save keeps the old words in the file; [redaction](/docs/features/redaction)
+> removes text for good.
+
+Fails with:
+
+- `InvalidArgument` for what `Document.search` refuses, or a control character other than U+000A in `replacement`.
+- `NotImplemented` for a right-to-left character in `replacement` or a paragraph with a match, or a `fallback` neither
+  added nor standard.
+- `Unsupported` for a match that covers only part of a character, such as `f` on the ligature U+FB01, for what
+  `Page.blocks` fails so for and, on a page with a match, for what `Page.edit_text` does.
+- `Cancelled` when `progress` returns `false`.
+- `CapabilityMissing` without the [rendering capability](/docs/installation#rendering).
+- `LimitExceeded` past a page's [work limit](/docs/concepts/resource-limits) whatever the pattern, `BudgetExceeded` past
+  the memory budget.
+- `Malformed` for a damaged page.
+
 ## Limits
 
 - Order comes from layout alone, not the structure tree or `ActualText`; a bracket mirrored in
@@ -489,6 +573,7 @@ Fails with:
   form ligatures; a line it lays out again loses its glyph-by-glyph spacing. Annotations stay where they are; their
   text, form fields' and text that is an image or outlines are not edited. Two justified lines count as start-aligned.
 - A search match stays within a page, and accents count.
+- `replace_text` has the limits of `edit_text` and `search`, and leaves bookmarks as they are.
 - A span's `layer` is always none; its `color` and `opacity` leave out soft masks and blend modes.
 - `Page.tables` and `Document.recognize` (OCR) exist in Rust only and fail `NotImplemented`. See
   [Not yet implemented](/docs/reference/unimplemented).

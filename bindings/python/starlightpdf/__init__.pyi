@@ -935,6 +935,18 @@ class Document:
         *,
         pages: list[int] | None = None,
     ) -> None: ...
+    def replace_text(
+        self,
+        progress: Callable[[int, int], bool] | None = None,
+        *,
+        query: str,
+        replacement: str = "",
+        case_sensitive: bool = False,
+        fallback: list[str] = ...,
+        pages: list[int] | None = None,
+        regex: bool = False,
+        whole_words: bool = False,
+    ) -> int: ...
     def stamp(
         self,
         image: Source | None = None,

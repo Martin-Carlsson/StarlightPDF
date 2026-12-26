@@ -1,6 +1,7 @@
 //! What an edit asks for, checked (ISO 32000-2:2020, 8.6.8, 9.6.2.2).
 
-use crate::drawing::EditTextOptions;
+use crate::drawing::{EditTextOptions, is_control};
+use crate::edit::{REPLACE, ReplaceTextOptions};
 use crate::overlay::Overlay;
 use crate::page::display::SCALE;
 use crate::page::path::{coloured, is_gradient, measured};
@@ -18,6 +19,8 @@ pub(super) struct Request {
     pub color: Option<[String; 2]>,
     /// The fonts new characters are drawn in, each for those the ones before lack.
     pub fonts: Vec<Font>,
+    /// Whether an operand strict reading may refuse is refused.
+    pub readable: bool,
     /// Whether all of the box's text is written anew in `fonts`; else first in its own.
     pub restyled: bool,
     /// The new size, as displayed.
@@ -41,14 +44,11 @@ impl Request {
             return Err(PdfError::new(ErrorCode::NotImplemented, OPERATION));
         }
         let names = options.font.iter().chain(&options.fallback);
-        let fonts = names
-            .map(|name| Font::named(overlay, named(name), OPERATION))
-            .collect::<Result<Vec<_>, _>>()?;
+        let fonts = fonts(overlay, names, OPERATION)?;
         let number = |value: f64| length(value).ok_or_else(invalid);
         let (left, top) = (number(options.x)?, number(options.y)?);
         let (width, height) = (number(options.width)?, number(options.height)?);
-        let control = |given: &String| given.contains(|own: char| own.is_control() && own != '\n');
-        if options.text.as_ref().is_some_and(control) {
+        if options.text.as_deref().is_some_and(is_control) {
             return Err(invalid());
         }
         let color = match options.color.as_deref() {
@@ -64,11 +64,50 @@ impl Request {
             area: [left, top, left.plus(width), top.plus(height)],
             color,
             fonts,
+            readable: false,
             restyled: options.font.is_some(),
             size: options.font_size.map(number).transpose()?,
             text: options.text.clone(),
         })
     }
+
+    /// Checks `options`, whose replacement holds no control character, for `overlay`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotImplemented`] for text read from the right or a font neither added nor standard.
+    pub(super) fn replacing(
+        overlay: &Overlay,
+        options: &ReplaceTextOptions,
+    ) -> Result<Self, PdfError> {
+        if options.replacement.contains(is_backward) {
+            return Err(PdfError::new(ErrorCode::NotImplemented, REPLACE));
+        }
+        Ok(Self {
+            area: [Fixed::default(); 4],
+            color: None,
+            fonts: fonts(overlay, options.fallback.iter(), REPLACE)?,
+            readable: true,
+            restyled: false,
+            size: None,
+            text: None,
+        })
+    }
+}
+
+/// The fonts `names` name, for `operation`.
+///
+/// # Errors
+///
+/// As [`Font::named`].
+fn fonts<'name>(
+    overlay: &Overlay,
+    names: impl Iterator<Item = &'name String>,
+    operation: &'static str,
+) -> Result<Vec<Font>, PdfError> {
+    names
+        .map(|name| Font::named(overlay, named(name), operation))
+        .collect()
 }
 
 /// Whether `character` is read from the right (UAX #9).

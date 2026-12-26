@@ -97,6 +97,11 @@ impl Stage {
         self.look(job, id).map(Cow::into_owned)
     }
 
+    /// Whether nothing is staged.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.objects.is_empty()
+    }
+
     /// [`Self::undo`] is not needed any more.
     pub(crate) fn keep(&mut self) {
         self.past = None;

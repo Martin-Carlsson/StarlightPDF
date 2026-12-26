@@ -177,39 +177,15 @@ impl Hits {
     ///
     /// # Errors
     ///
-    /// As [`compiled`], and [`ErrorCode::InvalidArgument`] for a page past the last.
+    /// As [`Search::new`].
     pub(crate) fn new(
         (store, overlay): (&Arc<Store>, &Arc<Overlay>),
         options: &SearchOptions,
         count: u32,
     ) -> Result<Self, PdfError> {
-        let (regex, cost) = compiled(options)?;
-        let mut listed = options.pages.clone();
-        if let Some(pages) = listed.as_mut() {
-            if pages.iter().any(|&index| index >= count) {
-                return Err(PdfError::new(ErrorCode::InvalidArgument, SEARCH));
-            }
-            // Taken from the end.
-            pages.sort_unstable_by(|one, other| other.cmp(one));
-            pages.dedup();
-        }
-        #[cfg(not(feature = "rendering"))]
-        drop((regex, cost));
-        let search = Search {
-            count,
-            found: Found::default(),
-            listed,
-            #[cfg(feature = "rendering")]
-            matcher: Matcher {
-                cost,
-                regex,
-                whole_words: options.whole_words,
-            },
-            next: 0,
-        };
         Ok(Self {
             overlay: Arc::clone(overlay),
-            search: Arc::new(Mutex::new(search)),
+            search: Arc::new(Mutex::new(Search::new(options, count, SEARCH)?)),
             store: Arc::clone(store),
         })
     }
@@ -292,7 +268,7 @@ pub struct RecognizeOptions {
 
 /// The state of a search.
 #[derive(Debug)]
-struct Search {
+pub(crate) struct Search {
     /// The document's pages.
     count: u32,
     /// The hits of the page last searched not yet taken.
@@ -307,8 +283,50 @@ struct Search {
 }
 
 impl Search {
+    /// The query.
+    #[cfg(feature = "rendering")]
+    pub(crate) const fn matcher(&self) -> &Matcher {
+        &self.matcher
+    }
+
+    /// The search of `options` in `count` pages for `operation`.
+    ///
+    /// # Errors
+    ///
+    /// As [`compiled`], and [`ErrorCode::InvalidArgument`] for a page past the last.
+    pub(crate) fn new(
+        options: &SearchOptions,
+        count: u32,
+        operation: &'static str,
+    ) -> Result<Self, PdfError> {
+        let (regex, cost) = compiled(options, operation)?;
+        let mut listed = options.pages.clone();
+        if let Some(pages) = listed.as_mut() {
+            if pages.iter().any(|&index| index >= count) {
+                return Err(PdfError::new(ErrorCode::InvalidArgument, operation));
+            }
+            // Taken from the end.
+            pages.sort_unstable_by(|one, other| other.cmp(one));
+            pages.dedup();
+        }
+        #[cfg(not(feature = "rendering"))]
+        drop((regex, cost));
+        Ok(Self {
+            count,
+            found: Found::default(),
+            listed,
+            #[cfg(feature = "rendering")]
+            matcher: Matcher {
+                cost,
+                regex,
+                whole_words: options.whole_words,
+            },
+            next: 0,
+        })
+    }
+
     /// The next page to search, taken.
-    fn page(&mut self) -> Option<u32> {
+    pub(crate) fn page(&mut self) -> Option<u32> {
         if let Some(pages) = self.listed.as_mut() {
             return pages.pop();
         }
@@ -344,6 +362,14 @@ impl Search {
     fn searched(&self, shared: (&Arc<Store>, &Arc<Overlay>), page: u32) -> Result<Found, PdfError> {
         let _: (&Self, _, u32) = (self, shared, page);
         Err(PdfError::new(ErrorCode::CapabilityMissing, SEARCH))
+    }
+
+    /// How many pages it searches, before the first is taken.
+    pub(crate) fn total(&self) -> u64 {
+        self.listed.as_ref().map_or_else(
+            || u64::from(self.count),
+            |pages| u64::try_from(pages.len()).unwrap_or(u64::MAX),
+        )
     }
 }
 
@@ -477,13 +503,14 @@ impl TextSpans {
     }
 }
 
-/// The query of `options` as a regular expression, and the work of a byte its search reads.
+/// The query of `options` as a regular expression, and the work of a byte its search reads, for
+/// `operation`.
 ///
 /// # Errors
 ///
 /// [`ErrorCode::InvalidArgument`] for a query empty or past [`QUERY`] bytes, or a regular expression that does not parse, compiles past 1 MiB or has more than [`GROUPS`] groups.
-fn compiled(options: &SearchOptions) -> Result<(Regex, u64), PdfError> {
-    let invalid = || PdfError::new(ErrorCode::InvalidArgument, SEARCH);
+fn compiled(options: &SearchOptions, operation: &'static str) -> Result<(Regex, u64), PdfError> {
+    let invalid = || PdfError::new(ErrorCode::InvalidArgument, operation);
     let query = &options.query;
     if query.is_empty() || query.len() > QUERY {
         return Err(invalid());

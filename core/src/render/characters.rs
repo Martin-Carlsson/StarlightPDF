@@ -6,7 +6,6 @@ use core::cell::{Cell, RefCell};
 use core::mem;
 use core::ops::ControlFlow;
 
-use crate::PdfError;
 use crate::annotations::css;
 use crate::extract::{Block, BlockUnit};
 use crate::overlay::{Object, Reading};
@@ -30,6 +29,7 @@ use crate::render::text::font::{self, Font};
 use crate::render::{Subject, device, stored};
 use crate::rendering::RenderUsage;
 use crate::store::{Bounds, Held, Objects, work_limit};
+use crate::{ErrorCode, PdfError};
 
 /// Work of a character.
 const GLYPH_WORK: u64 = 256;
@@ -56,6 +56,8 @@ struct Found<'held> {
     recorder: Option<Recorder>,
     /// The characters' styles, where read.
     styles: Option<Styles>,
+    /// The error for text in a font that writes downwards.
+    vertical: ErrorCode,
 }
 
 impl Found<'_> {
@@ -63,7 +65,7 @@ impl Found<'_> {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) where it does not fit.
+    /// [`ErrorCode::BudgetExceeded`] where it does not fit.
     fn add(&mut self, glyph: Glyph, style: usize) -> Result<(), PdfError> {
         let text = u64::try_from(glyph.text.capacity()).unwrap_or(u64::MAX);
         if let Some(styles) = self.styles.as_mut() {
@@ -96,7 +98,7 @@ impl Found<'_> {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) where it does not fit.
+    /// [`ErrorCode::BudgetExceeded`] where it does not fit.
     fn enter(&mut self, at: u64) -> Result<Option<Level>, PdfError> {
         let held = (&mut *self.held, self.operation);
         self.recorder
@@ -116,7 +118,7 @@ impl Found<'_> {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) where it does not fit.
+    /// [`ErrorCode::BudgetExceeded`] where it does not fit.
     fn record(
         &mut self,
         run: &Run<'_, '_>,
@@ -242,7 +244,7 @@ pub(crate) struct Styles {
 ///
 /// # Errors
 ///
-/// [`ErrorCode::NotImplemented`](crate::ErrorCode::NotImplemented) where origins are noted, for a font that writes downwards; [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for a Type 3 font's code without a width and for a font that writes downwards, under strict also where `render` fails and for a font it cannot read; [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object or, under strict, a deviation, [`ErrorCode::Io`](crate::ErrorCode::Io) when the file cannot be read, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`.
+/// `found`'s own for a font that writes downwards; [`ErrorCode::Unsupported`] for a Type 3 font's code without a width, under strict also where `render` fails and for a font it cannot read; [`ErrorCode::Malformed`] for a damaged object or, under strict, a deviation, [`ErrorCode::Io`] when the file cannot be read, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] or [`ErrorCode::StaleHandle`] as `Job::spend`.
 fn codes(
     run: &mut Run<'_, '_>,
     found: &mut Found<'_>,
@@ -259,10 +261,10 @@ fn codes(
     if text::skipped(job, text, &shown)? {
         return Ok(());
     }
-    if found.recorder.is_some() && shown.is_vertical() {
-        return Err(job.unimplemented());
+    if shown.is_vertical() {
+        return Err(PdfError::new(found.vertical, found.operation));
     }
-    if !shown.is_readable() || shown.is_vertical() {
+    if !shown.is_readable() {
         return Err(job.unsupported());
     }
     let texts = shown.texts(run)?;
@@ -344,7 +346,7 @@ fn colour(paint: &Fill, space: &Selected) -> String {
 ///
 /// # Errors
 ///
-/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) under strict where content nests too deep or runs itself, else those of walking it: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed), [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded), [`ErrorCode::Io`](crate::ErrorCode::Io), [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded), [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported), [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
+/// [`ErrorCode::LimitExceeded`] under strict where content nests too deep or runs itself, else those of walking it: [`ErrorCode::Malformed`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Unsupported`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
 fn form(
     run: &mut Run<'_, '_>,
     found: &mut Found<'_>,
@@ -396,7 +398,7 @@ fn form(
 ///
 /// # Errors
 ///
-/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for a Type 3 font's code without a width and for text in a font that writes downwards, under strict also where `render` fails on text and for text in a font it cannot read; [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged page or, under strict, a deviation, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or the work, [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
+/// [`ErrorCode::Unsupported`] for a Type 3 font's code without a width and for text in a font that writes downwards, under strict also where `render` fails on text and for text in a font it cannot read; [`ErrorCode::Malformed`] for a damaged page or, under strict, a deviation, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 pub(crate) fn list(
     target: &Subject<'_>,
     unit: BlockUnit,
@@ -539,11 +541,11 @@ pub(crate) fn real(number: Fixed) -> f64 {
 ///
 /// # Errors
 ///
-/// As [`list`], but [`ErrorCode::NotImplemented`](crate::ErrorCode::NotImplemented) for text in a font that writes downwards, and those of `then`.
+/// As [`list`], but `vertical` for text in a font that writes downwards, and those of `then`.
 pub(crate) fn recorded<T, F>(
     target: &Subject<'_>,
     (bounds, pace): (&Bounds, &Pace<'_>),
-    held: &mut Held,
+    (held, vertical): (&mut Held, ErrorCode),
     then: F,
 ) -> Result<T, PdfError>
 where
@@ -557,6 +559,7 @@ where
         operation: pace.operation,
         recorder: Some(Recorder::default()),
         styles: None,
+        vertical,
     };
     within(target, (bounds, pace), &mut found, |run, walked| {
         let origins = walked.recorder.take().unwrap_or_default().finish();
@@ -568,7 +571,7 @@ where
 ///
 /// # Errors
 ///
-/// As [`codes`], and [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for operands of the wrong count or type.
+/// As [`codes`], and [`ErrorCode::Malformed`] for operands of the wrong count or type.
 fn shown(
     run: &mut Run<'_, '_>,
     found: &mut Found<'_>,
@@ -618,7 +621,7 @@ fn shown(
 ///
 /// # Errors
 ///
-/// As [`codes`] and [`form`], and [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for wrong operands or, under strict, a deviation.
+/// As [`codes`] and [`form`], and [`ErrorCode::Malformed`] for wrong operands or, under strict, a deviation.
 fn step(
     run: &mut Run<'_, '_>,
     frame: &mut Frame<'_, '_>,
@@ -748,6 +751,7 @@ where
         operation: pace.operation,
         recorder: None,
         styles: styled.then(Styles::default),
+        vertical: ErrorCode::Unsupported,
     };
     within(target, (bounds, pace), &mut found, |run, walked| {
         let blocks = mem::take(&mut walked.blocks);

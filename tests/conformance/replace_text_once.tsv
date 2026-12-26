@@ -1,0 +1,6 @@
+# operation	arguments	expected
+# replace_text as replace_text.tsv says. What is replaced is not searched again
+# Courier, 6 wide a character in 10 points
+replace_text	-	text=aaa	font=Courier	font_size=10	replace	query=a	replacement=aa	read=blocks	unit=Line	3 U+0061+U+0061+U+0061+U+0061+U+0061+U+0061 0 0 36 10.52
+# Nor what it makes with the text beside it
+replace_text	-	text=abb	font=Courier	font_size=10	replace	query=ab	replacement=a	read=blocks	unit=Line	1 U+0061+U+0062 0 0 12 10.52

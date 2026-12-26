@@ -30,6 +30,8 @@ mod optimize;
 mod redact;
 #[path = "conformance/render.rs"]
 mod render;
+#[path = "conformance/replace.rs"]
+mod replace;
 #[path = "conformance/search.rs"]
 mod search;
 #[path = "conformance/sfnt.rs"]
@@ -620,7 +622,7 @@ fn call(operation: &str, args: &[&str], expected: &str) -> Result<String, String
     }
     if matches!(
         operation,
-        "add_font" | "draw_path" | "draw_text" | "edit_text" | "stamp"
+        "add_font" | "draw_path" | "draw_text" | "edit_text" | "replace_text" | "stamp"
     ) {
         let (&relative, rest) = args
             .split_first()
@@ -628,6 +630,7 @@ fn call(operation: &str, args: &[&str], expected: &str) -> Result<String, String
         return match operation {
             "add_font" => fonts::call(relative, rest, expected),
             "edit_text" => edit::call(relative, rest, expected),
+            "replace_text" => replace::call(relative, rest, expected),
             "stamp" => stamp::call(relative, rest, expected),
             _ => draw::call(operation, relative, rest, expected),
         };

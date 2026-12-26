@@ -57,7 +57,7 @@ pub(super) struct Context<'cx> {
     /// The `StructParent` keys of the forms whose text changes.
     pub elements: Vec<i64>,
     /// The objects of the fonts to draw in, once used.
-    pub fonts: Vec<Option<ObjectId>>,
+    pub fonts: &'cx mut Vec<Option<ObjectId>>,
     /// What the edit holds of the memory budget, beside which its text is held.
     pub held: &'cx Held,
     /// What holds `direct`.

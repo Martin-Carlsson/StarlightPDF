@@ -1,0 +1,22 @@
+# operation	arguments	expected
+# replace_text as replace_text.tsv says. A page search or edit_text fails on fails the call with the same code
+# search: second-page-fails.pdf of search.tsv, whose page 1 is in a vertical font; where search has no such page, nothing fails
+replace_text	tests/corpus/search/second-page-fails.pdf	query=A	replacement=A	Unsupported
+replace_text	tests/corpus/search/second-page-fails.pdf	query=A	replacement=A	pages=0	1
+# ISO 32000-2:2020, 9.6.2.1: text-widths-absent.pdf's font lacks Widths: Malformed under strict, as text.tsv has it
+replace_text	tests/corpus/redact/text-widths-absent.pdf	strict	query=A	replacement=A	Malformed
+# Content longer than the 10 bytes allowed
+replace_text	tests/corpus/edit/fox.pdf	decoded_limit=10	query=fox	replacement=box	LimitExceeded
+# edit_text: edit_refused.tsv describes failures-scripts.pdf, The and a letter on each of three lines, 40 apart. The second's is right to
+#   left; the first's, of 5 wide, is replaced though it needs shaping, and the others, without a match, do not matter
+replace_text	tests/corpus/edit/failures-scripts.pdf	query=The	replacement=on	NotImplemented
+replace_text	tests/corpus/edit/failures-scripts.pdf	query=\u0915	replacement=on	read=search	find=The on	1 0 U+0054+U+0068+U+0065+U+0020+U+006F+U+006E 20 22 28 10
+# Right to left, then a script that needs shaping, in replacement, though the fallback font has it
+replace_text	tests/corpus/edit/fox.pdf	add=tests/corpus/fonts/scripts.ttf	query=quick	replacement=\u05d0	fallback=SLScripts-Regular	NotImplemented
+replace_text	tests/corpus/edit/fox.pdf	add=tests/corpus/fonts/scripts.ttf	query=quick	replacement=\u0915	fallback=SLScripts-Regular	Unsupported
+# No font has A, a fallback that is no font, though no character needs it, and a control character but U+000A
+replace_text	tests/corpus/edit/fox.pdf	query=quick	replacement=A	Unsupported
+replace_text	tests/corpus/edit/fox.pdf	query=quick	replacement=box	fallback=Arial	NotImplemented
+replace_text	tests/corpus/edit/fox.pdf	query=quick	replacement=on\u0009box	InvalidArgument
+# Two lines of a paragraph to wrap again share a baseline, as edit_refused.tsv has it
+replace_text	-	text=The quick brown fox	x=20	y=20	add=tests/corpus/edit/fox.ttf	font=SLFox-Regular	font_size=10	then	text=fox	x=20	y=32	font=SLFox-Regular	font_size=10	then	text=jumps	x=79	y=32	font=SLFox-Regular	font_size=10	replace	query=quick brown	replacement=brown fox	Unsupported

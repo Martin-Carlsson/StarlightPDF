@@ -2,6 +2,7 @@
 import { UNITS, listed as blocksOf } from "./blocks.mjs";
 import { DRAWS, WHOLE, attempt, number, prepared, request, resaved, unescaped } from "./draw.mjs";
 import { values } from "./fonts.mjs";
+import { listed as hitsOf } from "./search.mjs";
 import { STRING, contentTokens, formAt, isOperator, renderedImage, same } from "./redact.mjs";
 import { missing, shownAt } from "./render.mjs";
 import { listed as spansOf } from "./text.mjs";
@@ -47,11 +48,13 @@ const CASE = new Map(
   /** @type {[string, (text: string) => unknown][]} */ ([
     ["at", String],
     ["except", listOf((item) => area(places(item)), ";", false)],
+    ["find", unescaped],
     ["fit", (value) => integer(value, U32)],
     ["index", (value) => integer(value, U32)],
+    ["page_count", (value) => integer(value, U32)],
     ["page_height", real],
     ["page_width", real],
-    ["read", oneOf(["blocks", "marked", "object", "pixels", "render", "text"])],
+    ["read", oneOf(["blocks", "marked", "object", "pixels", "render", "search", "text"])],
     // Takes no value.
     ["reading_order", oneOf([])],
     ["unit", oneOf(UNITS)],
@@ -74,11 +77,12 @@ const EDIT = new Map(
   ]),
 );
 /** What each key without a value means. @type {Map<string, unknown>} */
-const FLAGS = new Map([...WHOLE, ["reading_order", true]]);
+export const FLAGS = new Map([...WHOLE, ["reading_order", true]]);
 /** What only a `read=` of the case takes, which `object` and `blocks` need. */
 const NEEDS = /** @type {const} */ ([
   ["at", "object", true],
   ["except", "pixels", false],
+  ["find", "search", true],
   ["fit", "render", false],
   ["readingOrder", "text", false],
   ["unit", "blocks", true],
@@ -86,31 +90,37 @@ const NEEDS = /** @type {const} */ ([
 /** The entries of a property list that `read=marked` gives. */
 const PROPERTIES = ["MCID", "ActualText", "E"];
 /** The save options of an incremental save. */
-const INCREMENTAL = new Map([["mode", "Incremental"]]);
+export const INCREMENTAL = new Map([["mode", "Incremental"]]);
 
-/** What `args` ask of the PDF at `path`, or `-`. @type {(path: string, args: string[]) => Request} */
-function requested(path, args) {
+/**
+ * What `args` ask of the PDF at `path`, or `-`: any draws, then after `word` the edits, of `options`, `flags` the keys
+ * without a value.
+ * @type {(path: string, args: string[], word?: string, options?: Grammar, flags?: Map<string, unknown>) => Request}
+ */
+export function requested(path, args, word = "edit", options = EDIT, flags = FLAGS) {
   /** @type {(arg: string) => boolean} */
   const opens = (arg) => OPEN.has(arg.split("=")[0] ?? "");
   const opening = parse(args.filter(opens), OPEN, []);
-  const at = args.indexOf("edit");
+  const at = args.indexOf(word);
   /** @type {Map<string, unknown>} */
   const asked = new Map();
-  /** @type {(given: string[], options: Grammar | undefined) => Map<string, unknown>[]} */
-  const parts = (given, options = new Map()) =>
+  /** @type {(given: string[], own: Grammar | undefined, bare: Map<string, unknown>) => Map<string, unknown>[]} */
+  const parts = (given, own = new Map(), bare) =>
     request(
       given.filter((arg) => !opens(arg)),
-      options,
-      FLAGS,
+      own,
+      bare,
       CASE,
       asked,
     ).draws;
-  const draws = at < 0 ? [] : parts(args.slice(0, at), DRAWS.get("draw_text"));
-  const edits = parts(args.slice(at + 1), EDIT);
+  const draws = at < 0 ? [] : parts(args.slice(0, at), DRAWS.get("draw_text"), FLAGS);
+  const edits = parts(args.slice(at + 1), options, flags);
   if (
     at === 0 ||
     NEEDS.some(([key, way, needed]) => (asked.get("read") === way ? needed && !asked.has(key) : asked.has(key))) ||
-    (path === "-" ? asked.has("index") : asked.has("pageHeight") || asked.has("pageWidth"))
+    (path === "-"
+      ? asked.has("index") && !asked.has("pageCount")
+      : ["pageCount", "pageHeight", "pageWidth"].some((key) => asked.has(key)))
   ) {
     throw new Error("bad arguments");
   }
@@ -118,7 +128,7 @@ function requested(path, args) {
 }
 
 /** What `step`, named `way`, gives; its failure as a plain error, so that no expected code matches it. @type {<T>(api: Api, way: string, step: () => Promise<T>) => Promise<T>} */
-async function sure(api, way, step) {
+export async function sure(api, way, step) {
   try {
     return await step();
   } catch (error) {
@@ -129,20 +139,22 @@ async function sure(api, way, step) {
 }
 
 /**
- * The PDF at `path`, or for `-` a new document of one page, with the draws made on its page, for a new document or after
+ * The PDF at `path`, or for `-` a new document of `page_count=` pages, with the draws made on its page, for a new document or after
  * a draw saved and opened again. Without rendering a draw must fail `CapabilityMissing` and leaves the page as it was.
  * @type {(api: Api, environment: Environment, path: string, request: Request) => Promise<Document>}
  */
-async function begun(api, environment, path, { asked, draws, opening }) {
+export async function begun(api, environment, path, { asked, draws, opening }) {
   const blank = path === "-";
   /** @type {Document} */
   let document;
   if (blank) {
     document = await api.Document.create(await policyOf(api, opening));
-    await document.insertBlankPage({
-      ...(asked.has("pageHeight") ? { height: /** @type {number} */ (asked.get("pageHeight")) } : {}),
-      ...(asked.has("pageWidth") ? { width: /** @type {number} */ (asked.get("pageWidth")) } : {}),
-    });
+    for (let made = 0; made < Number(asked.get("pageCount") ?? 1); made += 1) {
+      await document.insertBlankPage({
+        ...(asked.has("pageHeight") ? { height: /** @type {number} */ (asked.get("pageHeight")) } : {}),
+        ...(asked.has("pageWidth") ? { width: /** @type {number} */ (asked.get("pageWidth")) } : {}),
+      });
+    }
   } else {
     document = await open(api, await api.Source.fromBytes(await environment.bytes(path)), opening);
   }
@@ -191,7 +203,7 @@ export async function editText(api, environment, args, expected) {
     throw new Error("takes a path");
   }
   const asking = requested(path, rest);
-  const { asked, edits, opening } = asking;
+  const { asked, edits } = asking;
   const index = indexOf(asked);
   const [document, page] = await sure(api, "before the edit", async () => {
     const made = await begun(api, environment, path, asking);
@@ -208,6 +220,15 @@ export async function editText(api, environment, args, expected) {
   for (const edit of edits) {
     await edited(api, environment, document, page, edit, expected);
   }
+  return readSaved(api, document, asking, before, expected);
+}
+
+/**
+ * What `read=` of the request gives of `document` saved, whose page rendered as `before` before the edits, alike after a
+ * rewrite and an incremental save.
+ * @type {(api: Api, document: Document, request: Request, before: Image | undefined, expected: string) => Promise<string>}
+ */
+export async function readSaved(api, document, { asked, opening }, before, expected) {
   const strict = new Map([...opening].filter(([key]) => ["cmaps", "password"].includes(key)));
   strict.set("strict", "");
   /** @type {(way: string, saving: Map<string, string>) => Promise<string>} */
@@ -240,6 +261,8 @@ async function shown(api, saved, asked, before, expected) {
       return same(api, before, saved, index, /** @type {Area[]} */ (asked.get("except") ?? []), expected);
     case "render":
       return shownAt(api, saved, index, /** @type {number | undefined} */ (asked.get("fit")), expected);
+    case "search":
+      return hitsOf(saved.search({ query: /** @type {string} */ (asked.get("find")) }));
     case "text": {
       const spans = await spansOf(await saved.page({ index }), asked.has("readingOrder"));
       // A subset tag but the corpus files' own (ISO 32000-2:2020, 9.9.2).

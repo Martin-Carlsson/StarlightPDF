@@ -33,6 +33,7 @@ FUZZ = {
     "fuzz-rebuild",
     "fuzz-redact",
     "fuzz-render",
+    "fuzz-replace",
     "fuzz-save",
     "fuzz-save-2",
     "fuzz-save-3",
@@ -449,7 +450,7 @@ class AreasTest(unittest.TestCase):
     def test_corpus_file_a_fuzz_target_compiles_in(self) -> None:
         """A corpus file a fuzz target compiles in selects the areas building it."""
         cases = {
-            "tests/corpus/edit/fox.ttf": {"fuzz", "fuzz-edit"},
+            "tests/corpus/edit/fox.ttf": {"fuzz", "fuzz-edit", "fuzz-replace"},
             "tests/corpus/render/font-cff.cff": {"fuzz", "fuzz-2", "fuzz-fonts-2"},
             "tests/corpus/render/font-truetype.ttf": {
                 "fuzz",

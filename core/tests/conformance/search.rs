@@ -50,15 +50,14 @@ pub(crate) fn call(
         return render::without_rendering(operation, error, expected);
     }
     found.extend(error.map(|failure| failed(&failure, expected)));
-    Ok(if found.is_empty() {
-        String::from("none")
-    } else {
-        found.join(";")
-    })
+    Ok(listed(&found))
 }
 
 /// The hits of `options` in `document`, each as [`shown`] gives it, and the failure that ended them, if any.
-fn hits(document: &Document, options: &SearchOptions) -> (Vec<String>, Option<PdfError>) {
+pub(crate) fn hits(
+    document: &Document,
+    options: &SearchOptions,
+) -> (Vec<String>, Option<PdfError>) {
     let found = match document.search(options) {
         Ok(found) => found,
         Err(error) => return (Vec::new(), Some(error)),
@@ -70,6 +69,15 @@ fn hits(document: &Document, options: &SearchOptions) -> (Vec<String>, Option<Pd
             Ok(None) => return (all, None),
             Err(error) => return (all, Some(error)),
         }
+    }
+}
+
+/// `found`, `;`-separated, or `none`.
+pub(crate) fn listed(found: &[String]) -> String {
+    if found.is_empty() {
+        String::from("none")
+    } else {
+        found.join(";")
     }
 }
 

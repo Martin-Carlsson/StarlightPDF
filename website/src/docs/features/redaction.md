@@ -207,5 +207,5 @@ Fails with:
 - An added mark has no appearance.
 - Document-level data stays. Clear the info dictionary with
   [`Document.set_info_dictionary`](/docs/features/metadata); `Document.sanitize` exists in Rust only and fails
-  `NotImplemented`, as does `Document.replace_text`. [`Page.edit_text`](/docs/features/text#pageedit_text) changes text
-  without removing the old for good.
+  `NotImplemented`. [`Page.edit_text`](/docs/features/text#pageedit_text) and
+  [`Document.replace_text`](/docs/features/text#documentreplace_text) change text without removing the old for good.
