@@ -91,16 +91,20 @@ def walked(document: starlightpdf.Document, start: Obj, path: str) -> Obj | None
 
 
 def entries(document: starlightpdf.Document, index: int, paths: str) -> str:
-    """Return the values at `paths` of the one font page `index` names.
+    """Return the `values` at `paths` of the one font page `index` names."""
+    return values(document, named(document, index), paths)
+
+
+def values(document: starlightpdf.Document, start: Obj, paths: str) -> str:
+    """Return the values at `paths` from `start`.
 
     `none` where nothing is, `dictionary` for one or a stream, else the syntax, a
     subset tag as `TAG+`; two tags that differ are a fault.
     """
-    font = named(document, index)
     tags = set()
     shown = []
     for path in paths.split(","):
-        value = walked(document, font, path)
+        value = walked(document, start, path)
         if value is None:
             shown.append("none")
         elif isinstance(value, dict):

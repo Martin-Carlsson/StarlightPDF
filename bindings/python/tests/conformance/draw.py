@@ -29,6 +29,7 @@ from conformance import (
     policy_of,
     real_number,
     reopen,
+    save,
     source,
     tokens,
     turned,
@@ -261,27 +262,33 @@ TEXT_VALUES: dict[str, Callable[[str], object]] = {
 }
 
 
-def saved(document: starlightpdf.Document) -> bytes | None:
-    """Save `document` with default options; None when that fails."""
+def saved(document: starlightpdf.Document, mode: str = "") -> bytes | None:
+    """Save `document` in any `mode`; None when that fails."""
     sink = starlightpdf.Sink.in_memory()
     try:
-        document.save(sink)
+        save(document, sink, {"mode": mode} if mode else {})
     except starlightpdf.PdfError:
         return None
     return sink.take_bytes()
 
 
 def attempt(
-    document: starlightpdf.Document, expected: str, call: Callable[[], None]
+    document: starlightpdf.Document,
+    expected: str,
+    call: Callable[[], None],
+    modes: tuple[str, ...] = ("",),
 ) -> None:
-    """Draw by `call`; where `expected` is a code, a failed one must change nothing."""
+    """Draw by `call`; where `expected` is a code, a failed one must change nothing.
+
+    That is what `document` saves in each of `modes`.
+    """
     code = expected.isascii() and expected.isalpha()
-    before = saved(document) if code else None
+    before = [saved(document, mode) for mode in modes] if code else []
     try:
         call()
     except starlightpdf.PdfError as error:
-        if code and saved(document) != before:
-            msg = f"failing with {error.code}, the draw changed the document"
+        if code and [saved(document, mode) for mode in modes] != before:
+            msg = f"failing with {error.code}, the call changed the document"
             raise ValueError(msg) from error
         raise
 
@@ -307,25 +314,29 @@ def read(
     `artifact`; `font`, `fonts` and `program`: as `entries`, `held` and `program`; else
     `ok`.
     """
-    way = given.get("read", "ok")
-    strict = {"strict": ""}
+    characters = {"index": str(index), "unit": "Character"}
+    reads: dict[str, Callable[[starlightpdf.Document], str]] = {
+        "ok": lambda _: "ok",
+        "render": lambda kept: shown_at(kept, index, render_options(given), expected),
+        "blocks": lambda kept: blocks(kept, characters, lambda: None),
+        "matrix": lambda kept: image_read(kept, index, "matrix"),
+        "artifact": lambda kept: artifact(kept, index),
+        "font": lambda kept: entries(kept, index, given["at"]),
+        "fonts": held,
+        "program": lambda kept: program(kept, index, finds(given["find"])),
+    }
+    return resaved(document, mode, {"strict": ""}, reads[given.get("read", "ok")])
+
+
+def resaved(
+    document: starlightpdf.Document,
+    mode: str,
+    strict: dict[str, str],
+    seen: Callable[[starlightpdf.Document], str],
+) -> str:
+    """Save in any `mode`, reopen with `strict`; what `seen` gives, without warnings."""
     reopened = reopen(twice(document, {"mode": mode} if mode else {}, strict), strict)
-    value = "ok"
-    if way == "render":
-        value = shown_at(reopened, index, render_options(given), expected)
-    elif way == "blocks":
-        characters = {"index": str(index), "unit": "Character"}
-        value = blocks(reopened, characters, lambda: None)
-    elif way == "matrix":
-        value = image_read(reopened, index, way)
-    elif way == "artifact":
-        value = artifact(reopened, index)
-    elif way == "font":
-        value = entries(reopened, index, given["at"])
-    elif way == "fonts":
-        value = held(reopened)
-    elif way == "program":
-        value = program(reopened, index, finds(given["find"]))
+    value = seen(reopened)
     found = warnings(reopened, {})
     if found != "none":
         msg = f"warnings: {found}"

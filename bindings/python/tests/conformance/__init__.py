@@ -686,7 +686,7 @@ def edit_number(text: str) -> float:
     return float(text)
 
 
-def edit(key: str, text: str) -> tuple[int, Callable[[starlightpdf.Page], None]]:
+def page_edit(key: str, text: str) -> tuple[int, Callable[[starlightpdf.Page], None]]:
     """Read the page edit `key=text`: a page index and the edit of that page.
 
     `rotate_by=I@D` and `set_rotation=I@D` take degrees, `signed` for `rotate_by`,
@@ -838,7 +838,7 @@ VALUES: dict[str, Callable[[str], object]] = {
     "optimizations": all_of(OPTIMIZATIONS),
     "page": sheet,
     "pages": functools.partial(integers, most=U32),
-    **{key: functools.partial(edit, key) for key in EDITS},
+    **{key: functools.partial(page_edit, key) for key in EDITS},
     "prefix": hex_bytes,
     "quads": reals,
     "recipients": functools.partial(hex_bytes, empty=True),
@@ -1253,7 +1253,7 @@ def turned(document: starlightpdf.Document, options: list[str]) -> None:
         key, _, value = arg.partition("=")
         if key not in EDITS:
             continue
-        index, change = edit(key, value)
+        index, change = page_edit(key, value)
         before = document.has_changes
         shown = document.page(index=index)
         try:
