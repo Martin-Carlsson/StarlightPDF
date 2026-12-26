@@ -14,6 +14,7 @@ import { addFont } from "./conformance/fonts.mjs";
 import { fields } from "./conformance/forms.mjs";
 import { attempt, draw, number, read as readDrawn, stamp } from "./conformance/draw.mjs";
 import { editText } from "./conformance/edit.mjs";
+import { replaceText } from "./conformance/replace.mjs";
 import { search } from "./conformance/search.mjs";
 import { sign } from "./conformance/sign.mjs";
 import { signatures } from "./conformance/signatures.mjs";
@@ -1859,6 +1860,7 @@ async function check(api, environment, operation, args, expected) {
       "edit_text",
       "header_version",
       "insert_blank_page",
+      "replace_text",
       "stamp",
     ].includes(operation)
   ) {
@@ -1906,6 +1908,8 @@ async function check(api, environment, operation, args, expected) {
       actual = await draw(api, environment, operation, args, expected);
     } else if (operation === "edit_text") {
       actual = await editText(api, environment, args, expected);
+    } else if (operation === "replace_text") {
+      actual = await replaceText(api, environment, args, expected);
     } else if (operation === "stamp") {
       actual = await stamp(api, environment, args, expected);
     } else if (args.length === 1 && args[0] !== undefined) {

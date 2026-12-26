@@ -127,11 +127,11 @@ match "redact".parse::<AnnotationKind>() {
 
 Implement these to bring your own input, output or progress.
 
-| Trait                 | Module     | Method                                                                                                  | Used by                                                               |
-| --------------------- | ---------- | ------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
-| `ReadAt: Send + Sync` | `input`    | `read_at(&self, offset: u64, buffer: &mut [u8]) -> io::Result<usize>`, `size(&self) -> io::Result<u64>` | `Source::from_read_at`                                                |
-| `Append: Send + Sync` | `output`   | `append(&self, bytes: &[u8]) -> io::Result<()>`                                                         | `Sink::from_append`                                                   |
-| `Progress: Sync`      | `progress` | `update(&self, done: u64, total: u64) -> bool`                                                          | `save`, `render`, `apply_redactions`, `impose`, `stamp`, `convert_to` |
+| Trait                 | Module     | Method                                                                                                  | Used by                                                                               |
+| --------------------- | ---------- | ------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| `ReadAt: Send + Sync` | `input`    | `read_at(&self, offset: u64, buffer: &mut [u8]) -> io::Result<usize>`, `size(&self) -> io::Result<u64>` | `Source::from_read_at`                                                                |
+| `Append: Send + Sync` | `output`   | `append(&self, bytes: &[u8]) -> io::Result<()>`                                                         | `Sink::from_append`                                                                   |
+| `Progress: Sync`      | `progress` | `update(&self, done: u64, total: u64) -> bool`                                                          | `save`, `render`, `apply_redactions`, `impose`, `stamp`, `convert_to`, `replace_text` |
 
 `read_at` returns the count read, 0 at the end. An `io::Error`'s kind becomes the `PdfError`'s `io_cause`. `update` returning `false` cancels; a `total` of 0 means not yet known.
 

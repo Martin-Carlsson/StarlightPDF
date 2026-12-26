@@ -130,6 +130,7 @@ function unloaded<K extends Name>(name: K, arg: Signatures[K][0], why: string): 
     policy: "ResourcePolicy.create",
     prepareSignature: "Document.prepareSignature",
     render: "Page.render",
+    replaceText: "Document.replaceText",
     rotateBy: "Page.rotateBy",
     rotation: "Page.rotation",
     save: "Document.save",
@@ -875,6 +876,21 @@ export interface EditTextOptions {
   readonly width?: number;
   readonly x?: number;
   readonly y?: number;
+}
+
+/** Options for `Document.replaceText`. */
+export interface ReplaceTextOptions {
+  readonly caseSensitive?: boolean;
+  /** Fonts, named as `DrawTextOptions.font`, tried in order for characters the match's font lacks. */
+  readonly fallback?: readonly string[];
+  /** Unset all, empty none. */
+  readonly pages?: readonly number[];
+  readonly query?: string;
+  /** `query` is a regular expression, its groups filling `$1` or `$name` in `replacement`; `$$` is `$`. */
+  readonly regex?: boolean;
+  /** Unset or empty removes each match. */
+  readonly replacement?: string;
+  readonly wholeWords?: boolean;
 }
 
 /** Options for `Document.stamp`; sizes in points of the displayed page. */
@@ -1678,6 +1694,20 @@ export class Document {
       ),
     );
     return newPendingSignature(pending);
+  }
+
+  /**
+   * Replaces each match of `query`, one over several lines as one, as `Page.editText` does; how many. All or nothing.
+   * Calls `progress` on this thread for each page and rethrows what it throws. On a page's main thread, `progress`
+   * needs cross-origin isolation. Without rendering fails `CapabilityMissing`.
+   */
+  async replaceText(progress: Progress | null = null, options: ReplaceTextOptions = {}): Promise<number> {
+    const thrown: unknown[] = [];
+    const [made, transfer] = progress === null ? [null, []] : await passed(progress, thrown, "Document.replaceText");
+    return rethrown(
+      thrown,
+      call("replaceText", { document: handles.get(this) ?? 0, options, progress: made }, transfer),
+    );
   }
 
   /**
