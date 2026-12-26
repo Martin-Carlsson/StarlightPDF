@@ -11,6 +11,7 @@ mod colour;
 pub(crate) mod convert;
 mod coverage;
 mod data;
+pub(crate) mod edit;
 pub(crate) mod fill;
 pub(crate) mod fixed;
 mod function;

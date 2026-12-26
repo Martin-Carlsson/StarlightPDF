@@ -23,6 +23,8 @@ pub(crate) struct Stage {
     objects: BTreeMap<u32, (u16, Object)>,
     /// What [`Self::undo`] sets: the bytes then, and by number each object set since, as it was.
     past: Option<Past>,
+    /// How many numbers it took.
+    reserved: u32,
 }
 
 impl Stage {
@@ -43,7 +45,7 @@ impl Stage {
         } else {
             None
         };
-        let id = job.overlay.reserve()?;
+        let id = self.reserve(job)?;
         self.set(job, id, object)?;
         if let Some(found) = key {
             let _old: Option<ObjectId> = self.made.insert(found, id);
@@ -81,6 +83,22 @@ impl Stage {
     /// [`Self::undo`] is not needed any more.
     pub(crate) fn keep(&mut self) {
         self.past = None;
+    }
+
+    /// A new number, for an object added or made as it is committed.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when numbers run out.
+    pub(crate) fn reserve(&mut self, job: &Job<'_>) -> Result<ObjectId, PdfError> {
+        let id = job.overlay.reserve()?;
+        self.reserved = self.reserved.saturating_add(1);
+        Ok(id)
+    }
+
+    /// How many numbers it took.
+    pub(crate) const fn reserved(&self) -> u32 {
+        self.reserved
     }
 
     /// The bytes more that fit within the decoded limit.

@@ -9,7 +9,6 @@ use core::ops::ControlFlow;
 use crate::PdfError;
 use crate::annotations::css;
 use crate::extract::{Block, BlockUnit};
-use crate::objects::ObjectId;
 use crate::overlay::{Object, Reading};
 use crate::page::display::{self, SCALE};
 use crate::page::tree;
@@ -92,17 +91,17 @@ impl Found<'_> {
         Ok(())
     }
 
-    /// Where origins are noted, enters the content of the form `id`, drawn by the operation at
-    /// `at`; what [`Self::leave`] takes.
+    /// Where origins are noted, enters the content of the form the operation at `at` draws; what
+    /// [`Self::leave`] takes.
     ///
     /// # Errors
     ///
     /// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) where it does not fit.
-    fn enter(&mut self, at: u64, id: Option<ObjectId>) -> Result<Option<Level>, PdfError> {
+    fn enter(&mut self, at: u64) -> Result<Option<Level>, PdfError> {
         let held = (&mut *self.held, self.operation);
         self.recorder
             .as_mut()
-            .map(|recorder| recorder.enter((at, id), held))
+            .map(|recorder| recorder.enter(at, held))
             .transpose()
     }
 
@@ -381,7 +380,7 @@ fn form(
     let matrix = data::matrix(job, owner, b"Matrix")?.then(&run.state.matrix);
     let opened = data::open(job, &mut run.caches.streams, &stream)?;
     let active = id.map(|number| (number, "8.10.1"));
-    let outer = found.enter(at, id)?;
+    let outer = found.enter(at)?;
     let walked = interpret::enter(run, (matrix, listed.as_ref()), (active, 1), |inside| {
         if found.styles.is_some() {
             interpret::retint(inside)?;

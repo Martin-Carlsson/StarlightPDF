@@ -141,8 +141,6 @@ struct Line {
 /// A line of [`Groups`].
 #[derive(Clone, Copy)]
 pub(crate) struct LineGroup {
-    /// Where its words' boxes start and end along `direction`, from the origin of displayed space.
-    pub along: [Fixed; 2],
     /// How far across `direction`, downwards, it lies from the origin of displayed space.
     pub baseline: Fixed,
     /// Its direction as displayed, one long.
@@ -153,8 +151,6 @@ pub(crate) struct LineGroup {
     pub leading: [usize; 2],
     /// Its characters' most common font size as displayed.
     pub size: Fixed,
-    /// The point on its baseline where it starts, as displayed.
-    pub start: Point,
     /// The blanks after its last word, first and past the last; all of its blanks where a
     /// character is read from the right.
     pub trailing: [usize; 2],
@@ -470,7 +466,7 @@ fn directed(
 }
 
 /// The length of `point` along `axis`.
-fn dot(point: Point, axis: Point) -> Fixed {
+pub(crate) fn dot(point: Point, axis: Point) -> Fixed {
     point
         .across
         .times(axis.across)
@@ -678,21 +674,12 @@ pub(crate) fn groups(
         let rest = later.get(..later.iter().take_while(own).count());
         let trailing = blank(job, rest.unwrap_or_default(), &mut made.blanks, scratch)?;
         let direction = found.frames.get(line.class).copied().unwrap_or(EAST);
-        let lower = math::turned(direction);
-        let coordinate = |along: Fixed, across: Fixed| {
-            line.along[0].times(along).plus(line.baseline.times(across))
-        };
         let group = LineGroup {
-            along: line.along,
             baseline: line.baseline,
             direction,
             items: [start, made.items.len()],
             leading,
             size: line.size,
-            start: Point {
-                across: coordinate(direction.across, lower.across),
-                down: coordinate(direction.down, lower.down),
-            },
             trailing,
         };
         push(job, scratch, &mut made.lines, group)?;
@@ -1010,7 +997,12 @@ fn paragraphs(
 /// # Errors
 ///
 /// [`ErrorCode::BudgetExceeded`] where it does not fit.
-fn push<T>(job: &Job<'_>, held: &mut Held, items: &mut Vec<T>, item: T) -> Result<(), PdfError> {
+pub(crate) fn push<T>(
+    job: &Job<'_>,
+    held: &mut Held,
+    items: &mut Vec<T>,
+    item: T,
+) -> Result<(), PdfError> {
     held.reserve(items, 1, job.objects.operation())?;
     items.push(item);
     Ok(())
@@ -1147,7 +1139,7 @@ fn same(one: Fixed, other: Fixed) -> bool {
 /// # Errors
 ///
 /// As [`Job::spend`].
-fn sort<T, K, F>(job: &Job<'_>, items: &mut [T], key: F) -> Result<(), PdfError>
+pub(crate) fn sort<T, K, F>(job: &Job<'_>, items: &mut [T], key: F) -> Result<(), PdfError>
 where
     K: Ord,
     F: FnMut(&T) -> K,

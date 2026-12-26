@@ -775,6 +775,16 @@ impl Overlay {
         }
     }
 
+    /// Gives back the `count` numbers [`Self::reserve`] gave from `first` on, for objects not added;
+    /// not where others were given among them or since.
+    #[cfg(feature = "rendering")]
+    pub(crate) fn give_back(&self, first: u32, count: u32) {
+        let mut edits = self.edits();
+        if first.checked_add(count) == Some(edits.next) {
+            edits.next = first;
+        }
+    }
+
     /// Whether object `number` is changed, added or imported here, or given by the view.
     pub(crate) fn holds(&self, number: u32) -> bool {
         if self.view.is_some() {

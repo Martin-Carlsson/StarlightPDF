@@ -15,6 +15,7 @@ use crate::embedding::{Added, Codes};
 use crate::font_program::Program;
 use crate::font_program::encoding::{Base, ansi_code};
 use crate::font_program::script;
+use crate::objects::ObjectId;
 use crate::overlay::{Object, Overlay, fonts};
 use crate::render::latin;
 use crate::store::{Objects, work_limit};
@@ -55,7 +56,7 @@ enum Face {
 }
 
 /// A font text is drawn in.
-struct Font {
+pub(crate) struct Font {
     /// What it draws with.
     face: Face,
     /// Its name.
@@ -63,13 +64,24 @@ struct Font {
 }
 
 impl Font {
+    /// Its dictionary, where it is a standard font.
+    pub(crate) fn dictionary(&self) -> Option<Object> {
+        if self.is_added() {
+            return None;
+        }
+        let named = |(key, value): (&str, &str)| (key.into(), Object::Name(value.into()));
+        let mut entries = STANDARD.map(named).to_vec();
+        entries.insert(2, named(("BaseFont", &self.name)));
+        Some(Object::Dictionary(entries))
+    }
+
     /// The glyph of `character`, in the font at `index`, its code put in `codes` where the font was
     /// added; none where it lacks it.
     ///
     /// # Errors
     ///
     /// As [`File::check`](crate::embedding::File::check) and [`Added::code`].
-    fn glyph(
+    pub(crate) fn glyph(
         &self,
         objects: Objects<'_>,
         character: char,
@@ -104,12 +116,26 @@ impl Font {
         }
     }
 
+    /// Whether it was added.
+    pub(crate) const fn is_added(&self) -> bool {
+        matches!(self.face, Face::Added(_))
+    }
+
+    /// Its name.
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
+
     /// The font `name` names: one added, else a standard Latin one.
     ///
     /// # Errors
     ///
     /// [`ErrorCode::NotImplemented`] for another.
-    fn named(overlay: &Overlay, name: &str, operation: &'static str) -> Result<Self, PdfError> {
+    pub(crate) fn named(
+        overlay: &Overlay,
+        name: &str,
+        operation: &'static str,
+    ) -> Result<Self, PdfError> {
         let face = if let Some(added) = fonts::find(overlay, name) {
             Face::Added(Box::new(added))
         } else {
@@ -131,18 +157,16 @@ impl Font {
     ///
     /// [`ErrorCode::StaleHandle`] for an added font not embedded, else as [`Overlay::add`].
     fn object(&self, overlay: &Overlay, operation: &'static str) -> Result<Object, PdfError> {
-        match self.face {
-            Face::Added(_) => fonts::find(overlay, &self.name)
-                .and_then(|added| added.ids().first().copied())
-                .ok_or_else(|| PdfError::new(ErrorCode::StaleHandle, operation)),
-            Face::Standard(_) => {
-                let named = |(key, value): (&str, &str)| (key.into(), Object::Name(value.into()));
-                let mut entries = STANDARD.map(named).to_vec();
-                entries.insert(2, named(("BaseFont", &self.name)));
-                overlay.add(Object::Dictionary(entries), operation)
-            }
-        }
-        .map(Object::Reference)
+        self.dictionary()
+            .map_or_else(
+                || {
+                    fonts::find(overlay, &self.name)
+                        .and_then(|added| added.ids().first().copied())
+                        .ok_or_else(|| PdfError::new(ErrorCode::StaleHandle, operation))
+                },
+                |entries| overlay.add(entries, operation),
+            )
+            .map(Object::Reference)
     }
 
     /// How far below and above the baseline its characters' boxes reach, [`EM`] units an em.
@@ -195,15 +219,15 @@ impl Font {
 
 /// A character laid out.
 #[derive(Clone, Copy)]
-struct Glyph {
+pub(crate) struct Glyph {
     /// Its code in its font.
-    code: u16,
+    pub code: u16,
     /// Its font's index.
-    font: u32,
+    pub font: u32,
     /// What it is.
-    part: Part,
+    pub part: Part,
     /// Its advance, [`EM`] units an em.
-    units: i64,
+    pub units: i64,
 }
 
 /// Where text goes, in fixed point.
@@ -264,7 +288,7 @@ impl Metrics {
 
 /// What a character is to a line.
 #[derive(Clone, Copy, Eq, PartialEq)]
-enum Part {
+pub(crate) enum Part {
     /// A line feed.
     Feed,
     /// Any other.
@@ -392,10 +416,10 @@ impl Writer {
             })
             .collect();
         let start = if parts.is_empty() { "ET" } else { "/" };
-        let drawn: Vec<(&str, &Codes)> = text
+        let drawn: Vec<(&str, &Codes, Option<ObjectId>)> = text
             .codes
             .iter()
-            .filter_map(|(index, codes)| Some((self.fonts.get(*index)?.name.as_str(), codes)))
+            .filter_map(|(index, codes)| Some((self.fonts.get(*index)?.name.as_str(), codes, None)))
             .collect();
         append(
             page,
@@ -531,7 +555,7 @@ impl Writer {
         let added = line.glyphs.iter().any(|glyph| {
             font(glyph)
                 .and_then(|index| self.fonts.get(index))
-                .is_some_and(|found| matches!(found.face, Face::Added(_)))
+                .is_some_and(Font::is_added)
         });
         // `Tw` widens no code of two bytes (9.3.3): what follows a space is placed instead.
         let [spacing, gap] = if added { [0, wider] } else { [wider, 0] };
@@ -622,7 +646,7 @@ pub(super) fn draw(page: &Page, options: &DrawTextOptions) -> Result<(), PdfErro
 }
 
 /// The font name `given`, Helvetica where empty.
-pub(super) const fn named(given: &str) -> &str {
+pub(crate) const fn named(given: &str) -> &str {
     if given.is_empty() { "Helvetica" } else { given }
 }
 

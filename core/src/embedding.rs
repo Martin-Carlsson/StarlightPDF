@@ -156,6 +156,15 @@ impl Added {
         }
     }
 
+    /// This, its first object `reserved` where given and it has none.
+    pub(crate) fn numbered(&self, reserved: Option<ObjectId>) -> Self {
+        let mut added = self.clone();
+        if added.ids.is_empty() {
+            added.ids.extend(reserved);
+        }
+        added
+    }
+
     /// Its objects as [`Self::ids`] lists them, of the `glyphs` drawn (9.7.4, 9.7.6.1, 9.8.1).
     ///
     /// # Errors

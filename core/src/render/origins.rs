@@ -5,7 +5,6 @@ use alloc::rc::Rc;
 use core::mem;
 
 use crate::PdfError;
-use crate::objects::ObjectId;
 use crate::overlay::Object;
 use crate::render::data;
 use crate::render::geometry::{Matrix, Point};
@@ -21,8 +20,6 @@ const CODE: usize = 4;
 pub(crate) struct Call {
     /// Where its `Do` operation, operand first, begins in the content that draws it.
     pub at: u64,
-    /// The form's stream.
-    pub form: Option<ObjectId>,
     /// The call whose content draws it; none for the page's.
     pub within: Option<usize>,
 }
@@ -50,21 +47,12 @@ struct Named {
 pub(crate) struct Origin {
     /// Its code, with its advance.
     pub code: Code,
-    /// Its place among the codes its operator shows.
-    pub index: usize,
     /// Its code's bytes, then zeros.
     pub padded: [u8; CODE],
     /// Where the text matrix puts it: e and f.
     pub place: Point,
     /// Its operator, in [`Origins::shows`].
     pub show: usize,
-}
-
-impl Origin {
-    /// Its code's bytes.
-    pub(crate) fn bytes(&self) -> &[u8] {
-        self.padded.get(..self.code.length).unwrap_or_default()
-    }
 }
 
 /// Where a page's characters come from.
@@ -76,17 +64,6 @@ pub(crate) struct Origins {
     pub of: Vec<Origin>,
     /// The operators that show a character, in order.
     pub shows: Vec<Show>,
-}
-
-impl Origins {
-    /// The text matrix at `origin`, one of these.
-    pub(crate) fn matrix(&self, origin: &Origin) -> Option<Matrix> {
-        let [aa, bb, cc, dd, _, _] = self.shows.get(origin.show)?.text.terms;
-        let Point { across, down } = origin.place;
-        Some(Matrix {
-            terms: [aa, bb, cc, dd, across, down],
-        })
-    }
 }
 
 /// Notes origins as content is walked.
@@ -146,7 +123,6 @@ impl Recorder {
         held.reserve(&mut origins.of, 1, operation)?;
         origins.of.push(Origin {
             code: *code,
-            index: self.codes,
             padded: kept,
             place: Point { across, down },
             show: origins.shows.len().saturating_sub(1),
@@ -160,14 +136,14 @@ impl Recorder {
         (self.at, self.codes) = (at, 0);
     }
 
-    /// Enters the content of `form`, drawn by the operation at `at`; what [`Self::leave`] takes.
+    /// Enters the content of the form the operation at `at` draws; what [`Self::leave`] takes.
     ///
     /// # Errors
     ///
     /// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) where it does not fit.
     pub(crate) fn enter(
         &mut self,
-        (at, form): (u64, Option<ObjectId>),
+        at: u64,
         (held, operation): (&mut Held, &'static str),
     ) -> Result<Level, PdfError> {
         let calls = &mut self.origins.calls;
@@ -178,7 +154,6 @@ impl Recorder {
         };
         calls.push(Call {
             at,
-            form,
             within: self.level.call,
         });
         Ok(mem::replace(&mut self.level, inner))

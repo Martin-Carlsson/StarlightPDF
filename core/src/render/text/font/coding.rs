@@ -24,13 +24,6 @@ pub(crate) struct Coded {
     pub given: [u8; 4],
 }
 
-impl Coded {
-    /// Its bytes.
-    pub(crate) fn bytes(&self) -> &[u8] {
-        self.given.get(..self.code.length).unwrap_or_default()
-    }
-}
-
 /// The code of `font` that reads as `character` alone and has a glyph: of several the shortest,
 /// then the lowest; none for U+FFFD, which stands for no character. Found once a character.
 ///

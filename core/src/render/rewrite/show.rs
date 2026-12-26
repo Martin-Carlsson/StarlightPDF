@@ -10,6 +10,9 @@ use crate::syntax::write_string;
 /// widths were added up.
 pub(crate) const DIGITS: u32 = 3;
 
+/// Fraction digits of a gap that moves nothing after it by what a render shows.
+pub(crate) const EXACT: u32 = 10;
+
 /// What shows text: the strings and moves of `TJ` arrays, and what is between arrays.
 #[derive(Clone)]
 pub(crate) enum Piece {
@@ -46,8 +49,9 @@ pub(crate) const fn spacing(settings: &Settings, code: &Code) -> Fixed {
     }
 }
 
-/// `pieces` as `TJ` arrays, moves next to each other added up, and what is between.
-pub(crate) fn written(pieces: &[Piece]) -> String {
+/// `pieces` as `TJ` arrays, moves next to each other added up and written to `digits` fraction digits,
+/// and what is between.
+pub(crate) fn written(pieces: &[Piece], digits: u32) -> String {
     let mut merged: Vec<Piece> = Vec::new();
     for piece in pieces.iter().cloned() {
         match (merged.last_mut(), piece) {
@@ -71,7 +75,7 @@ pub(crate) fn written(pieces: &[Piece]) -> String {
         within = !between;
         match piece {
             Piece::Between(text) => out.push_str(&text),
-            Piece::Move(moved) => number::rounded(&mut out, moved, DIGITS),
+            Piece::Move(moved) => number::rounded(&mut out, moved, digits),
             Piece::Shown(bytes) => write_string(&mut out, &bytes),
         }
     }

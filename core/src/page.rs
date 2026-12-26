@@ -14,7 +14,7 @@ pub(crate) mod path;
 mod scale;
 pub(crate) mod stamp;
 #[cfg(feature = "rendering")]
-mod text;
+pub(crate) mod text;
 pub(crate) mod tree;
 
 use alloc::collections::BTreeMap;
@@ -598,8 +598,6 @@ impl Page {
     /// Replaces or restyles the text whose characters' centers lie in a box, keeping its look and
     /// place in the content; a paragraph of several lines wraps again between its edges.
     ///
-    /// Not implemented: fails with [`ErrorCode::NotImplemented`].
-    ///
     /// Right-to-left and vertical text is not implemented. A box holding no character, or a control
     /// character other than U+000A in `text`, is [`ErrorCode::InvalidArgument`]; a new character no
     /// font has, or of a script that needs shaping, [`ErrorCode::Unsupported`]. A failure changes
@@ -612,13 +610,19 @@ impl Page {
         /// The operation.
         const EDIT: &str = "Page::edit_text";
         self.overlay.ensure_open(EDIT)?;
-        let _: &EditTextOptions = options;
         #[cfg(feature = "rendering")]
         {
-            Err(PdfError::new(ErrorCode::NotImplemented, EDIT))
+            let mut held = self.store.hold(0, EDIT)?;
+            let target = Subject {
+                id: self.id,
+                overlay: &self.overlay,
+                store: &self.store,
+            };
+            render::edit::apply(&target, options, &mut held)
         }
         #[cfg(not(feature = "rendering"))]
         {
+            let _: &EditTextOptions = options;
             Err(PdfError::new(ErrorCode::CapabilityMissing, EDIT))
         }
     }

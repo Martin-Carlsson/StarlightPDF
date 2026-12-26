@@ -63,12 +63,12 @@ pub(super) fn draw(page: &Page, options: &DrawPathOptions) -> Result<(), PdfErro
 }
 
 /// Whether `paint` is a gradient.
-pub(super) fn is_gradient(paint: &str) -> bool {
+pub(crate) fn is_gradient(paint: &str) -> bool {
     paint.starts_with("linear-gradient(") || paint.starts_with("radial-gradient(")
 }
 
 /// `value` in fixed point; `None` past [`FARTHEST`] or not finite.
-pub(super) fn measured(value: f64) -> Option<i128> {
+pub(crate) fn measured(value: f64) -> Option<i128> {
     fixed(value).filter(|units| units.saturating_abs() <= FARTHEST)
 }
 

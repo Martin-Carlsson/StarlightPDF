@@ -15,7 +15,7 @@ use crate::render::redact::marks::Marks;
 use crate::render::redact::walk::{self, Context, Ink, Mode};
 use crate::render::redact::{cut, mesh};
 use crate::render::rewrite::content::Edit;
-use crate::render::rewrite::show::{Piece, backward, spacing, written};
+use crate::render::rewrite::show::{DIGITS, Piece, backward, spacing, written};
 use crate::render::rewrite::stage::Stage;
 use crate::render::stroke::Join;
 use crate::render::text::font::{Code, THOUSAND};
@@ -129,7 +129,7 @@ impl Left {
             let _moved: Option<Piece> = self.pieces.pop();
             found = true;
         }
-        found.then(|| written(&self.pieces))
+        found.then(|| written(&self.pieces, DIGITS))
     }
 }
 
@@ -505,7 +505,7 @@ pub(super) fn show(
         return Ok(outcome);
     }
     if left.less || outcome.removed || (begins && outcome.closed != Some(false)) {
-        outcome.text = Some(written(&left.pieces));
+        outcome.text = Some(written(&left.pieces, DIGITS));
     }
     if marks.is_some() && outcome.closed.is_some() && !gap.is_open() {
         outcome.tail = left.tail(gap, (at, &run.state.text, vertical));
