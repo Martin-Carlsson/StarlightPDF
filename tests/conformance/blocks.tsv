@@ -402,3 +402,34 @@ blocks_bytes	tests/corpus/blocks/flat.pdf	index=0	unit=Word	U+0041+U+0042 20 100
 blocks_file	tests/corpus/blocks/flat.pdf	index=0	unit=Word	U+0041+U+0042 20 100 10 0;U+0042+U+0041 35 100 10 0;U+0041+U+0042 20 115 10 0
 blocks_bytes	tests/corpus/blocks/flat.pdf	index=0	unit=Paragraph	U+0041+U+0042+U+0020+U+0042+U+0041+U+0020+U+0041+U+0042 20 100 25 15
 blocks_file	tests/corpus/blocks/flat.pdf	index=0	unit=Paragraph	U+0041+U+0042+U+0020+U+0042+U+0041+U+0020+U+0041+U+0042 20 100 25 15
+# UAX #9 (Unicode 16.0), rtl-*.pdf: text as read, whose display (L1, L2) at the line's direction is the order shown, left
+#   to right. The direction is right-to-left where more than half of the line's strong characters are of class R or AL.
+# rtl-word.pdf shows U+05DD U+05D5 U+05DC U+05E9: characters as shown, the line reversed (I1, L2).
+blocks_bytes	tests/corpus/blocks/rtl-word.pdf	index=0	unit=Character	U+05DD 20 92 5 10;U+05D5 25 92 5 10;U+05DC 30 92 5 10;U+05E9 35 92 5 10
+blocks_file	tests/corpus/blocks/rtl-word.pdf	index=0	unit=Character	U+05DD 20 92 5 10;U+05D5 25 92 5 10;U+05DC 30 92 5 10;U+05E9 35 92 5 10
+blocks_bytes	tests/corpus/blocks/rtl-word.pdf	index=0	unit=Line	U+05E9+U+05DC+U+05D5+U+05DD 20 92 20 10
+blocks_file	tests/corpus/blocks/rtl-word.pdf	index=0	unit=Line	U+05E9+U+05DC+U+05D5+U+05DD 20 92 20 10
+# rtl-mixed.pdf: abc, a Hebrew word, def, 6 L to 4 R, left-to-right; 123 left of the word, right-to-left: digits, EN, keep
+#   their order at level 2 (I2, L2).
+blocks_bytes	tests/corpus/blocks/rtl-mixed.pdf	index=0	unit=Line	U+0061+U+0062+U+0063+U+0020+U+05E9+U+05DC+U+05D5+U+05DD+U+0020+U+0064+U+0065+U+0066 20 42 60 10;U+05E9+U+05DC+U+05D5+U+05DD+U+0020+U+0031+U+0032+U+0033 20 92 40 10
+blocks_file	tests/corpus/blocks/rtl-mixed.pdf	index=0	unit=Line	U+0061+U+0062+U+0063+U+0020+U+05E9+U+05DC+U+05D5+U+05DD+U+0020+U+0064+U+0065+U+0066 20 42 60 10;U+05E9+U+05DC+U+05D5+U+05DD+U+0020+U+0031+U+0032+U+0033 20 92 40 10
+# rtl-order.pdf: a word, abc 123, a word, 8 R to 3 L: 123 after abc is L (W7), so with its space (N1) one run at level 2
+#   (I2); 123 abc would show the same, and the run shown is kept. 2-1 left of Arabic: digits after AL are AN (W2), level 2,
+#   the hyphen between them neutral (W6), then R (N1), level 1, so read 1-2. ab, a word, cd: 4 R of 8, not more than half,
+#   left-to-right.
+blocks_bytes	tests/corpus/blocks/rtl-order.pdf	index=0	unit=Line	U+05E9+U+05DC+U+05D5+U+05DD+U+0020+U+0061+U+0062+U+0063+U+0020+U+0031+U+0032+U+0033+U+0020+U+05E2+U+05D5+U+05DC+U+05DD 20 42 85 10;U+0639+U+0631+U+0628+U+064A+U+0020+U+0031+U+002D+U+0032 20 92 40 10;U+0061+U+0062+U+0020+U+05E9+U+05DC+U+05D5+U+05DD+U+0020+U+0063+U+0064 20 142 50 10
+blocks_file	tests/corpus/blocks/rtl-order.pdf	index=0	unit=Line	U+05E9+U+05DC+U+05D5+U+05DD+U+0020+U+0061+U+0062+U+0063+U+0020+U+0031+U+0032+U+0033+U+0020+U+05E2+U+05D5+U+05DC+U+05DD 20 42 85 10;U+0639+U+0631+U+0628+U+064A+U+0020+U+0031+U+002D+U+0032 20 92 40 10;U+0061+U+0062+U+0020+U+05E9+U+05DC+U+05D5+U+05DD+U+0020+U+0063+U+0064 20 142 50 10
+# rtl-lines.pdf: two lines of two words, 20 to 40 and 45 to 65, 15 apart, one paragraph: each line's right word is read first.
+blocks_bytes	tests/corpus/blocks/rtl-lines.pdf	index=0	unit=Word	U+05E9+U+05DC+U+05D5+U+05DD 45 42 20 10;U+05E2+U+05D5+U+05DC+U+05DD 20 42 20 10;U+05E2+U+05D5+U+05DC+U+05DD 45 57 20 10;U+05E9+U+05DC+U+05D5+U+05DD 20 57 20 10
+blocks_file	tests/corpus/blocks/rtl-lines.pdf	index=0	unit=Word	U+05E9+U+05DC+U+05D5+U+05DD 45 42 20 10;U+05E2+U+05D5+U+05DC+U+05DD 20 42 20 10;U+05E2+U+05D5+U+05DC+U+05DD 45 57 20 10;U+05E9+U+05DC+U+05D5+U+05DD 20 57 20 10
+blocks_bytes	tests/corpus/blocks/rtl-lines.pdf	index=0	unit=Paragraph	U+05E9+U+05DC+U+05D5+U+05DD+U+0020+U+05E2+U+05D5+U+05DC+U+05DD+U+0020+U+05E2+U+05D5+U+05DC+U+05DD+U+0020+U+05E9+U+05DC+U+05D5+U+05DD 20 42 45 25
+blocks_file	tests/corpus/blocks/rtl-lines.pdf	index=0	unit=Paragraph	U+05E9+U+05DC+U+05D5+U+05DD+U+0020+U+05E2+U+05D5+U+05DC+U+05DD+U+0020+U+05E2+U+05D5+U+05DC+U+05DD+U+0020+U+05E9+U+05DC+U+05D5+U+05DD 20 42 45 25
+blocks_bytes	tests/corpus/blocks/rtl-lines.pdf	index=0	unit=Column	U+05E9+U+05DC+U+05D5+U+05DD+U+0020+U+05E2+U+05D5+U+05DC+U+05DD+U+0020+U+05E2+U+05D5+U+05DC+U+05DD+U+0020+U+05E9+U+05DC+U+05D5+U+05DD 20 42 45 25
+blocks_file	tests/corpus/blocks/rtl-lines.pdf	index=0	unit=Column	U+05E9+U+05DC+U+05D5+U+05DD+U+0020+U+05E2+U+05D5+U+05DC+U+05DD+U+0020+U+05E2+U+05D5+U+05DC+U+05DD+U+0020+U+05E9+U+05DC+U+05D5+U+05DD 20 42 45 25
+# rtl-forms.pdf: Arabic presentation forms, AL, reversed, keep the characters ToUnicode maps (ISO 32000-2:2020, 9.10.3).
+blocks_bytes	tests/corpus/blocks/rtl-forms.pdf	index=0	unit=Line	U+FECB+U+FEAE+U+FE91+U+FEF2 20 92 20 10
+blocks_file	tests/corpus/blocks/rtl-forms.pdf	index=0	unit=Line	U+FECB+U+FEAE+U+FE91+U+FEF2 20 92 20 10
+# rtl-solve.pdf: 2 L, 2 R, left-to-right: the only order UAX #9 (W1 to W7, N1, N2, I1, L2) displays as shown, found by trying
+#   every level of every character.
+blocks_bytes	tests/corpus/blocks/rtl-solve.pdf	index=0	unit=Line	U+0061+U+002C+U+0024+U+0024+U+05B0+U+0024+U+05B0+U+05B0+U+002C+U+002B+U+0024+U+05D0+U+0024+U+0661+U+002C+U+0031+U+05B0+U+0661+U+0024+U+05B0+U+05B0+U+0024+U+05B0+U+05B0+U+002C+U+05D0+U+0061 20 92 135 10
+blocks_file	tests/corpus/blocks/rtl-solve.pdf	index=0	unit=Line	U+0061+U+002C+U+0024+U+0024+U+05B0+U+0024+U+05B0+U+05B0+U+002C+U+002B+U+0024+U+05D0+U+0024+U+0661+U+002C+U+0031+U+05B0+U+0661+U+0024+U+05B0+U+05B0+U+0024+U+05B0+U+05B0+U+002C+U+05D0+U+0061 20 92 135 10

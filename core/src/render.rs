@@ -2,6 +2,7 @@
 //! each band replays the content (ISO 32000-2:2020, 8, 9, 11, 12.5).
 
 pub(crate) mod allocate;
+mod bidi;
 mod blend;
 pub(crate) mod characters;
 mod codec;
