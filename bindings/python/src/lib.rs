@@ -54,7 +54,7 @@ use starlightpdf::arrange::{
     ImposeOptions, InsertBlankPageOptions, InsertPagesOptions, SplitOptions,
 };
 use starlightpdf::document::{CreateOptions, OpenOptions, PageOptions, SaveOptions};
-use starlightpdf::drawing::{DrawImageOptions, DrawPathOptions, DrawTextOptions};
+use starlightpdf::drawing::{DrawImageOptions, DrawPathOptions, DrawTextOptions, EditTextOptions};
 use starlightpdf::edit::{ApplyRedactionsOptions, StampOptions};
 use starlightpdf::extract::{BlocksOptions, ConvertToOptions, SearchOptions, TextOptions};
 use starlightpdf::fonts::AddFontOptions;
@@ -2217,6 +2217,28 @@ impl Page {
         });
         py.detach(|| self.0.draw_text(None, &options))
             .into_py_result()
+    }
+
+    /// Replaces or restyles the text in the box `x`, `y`, `width`, `height`, in points from the top-left; `None` keeps
+    /// what the text has.
+    ///
+    /// # Errors
+    ///
+    /// A `TypeError` for an unknown keyword or a value of the wrong type; else a `PdfError` from [`page::Page::edit_text`]: [`ErrorCode::NotImplemented`] for another font, a gradient or text not left to right, [`ErrorCode::InvalidArgument`] for a colour or number not valid, a box holding no character or a control character, [`ErrorCode::Unsupported`] for a character the fonts lack or that needs shaping, [`ErrorCode::CapabilityMissing`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
+    #[pyo3(signature = (**keywords))]
+    fn edit_text(&self, py: Python<'_>, keywords: Option<Bound<'_, PyDict>>) -> PyResult<()> {
+        let options = keywords!(keywords, |given, key| EditTextOptions {
+            color: given.get(key, None)?,
+            fallback: given.get(key, Vec::new())?,
+            font: given.get(key, None)?,
+            font_size: given.get(key, None)?,
+            height: given.get(key, 0.0_f64)?,
+            text: given.get(key, None)?,
+            width: given.get(key, 0.0_f64)?,
+            x: given.get(key, 0.0_f64)?,
+            y: given.get(key, 0.0_f64)?,
+        });
+        py.detach(|| self.0.edit_text(&options)).into_py_result()
     }
 
     /// The page object's id.

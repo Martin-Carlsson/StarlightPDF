@@ -49,7 +49,7 @@ use starlightpdf::arrange::{
     ImposeOptions, InsertBlankPageOptions, InsertPagesOptions, SplitOptions,
 };
 use starlightpdf::document::{CloseOptions, CreateOptions, OpenOptions, PageOptions, SaveOptions};
-use starlightpdf::drawing::{DrawImageOptions, DrawPathOptions, DrawTextOptions};
+use starlightpdf::drawing::{DrawImageOptions, DrawPathOptions, DrawTextOptions, EditTextOptions};
 use starlightpdf::edit::{ApplyRedactionsOptions, StampOptions};
 use starlightpdf::extract::{BlocksOptions, ConvertToOptions, SearchOptions, TextOptions};
 use starlightpdf::fonts::AddFontOptions;
@@ -1345,6 +1345,27 @@ impl Page {
             y: real(options, key)?.unwrap_or_default(),
         });
         self.0.draw_text(None, &made).map_err(|error| to_js(&error))
+    }
+
+    /// Replaces or restyles the text in a box, with the `EditTextOptions` fields of `options`.
+    ///
+    /// # Errors
+    ///
+    /// The core's, as details; a `TypeError` for a wrong option.
+    #[wasm_bindgen(js_name = editText)]
+    pub fn edit_text(&self, options: &JsValue) -> Result<(), JsValue> {
+        let made = options!(|key| EditTextOptions {
+            color: text(options, key)?,
+            fallback: strings(options, key)?,
+            font: text(options, key)?,
+            font_size: real(options, key)?,
+            height: real(options, key)?.unwrap_or_default(),
+            text: text(options, key)?,
+            width: real(options, key)?.unwrap_or_default(),
+            x: real(options, key)?.unwrap_or_default(),
+            y: real(options, key)?.unwrap_or_default(),
+        });
+        self.0.edit_text(&made).map_err(|error| to_js(&error))
     }
 
     /// The page's object.

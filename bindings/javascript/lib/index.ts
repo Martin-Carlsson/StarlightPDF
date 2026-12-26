@@ -99,6 +99,7 @@ function unloaded<K extends Name>(name: K, arg: Signatures[K][0], why: string): 
     drawPath: "Page.drawPath",
     drawText: "Page.drawText",
     droppedWarnings: "Document.droppedWarnings",
+    editText: "Page.editText",
     encryption: "Document.encryption",
     fieldInfo: "Field.info",
     fields: "Document.fields",
@@ -858,6 +859,24 @@ export interface DrawTextOptions {
   readonly y?: number;
 }
 
+/** Options for `Page.editText`; the box in points from the top-left of the displayed page. */
+export interface EditTextOptions {
+  /** `#rgb`, `#rrggbb` or `device-cmyk()`; unset keeps it, empty black. */
+  readonly color?: string;
+  /** Fonts, named as `font`, tried in order for new characters their font lacks. */
+  readonly fallback?: readonly string[];
+  /** A font as `DrawTextOptions.font` names it; unset keeps it, empty Helvetica. */
+  readonly font?: string;
+  /** Unset keeps it. */
+  readonly fontSize?: number;
+  readonly height?: number;
+  /** The new text, U+000A starting a line; unset keeps the old, empty removes it. */
+  readonly text?: string;
+  readonly width?: number;
+  readonly x?: number;
+  readonly y?: number;
+}
+
 /** Options for `Document.stamp`; sizes in points of the displayed page. */
 export interface StampOptions {
   /** Unset: `Center`. */
@@ -1395,6 +1414,11 @@ export class Page {
   /** Draws text in `layer`; no layer can exist yet. Without rendering fails `CapabilityMissing`. */
   async drawText(_layer: null = null, options: DrawTextOptions = {}): Promise<void> {
     return call("drawText", { options, page: handles.get(this) ?? 0 });
+  }
+
+  /** Replaces or restyles the text whose characters' centres lie in a box. Without rendering fails `CapabilityMissing`. */
+  async editText(options: EditTextOptions = {}): Promise<void> {
+    return call("editText", { options, page: handles.get(this) ?? 0 });
   }
 
   /** The page's object. */

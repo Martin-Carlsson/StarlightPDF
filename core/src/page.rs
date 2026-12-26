@@ -24,6 +24,7 @@ use alloc::sync::Arc;
 use crate::annotations::{self, AddAnnotationOptions, Annotation, Annotations};
 use crate::drawing::{
     DrawBarcodeOptions, DrawChartOptions, DrawImageOptions, DrawPathOptions, DrawTextOptions,
+    EditTextOptions,
 };
 use crate::extract::{Blocks, BlocksOptions, Tables, TablesOptions, TextOptions, TextSpans};
 use crate::forms::{AddFieldOptions, Field};
@@ -591,6 +592,34 @@ impl Page {
             let _: Option<&Layer> = layer;
             let _: &DrawTextOptions = options;
             Err(PdfError::new(ErrorCode::CapabilityMissing, DRAW))
+        }
+    }
+
+    /// Replaces or restyles the text whose characters' centers lie in a box, keeping its look and
+    /// place in the content; a paragraph of several lines wraps again between its edges.
+    ///
+    /// Not implemented: fails with [`ErrorCode::NotImplemented`].
+    ///
+    /// Right-to-left and vertical text is not implemented. A box holding no character, or a control
+    /// character other than U+000A in `text`, is [`ErrorCode::InvalidArgument`]; a new character no
+    /// font has, or of a script that needs shaping, [`ErrorCode::Unsupported`]. A failure changes
+    /// nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotImplemented`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::CapabilityMissing`] without rendering built in, [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
+    pub fn edit_text(&self, options: &EditTextOptions) -> Result<(), PdfError> {
+        /// The operation.
+        const EDIT: &str = "Page::edit_text";
+        self.overlay.ensure_open(EDIT)?;
+        let _: &EditTextOptions = options;
+        #[cfg(feature = "rendering")]
+        {
+            Err(PdfError::new(ErrorCode::NotImplemented, EDIT))
+        }
+        #[cfg(not(feature = "rendering"))]
+        {
+            Err(PdfError::new(ErrorCode::CapabilityMissing, EDIT))
         }
     }
 

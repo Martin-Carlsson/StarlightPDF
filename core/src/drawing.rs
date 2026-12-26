@@ -284,6 +284,30 @@ pub struct DrawTextOptions {
     pub y: f64,
 }
 
+/// Options for [`Page::edit_text`](crate::page::Page::edit_text); `None` keeps what the text has.
+#[derive(Clone, Debug, Default)]
+#[non_exhaustive]
+pub struct EditTextOptions {
+    /// A [color](crate::drawing#colors); empty: black.
+    pub color: Option<String>,
+    /// [Font names](crate::fonts#font-names) tried in order for each new character its font lacks.
+    pub fallback: Vec<String>,
+    /// A [font name](crate::fonts#font-names); empty: Helvetica.
+    pub font: Option<String>,
+    /// Points; a paragraph's baseline distance scales with it.
+    pub font_size: Option<f64>,
+    /// The box's height.
+    pub height: f64,
+    /// The new text, U+000A starting a line; empty: removes the old.
+    pub text: Option<String>,
+    /// The box's width.
+    pub width: f64,
+    /// The box's left edge.
+    pub x: f64,
+    /// The box's top edge.
+    pub y: f64,
+}
+
 /// Which areas a fill paints (ISO 32000-2:2020, 8.5.3.3).
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[non_exhaustive]
