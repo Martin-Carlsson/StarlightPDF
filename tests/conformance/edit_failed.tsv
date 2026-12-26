@@ -1,2 +1,10 @@
 # operation	arguments	expected
 # edit_text as edit_text.tsv says. A failed call leaves the page unchanged
+# The runner compares what the document saves before and after the edit that fails. No font here has U+4E2D, the last character:
+#   after 40 words, after one a fallback font had to be embedded for, and in the second of two paragraphs
+edit_text	tests/corpus/edit/fox.pdf	x=20	y=22	width=67	height=22	text=The brown quick fox jumps The brown quick fox jumps The brown quick fox jumps The brown quick fox jumps The brown quick fox jumps The brown quick fox jumps The brown quick fox jumps The brown quick fox jumps\u4e2d	Unsupported
+edit_text	tests/corpus/edit/fox.pdf	add=tests/corpus/fonts/sans.ttf	x=20	y=22	width=67	height=22	text=The brown quick A fox jumps\u4e2d	fallback=SLSans-Regular,Helvetica	Unsupported
+edit_text	tests/corpus/edit/fox.pdf	x=20	y=22	width=67	height=72	text=The brown quick fox jumps\nThe brown quick fox jumps\u4e2d	Unsupported
+# After an edit that succeeds, the second changes nothing; the first stays, so the box it emptied holds no character
+edit_text	tests/corpus/edit/fox.pdf	x=20	y=22	width=67	height=22	text=The brown quick fox jumps	then	x=20	y=72	width=67	height=22	text=The brown quick fox jumps\u4e2d	Unsupported
+edit_text	tests/corpus/edit/fox.pdf	x=20	y=22	width=67	height=22	text=	then	x=20	y=22	width=67	height=22	text=The brown quick fox jumps	InvalidArgument

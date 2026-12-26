@@ -1,3 +1,21 @@
 # operation	arguments	expected
 # edit_text as edit_text.tsv says. NotImplemented: right-to-left characters and vertical fonts (ISO 32000-2:2020, 9.7.5);
 #   Unsupported: characters that need shaping
+# failures-scripts.pdf, 200 by 200, shows in 10 points The and U+0915, U+05D0 or U+0627 from 20, 170, 40 apart, 23 wide: tops 22,
+#   62 and 102. UAX #9, 3.2: of class R, then AL, in the box, and in its paragraph beside the box, which ends at The
+edit_text	tests/corpus/edit/failures-scripts.pdf	x=20	y=62	width=23	height=10	text=The	NotImplemented
+edit_text	tests/corpus/edit/failures-scripts.pdf	x=20	y=102	width=23	height=10	text=The	NotImplemented
+edit_text	tests/corpus/edit/failures-scripts.pdf	x=20	y=62	width=15	height=10	text=fox	NotImplemented
+# In text, though the fallback font has it
+edit_text	tests/corpus/edit/fox.pdf	add=tests/corpus/fonts/scripts.ttf	x=20	y=22	width=67	height=22	text=The brown quick fox jumps \u05d0	fallback=SLScripts-Regular	NotImplemented
+edit_text	tests/corpus/edit/fox.pdf	add=tests/corpus/fonts/scripts.ttf	x=20	y=22	width=67	height=22	text=The brown quick fox jumps \u0627	fallback=SLScripts-Regular	NotImplemented
+# U+0915, Devanagari, new, though the fallback font, the font set or the text's own font has it
+edit_text	tests/corpus/edit/fox.pdf	add=tests/corpus/fonts/scripts.ttf	x=20	y=22	width=67	height=22	text=The brown quick fox jumps \u0915	fallback=SLScripts-Regular	Unsupported
+edit_text	tests/corpus/edit/fox.pdf	add=tests/corpus/fonts/scripts.ttf	x=20	y=22	width=67	height=22	text=\u0915	font=SLScripts-Regular	Unsupported
+edit_text	tests/corpus/edit/failures-scripts.pdf	x=20	y=22	width=23	height=10	text=The \u0915\u0915	Unsupported
+# Kept, it is not refused, nor are the characters right to left of other paragraphs
+edit_text	tests/corpus/edit/failures-scripts.pdf	x=20	y=22	width=23	height=10	text=moon \u0915	ok
+# failures-vertical.pdf shows fox jumps from 20, 170 and, from 150, 100, a glyph in a font of Identity-V, which runs down (9.7.5.2):
+#   its box, then that of fox jumps, as no text of such a page is read
+edit_text	tests/corpus/edit/failures-vertical.pdf	x=140	y=90	width=20	height=30	text=fox	NotImplemented
+edit_text	tests/corpus/edit/failures-vertical.pdf	x=20	y=22	width=40	height=10	text=fox	NotImplemented

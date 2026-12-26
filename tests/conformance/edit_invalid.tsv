@@ -1,3 +1,39 @@
 # operation	arguments	expected
 # edit_text as edit_text.tsv says. InvalidArgument: a bad box, one holding no character, a control character but U+000A; font,
 #   font_size, color and fallback as draw_text fails on them
+# Each number of the box negative, where the same area given the other way round holds the paragraph, not finite, and past the
+#   1,000,000 draw_text takes
+edit_text	tests/corpus/edit/fox.pdf	x=-1	y=22	width=88	height=22	text=The brown quick fox jumps	InvalidArgument
+edit_text	tests/corpus/edit/fox.pdf	x=20	y=-1	width=67	height=45	text=The brown quick fox jumps	InvalidArgument
+edit_text	tests/corpus/edit/fox.pdf	x=87	y=22	width=-67	height=22	text=The brown quick fox jumps	InvalidArgument
+edit_text	tests/corpus/edit/fox.pdf	x=20	y=44	width=67	height=-22	text=The brown quick fox jumps	InvalidArgument
+edit_text	tests/corpus/edit/fox.pdf	x=NaN	y=22	width=67	height=22	text=The brown quick fox jumps	InvalidArgument
+edit_text	tests/corpus/edit/fox.pdf	x=20	y=NaN	width=67	height=22	text=The brown quick fox jumps	InvalidArgument
+edit_text	tests/corpus/edit/fox.pdf	x=20	y=22	width=NaN	height=22	text=The brown quick fox jumps	InvalidArgument
+edit_text	tests/corpus/edit/fox.pdf	x=20	y=22	width=67	height=NaN	text=The brown quick fox jumps	InvalidArgument
+edit_text	tests/corpus/edit/fox.pdf	x=Infinity	y=22	width=67	height=22	text=The brown quick fox jumps	InvalidArgument
+edit_text	tests/corpus/edit/fox.pdf	x=20	y=Infinity	width=67	height=22	text=The brown quick fox jumps	InvalidArgument
+edit_text	tests/corpus/edit/fox.pdf	x=20	y=22	width=Infinity	height=22	text=The brown quick fox jumps	InvalidArgument
+edit_text	tests/corpus/edit/fox.pdf	x=20	y=22	width=67	height=Infinity	text=The brown quick fox jumps	InvalidArgument
+edit_text	tests/corpus/edit/fox.pdf	x=20	y=22	width=1000001	height=22	text=The brown quick fox jumps	InvalidArgument
+# A box beside the text, and one over the first line's top 4 of 10, which holds no character's centre
+edit_text	tests/corpus/edit/fox.pdf	x=150	y=22	width=67	height=22	text=The brown quick fox jumps	InvalidArgument
+edit_text	tests/corpus/edit/fox.pdf	x=20	y=22	width=67	height=4	text=The brown quick fox jumps	InvalidArgument
+# Unicode 16.0, 4.5, General_Category Cc: a tab, a carriage return, U+007F and U+0085
+edit_text	tests/corpus/edit/fox.pdf	x=20	y=22	width=67	height=22	text=The quick\u0009brown fox jumps	InvalidArgument
+edit_text	tests/corpus/edit/fox.pdf	x=20	y=22	width=67	height=22	text=The quick\u000dbrown fox jumps	InvalidArgument
+edit_text	tests/corpus/edit/fox.pdf	x=20	y=22	width=67	height=22	text=The quick\u007fbrown fox jumps	InvalidArgument
+edit_text	tests/corpus/edit/fox.pdf	x=20	y=22	width=67	height=22	text=The quick\u0085brown fox jumps	InvalidArgument
+# As draw_text.tsv and draw_font_fallback.tsv: a font neither added nor one of the twelve, one the document holds included, and a
+#   fallback no character needs
+edit_text	tests/corpus/edit/fox.pdf	x=20	y=22	width=67	height=22	font=Arial	NotImplemented
+edit_text	tests/corpus/edit/fox.pdf	x=20	y=22	width=67	height=22	font=SLFox-Regular	NotImplemented
+edit_text	tests/corpus/edit/fox.pdf	x=20	y=22	width=67	height=22	text=The brown quick fox jumps	fallback=Helvetica,Arial	NotImplemented
+# As draw_text.tsv: a color that does not parse, gradients, and a size negative, not finite or past 1,000,000
+edit_text	tests/corpus/edit/fox.pdf	x=20	y=22	width=67	height=22	color=black	InvalidArgument
+edit_text	tests/corpus/edit/fox.pdf	x=20	y=22	width=67	height=22	color=linear-gradient(#ff0000, #0000ff)	NotImplemented
+edit_text	tests/corpus/edit/fox.pdf	x=20	y=22	width=67	height=22	color=radial-gradient(#ff0000, #0000ff)	NotImplemented
+edit_text	tests/corpus/edit/fox.pdf	x=20	y=22	width=67	height=22	font_size=-1	InvalidArgument
+edit_text	tests/corpus/edit/fox.pdf	x=20	y=22	width=67	height=22	font_size=NaN	InvalidArgument
+edit_text	tests/corpus/edit/fox.pdf	x=20	y=22	width=67	height=22	font_size=Infinity	InvalidArgument
+edit_text	tests/corpus/edit/fox.pdf	x=20	y=22	width=67	height=22	font_size=1000001	InvalidArgument
