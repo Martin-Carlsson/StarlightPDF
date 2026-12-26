@@ -9,7 +9,6 @@ use crate::objects::ObjectId;
 use crate::overlay::Object;
 use crate::page::display::{Affine, SCALE, display, units};
 use crate::render::data;
-use crate::render::edit::OPERATION;
 use crate::render::edit::host::{NEAR, is_near};
 use crate::render::edit::plan::{Placed, Plan};
 use crate::render::edit::request::Request;
@@ -217,7 +216,7 @@ impl<'page> Moves<'page> {
         }
         sort(job, &mut covered, |&rank| rank)?;
         let mut places = Vec::new();
-        held.reserve(&mut places, covered.len(), OPERATION)?;
+        held.reserve(&mut places, covered.len(), job.objects.operation())?;
         places.extend(
             covered
                 .iter()
@@ -227,7 +226,7 @@ impl<'page> Moves<'page> {
         for run in places.chunk_by(|&(_, one, _), &(_, next, _)| {
             one.line == next.line && next.solid[0] <= one.solid[1]
         }) {
-            held.take(NUMBER.saturating_mul(8), OPERATION)?;
+            held.take(NUMBER.saturating_mul(8), job.objects.operation())?;
             let clear = covering.kind == AnnotationKind::Redact;
             made.extend(self.around(run, clear).into_iter().flatten());
         }
@@ -373,7 +372,7 @@ impl<'page> Moves<'page> {
         sort(job, &mut made.after, |place| {
             (place.line, place.middle(), place.index)
         })?;
-        held.reserve(&mut made.ranks, made.after.len(), OPERATION)?;
+        held.reserve(&mut made.ranks, made.after.len(), job.objects.operation())?;
         made.ranks.resize(made.after.len(), 0);
         let mut solid = 0_usize;
         for (rank, place) in made.after.iter_mut().enumerate() {
@@ -559,15 +558,18 @@ pub(super) fn followed(
         return Ok(());
     }
     let matrix = display(objects, overlay, &page)?.matrix;
-    let mut lent = held.hold(0, OPERATION)?;
+    let mut lent = held.hold(0, job.objects.operation())?;
     let moves = Moves::new(job, view, (request, plan), &mut lent)?;
     let mut noted = Vec::new();
-    lent.reserve(&mut noted, moves.after.len(), OPERATION)?;
+    lent.reserve(&mut noted, moves.after.len(), job.objects.operation())?;
     noted.resize(moves.after.len(), (0, false));
     let mut seen = BTreeSet::new();
     let mut direct = false;
     for (number, item) in (1..).zip(&mut listed) {
-        lent.take(data::wide(size_of::<Object>()).saturating_mul(2), OPERATION)?;
+        lent.take(
+            data::wide(size_of::<Object>()).saturating_mul(2),
+            job.objects.operation(),
+        )?;
         job.spend(1)?;
         if let Object::Reference(own) = *item
             && !seen.insert(own.number)
@@ -581,7 +583,7 @@ pub(super) fn followed(
             continue;
         };
         let count = data::wide(covered.quads.len());
-        let mut scratch = held.hold(count.saturating_mul(NUMBER), OPERATION)?;
+        let mut scratch = held.hold(count.saturating_mul(NUMBER), job.objects.operation())?;
         let Some(quads) =
             moves.areas(job, &covered, &matrix, (&mut noted, number), &mut scratch)?
         else {

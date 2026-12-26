@@ -44,6 +44,7 @@ import png
 import redact
 import reduce
 import repair
+import replace_seeds
 import salvage
 import save
 import search
@@ -102,6 +103,7 @@ def main() -> None:
         redact.files(),
         reduce.files(),
         repair.files(),
+        replace_seeds.files(),
         salvage.files(),
         save.files(),
         search.files(),
