@@ -19,8 +19,9 @@ edit_text	tests/corpus/edit/bidi-hebrew.pdf	x=76	y=22	width=44	height=10	text=\u
 #   4 wide, to its right edge, 120, a space 3. Its codes read as them, as U+FE8F, U+FE91, U+FE92 and U+FE90, isolated, initial,
 #   medial and final U+0628, 6.5, 3.5, 4.5 and 5.5, U+FE8E, final U+0627, 2.5, U+FEFB and U+FEFC, isolated and final lam-alef, 7.5
 #   and 8.5, and U+FEDF, initial U+0644, 3
-# Three of U+0628: initial from 106, medial, then final leftmost, in its own font, though the fallback font has them
-edit_text	tests/corpus/edit/bidi-arabic.pdf	x=109	y=22	width=11	height=10	add=tests/corpus/shape/arabic.ttf	text=\ufea9\ufe8d\ufead \u0628\u0628\u0628	fallback=SLArabic-Regular	read=search	find=\u0628	0 U+FE91 102.5 22 3.5 10;0 U+FE92 98 22 4.5 10;0 U+FE90 92.5 22 5.5 10
+# Three of U+0628: initial from 106, medial, then final leftmost, in its own font, though the fallback font has them. Page 3 has
+#   an initial and a final one, to 120
+edit_text	tests/corpus/edit/bidi-arabic.pdf	x=109	y=22	width=11	height=10	add=tests/corpus/shape/arabic.ttf	text=\ufea9\ufe8d\ufead \u0628\u0628\u0628	fallback=SLArabic-Regular	read=search	find=\u0628	0 U+FE91 102.5 22 3.5 10;0 U+FE92 98 22 4.5 10;0 U+FE90 92.5 22 5.5 10;3 U+FE91 116.5 22 3.5 10;3 U+FE90 111 22 5.5 10
 edit_text	tests/corpus/edit/bidi-arabic.pdf	x=109	y=22	width=11	height=10	add=tests/corpus/shape/arabic.ttf	text=\ufea9\ufe8d\ufead \u0628\u0628\u0628	fallback=SLArabic-Regular	read=text	reading_order	U+FEA9+U+FE8D+U+FEAD+U+0020+U+FE91+U+FE92+U+FE90 [ABCDEF+SLForms-Regular] 10 [#000000] 1 92.5 22 27.5 10
 # U+0627, right-joining, is final and does not join the next, so isolated, U+0628
 edit_text	tests/corpus/edit/bidi-arabic.pdf	x=109	y=22	width=11	height=10	text=\ufea9\ufe8d\ufead \u0628\u0627\u0628	read=text	reading_order	U+FEA9+U+FE8D+U+FEAD+U+0020+U+FE91+U+FE8E+U+FE8F [ABCDEF+SLForms-Regular] 10 [#000000] 1 93.5 22 26.5 10
@@ -29,7 +30,7 @@ edit_text	tests/corpus/edit/bidi-arabic.pdf	x=109	y=22	width=11	height=10	text=\
 edit_text	tests/corpus/edit/bidi-arabic.pdf	x=109	y=22	width=11	height=10	text=\ufea9\ufe8d\ufead \u0628\u0644\u0627	read=text	reading_order	U+FEA9+U+FE8D+U+FEAD+U+0020+U+FE91+U+FEFC [ABCDEF+SLForms-Regular] 10 [#000000] 1 94 22 26 10
 # Page 1's codes lack U+FE92, U+FEFB and U+FEFC: the letters are in the fallback font, 7, 8 and 9 wide by its init, medi and fina,
 #   and its lam-alef, 10 (shape_arabic.tsv)
-edit_text	tests/corpus/edit/bidi-arabic.pdf	index=1	x=109	y=22	width=11	height=10	add=tests/corpus/shape/arabic.ttf	text=\ufea9\ufe8d\ufead \u0628\u0628\u0628	fallback=SLArabic-Regular	read=search	find=\u0628	0 U+0628 99 22 7 10;0 U+0628 91 22 8 10;0 U+0628 82 22 9 10
+edit_text	tests/corpus/edit/bidi-arabic.pdf	index=1	x=109	y=22	width=11	height=10	add=tests/corpus/shape/arabic.ttf	text=\ufea9\ufe8d\ufead \u0628\u0628\u0628	fallback=SLArabic-Regular	read=search	find=\u0628	1 U+0628 99 22 7 10;1 U+0628 91 22 8 10;1 U+0628 82 22 9 10;3 U+FE91 116.5 22 3.5 10;3 U+FE90 111 22 5.5 10
 edit_text	tests/corpus/edit/bidi-arabic.pdf	index=1	x=109	y=22	width=11	height=10	add=tests/corpus/shape/arabic.ttf	text=\ufea9\ufe8d\ufead \u0628\u0628\u0628	fallback=SLArabic-Regular	read=text	reading_order	U+FEA9+U+FE8D+U+FEAD+U+0020 [ABCDEF+SLForms-Regular] 10 [#000000] 1 109 22 11 10;U+0628+U+0628+U+0628 [TAG+SLArabic-Regular] 10 [#000000] 1 82 22 24 10
 edit_text	tests/corpus/edit/bidi-arabic.pdf	index=1	x=109	y=22	width=11	height=10	add=tests/corpus/shape/arabic.ttf	text=\ufea9\ufe8d\ufead \u0644\u0627	fallback=SLArabic-Regular	read=text	reading_order	U+FEA9+U+FE8D+U+FEAD+U+0020 [ABCDEF+SLForms-Regular] 10 [#000000] 1 109 22 11 10;U+0644+U+0627 [TAG+SLArabic-Regular] 10 [#000000] 1 96 22 10 10
 edit_text	tests/corpus/edit/bidi-arabic.pdf	index=1	x=109	y=22	width=11	height=10	text=\ufea9\ufe8d\ufead \u0628\u0628\u0628	Unsupported
@@ -44,4 +45,4 @@ edit_text	tests/corpus/edit/bidi-arabic.pdf	index=2	x=109	y=22	width=11	height=1
 # All set in font=, joined
 edit_text	tests/corpus/edit/bidi-arabic.pdf	index=2	x=109	y=22	width=11	height=10	add=tests/corpus/shape/arabic.ttf	text=\u0628\u0628\u0628	font=SLArabic-Regular	read=text	reading_order	U+0628+U+0628+U+0628 [TAG+SLArabic-Regular] 10 [#000000] 1 96 22 24 10
 # Page 3 shows U+FE91 U+FE90, 9 wide to 120. U+0628 after them: the second, kept, is now medial, so written anew
-edit_text	tests/corpus/edit/bidi-arabic.pdf	index=3	x=111	y=22	width=9	height=10	text=\ufe91\ufe90\u0628	read=search	find=\u0628	0 U+FE91 116.5 22 3.5 10;0 U+FE92 112 22 4.5 10;0 U+FE90 106.5 22 5.5 10
+edit_text	tests/corpus/edit/bidi-arabic.pdf	index=3	x=111	y=22	width=9	height=10	text=\ufe91\ufe90\u0628	read=search	find=\u0628	3 U+FE91 116.5 22 3.5 10;3 U+FE92 112 22 4.5 10;3 U+FE90 106.5 22 5.5 10
