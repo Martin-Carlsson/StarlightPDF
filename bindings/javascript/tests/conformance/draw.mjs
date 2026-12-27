@@ -199,27 +199,36 @@ export function request(args, options, flags = new Map(), keys = CASE, asked = n
   return { asked, draws };
 }
 
+/** What `document` saves with the save options `saving`; null when that fails. @type {(api: Api, document: Document, saving: Map<string, string>) => Promise<Uint8Array | null>} */
+export async function saved(api, document, saving) {
+  try {
+    return await snapshot(api, document, saving);
+  } catch (error) {
+    if (error instanceof api.PdfError) {
+      return null;
+    }
+    throw error;
+  }
+}
+
+/** Whether two saves, null for one that failed, are alike. @type {(one: Uint8Array | null, other: Uint8Array | null) => boolean} */
+export function alike(one, other) {
+  return one === null || other === null ? one === other : same(one, other);
+}
+
 /**
  * Runs `draw` on a page of `document`; where `expected` is an error code, one that fails must leave the document saving
  * as before with the save options `saving`.
  * @type {(api: Api, document: Document, expected: string, draw: () => Promise<void>, saving?: Map<string, string>) => Promise<void>}
  */
 export async function attempt(api, document, expected, draw, saving = new Map()) {
-  const saved = async () =>
-    snapshot(api, document, saving).catch((/** @type {unknown} */ error) => {
-      if (error instanceof api.PdfError) {
-        return null;
-      }
-      throw error;
-    });
   const code = /^[A-Za-z]+$/u.test(expected);
-  const before = code ? await saved() : null;
+  const before = code ? await saved(api, document, saving) : null;
   try {
     await draw();
   } catch (error) {
     if (code && error instanceof api.PdfError) {
-      const after = await saved();
-      if (before === null || after === null ? before !== after : !same(before, after)) {
+      if (!alike(before, await saved(api, document, saving))) {
         throw new Error(`failing with ${error.code}, the draw changed the document`);
       }
     }
@@ -455,7 +464,7 @@ export async function read(api, document, index, asked, expected, saving = new M
       case "program":
         return program(api, saved, index, /** @type {Uint8Array[]} */ (asked.get("find")));
       case "search":
-        return hitsOf(saved, /** @type {string} */ (asked.get("query")));
+        return hitsOf(saved.search({ query: /** @type {string} */ (asked.get("query")) }));
       default:
         return "ok";
     }

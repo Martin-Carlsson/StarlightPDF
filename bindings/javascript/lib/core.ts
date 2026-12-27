@@ -30,6 +30,7 @@ import type {
   PrepareSignatureOptions,
   Rect,
   RenderOptions,
+  ReplaceTextOptions,
   ResourcePolicyOptions,
   SaveOptions,
   SaveReport,
@@ -143,6 +144,7 @@ export interface Signatures {
     { options: RenderOptions; page: number; progress: Callback<[number, number]> | null; sink: number },
     undefined,
   ];
+  replaceText: [{ document: number; options: ReplaceTextOptions; progress: Callback<[number, number]> | null }, number];
   rotateBy: [{ options: { readonly degrees: number }; page: number }, undefined];
   rotation: [number, number];
   save: [
@@ -461,6 +463,11 @@ const operations: { [K in Name]: (arg: Signatures[K][0]) => Signatures[K][1] } =
     const [shown, into] = [get(pages, page), get(sinks, sink)];
     // Added last, as the core forgets it whatever then fails.
     shown.render(into, progress === null ? undefined : add(updates, progress), options);
+  },
+  replaceText({ document, options, progress }) {
+    const replaced = get(documents, document);
+    // Added last, as the core forgets it whatever then fails.
+    return Number(replaced.replaceText(progress === null ? undefined : add(updates, progress), options));
   },
   rotateBy({ options, page }) {
     get(pages, page).rotateBy(options);

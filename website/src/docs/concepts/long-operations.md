@@ -76,10 +76,11 @@ The callback must not change the document the operation works on.
 | [`Document.impose`](/docs/features/arrange)             | Sheets.                                        |
 | [`Document.stamp`](/docs/features/drawing)              | Pages stamped.                                 |
 | [`Document.convert_to`](/docs/features/text)            | Pages.                                         |
+| [`Document.replace_text`](/docs/features/text)          | Pages.                                         |
 
 ## Cancelling
 
-Return anything but true. The operation stops at its next check and fails `Cancelled`. A cancelled `apply_redactions` or `stamp` leaves the document unchanged. A cancelled save to a file leaves the previous file intact; a memory or append sink may already hold part of the output, so discard it.
+Return anything but true. The operation stops at its next check and fails `Cancelled`. A cancelled `apply_redactions`, `stamp` or `replace_text` leaves the document unchanged. A cancelled save to a file leaves the previous file intact; a memory or append sink may already hold part of the output, so discard it.
 
 ```rust
 use std::io::{self, Write as _};
@@ -164,5 +165,5 @@ Without it, `crossOriginIsolated` is false: `Sink.fromAppend`, and an operation 
 
 ## Limits
 
-- Only `save`, `render`, `apply_redactions`, `impose`, `stamp` and `convert_to` take a progress callback today. The other Rust operations that declare one fail `NotImplemented`; see [Not yet implemented](/docs/reference/unimplemented).
+- Only `save`, `render`, `apply_redactions`, `impose`, `stamp`, `convert_to` and `replace_text` take a progress callback today. The other Rust operations that declare one fail `NotImplemented`; see [Not yet implemented](/docs/reference/unimplemented).
 - There is no async core and no cancellation token: cancel from the callback.

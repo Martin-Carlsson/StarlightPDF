@@ -22,10 +22,11 @@ function shown(hit) {
   return `${hit.page} ${text} ${[hit.x, hit.y, hit.width, hit.height].map(rounded).join(" ")}`;
 }
 
-/** The hits of `query` in `document`, each as `shown` gives it, `;`-separated, or `none`. @type {(document: Document, query: string) => Promise<string>} */
-export async function listed(document, query) {
+/** `hits` as `shown` gives them, `;`-separated, or `none`. @type {(hits: AsyncIterable<Hit>) => Promise<string>} */
+export async function listed(hits) {
+  /** @type {string[]} */
   const found = [];
-  for await (const hit of document.search({ query })) {
+  for await (const hit of hits) {
     found.push(shown(hit));
   }
   return found.join(";") || "none";

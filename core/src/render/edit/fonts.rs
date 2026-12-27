@@ -5,6 +5,7 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use crate::PdfError;
 use crate::embedding::Codes;
 use crate::font_program::script;
+use crate::objects::ObjectId;
 use crate::page::text::{Font, Glyph, Letter, Shapers, only};
 use crate::render::edit::view::Mark;
 use crate::render::fixed::Fixed;
@@ -23,6 +24,8 @@ const ROOM: u64 = 256;
 pub(super) struct Fonts<'request> {
     /// The codes of the added fonts, by their index.
     pub codes: BTreeMap<usize, Codes>,
+    /// Their objects, once used, by their index.
+    pub ids: Vec<Option<ObjectId>>,
     /// What `list` has for each character, and its code.
     pub known: BTreeMap<char, (Letter, Mark)>,
     /// The fonts to draw in, each for those characters the ones before lack.
@@ -31,6 +34,8 @@ pub(super) struct Fonts<'request> {
     pub made: BTreeMap<(u32, u16, String), Mark>,
     /// What shapes text in `list`.
     pub shapers: Shapers<'request>,
+    /// The codes shown, each after the index of its font.
+    pub shown: BTreeSet<(usize, [u8; 4])>,
 }
 
 impl<'request> Fonts<'request> {
@@ -86,8 +91,9 @@ impl<'request> Fonts<'request> {
         font.is_some_and(Font::is_added)
     }
 
-    /// Keeps of the codes only those `shown`, each after the index of its font.
-    pub(super) fn keep(&mut self, shown: &BTreeSet<(usize, [u8; 4])>) {
+    /// Keeps of the codes only those shown.
+    pub(super) fn keep(&mut self) {
+        let shown = &self.shown;
         self.codes.retain(|index, own: &mut Codes| {
             own.retain(|code, _own| shown.contains(&(*index, bytes(*code, true))));
             !own.is_empty()
@@ -117,13 +123,15 @@ impl<'request> Fonts<'request> {
     }
 
     /// Those that draw in `list`.
-    pub(super) const fn new(list: &'request [Font]) -> Self {
+    pub(super) fn new(list: &'request [Font]) -> Self {
         Self {
             codes: BTreeMap::new(),
+            ids: vec![None; list.len()],
             known: BTreeMap::new(),
             list,
             made: BTreeMap::new(),
             shapers: Shapers::new(list),
+            shown: BTreeSet::new(),
         }
     }
 

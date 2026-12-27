@@ -11,6 +11,7 @@ from shape import ACUTE, CIRCUMFLEX, DOT
 
 # The line of the text of each font, which its lookups shape, and that line's options.
 TEXTS = {
+    "cut": ("20 Start", "A AB"),
     "damaged-gdef": ("20 Start", f"EFE{ACUTE}F EF AV"),
     "damaged-glyph": ("15 End", "fix fix"),
     "damaged-gpos": ("20 Center", "fiAV fix"),
