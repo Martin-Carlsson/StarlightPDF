@@ -1,8 +1,12 @@
 //! Published test vectors.
 
+use alloc::collections::BTreeMap;
+use alloc::sync::Arc;
 use std::fs;
 
 use super::{Paragraph, order};
+use crate::store::Store;
+use crate::{PdfError, Version};
 
 /// The test file, read as run: it is too large to include.
 const FILE: &str = concat!(
@@ -112,13 +116,24 @@ fn parse(line: &str) -> Option<Case> {
     })
 }
 
-/// How the module shows `text`, a paragraph of one line.
+/// How the module shows `text`, a paragraph of one line; at level 255, which no case has, where it fails.
 fn shown(text: &[char], given: Option<u8>) -> Shown {
-    let Paragraph { level, mut levels } = Paragraph::new(text, given);
-    let places = order(text, &mut levels, level);
-    Shown {
-        level,
-        levels,
-        order: places,
-    }
+    let resolve = || {
+        let version = Version { major: 2, minor: 0 };
+        let store = Arc::new(Store::create(None, version, BTreeMap::new())?);
+        let objects = store.objects("bidi_character_test");
+        let mut held = store.hold(0, objects.operation())?;
+        let Paragraph { level, mut levels } = Paragraph::new(objects, &mut held, text, given)?;
+        let places = order(objects, &mut held, text, &mut levels, level)?;
+        Ok::<_, PdfError>(Shown {
+            level,
+            levels,
+            order: places,
+        })
+    };
+    resolve().unwrap_or(Shown {
+        level: u8::MAX,
+        levels: Vec::new(),
+        order: Vec::new(),
+    })
 }
