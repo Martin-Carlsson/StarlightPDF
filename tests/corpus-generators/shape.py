@@ -537,6 +537,8 @@ def arabic() -> bytes:
             "dal dal": 950,
             "waw.calt": 550,
             **letters(fatha + shadda, 0),
+            # ZERO WIDTH NON-JOINER and ZERO WIDTH JOINER.
+            **letters("\u200c\u200d", 0),
         },
     )
     lam_alef = (face.of([f"{lam}.init", f"{alef}.fina"]), face["lam alef"])
