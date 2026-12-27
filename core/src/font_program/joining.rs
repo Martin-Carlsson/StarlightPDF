@@ -89,7 +89,7 @@ pub(crate) fn forms(
 }
 
 /// The joining type of `character`.
-fn joining(character: char) -> u8 {
+pub(crate) fn joining(character: char) -> u8 {
     let wanted = u32::from(character);
     let runs = TYPES.as_chunks::<4>().0;
     let passed =

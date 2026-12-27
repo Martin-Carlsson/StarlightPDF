@@ -1077,13 +1077,13 @@ pub(super) fn draw(page: &Page, options: &DrawTextOptions) -> Result<(), PdfErro
 }
 
 /// Whether `character` is written from right to left in a script neither Hebrew nor Arabic.
-fn foreign(character: char) -> bool {
+pub(crate) fn foreign(character: char) -> bool {
     bidi::backward(bidi::class(character))
         && script::tag(character).is_some_and(|tag| !matches!(&tag, b"arab" | b"hebr"))
 }
 
 /// Whether `character` is one of the formatting characters of UAX #9 (2), which show nothing.
-const fn hidden(character: char) -> bool {
+pub(crate) const fn hidden(character: char) -> bool {
     matches!(
         character,
         '\u{61c}'

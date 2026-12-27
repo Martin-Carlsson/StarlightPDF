@@ -354,8 +354,8 @@ it("a character the font lacks is written in a fallback font and one no font has
 });
 
 it("a paragraph the library refuses to edit says so and lists no edit", { timeout: LIMIT }, async () => {
-  // Its second and third have right-to-left letters: NotImplemented (tests/corpus-generators/edit_failures.py). Two lines of
-  // the one added share a baseline, so that it cannot wrap again: Unsupported, but only for another text.
+  // Its second and third have right-to-left letters (tests/corpus-generators/edit_failures.py). Two lines of the one added
+  // share a baseline, so that it cannot wrap again: Unsupported, but only for another text.
   const script = `${await opened(corpus("edit", "failures-scripts.pdf"))}
 await pdf.addFont(await Source.fromBytes(${await bytesOf(FOX_FONT)}));
 for (const [text, x, y] of [["The quick brown fox", 20, 140], ["fox", 20, 152], ["jumps", 79, 152]]) {
@@ -364,16 +364,16 @@ for (const [text, x, y] of [["The quick brown fox", 20, 140], ["fox", 20, 152], 
   await onTool(async (page) => {
     await page.give("refused.pdf", script);
     await edit(page, "refused.pdf");
-    for (const index of [1, 2, 3]) {
-      await pick(page, 0);
-      assert.deepEqual(await page.settled(TYPED, ["The क"]), ["The क"]);
-      assert.equal(await page.settled(SAID, ""), "");
+    for (const [index, text] of ["The क", "The א", "The ا"].entries()) {
       await pick(page, index);
-      assert.equal(await page.settled(`${SAID} !== ""`, true), true, `paragraph ${index}`);
-      assert.deepEqual(await page.settled(TYPED, []), []);
-      assert.deepEqual(await page.settled(ROWS, []), []);
-      assert.equal(await page.settled(BLOCKED, true), true);
+      assert.deepEqual(await page.settled(TYPED, [text]), [text]);
+      assert.equal(await page.settled(SAID, ""), "");
     }
+    await pick(page, 3);
+    assert.equal(await page.settled(`${SAID} !== ""`, true), true);
+    assert.deepEqual(await page.settled(TYPED, []), []);
+    assert.deepEqual(await page.settled(ROWS, []), []);
+    assert.equal(await page.settled(BLOCKED, true), true);
     await retype(page, 0, "The क", "fox क");
     assert.equal(await page.settled(`${ROWS}.length`, 1), 1);
   });
