@@ -11,6 +11,10 @@ edit_text	tests/corpus/edit/bidi-hebrew.pdf	x=76	y=22	width=44	height=10	add=tes
 edit_text	tests/corpus/edit/bidi-hebrew.pdf	x=76	y=22	width=44	height=10	add=tests/corpus/shape/bidi.ttf,tests/corpus/fonts/scripts.ttf	text=\u05e9\u05dc\u05d5\u05dd \u05e2\u05d5\u05dc\u05dd \u05d0	fallback=SLBidi-Regular,SLScripts-Regular	read=text	reading_order	U+05E9+U+05DC+U+05D5+U+05DD+U+0020+U+05E2+U+05D5+U+05DC+U+05DD+U+0020 [ABCDEF+SLHebrew-Regular] 10 [#000000] 1 76 22 44 10;U+05D0 [TAG+SLScripts-Regular] 10 [#000000] 1 71 22 2 10
 edit_text	tests/corpus/edit/bidi-hebrew.pdf	x=76	y=22	width=44	height=10	add=tests/corpus/shape/bidi.ttf	text=\u05e9\u05dc\u05d5\u05dd \u05e2\u05d5\u05dc\u05dd \u05d0	fallback=SLBidi-Regular	Unsupported
 edit_text	tests/corpus/edit/bidi-hebrew.pdf	x=76	y=22	width=44	height=10	text=\u05e9\u05dc\u05d5\u05dd \u05e2\u05d5\u05dc\u05dd \u05d0	Unsupported
+# UAX #9, L4: ( after shalom and a space, 24, at level 1, shows the glyph of ), 7 wide in the fallback font, whose ( is 6. The text's
+#   font has both, 2.5 and 3.5, but no code that shows ) and reads as (
+edit_text	tests/corpus/edit/bidi-hebrew.pdf	x=76	y=22	width=44	height=10	add=tests/corpus/shape/bidi.ttf	text=\u05e9\u05dc\u05d5\u05dd (\u05e2\u05d5\u05dc\u05dd	fallback=SLBidi-Regular	read=search	find=(	0 U+0028 89 22 7 10
+edit_text	tests/corpus/edit/bidi-hebrew.pdf	x=76	y=22	width=44	height=10	text=\u05e9\u05dc\u05d5\u05dd (\u05e2\u05d5\u05dc\u05dd	Unsupported
 # bidi-arabic.pdf, made by tests/corpus-generators/edit_bidi.py, shows isolated U+FEA9, U+FE8D and U+FEAD in 10 points, 5, 2 and
 #   4 wide, to its right edge, 120, a space 3. Its codes read as them, as U+FE8F, U+FE91, U+FE92 and U+FE90, isolated, initial,
 #   medial and final U+0628, 6.5, 3.5, 4.5 and 5.5, U+FE8E, final U+0627, 2.5, U+FEFB and U+FEFC, isolated and final lam-alef, 7.5
@@ -39,3 +43,5 @@ edit_text	tests/corpus/edit/bidi-arabic.pdf	index=2	x=109	y=22	width=11	height=1
 edit_text	tests/corpus/edit/bidi-arabic.pdf	index=2	x=109	y=22	width=11	height=10	add=tests/corpus/fonts/scripts.ttf	text=\u062f\u0627\u0631 \u0628	fallback=SLScripts-Regular	Unsupported
 # All set in font=, joined
 edit_text	tests/corpus/edit/bidi-arabic.pdf	index=2	x=109	y=22	width=11	height=10	add=tests/corpus/shape/arabic.ttf	text=\u0628\u0628\u0628	font=SLArabic-Regular	read=text	reading_order	U+0628+U+0628+U+0628 [TAG+SLArabic-Regular] 10 [#000000] 1 96 22 24 10
+# Page 3 shows U+FE91 U+FE90, 9 wide to 120. U+0628 after them: the second, kept, is now medial, so written anew
+edit_text	tests/corpus/edit/bidi-arabic.pdf	index=3	x=111	y=22	width=9	height=10	text=\ufe91\ufe90\u0628	read=search	find=\u0628	0 U+FE91 116.5 22 3.5 10;0 U+FE92 112 22 4.5 10;0 U+FE90 106.5 22 5.5 10

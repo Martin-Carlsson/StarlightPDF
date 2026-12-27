@@ -19,6 +19,8 @@ edit_text	tests/corpus/edit/bidi-hebrew.pdf	x=76	y=22	width=44	height=10	text=\u
 # The text left out: a new color keeps the place, size 20 the right edge and the baseline, 30 below the top
 edit_text	tests/corpus/edit/bidi-hebrew.pdf	x=76	y=22	width=44	height=10	color=#ff0000	read=text	reading_order	U+05E9+U+05DC+U+05D5+U+05DD+U+0020+U+05E2+U+05D5+U+05DC+U+05DD [ABCDEF+SLHebrew-Regular] 10 [#ff0000] 1 76 22 44 10
 edit_text	tests/corpus/edit/bidi-hebrew.pdf	x=76	y=22	width=44	height=10	font_size=20	read=blocks	unit=Line	U+05E9+U+05DC+U+05D5+U+05DD+U+0020+U+05E2+U+05D5+U+05DC+U+05DD 32 14 88 20
+# P2, P3: Latin for all of it runs left to right, 35 wide, still to the right edge
+edit_text	tests/corpus/edit/bidi-hebrew.pdf	x=76	y=22	width=44	height=10	text=abcde abc	read=blocks	unit=Word	U+0061+U+0062+U+0063+U+0064+U+0065 85 22 20 10;U+0061+U+0062+U+0063 108 22 12 10
 # Page 1: shalom olam tov, 60 wide, yom tov shalom, 51, and olam, all to 120, so its lines break within 60 and begin at 120
 #   (3.4: in reading order). shalom olam yom is 58, with tov 74; tov yom tov 43, with shalom 67; shalom olam 44
 edit_text	tests/corpus/edit/bidi-hebrew.pdf	index=1	x=60	y=22	width=60	height=38	text=\u05e9\u05dc\u05d5\u05dd \u05e2\u05d5\u05dc\u05dd \u05d9\u05d5\u05dd \u05d8\u05d5\u05d1 \u05d9\u05d5\u05dd \u05d8\u05d5\u05d1 \u05e9\u05dc\u05d5\u05dd \u05e2\u05d5\u05dc\u05dd	read=blocks	unit=Line	U+05E9+U+05DC+U+05D5+U+05DD+U+0020+U+05E2+U+05D5+U+05DC+U+05DD+U+0020+U+05D9+U+05D5+U+05DD 62 22 58 10;U+05D8+U+05D5+U+05D1+U+0020+U+05D9+U+05D5+U+05DD+U+0020+U+05D8+U+05D5+U+05D1 77 36 43 10;U+05E9+U+05DC+U+05D5+U+05DD+U+0020+U+05E2+U+05D5+U+05DC+U+05DD 76 50 44 10
@@ -44,6 +46,8 @@ edit_text	tests/corpus/edit/bidi-hebrew.pdf	index=5	x=20	y=22	width=63	height=24
 # Page 6: abcde abcde, without right-to-left text, gets two words of it, the first right of the second
 edit_text	tests/corpus/edit/bidi-hebrew.pdf	index=6	x=20	y=22	width=43	height=10	text=abcde \u05e9\u05dc\u05d5\u05dd \u05e2\u05d5\u05dc\u05dd abcde	read=blocks	unit=Word	U+0061+U+0062+U+0063+U+0064+U+0065 20 22 20 10;U+05E9+U+05DC+U+05D5+U+05DD 66 22 21 10;U+05E2+U+05D5+U+05DC+U+05DD 43 22 20 10;U+0061+U+0062+U+0063+U+0064+U+0065 90 22 20 10
 edit_text	tests/corpus/edit/bidi-hebrew.pdf	index=6	x=20	y=22	width=43	height=10	text=abcde \u05e9\u05dc\u05d5\u05dd \u05e2\u05d5\u05dc\u05dd abcde	read=search	find=\u05e9\u05dc\u05d5\u05dd \u05e2\u05d5\u05dc\u05dd	0 U+05E9+U+05DC+U+05D5+U+05DD+U+0020+U+05E2+U+05D5+U+05DC+U+05DD 43 22 44 10
+# P2, P3: shalom for all of it runs right to left, still from the left edge, U+05E9 rightmost
+edit_text	tests/corpus/edit/bidi-hebrew.pdf	index=6	x=20	y=22	width=43	height=10	text=\u05e9\u05dc\u05d5\u05dd	read=search	find=\u05e9	0 U+05E9 34 22 7 10
 # bidi-arabic.pdf shows isolated U+FEA9, U+FE8D and U+FEAD, 5, 2 and 4 wide, to 120: without the last, the others stay
 edit_text	tests/corpus/edit/bidi-arabic.pdf	x=109	y=22	width=11	height=10	text=\ufea9\ufe8d	read=blocks	unit=Line	U+FEA9+U+FE8D 113 22 7 10
 # Text draw_text drew in bidi.ttf, whose advances draw_bidi_direction.tsv gives, 42.5 wide to 70: a letter of its subset, 10,

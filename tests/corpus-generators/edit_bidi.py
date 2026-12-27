@@ -22,7 +22,9 @@ HEBREW = Font(
         *glyphs(
             {
                 200: "\u05d9",
+                250: "(",
                 300: " \u05d5",
+                350: ")",
                 400: "123abcde",
                 500: "\u05dc\u05d8\u05d1",
                 600: "\u05dd\u05e2",
@@ -133,11 +135,13 @@ def hebrew(*pages: Sequence[Row]) -> bytes:
     return document(HEBREW, *(([*texts[:-1], ALEF + PATAH], rows) for rows in pages))
 
 
-def arabic(*pages: Mapping[str, str]) -> bytes:
+def arabic(*pages: Mapping[str, str], joined: bool = False) -> bytes:
     """Return a page of isolated dal, alef and reh for each of `pages`.
 
-    Each gives the text of the forms ARABIC has, nothing for one not read.
+    Each gives the text of the forms ARABIC has, nothing for one not read. Where
+    `joined`, one more shows initial and final beh.
     """
+    two = [([" ", *FORMS], [(111, ["\ufe90\ufe91"])])] if joined else []
     return document(
         ARABIC,
         *(
@@ -147,6 +151,7 @@ def arabic(*pages: Mapping[str, str]) -> bytes:
             )
             for texts in pages
         ),
+        *two,
     )
 
 
@@ -177,6 +182,7 @@ def files() -> dict[str, bytes]:
             every,
             {form: form for form in FORMS if form not in missing},
             {form: letters for form, (_, letters) in FORMS.items()},
+            joined=True,
         ),
         "edit/bidi-hebrew.pdf": aligned(),
     }
