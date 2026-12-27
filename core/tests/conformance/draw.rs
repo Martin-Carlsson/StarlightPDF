@@ -100,16 +100,14 @@ struct Request {
     at: String,
     /// The draws, in order.
     draws: Vec<Draw>,
-    /// `find=`.
-    find: Vec<Vec<u8>>,
+    /// `find=`: byte strings for `read=program`, text for `read=search`.
+    find: Option<String>,
     /// `fit=`.
     fit: Option<u32>,
     /// `index=`.
     index: Option<u32>,
     /// `page_width=` and `page_height=`.
     page: InsertBlankPageOptions,
-    /// `query=`.
-    query: Option<String>,
     /// `read=`; empty: `ok`.
     read: String,
 }
@@ -149,12 +147,11 @@ impl Request {
         };
         match key {
             "at" => self.at = String::from(value),
-            "find" => self.find = fonts::finds(value)?,
+            "find" => self.find = Some(String::from(value)),
             "fit" => self.fit = Some(integer(value)?),
             "index" => self.index = Some(integer(value)?),
             "page_height" => self.page.height = Some(decimal(value)?),
             "page_width" => self.page.width = Some(decimal(value)?),
-            "query" => self.query = Some(unescaped(value)?),
             "read" => {
                 matches!(
                     value,
@@ -234,8 +231,11 @@ pub(crate) fn call(
             (request.fit.is_none() || request.read == "render")
                 && request.draws.iter().all(Draw::sound)
                 && request.at.is_empty() == (request.read != "font")
-                && request.find.is_empty() == (request.read != "program")
-                && request.query.is_none() == (request.read != "search")
+                && match (request.read.as_str(), request.find.as_deref()) {
+                    ("program", Some(find)) => fonts::finds(find).is_some(),
+                    ("search", Some(find)) => unescaped(find).is_some(),
+                    (way, find) => find.is_none() && !matches!(way, "program" | "search"),
+                }
                 && !(if relative == "-" {
                     request.index.is_some()
                 } else {
@@ -289,14 +289,12 @@ fn drawn(relative: &str, request: &Request, expected: &str) -> Result<String, Fa
         }
         outcome?;
     }
+    let find = request.find.as_deref().unwrap_or_default();
     let seen = |saved: &Document| match request.read.as_str() {
         "font" => fonts::entries(saved, index, &request.at),
         "fonts" => fonts::held(saved),
-        "program" => fonts::program(saved, index, &request.find),
-        "search" => Ok(search::listed(
-            saved,
-            request.query.as_deref().unwrap_or_default(),
-        )?),
+        "program" => fonts::program(saved, index, &fonts::finds(find).unwrap_or_default()),
+        "search" => Ok(search::listed(saved, &unescaped(find).unwrap_or_default())?),
         way => shown(saved, index, way, request.fit, expected),
     };
     let mut save = SaveOptions::default();

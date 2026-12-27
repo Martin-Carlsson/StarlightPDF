@@ -249,8 +249,7 @@ def edit_text(args: list[str], expected: str) -> str:
 
     An incremental save must read as a rewrite. Only an edit fails with its code.
     """
-    # `query=` is `find=` by the name a draw gives it.
-    request = requested([re.sub("^query=", "find=", arg) for arg in args])
+    request = requested(args)
     given = request.given
     index = integer(given.get("index", "0"))
     with outside("before the edit"):

@@ -118,9 +118,9 @@ IMAGE = SIZE | {
     "y",
 }
 # Of a row; its other keys are a draw's.
-CASE = SIZE | {"at", "find", "fit", "index", "query", "read"}
+CASE = SIZE | {"at", "find", "fit", "index", "read"}
 # What only a `read=` of the fonts of `draw_text` takes.
-NEEDS = {"at": "font", "find": "program", "fit": "render", "query": "search"}
+NEEDS = {"at": {"font"}, "find": {"program", "search"}, "fit": {"render"}}
 # The keys of a text draw besides its options.
 ADDS = {"add", "page", "whole"}
 # Text with no other escape, nor one of a surrogate; and an escape.
@@ -313,7 +313,7 @@ def read(
     By `read=` of `given`, `render`: the pixels `expected` names, rendered with
     `given`; `blocks`: its characters; `matrix`: as `image_read`; `artifact`: as
     `artifact`; `font`, `fonts` and `program`: as `entries`, `held` and `program`;
-    `search`: the hits of `query=`; else `ok`.
+    `search`: the hits of `find=`; else `ok`.
     """
     characters = {"index": str(index), "unit": "Character"}
     reads: dict[str, Callable[[starlightpdf.Document], str]] = {
@@ -325,7 +325,7 @@ def read(
         "font": lambda kept: entries(kept, index, given["at"]),
         "fonts": held,
         "program": lambda kept: program(kept, index, finds(given["find"])),
-        "search": lambda kept: hits(kept, given["query"]),
+        "search": lambda kept: hits(kept, given["find"]),
     }
     return resaved(document, mode, {"strict": ""}, reads[given.get("read", "ok")])
 
@@ -389,7 +389,8 @@ def requested(
     """
     path, *options = args
     whole = [arg for arg in options if arg.partition("=")[0] in CASE]
-    given = parse(whole, CASE, set(), {"find": finds, "read": one_of(reads)})
+    find = finds if "read=program" in whole else unescaped
+    given = parse(whole, CASE, set(), {"find": find, "read": one_of(reads)})
     draws: list[list[str]] = [[]]
     for arg in options:
         if arg == "then":
@@ -398,10 +399,8 @@ def requested(
             draws[-1].append(arg)
     barred = {"index"} if path == "-" else SIZE
     way = given.get("read")
-    unread = any(key in given and way != need for key, need in NEEDS.items())
-    lacking = any(
-        key not in given for key in ("at", "find", "query") if way == NEEDS[key]
-    )
+    unread = any(key in given and way not in need for key, need in NEEDS.items())
+    lacking = any(key not in given for key in ("at", "find") if way in NEEDS[key])
     if barred & given.keys() or unread or lacking:
         msg = "keys that do not go together"
         raise ValueError(msg)

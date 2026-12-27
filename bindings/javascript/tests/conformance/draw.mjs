@@ -33,12 +33,11 @@ import {
 const CASE = new Map(
   /** @type {[string, (text: string) => unknown][]} */ ([
     ["at", String],
-    ["find", finds],
+    ["find", String],
     ["fit", (text) => integer(text, U32)],
     ["index", (text) => integer(text, U32)],
     ["page_height", real],
     ["page_width", real],
-    ["query", unescaped],
     ["read", oneOf(["blocks", "font", "fonts", "program", "render", "search"])],
   ]),
 );
@@ -137,11 +136,10 @@ const FLAGS = new Map(
 );
 
 /** What only a `read=` of the case takes, which `font`, `program` and `search` need. */
-const NEEDS = /** @type {const} */ ([
-  ["at", "font", true],
-  ["find", "program", true],
-  ["fit", "render", false],
-  ["query", "search", true],
+const NEEDS = /** @type {[string, string[], boolean][]} */ ([
+  ["at", ["font"], true],
+  ["find", ["program", "search"], true],
+  ["fit", ["render"], false],
 ]);
 
 /** `real`, or `NaN`, `Infinity` or `-Infinity`. @type {(text: string) => number} */
@@ -243,7 +241,9 @@ export async function attempt(api, document, expected, draw, saving = new Map())
 async function begun(api, environment, path, asked) {
   const blank = path === "-";
   if (
-    NEEDS.some(([key, way, needed]) => (asked.get("read") === way ? needed && !asked.has(key) : asked.has(key))) ||
+    NEEDS.some(([key, ways, needed]) =>
+      ways.includes(String(asked.get("read"))) ? needed && !asked.has(key) : asked.has(key),
+    ) ||
     (blank ? asked.has("index") : asked.has("pageHeight") || asked.has("pageWidth"))
   ) {
     throw new Error("bad arguments");
@@ -308,6 +308,10 @@ export async function draw(api, environment, operation, args, expected) {
   const { asked, draws } = request(rest, DRAWS.get(operation) ?? new Map(), writes ? WHOLE : undefined);
   if (!writes && ["font", "fonts", "program", "search"].includes(String(asked.get("read")))) {
     throw new Error("bad arguments");
+  }
+  const sought = asked.get("find");
+  if (typeof sought === "string") {
+    asked.set("find", asked.get("read") === "program" ? finds(sought) : unescaped(sought));
   }
   const adds = draws.some((drawing) => drawing.has("add"));
   let { document, index, page } = await begun(api, environment, path, asked);
@@ -443,7 +447,7 @@ export async function resaved(api, document, saving, strict, seen) {
  * Page `index` of `document`, `resaved` strict with the save options `saving`, read as `read=` of `asked` says: `render`,
  * its pixels as `shownAt` gives them, with `fit=`; `blocks`, its characters; `matrix`, the CTM at each `Do`; `artifact`,
  * as `artifact` gives; `font` with `at=`, `fonts` and `program` with `find=`, as `entries`, `held` and `program` do;
- * `search`, the hits of `query=`; none, `ok`.
+ * `search`, the hits of `find=`; none, `ok`.
  * @type {(api: Api, document: Document, index: number, asked: Map<string, unknown>, expected: string, saving?: Map<string, string>) => Promise<string>}
  */
 export async function read(api, document, index, asked, expected, saving = new Map()) {
@@ -464,7 +468,7 @@ export async function read(api, document, index, asked, expected, saving = new M
       case "program":
         return program(api, saved, index, /** @type {Uint8Array[]} */ (asked.get("find")));
       case "search":
-        return hitsOf(saved.search({ query: /** @type {string} */ (asked.get("query")) }));
+        return hitsOf(saved.search({ query: /** @type {string} */ (asked.get("find")) }));
       default:
         return "ok";
     }

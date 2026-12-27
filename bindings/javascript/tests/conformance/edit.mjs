@@ -226,11 +226,7 @@ export async function editText(api, environment, args, expected) {
   if (path === undefined) {
     throw new Error("takes a path");
   }
-  // `query=` is `find=` by the name a draw gives it.
-  const asking = requested(
-    path,
-    rest.map((arg) => arg.replace(/^query=/u, "find=")),
-  );
+  const asking = requested(path, rest);
   const { asked, edits } = asking;
   const index = indexOf(asked);
   const [document, page] = await sure(api, "before the edit", async () => {

@@ -380,8 +380,7 @@ impl Request {
                     .map(|item| redact::places(item).map(|place| Area::of(&place)))
                     .collect::<Option<_>>()?;
             }
-            // `query=` is `find=` by the name a draw gives it.
-            "find" | "query" => self.find = unescaped(value)?,
+            "find" => self.find = unescaped(value)?,
             "fit" => self.fit = Some(integer(value)?),
             "index" => self.index = Some(integer(value)?),
             "page_count" => self.pages = Some(integer(value)?),
@@ -414,8 +413,7 @@ impl Request {
         let read = self.read.as_str();
         has("at") == (read == "object")
             && has("unit") == (read == "blocks")
-            && ["find", "query"].into_iter().filter(|key| has(key)).count()
-                == usize::from(read == "search")
+            && has("find") == (read == "search")
             && (!has("except") || read == "pixels")
             && (!has("fit") || read == "render")
             && (!has("reading_order") || read == "text")
