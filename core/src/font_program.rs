@@ -3,6 +3,7 @@
 mod cff;
 mod charstring;
 pub(crate) mod encoding;
+pub(crate) mod joining;
 pub(crate) mod script;
 pub(crate) mod shape;
 pub(crate) mod subset;

@@ -172,7 +172,10 @@ impl<'page> Frame<'page> {
         scratch.reserve(&mut text, own.len(), operation)?;
         scratch.reserve(&mut levels, own.len(), operation)?;
         text.extend(own.iter().map(|token| token.character));
-        levels.extend(own.iter().map(|token| Some(token.level)));
+        levels.extend(
+            own.iter()
+                .map(|token| Some(token.level.unwrap_or(self.level))),
+        );
         let mut places = order(job.objects, scratch, &text, &mut levels, self.level)?;
         if self.is_leftward() {
             places.reverse();

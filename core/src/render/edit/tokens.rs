@@ -127,18 +127,26 @@ impl Maker<'_, '_> {
         held: &mut Held,
     ) -> Result<(), PdfError> {
         let mut list = mem::take(&mut tokens.list);
-        for token in &mut list {
+        let mut scratch = held.hold(0, run.job.objects.operation())?;
+        let joined = if tokens.mixed {
+            self.joined(run.job, &mut scratch, &list)?
+        } else {
+            Vec::new()
+        };
+        for (at, token) in list.iter_mut().enumerate() {
             run.job.spend(1)?;
             let What::New(whole) = token.what else {
                 continue;
             };
             let own = self.font(token.style).filter(|_font| !whole);
-            let mirrored = token.level & 1 != 0 && mirror(token.character).is_some();
+            let level = token.level.unwrap_or_default();
+            let mirrored = level & 1 != 0 && mirror(token.character).is_some();
             let shown = (token.character, mirrored);
             let mark = self.fonts.mark(run, own.as_deref(), shown)?;
             token.what = if self.fonts.is_added(&mark) {
                 let index = tokens.shaped.len();
-                let shaped = Shaped::new(shown, token.level, mark);
+                let form = joined.get(at).copied().flatten().map(arabic::shape);
+                let shaped = Shaped::new(shown, (level, form), mark);
                 push(run.job, held, &mut tokens.shaped, shaped)?;
                 What::Shaped(index)
             } else {
@@ -172,18 +180,19 @@ impl Maker<'_, '_> {
         let mut scratch = held.hold(0, job.objects.operation())?;
         let [first, past] = view.items(index);
         let items = view.groups.items.get(first..past).unwrap_or_default();
-        let old = items
-            .iter()
-            .enumerate()
-            .flat_map(|(at, item)| view.text(Some(item)).chars().map(move |own| (at, own)));
+        let old = items.iter().enumerate().flat_map(|(at, item)| {
+            let order = tokens.shown.as_ref();
+            let level = order.and_then(|own| own.level(first.saturating_add(at)));
+            let text = view.text(Some(item)).chars();
+            text.map(move |own| (at, level, own))
+        });
         let before = arabic::joined(job, &mut scratch, old)?;
         let list = mem::take(&mut tokens.list);
-        let new = list
-            .iter()
-            .enumerate()
-            .flat_map(|(at, token)| characters(view, token).map(move |own| (at, own)));
-        let after = arabic::joined(job, &mut scratch, new)?;
-        let form = |forms: &[Joined], at: usize| forms.get(at).copied().unwrap_or_default();
+        let after = self.joined(job, &mut scratch, &list)?;
+        let form = |forms: &[Option<Joined>], at: usize| {
+            let own = forms.get(at).copied().flatten();
+            own.unwrap_or_default()
+        };
         let mut wanted: Vec<Option<Joined>> = Vec::new();
         scratch.reserve(&mut wanted, list.len(), job.objects.operation())?;
         for (at, token) in list.iter().enumerate() {
@@ -265,6 +274,23 @@ impl Maker<'_, '_> {
         )
     }
 
+    /// How each of `tokens` joins the letters beside it.
+    ///
+    /// # Errors
+    ///
+    /// As [`arabic::joined`].
+    fn joined(
+        &self,
+        job: &Job<'_>,
+        held: &mut Held,
+        tokens: &[Token],
+    ) -> Result<Vec<Option<Joined>>, PdfError> {
+        let all = tokens.iter().enumerate().flat_map(|(at, token)| {
+            characters(self.view, token).map(move |own| (at, token.level, own))
+        });
+        arabic::joined(job, held, all)
+    }
+
     /// The space at `index`, which joined two lines and shows no blank, as one that may come within
     /// a line: that of its neighbor's font, else a gap.
     ///
@@ -306,28 +332,22 @@ impl Maker<'_, '_> {
         if !tokens.mixed {
             return Ok(());
         }
-        self.formed(run, (index, &mut *tokens), held)?;
         let operation = job.objects.operation();
         let mut scratch = held.hold(0, operation)?;
         let mut text = Vec::new();
         scratch.reserve(&mut text, tokens.list.len(), operation)?;
-        // A soft hyphen is shown, so it is ordered as a hyphen.
-        text.extend(tokens.list.iter().map(|token| match token.character {
-            '\u{ad}' => '-',
-            own => own,
-        }));
+        text.extend(tokens.list.iter().map(|token| token.character));
         let made = Paragraph::all(job.objects, &mut scratch, &text, None)?;
         tokens.level = made.level;
         for (token, level) in tokens.list.iter_mut().zip(made.levels) {
             job.spend(1)?;
-            // What X9 removes shows nothing.
-            token.level = level.unwrap_or(made.level);
+            token.level = level;
             match token.what {
                 What::New(_) if hidden(token.character) => token.what = What::Nothing,
                 What::Old(item) => {
                     let own = self.view.text(self.view.groups.items.get(item));
                     let shown = tokens.shown.as_ref().and_then(|order| order.level(item));
-                    let turns = (shown.unwrap_or(0) ^ token.level) & 1 != 0;
+                    let turns = (shown.unwrap_or(0) ^ level.unwrap_or(0)) & 1 != 0;
                     if turns && only(own).is_some_and(|character| mirror(character).is_some()) {
                         self.replaced(job, token, held)?;
                         token.what = What::New(false);
@@ -341,7 +361,7 @@ impl Maker<'_, '_> {
                 | What::Shaped(_) => {}
             }
         }
-        Ok(())
+        self.formed(run, (index, tokens), held)
     }
 
     /// Notes that the glyphs of the item at `index` go, and where `replaced` that the text of what
@@ -418,7 +438,10 @@ impl Maker<'_, '_> {
             };
             let mut letters = spelling(token);
             let mut taken = false;
-            if letters == ['\u{644}'] {
+            if letters == ['\u{644}']
+                && joined[1]
+                && token.level.is_some_and(|level| level & 1 != 0)
+            {
                 let rest = word.get(at..).unwrap_or_default().iter().skip(1);
                 let mut later = rest.enumerate();
                 let next = loop {
@@ -550,7 +573,7 @@ impl Maker<'_, '_> {
             let token = Token {
                 character: head(text),
                 factor: larger,
-                level: 0,
+                level: None,
                 recolored: chosen && request.color.is_some(),
                 source,
                 space,
@@ -594,7 +617,7 @@ impl Maker<'_, '_> {
             let token = Token {
                 character,
                 factor: larger,
-                level: 0,
+                level: None,
                 recolored: self.request.color.is_some(),
                 source,
                 space: character == ' ',
@@ -625,8 +648,8 @@ pub(super) struct Token {
     pub character: char,
     /// How much larger it gets.
     pub factor: Growth,
-    /// Its level (UAX #9).
-    pub level: u8,
+    /// Its level, where it has one (UAX #9).
+    pub level: Option<u8>,
     /// Whether it takes the new color.
     pub recolored: bool,
     /// Where it comes from.

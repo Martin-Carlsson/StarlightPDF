@@ -14,11 +14,12 @@ use crate::drawing::{Align, BlendMode, DrawTextOptions, TextDirection};
 use crate::embedding::{Added, Codes, spend};
 use crate::font_program::Program;
 use crate::font_program::encoding::{Base, ansi_code};
+use crate::font_program::joining::{Form, forms};
 use crate::font_program::script;
-use crate::font_program::shape::Shaper;
+use crate::font_program::shape::{Shaper, Typed};
 use crate::objects::ObjectId;
 use crate::overlay::{Object, Overlay, fonts};
-use crate::render::bidi::{self, Class};
+use crate::render::bidi;
 use crate::render::latin;
 use crate::store::{Held, Objects, work_limit};
 use crate::syntax::write_string;
@@ -156,6 +157,7 @@ impl Font {
         };
         Ok(found.map(|glyph| Letter {
             font: u32::try_from(index).unwrap_or(u32::MAX),
+            form: None,
             glyph,
         }))
     }
@@ -382,6 +384,8 @@ struct Layout {
 pub(crate) struct Letter {
     /// The font's index.
     pub font: u32,
+    /// The form the character takes, where the text around it gave one.
+    pub form: Option<Form>,
     /// As [`Glyph::number`].
     pub glyph: u16,
 }
@@ -532,9 +536,14 @@ impl<'fonts> Shapers<'fonts> {
                 Entry::Occupied(known) => known.into_mut(),
                 Entry::Vacant(place) => place.insert(file.shaper(objects)?),
             };
-            let own: Vec<(char, u16)> = rest
+            let own: Vec<Typed> = rest
                 .chars()
-                .zip(run.iter().flatten().map(|letter| letter.glyph))
+                .zip(run.iter().flatten())
+                .map(|(character, letter)| Typed {
+                    character,
+                    form: letter.form,
+                    glyph: letter.glyph,
+                })
                 .collect();
             for shaped in shaper.shape(objects, &own, own_levels)? {
                 glyphs.push(Glyph {
@@ -628,8 +637,6 @@ pub(super) struct Writer {
     fonts: Vec<Font>,
     /// Where it goes.
     layout: Layout,
-    /// The level of its paragraphs (UAX #9, HL1), none where from their text.
-    level: Option<u8>,
     /// Its opacity.
     opacity: f64,
     /// The operation errors name.
@@ -738,6 +745,28 @@ impl Writer {
         Ok(codes)
     }
 
+    /// `lines` with their codes and what shows them.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::InvalidArgument`] where one starts past [`FARTHEST`], else as [`Self::coded`].
+    fn finished(&self, objects: Objects<'_>, mut lines: Vec<Line<'_>>) -> Result<Text, PdfError> {
+        let mut codes = self.coded(objects, &mut lines)?;
+        let (pen, size) = self
+            .shown(&lines)
+            .ok_or_else(|| PdfError::new(ErrorCode::InvalidArgument, self.operation))?;
+        // A space where a line breaks is not shown.
+        codes.retain(|index, own: &mut Codes| {
+            own.retain(|code, _own| pen.drawn.contains(&(*index, *code)));
+            !own.is_empty()
+        });
+        Ok(Text {
+            codes,
+            shown: pen.shown,
+            size,
+        })
+    }
+
     /// What the first font that has `character` has for it, an added one where `mirrored`: a standard one's
     /// code reads back as what it shows.
     ///
@@ -760,16 +789,17 @@ impl Writer {
         Err(PdfError::new(ErrorCode::Unsupported, self.operation))
     }
 
-    /// `text` laid out, what that holds beside `held`.
+    /// `text`, its paragraphs at level `given` (UAX #9, HL1), else as their text says, laid out; what that holds is
+    /// beside `held`.
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::Unsupported`] for a character no font has, [`ErrorCode::InvalidArgument`] where a line starts past [`FARTHEST`], else as [`Paragraph::all`], [`Font::letter`], [`Font::code`] and [`Shapers::laid`].
+    /// [`ErrorCode::Unsupported`] for a character no font has, [`ErrorCode::InvalidArgument`] where a line starts past [`FARTHEST`], else as [`Paragraph::all`], [`forms`], [`Font::letter`], [`Font::code`] and [`Shapers::laid`].
     pub(super) fn lines(
         &self,
         objects: Objects<'_>,
         held: &Held,
-        text: &str,
+        (text, given): (&str, Option<u8>),
     ) -> Result<Text, PdfError> {
         let operation = objects.operation();
         // At size 0 all fits.
@@ -787,19 +817,13 @@ impl Writer {
             let count = paragraph.chars().count();
             let mut characters = Vec::new();
             room.reserve(&mut characters, count, operation)?;
-            // A soft hyphen is shown, so it is ordered as a hyphen.
-            characters.extend(paragraph.chars().map(|character| {
-                if character == '\u{ad}' {
-                    '-'
-                } else {
-                    character
-                }
-            }));
+            characters.extend(paragraph.chars());
             let Paragraph { level, levels } =
-                Paragraph::all(objects, &mut room, &characters, self.level)?;
+                Paragraph::all(objects, &mut room, &characters, given)?;
+            let joined = forms(objects, &mut room, (&characters, &levels))?;
             let mut letters = Vec::new();
             room.reserve(&mut letters, count, operation)?;
-            for (character, own) in paragraph.chars().zip(&levels) {
+            for ((&character, own), form) in characters.iter().zip(&levels).zip(joined) {
                 if hidden(character) {
                     letters.push(None);
                     continue;
@@ -807,10 +831,11 @@ impl Writer {
                 // L4.
                 let image = mirror(character).filter(|_image| own.is_some_and(|at| at & 1 != 0));
                 let shown = (image.unwrap_or(character), image.is_some());
-                letters.push(Some(match known.entry(shown) {
+                let letter = match known.entry(shown) {
                     Entry::Occupied(letter) => *letter.get(),
                     Entry::Vacant(place) => *place.insert(self.letter(objects, shown)?),
-                }));
+                };
+                letters.push(Some(Letter { form, ..letter }));
             }
             let span = Span {
                 characters: &characters,
@@ -821,45 +846,22 @@ impl Writer {
             };
             wrap(objects, (&mut shapers, &room), &span, limit, &mut lines)?;
         }
-        let mut codes = self.coded(objects, &mut lines)?;
-        let (pen, size) = self
-            .shown(&lines)
-            .ok_or_else(|| PdfError::new(ErrorCode::InvalidArgument, self.operation))?;
-        // A space where a line breaks is not shown.
-        codes.retain(|index, own: &mut Codes| {
-            own.retain(|code, _own| pen.drawn.contains(&(*index, *code)));
-            !own.is_empty()
-        });
-        Ok(Text {
-            codes,
-            shown: pen.shown,
-            size,
-        })
+        self.finished(objects, lines)
     }
 
-    /// Checks `options`, their text only for its scripts, for a page of `overlay` and `operation`.
+    /// Checks `options`, but for their text and its direction, for a page of `overlay` and `operation`.
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::Unsupported`] for a character [`script::refused`], [`ErrorCode::NotImplemented`] for one [`foreign`], a font neither added nor one of the twelve standard Latin ones, a gradient or vertical text, [`ErrorCode::InvalidArgument`] for a colour that does not parse, an opacity outside 0 to 1, or a number negative, too large or not finite.
+    /// [`ErrorCode::NotImplemented`] for a font neither added nor one of the twelve standard Latin ones or a gradient, [`ErrorCode::InvalidArgument`] for a colour that does not parse, an opacity outside 0 to 1, or a number negative, too large or not finite.
     pub(super) fn new(
         overlay: &Overlay,
         options: &DrawTextOptions,
         operation: &'static str,
     ) -> Result<Self, PdfError> {
         let invalid = || PdfError::new(ErrorCode::InvalidArgument, operation);
-        let unwritten = || PdfError::new(ErrorCode::NotImplemented, operation);
-        let level = match options.direction {
-            TextDirection::Auto => None,
-            TextDirection::LeftToRight => Some(0),
-            TextDirection::RightToLeft => Some(1),
-            TextDirection::Vertical => return Err(unwritten()),
-        };
-        if options.text.contains(script::refused) {
-            return Err(PdfError::new(ErrorCode::Unsupported, operation));
-        }
-        if options.text.contains(foreign) || is_gradient(&options.color) {
-            return Err(unwritten());
+        if is_gradient(&options.color) {
+            return Err(PdfError::new(ErrorCode::NotImplemented, operation));
         }
         let first = Font::named(overlay, named(&options.font), operation)?;
         let [_, top] = first.reach();
@@ -876,7 +878,6 @@ impl Writer {
             colour,
             fonts,
             layout,
-            level,
             opacity: shown,
             operation,
         })
@@ -985,6 +986,32 @@ impl Writer {
         }
         Some((pen, [width, height]))
     }
+
+    /// `text`, in standard fonts, laid out as typed, from left to right and unwrapped.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Unsupported`] for a character no font has, else as [`Self::finished`].
+    pub(super) fn typed(&self, objects: Objects<'_>, text: &str) -> Result<Text, PdfError> {
+        let mut shapers = Shapers::new(&self.fonts);
+        let mut lines = Vec::new();
+        for paragraph in text.split('\n') {
+            let letters = paragraph
+                .chars()
+                .map(|character| self.letter(objects, (character, false)).map(Some))
+                .collect::<Result<Vec<Option<Letter>>, PdfError>>()?;
+            let levels = vec![Some(0); letters.len()];
+            let glyphs = shapers.line(objects, paragraph, (&letters, &levels))?;
+            let units = advance(&glyphs);
+            lines.push(Line {
+                glyphs,
+                leftward: false,
+                space: None,
+                units,
+            });
+        }
+        self.finished(objects, lines)
+    }
 }
 
 /// The width of `glyphs`, [`EM`] units an em.
@@ -1026,14 +1053,26 @@ fn breaks(span: &Span<'_, '_>, glyphs: &[Glyph<'_>]) -> Vec<Break> {
 ///
 /// # Errors
 ///
-/// As [`Writer::new`], [`Writer::lines`] and [`Writer::append`].
+/// [`ErrorCode::NotImplemented`] for vertical text or a character [`foreign`], [`ErrorCode::Unsupported`] for one [`script::refused`], else as [`Writer::new`], [`Writer::lines`] and [`Writer::append`].
 pub(super) fn draw(page: &Page, options: &DrawTextOptions) -> Result<(), PdfError> {
     let objects = page.store.objects(DRAW);
     let left = Cell::new(work_limit(objects, 0));
     let bounded = objects.worked(&left);
+    let level = match options.direction {
+        TextDirection::Auto => None,
+        TextDirection::LeftToRight => Some(0),
+        TextDirection::RightToLeft => Some(1),
+        TextDirection::Vertical => return Err(PdfError::new(ErrorCode::NotImplemented, DRAW)),
+    };
+    if options.text.contains(script::refused) {
+        return Err(PdfError::new(ErrorCode::Unsupported, DRAW));
+    }
+    if options.text.contains(foreign) {
+        return Err(PdfError::new(ErrorCode::NotImplemented, DRAW));
+    }
     let writer = Writer::new(&page.overlay, options, DRAW)?;
     let held = page.store.hold(0, DRAW)?;
-    let text = writer.lines(bounded, &held, &options.text)?;
+    let text = writer.lines(bounded, &held, (&options.text, level))?;
     writer.append(bounded, page, &text, None)
 }
 
@@ -1043,26 +1082,16 @@ pub(crate) fn foreign(character: char) -> bool {
         && script::tag(character).is_some_and(|tag| !matches!(&tag, b"arab" | b"hebr"))
 }
 
-/// Whether `character` shows nothing: one X9 removes, but not a soft hyphen, or another control or mark of
-/// direction (UAX #9, 2).
-pub(crate) fn hidden(character: char) -> bool {
-    match character {
-        '\u{61c}' | '\u{200e}' | '\u{200f}' => true,
-        '\u{ad}' => false,
-        _ => matches!(
-            bidi::class(character),
-            Class::BoundaryNeutral
-                | Class::FirstStrongIsolate
-                | Class::LeftToRightEmbedding
-                | Class::LeftToRightIsolate
-                | Class::LeftToRightOverride
-                | Class::PopDirectionalFormat
-                | Class::PopDirectionalIsolate
-                | Class::RightToLeftEmbedding
-                | Class::RightToLeftIsolate
-                | Class::RightToLeftOverride
-        ),
-    }
+/// Whether `character` is one of the formatting characters of UAX #9 (2), which show nothing.
+pub(crate) const fn hidden(character: char) -> bool {
+    matches!(
+        character,
+        '\u{61c}'
+            | '\u{200e}'
+            | '\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2066}'..='\u{2069}'
+    )
 }
 
 /// The font name `given`, Helvetica where empty.

@@ -4,6 +4,7 @@ use alloc::collections::{BTreeMap, BTreeSet};
 
 use crate::PdfError;
 use crate::embedding::Codes;
+use crate::font_program::joining::Form;
 use crate::font_program::script;
 use crate::objects::ObjectId;
 use crate::page::bidi::mirror;
@@ -170,7 +171,11 @@ impl<'request> Fonts<'request> {
         let text: String = own.iter().map(|shaped| shaped.character).collect();
         let letters: Vec<Option<Letter>> = own
             .iter()
-            .map(|shaped| Some(self.known.get(&(shaped.character, shaped.mirrored))?.0))
+            .map(|shaped| {
+                let (letter, _) = *self.known.get(&(shaped.character, shaped.mirrored))?;
+                let form = shaped.form;
+                Some(Letter { form, ..letter })
+            })
             .collect();
         let levels: Vec<Option<u8>> = own.iter().map(|shaped| Some(shaped.level)).collect();
         let mut rest = own;
@@ -248,6 +253,8 @@ pub(super) struct Shaped {
     pub behind: i64,
     /// It.
     pub character: char,
+    /// The form it takes.
+    pub form: Option<Form>,
     /// Its level (UAX #9).
     pub level: u8,
     /// As `moves`, as shaped in its paragraph; there the glyph of several is that of the last.
@@ -263,11 +270,17 @@ pub(super) struct Shaped {
 }
 
 impl Shaped {
-    /// That of `character`, `mirrored` or not and at `level`, whose code is `mark`, until it is shaped.
-    pub(super) fn new((character, mirrored): (char, bool), level: u8, mark: Mark) -> Self {
+    /// That of `character`, `mirrored` or not, at `level` and in `form`, whose code is `mark`, until it is
+    /// shaped.
+    pub(super) fn new(
+        (character, mirrored): (char, bool),
+        (level, form): (u8, Option<Form>),
+        mark: Mark,
+    ) -> Self {
         Self {
             behind: 0,
             character,
+            form,
             level,
             loose: Some(mark.advance),
             mark,

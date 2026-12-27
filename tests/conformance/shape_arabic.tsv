@@ -10,10 +10,10 @@ draw_text	-	add=tests/corpus/shape/arabic.ttf	text=\u0628	font=SLArabic-Regular	
 # U+0627, right-joining, joins the letter before it and not the one after; U+0621, 1.5 wide and non-joining, neither
 draw_text	-	add=tests/corpus/shape/arabic.ttf	text=\u0627\u0628\u0627	font=SLArabic-Regular	font_size=10	x=10	y=50	read=blocks	U+0627 10 50 4 10;U+0628 14 50 7 10;U+0627 21 50 3.5 10
 draw_text	-	add=tests/corpus/shape/arabic.ttf	text=\u0628\u0621\u0628	font=SLArabic-Regular	font_size=10	x=10	y=50	read=blocks	U+0628 10 50 6 10;U+0621 16 50 1.5 10;U+0628 17.5 50 6 10
-# U+064E, transparent, does not break the join; U+200C, non-joining, does; U+200D is join-causing. Those two show nothing (5.21)
+# U+064E, transparent, does not break the join; U+200C, non-joining, does; U+200D is join-causing. Their glyphs advance by 0
 draw_text	-	add=tests/corpus/shape/arabic.ttf	text=\u0628\u064e\u0628	font=SLArabic-Regular	font_size=10	x=10	y=50	read=blocks	U+0628 10 50 9 10;U+064E 19 50 0 10;U+0628 19 50 7 10
-draw_text	-	add=tests/corpus/shape/arabic.ttf	text=\u0628\u200c\u0628	font=SLArabic-Regular	font_size=10	x=10	y=50	read=blocks	U+0628 10 50 6 10;U+0628 16 50 6 10
-draw_text	-	add=tests/corpus/shape/arabic.ttf	text=\u0628\u200d	font=SLArabic-Regular	font_size=10	x=10	y=50	read=blocks	U+0628 10 50 7 10
+draw_text	-	add=tests/corpus/shape/arabic.ttf	text=\u0628\u200c\u0628	font=SLArabic-Regular	font_size=10	x=10	y=50	read=blocks	U+0628 10 50 6 10;U+200C 16 50 0 10;U+0628 16 50 6 10
+draw_text	-	add=tests/corpus/shape/arabic.ttf	text=\u0628\u200d	font=SLArabic-Regular	font_size=10	x=10	y=50	read=blocks	U+200D 10 50 0 10;U+0628 10 50 7 10
 # OpenType 1.9.1, Registered features, rlig: the initial form of U+0644 and the final one of U+0627 are one glyph, 10 wide, though
 #   its lookup is listed before those that give the forms
 draw_text	-	add=tests/corpus/shape/arabic.ttf	text=\u0644\u0627	font=SLArabic-Regular	font_size=10	x=10	y=50	read=blocks	U+0644+U+0627 10 50 10 10

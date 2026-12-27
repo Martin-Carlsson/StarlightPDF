@@ -3,7 +3,7 @@
 use crate::PdfError;
 use crate::page::bidi::{Paragraph, order};
 use crate::page::text::hidden;
-use crate::render::bidi::{self, Class};
+use crate::render::bidi;
 use crate::render::data::wide;
 use crate::render::edit::request::is_backward;
 use crate::render::edit::view::View;
@@ -41,7 +41,7 @@ impl Shown {
     ///
     /// # Errors
     ///
-    /// As [`Paragraph::new`] and [`order`].
+    /// As [`Paragraph::all`] and [`order`].
     pub(super) fn new(
         job: &Job<'_>,
         view: &View<'_>,
@@ -90,7 +90,7 @@ impl Shown {
             }
             all = all.saturating_add(most);
             let base = u8::from(most > 0);
-            let read = Paragraph::new(job.objects, &mut scratch, &characters, Some(base))?;
+            let read = Paragraph::all(job.objects, &mut scratch, &characters, Some(base))?;
             let mut levels = read.levels;
             let places = order(job.objects, &mut scratch, &characters, &mut levels, base)?;
             let from = start.saturating_sub(first);
@@ -120,10 +120,7 @@ impl Shown {
 
 /// What orders a glyph that shows `text`: its first character, a neutral where X9 removes that.
 pub(super) fn head(text: &str) -> char {
-    let removed = |own: &char| {
-        let class = bidi::class(*own);
-        class == Class::BoundaryNeutral || (hidden(*own) && !bidi::strong(class))
-    };
+    let removed = |own: &char| hidden(*own) && !bidi::strong(bidi::class(*own));
     let first = text.chars().next().filter(|own| !removed(own));
     first.unwrap_or(char::REPLACEMENT_CHARACTER)
 }

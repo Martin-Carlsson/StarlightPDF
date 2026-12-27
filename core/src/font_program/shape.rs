@@ -12,10 +12,14 @@ use core::ops::Range;
 
 use crate::PdfError;
 use crate::embedding::spend;
+use crate::font_program::joining::Form;
 use crate::font_program::shape::tables::{Classes, MARK, below, covered, entry, holds, offset};
 use crate::font_program::truetype::Layout;
 use crate::font_program::{Kind, Program, field, script, short, size};
 use crate::store::Objects;
+
+/// The script whose letters take forms.
+const ARABIC: [u8; 4] = *b"arab";
 
 /// The script of characters that are of none, and the tag of the features for scripts a font lacks.
 const DEFAULT: [u8; 4] = *b"DFLT";
@@ -23,10 +27,24 @@ const DEFAULT: [u8; 4] = *b"DFLT";
 /// The lookup type of an extension, in GSUB and in GPOS.
 const EXTENSIONS: [u16; 2] = [7, 9];
 
-/// The features that apply, beside a language system's required one.
+/// The features that apply to any text, beside a language system's required one.
 const FEATURES: [&[u8]; 9] = [
     b"ccmp", b"locl", b"rlig", b"liga", b"clig", b"calt", b"kern", b"mark", b"mkmk",
 ];
+
+/// The features that apply to Arabic text before [`FORMS`].
+const FIRST: [&[u8]; 2] = [b"ccmp", b"locl"];
+
+/// The features that give letters their forms, in the order they apply in.
+const FORMS: [(&[u8], Form); 4] = [
+    (b"isol", Form::Isolated),
+    (b"fina", Form::Final),
+    (b"medi", Form::Medial),
+    (b"init", Form::Initial),
+];
+
+/// The stage of the features after [`FORMS`].
+const LAST: usize = FORMS.len() + 1;
 
 /// The work of each character of a run.
 const LETTER_WORK: u64 = 8;
@@ -188,6 +206,9 @@ impl<'font> Lookup<'font> {
     }
 }
 
+/// The lookups that apply, in order, those that give a form with it.
+type Plan = Vec<(Option<Form>, u16)>;
+
 /// Tells whether a glyph can be drawn, its outline sound.
 type Selects<'font> = dyn Fn(Objects<'_>, u16) -> Result<bool, PdfError> + 'font;
 
@@ -214,7 +235,7 @@ pub(crate) struct Shaper<'font> {
     /// What `kern` gives, where the font has no GPOS.
     kerning: Vec<(&'font [u8], bool)>,
     /// The lookups of GSUB and of GPOS that apply, by script.
-    plans: BTreeMap<[u8; 4], Rc<[Vec<u16>; 2]>>,
+    plans: BTreeMap<[u8; 4], Rc<[Plan; 2]>>,
     /// The font.
     program: &'font Program,
     /// What tells `sound`.
@@ -275,18 +296,19 @@ impl<'font> Shaper<'font> {
     /// # Errors
     ///
     /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) out of work.
-    fn plan(
-        &mut self,
-        objects: Objects<'_>,
-        script: [u8; 4],
-    ) -> Result<Rc<[Vec<u16>; 2]>, PdfError> {
+    fn plan(&mut self, objects: Objects<'_>, script: [u8; 4]) -> Result<Rc<[Plan; 2]>, PdfError> {
         if let Some(plan) = self.plans.get(&script) {
             return Ok(Rc::clone(plan));
         }
         let mut found = [Vec::new(), Vec::new()];
         for (own, table) in found.iter_mut().zip(&self.tables) {
             if let Some(lookups) = Flaw::sound(applied(objects, table.data, script))? {
-                own.extend(lookups);
+                let form = |stage: usize| Some(FORMS.get(stage.checked_sub(1)?)?.1);
+                own.extend(
+                    lookups
+                        .into_iter()
+                        .map(|(stage, index)| (form(stage), index)),
+                );
             }
         }
         let plan = Rc::new(found);
@@ -294,8 +316,7 @@ impl<'font> Shaper<'font> {
         Ok(plan)
     }
 
-    /// Appends to `out` the run `letters`, characters of `script` and their glyphs, read from the right
-    /// where `leftward`, shaped.
+    /// Appends to `out` the run `letters`, characters of `script`, read from the right where `leftward`, shaped.
     ///
     /// # Errors
     ///
@@ -304,17 +325,17 @@ impl<'font> Shaper<'font> {
         &mut self,
         objects: Objects<'_>,
         (script, leftward): ([u8; 4], bool),
-        letters: &[(char, u16)],
+        letters: &[Typed],
         out: &mut Vec<Shaped>,
     ) -> Result<(), PdfError> {
         let plan = self.plan(objects, script)?;
         let [ref substitutions, ref positions] = *plan;
         let kerned = !self.kerning.is_empty();
         if substitutions.is_empty() && positions.is_empty() && !kerned {
-            out.extend(letters.iter().map(|&(_, glyph)| Shaped {
+            out.extend(letters.iter().map(|letter| Shaped {
                 behind: 0,
                 characters: 1,
-                glyph,
+                glyph: letter.glyph,
                 moved: 0,
                 shift: [0_i32; 2],
             }));
@@ -326,35 +347,39 @@ impl<'font> Shaper<'font> {
         let mut walk = Walk {
             bases: Vec::new(),
             classes,
+            form: None,
             frames: Vec::new(),
+            leftward,
             letters,
             objects,
             program: self.program,
             selects: &*self.selects,
             slots: letters
                 .iter()
-                .map(|&(_, glyph)| Slot::new(glyph, 1, classes))
+                .map(|letter| Slot::new(letter.glyph, 1, classes))
                 .collect(),
             sound: &mut self.sound,
             table: substituting,
         };
-        for index in substitutions {
-            walk.each(*index)?;
+        for &(form, index) in substitutions {
+            walk.form = form;
+            walk.each(index)?;
         }
+        walk.form = None;
         if kerned {
-            kerning::apply(&mut walk, &self.kerning, leftward)?;
+            kerning::apply(&mut walk, &self.kerning)?;
         }
         walk.table = placing;
         walk.based();
-        for index in positions {
-            walk.each(*index)?;
+        for &(_, index) in positions {
+            walk.each(index)?;
         }
-        walk.settle(leftward, out);
+        walk.settle(out);
         Ok(())
     }
 
-    /// The glyphs of the characters `letters`, one after another as read, each with the glyph the font maps
-    /// it to and its level in `levels` (UAX #9), odd where read from the right.
+    /// The glyphs of the characters `letters`, one after another as read, each with its level in `levels`
+    /// (UAX #9), odd where read from the right.
     ///
     /// # Errors
     ///
@@ -362,11 +387,11 @@ impl<'font> Shaper<'font> {
     pub(crate) fn shape(
         &mut self,
         objects: Objects<'_>,
-        letters: &[(char, u16)],
+        letters: &[Typed],
         levels: &[Option<u8>],
     ) -> Result<Vec<Shaped>, PdfError> {
         begin(objects, letters)?;
-        let of = |letter: &(char, u16)| script::tag(letter.0);
+        let of = |letter: &Typed| script::tag(letter.character);
         // A character of no script of its own takes that before it, else that after.
         let mut last = letters.iter().find_map(of).unwrap_or(DEFAULT);
         let runs: Vec<([u8; 4], u8)> = letters
@@ -435,16 +460,30 @@ struct Table<'font> {
     places: bool,
 }
 
+/// A character to shape.
+pub(crate) struct Typed {
+    /// It.
+    pub character: char,
+    /// The form it takes.
+    pub form: Option<Form>,
+    /// The glyph the font maps it to.
+    pub glyph: u16,
+}
+
 /// A run being shaped.
 struct Walk<'walk, 'font> {
     /// The glyph before each that is no mark, once GPOS applies.
     bases: Vec<Option<usize>>,
     /// GDEF.
     classes: Option<Classes<'font>>,
+    /// The form that the glyphs take that the lookup being applied is for, none where it is for all.
+    form: Option<Form>,
     /// The places of the glyphs of each context whose lookups are being applied, the innermost last.
     frames: Vec<Vec<usize>>,
+    /// Whether the glyphs are drawn from the last to the first.
+    leftward: bool,
     /// The characters.
-    letters: &'walk [(char, u16)],
+    letters: &'walk [Typed],
     /// What work is taken from.
     objects: Objects<'walk>,
     /// The font.
@@ -480,7 +519,7 @@ impl<'font> Walk<'_, 'font> {
     /// As [`Shaper::shape`].
     fn apply(&mut self, lookup: &Lookup<'font>, at: usize) -> Result<Option<usize>, PdfError> {
         spend(self.objects, 1)?;
-        if !self.shows(lookup, at) {
+        if !self.shows(lookup, at) || !self.takes(at) {
             return Ok(None);
         }
         for index in 0..short(lookup.data, 4).unwrap_or(0) {
@@ -563,7 +602,10 @@ impl<'font> Walk<'_, 'font> {
         }
         spend(self.objects, count(places.len()))?;
         Ok(self.letters.get(places).is_some_and(|own| {
-            own.iter().map(|letter| letter.0.len_utf16()).sum::<usize>() <= LONGEST
+            own.iter()
+                .map(|letter| letter.character.len_utf16())
+                .sum::<usize>()
+                <= LONGEST
         }))
     }
 
@@ -625,19 +667,24 @@ impl<'font> Walk<'_, 'font> {
     /// Lays the point `entrance` right of the origin of the glyph at the second place on that `exit`
     /// right of that of the first.
     fn meet(&mut self, [first, second]: [usize; 2], [exit, entrance]: [i32; 2]) {
-        let width = self.glyph(first).map_or(0, |glyph| self.width(glyph));
-        if let Some(slot) = self.slots.get_mut(first) {
+        let mut sides = [(first, exit), (second, entrance)];
+        if self.leftward {
+            sides.reverse();
+        }
+        let [(left, end), (right, start)] = sides;
+        let width = self.glyph(left).map_or(0, |glyph| self.width(glyph));
+        if let Some(slot) = self.slots.get_mut(left) {
             let [across, _] = slot.shift;
             slot.moved = clamped(
-                i64::from(exit)
+                i64::from(end)
                     .saturating_add(across.into())
                     .saturating_sub(width),
             );
         }
-        if let Some(slot) = self.slots.get_mut(second) {
+        if let Some(slot) = self.slots.get_mut(right) {
             let [across, up] = slot.shift;
-            slot.moved = slot.moved.saturating_sub(entrance).saturating_sub(across);
-            slot.shift = [entrance.saturating_neg(), up];
+            slot.moved = slot.moved.saturating_sub(start).saturating_sub(across);
+            slot.shift = [start.saturating_neg(), up];
         }
     }
 
@@ -695,9 +742,8 @@ impl<'font> Walk<'_, 'font> {
         Ok(found)
     }
 
-    /// Appends the glyphs, drawn from the last to the first where `leftward`, to `out`, each placed from
-    /// where it would be by the advances alone.
-    fn settle(mut self, leftward: bool, out: &mut Vec<Shaped>) {
+    /// Appends the glyphs to `out`, each placed from where it would be by the advances alone.
+    fn settle(mut self, out: &mut Vec<Shaped>) {
         let (mut pen, mut before) = (0_i64, 0_usize);
         // Where each glyph is by the advances alone, and how many are before it.
         let mut pens = Vec::new();
@@ -708,11 +754,11 @@ impl<'font> Walk<'_, 'font> {
                 } else {
                     0
                 };
-                if leftward {
+                if self.leftward {
                     pen = pen.saturating_sub(own);
                 }
                 pens.push((pen, before));
-                if !leftward {
+                if !self.leftward {
                     pen = pen.saturating_add(own);
                 }
                 before = before.saturating_add(usize::from(slot.characters > 0));
@@ -766,19 +812,32 @@ impl<'font> Walk<'_, 'font> {
             .is_some_and(|slot| slot.characters > 0 && !lookup.ignores(slot))
     }
 
+    /// Whether the lookup being applied is for the glyph at `at`: a ligature takes the form of its first letter.
+    fn takes(&self, at: usize) -> bool {
+        self.form.is_none()
+            || self
+                .letters
+                .get(at)
+                .is_some_and(|letter| letter.form == self.form)
+    }
+
     /// The advance of `glyph`, in font units.
     fn width(&self, glyph: u16) -> i64 {
         self.program.measured(glyph.into()).unwrap_or(0)
     }
 }
 
-/// The lookups that apply to text of `script`, in the order of the lookup list of the layout table
-/// `data`.
+/// The lookups that apply to text of `script`, each after its stage, as [`staged`] gives, then in the order of
+/// the lookup list of the layout table `data`.
 ///
 /// # Errors
 ///
 /// [`Flaw::Damaged`] for a damaged table, [`Flaw::Failed`] out of work.
-fn applied(objects: Objects<'_>, data: &[u8], script: [u8; 4]) -> Result<BTreeSet<u16>, Flaw> {
+fn applied(
+    objects: Objects<'_>,
+    data: &[u8],
+    script: [u8; 4],
+) -> Result<BTreeSet<(usize, u16)>, Flaw> {
     let mut found = BTreeSet::new();
     if data.is_empty() {
         return Ok(found);
@@ -819,14 +878,14 @@ fn applied(objects: Objects<'_>, data: &[u8], script: [u8; 4]) -> Result<BTreeSe
             return Err(Flaw::Damaged);
         }
         let tag = named.get(record..record.saturating_add(4));
-        if !required && !tag.is_some_and(|name| FEATURES.contains(&name)) {
+        let Some(stage) = staged(script, tag.unwrap_or_default(), required) else {
             continue;
-        }
+        };
         let feature = below(named, record.saturating_add(4)).ok_or(Flaw::Damaged)?;
         holds(feature, 2, 2)?;
         for position in 0..short(feature, 2).unwrap_or(0) {
             spend(objects, LOOKUP_WORK)?;
-            found.extend(short(feature, entry(4, position, 2)));
+            found.extend(short(feature, entry(4, position, 2)).map(|lookup| (stage, lookup)));
         }
     }
     Ok(found)
@@ -837,7 +896,7 @@ fn applied(objects: Objects<'_>, data: &[u8], script: [u8; 4]) -> Result<BTreeSe
 /// # Errors
 ///
 /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) out of work.
-fn begin(objects: Objects<'_>, letters: &[(char, u16)]) -> Result<(), PdfError> {
+fn begin(objects: Objects<'_>, letters: &[Typed]) -> Result<(), PdfError> {
     let each = count(letters.len()).saturating_mul(LETTER_WORK);
     spend(objects, each.saturating_add(RUN_WORK))
 }
@@ -850,4 +909,21 @@ fn clamped(value: i64) -> i32 {
 /// `length` in 64 bits.
 fn count(length: usize) -> u64 {
     u64::try_from(length).unwrap_or(u64::MAX)
+}
+
+/// The stage the feature `tag` applies in to text of `script`: that of [`FIRST`], 0, that of each of [`FORMS`]
+/// or [`LAST`]; none where it does not and is not `required`.
+fn staged(script: [u8; 4], tag: &[u8], required: bool) -> Option<usize> {
+    if script == ARABIC {
+        if FIRST.contains(&tag) {
+            return Some(0);
+        }
+        if let Some(form) = FORMS.iter().position(|own| own.0 == tag) {
+            return form.checked_add(1);
+        }
+        if tag == b"curs" {
+            return Some(LAST);
+        }
+    }
+    (required || FEATURES.contains(&tag)).then_some(LAST)
 }
