@@ -225,7 +225,7 @@ impl Paragraph {
                 whole.levels.extend(own.levels);
             }
         }
-        follow(text, &mut whole.levels, Some(whole.level));
+        follow(text, &mut whole.levels, whole.level);
         Ok(whole)
     }
 
@@ -460,16 +460,14 @@ fn directed(
     Ok(first.unwrap_or(false))
 }
 
-/// Gives each BN of `text` in `levels` the level of the character before it, at the start `first`; without that,
-/// only those that have one (5.2).
-fn follow(text: &[char], levels: &mut [Option<u8>], first: Option<u8>) {
+/// Gives each BN of `text` in `levels` the level of the character before it, at the start `first` (5.2).
+fn follow(text: &[char], levels: &mut [Option<u8>], first: u8) {
     let mut last = first;
     for (character, slot) in text.iter().zip(levels) {
-        if (first.is_some() || slot.is_some()) && bidi::class(*character) == Class::BoundaryNeutral
-        {
-            *slot = last.or(*slot);
+        if bidi::class(*character) == Class::BoundaryNeutral {
+            *slot = Some(last);
         }
-        last = slot.or(last);
+        last = slot.unwrap_or(last);
     }
 }
 
@@ -495,8 +493,7 @@ pub(crate) fn mirror(character: char) -> Option<char> {
 
 /// The places in `text`, a line of a paragraph at `level`, from left to right, without those of no level (L2).
 ///
-/// First resets `levels`, its characters', by L1; a BN that has one takes that of the character before it. `held`
-/// holds the places.
+/// First resets `levels`, its characters', by L1, a BN that has one as whitespace (5.2). `held` holds the places.
 ///
 /// # Errors
 ///
@@ -515,18 +512,17 @@ pub(crate) fn order(
             continue;
         };
         let class = bidi::class(*character);
-        if class == Class::BoundaryNeutral {
-            continue;
-        }
         trailing = bidi::separates(class)
             || (trailing
                 && (isolates(class)
-                    || matches!(class, Class::PopDirectionalIsolate | Class::WhiteSpace)));
+                    || matches!(
+                        class,
+                        Class::BoundaryNeutral | Class::PopDirectionalIsolate | Class::WhiteSpace
+                    )));
         if trailing {
             *own = level;
         }
     }
-    follow(text, levels, None);
     let mut places = Vec::new();
     held.reserve(&mut places, levels.len(), objects.operation())?;
     places
