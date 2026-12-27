@@ -577,6 +577,8 @@ await until("the page to rest", () => {
   async touchOnly(): Promise<void> {
     await this.#send("Emulation.setDeviceMetricsOverride", { ...WINDOW, height: 844, mobile: true, width: 390 });
     await this.#send("Emulation.setTouchEmulationEnabled", { enabled: true });
+    // As in `resize`.
+    await this.run("await new Promise(requestAnimationFrame);");
   }
 
   async type(text: string): Promise<void> {
