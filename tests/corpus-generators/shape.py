@@ -479,6 +479,102 @@ def nested() -> dict[str, bytes]:
     }
 
 
+def bidirectional() -> bytes:
+    """Return a font of letters, digits and marks, each of an advance of its own."""
+    advances = {
+        " ": 250,
+        "!": 150,
+        "(": 600,
+        ")": 700,
+        "1": 350,
+        "2": 450,
+        "3": 550,
+        "a": 300,
+        "b": 400,
+        "c": 500,
+        "\u05d5": 200,
+        "\u05dc": 900,
+        "\u05dd": 1000,
+        "\u05e9": 800,
+        # Of Samaritan.
+        "\u0800": 500,
+    }
+    return Face("SLBidi", advances).file()
+
+
+def arabic() -> bytes:
+    """Return a font of an advance for each form of beh, alef and lam.
+
+    Of letters of its own for each other feature.
+    """
+    alef, beh, dal, hamza, lam = "\u0627\u0628\u062f\u0621\u0644"
+    reh, waw, zain = "\u0631\u0648\u0632"
+    fatha, shadda = "\u064e\u0651"
+    forms = {
+        "fina": {alef: 400, beh: 900, lam: 650},
+        "init": {beh: 700, lam: 450},
+        "isol": {alef: 350, beh: 600, lam: 1200},
+        "medi": {beh: 800, lam: 550},
+    }
+    face = Face(
+        "SLArabic",
+        {
+            " ": 250,
+            alef: 300,
+            beh: 500,
+            lam: 1100,
+            hamza: 150,
+            dal: 650,
+            reh: 500,
+            waw: 450,
+            zain: 500,
+            **{
+                f"{letter}.{form}": advance
+                for form, given in forms.items()
+                for letter, advance in given.items()
+            },
+            "lam alef": 1000,
+            "dal dal": 950,
+            "waw.calt": 550,
+            **letters(fatha + shadda, 0),
+        },
+    )
+    lam_alef = (face.of([f"{lam}.init", f"{alef}.fina"]), face["lam alef"])
+    substitutions = [
+        # Before the forms it joins.
+        lookup(4, ligature(lam_alef)),
+        *(
+            lookup(1, single({face[of]: face[f"{of}.{form}"] for of in given}))
+            for form, given in forms.items()
+        ),
+        lookup(1, single({face[waw]: face["waw.calt"]})),
+        lookup(4, ligature((face.of([dal, dal]), face["dal dal"]))),
+    ]
+    entry, leaving = anchor(450, 0), anchor(50, 100)
+    over, own = anchor(300, 700), (0, anchor(100, 500))
+    marks = face.of([fatha, shadda])
+    to_mark = attach({face[fatha]: own}, {face[shadda]: [anchor(250, 700)]})
+    positions = [
+        lookup(3, cursive(face[reh], entry, leaving)),
+        lookup(3, cursive(face[zain], entry, leaving), flags=RIGHT_TO_LEFT),
+        lookup(2, pair(face[f"{alef}.isol"], face[hamza], -100, leftward=True)),
+        lookup(4, attach(dict.fromkeys(marks, own), {face[f"{beh}.isol"]: [over]})),
+        lookup(6, to_mark),
+    ]
+    used = {
+        "rlig": [0],
+        "calt": [5],
+        "liga": [6],
+        **{form: [at] for at, form in enumerate(forms, 1)},
+    }
+    placed = {"curs": [0, 1], "kern": [2], "mark": [3], "mkmk": [4]}
+    return face.file(
+        GDEF=gdef({face[f"{beh}.isol"]: 1} | dict.fromkeys(marks, 3)),
+        GSUB=layout.layout({"arab": {"": used}}, substitutions),
+        GPOS=layout.layout({"arab": {"": placed}}, positions),
+    )
+
+
 def missing() -> bytes:
     """Return a font of a feature that lists 65,535 lookups, none of which it has."""
     face = Face("SLMissing", letters("a\u0436"))
@@ -502,5 +598,7 @@ def files() -> dict[str, bytes]:
         **nested(),
         **wrapping(),
         "missing.ttf": missing(),
+        "bidi.ttf": bidirectional(),
+        "arabic.ttf": arabic(),
     }
     return {f"shape/{at}": data for at, data in found.items()}

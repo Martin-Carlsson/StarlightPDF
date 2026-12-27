@@ -1,10 +1,9 @@
 # operation	arguments	expected
 # draw_text as draw_font_glyphs.tsv says.
 # Unicode 16.0, Scripts.txt, and Microsoft Typography, Script development specifications: a letter of each script that needs a
-#   shaping engine beyond the default one is refused, though the font maps it, asked for left to right where Auto would take it as
-#   right to left (UAX #9). Of a script with an engine of its own: Arabic, Syriac, Bengali, Devanagari, Gujarati, Gurmukhi, Kannada,
-#   Malayalam, Oriya, Tamil, Telugu, Khmer and Myanmar
-draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u0627	font=SLScripts-Regular	direction=LeftToRight	Unsupported
+#   shaping engine beyond the default one and Arabic's is refused, though the font maps it, asked for left to right where Auto would
+#   take it as right to left (UAX #9). Of a script with an engine of its own: Syriac, Bengali, Devanagari, Gujarati, Gurmukhi,
+#   Kannada, Malayalam, Oriya, Tamil, Telugu, Khmer and Myanmar
 draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u0710	font=SLScripts-Regular	direction=LeftToRight	Unsupported
 draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u0995	font=SLScripts-Regular	Unsupported
 draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u0915	font=SLScripts-Regular	Unsupported
@@ -115,9 +114,10 @@ draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=𐺀	font=SLScripts-Regular	
 draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=𑨋	font=SLScripts-Regular	Unsupported
 # In a fallback font too
 draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=A\u0915	fallback=SLScripts-Regular	Unsupported
-# Not refused: Hebrew, Thai, Lao, Thaana and Hangul, and U+0964, danda, of Script Common though Devanagari uses it, 200 to 700 of
-#   1,000 units an em wide
-draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u05d0\u0e01\u0e81\u0780\uac00\u0964	font=SLScripts-Regular	direction=LeftToRight	font_size=20	x=10	y=50	read=blocks	U+05D0 10 50 4 20;U+0E01 14 50 6 20;U+0E81 20 50 8 20;U+0780 28 50 10 20;U+AC00 38 50 12 20;U+0964 50 50 14 20
-# UAX #9, 3.2: Auto with a character of class R or AL is not implemented, also where the font has it or its script is refused
-draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u05d0	font=SLScripts-Regular	NotImplemented
-draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u0627	font=SLScripts-Regular	direction=Auto	NotImplemented
+# Not refused: Hebrew, Thai, Lao and Hangul, and U+0964, danda, of Script Common though Devanagari uses it, 200 to 400, 600 and 700
+#   of 1,000 units an em wide
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u05d0\u0e01\u0e81\uac00\u0964	font=SLScripts-Regular	direction=LeftToRight	font_size=20	x=10	y=50	read=blocks	U+05D0 10 50 4 20;U+0E01 14 50 6 20;U+0E81 20 50 8 20;U+AC00 28 50 12 20;U+0964 40 50 14 20
+# Nor is Arabic, 800 wide, asked for left to right or, as by default, taken as right to left; nor Hebrew
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u0627	font=SLScripts-Regular	direction=LeftToRight	font_size=20	x=10	y=50	read=blocks	U+0627 10 50 16 20
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u05d0	font=SLScripts-Regular	font_size=20	x=10	y=50	read=blocks	U+05D0 10 50 4 20
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u0627	font=SLScripts-Regular	direction=Auto	font_size=20	x=10	y=50	read=blocks	U+0627 10 50 16 20

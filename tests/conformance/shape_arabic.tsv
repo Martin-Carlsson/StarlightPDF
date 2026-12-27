@@ -1,0 +1,38 @@
+# operation	arguments	expected
+# draw_text as draw_font_glyphs.tsv says; the font is made by tests/corpus-generators/shape.py. At size 10 U+0628 advances 5, its
+#   isolated, initial, medial and final forms, by isol, init, medi and fina, 6, 7, 8 and 9; U+0627 3, isolated 3.5 and final 4. The
+#   content shows each line from left to right.
+# Unicode 16.0, 9.2, and ArabicShaping.txt: three of U+0628, dual-joining, are initial, medial and final from the right; alone it is
+#   isolated. The same in a left-to-right paragraph (UAX #9, L2)
+draw_text	-	add=tests/corpus/shape/arabic.ttf	text=\u0628\u0628\u0628	font=SLArabic-Regular	font_size=10	x=10	y=50	read=blocks	U+0628 10 50 9 10;U+0628 19 50 8 10;U+0628 27 50 7 10
+draw_text	-	add=tests/corpus/shape/arabic.ttf	text=\u0628\u0628\u0628	font=SLArabic-Regular	font_size=10	x=10	y=50	direction=LeftToRight	read=blocks	U+0628 10 50 9 10;U+0628 19 50 8 10;U+0628 27 50 7 10
+draw_text	-	add=tests/corpus/shape/arabic.ttf	text=\u0628	font=SLArabic-Regular	font_size=10	x=10	y=50	read=blocks	U+0628 10 50 6 10
+# U+0627, right-joining, joins the letter before it and not the one after; U+0621, 1.5 wide and non-joining, neither
+draw_text	-	add=tests/corpus/shape/arabic.ttf	text=\u0627\u0628\u0627	font=SLArabic-Regular	font_size=10	x=10	y=50	read=blocks	U+0627 10 50 4 10;U+0628 14 50 7 10;U+0627 21 50 3.5 10
+draw_text	-	add=tests/corpus/shape/arabic.ttf	text=\u0628\u0621\u0628	font=SLArabic-Regular	font_size=10	x=10	y=50	read=blocks	U+0628 10 50 6 10;U+0621 16 50 1.5 10;U+0628 17.5 50 6 10
+# U+064E, transparent, does not break the join; U+200C, non-joining, does; U+200D is join-causing. Those two show nothing (5.21)
+draw_text	-	add=tests/corpus/shape/arabic.ttf	text=\u0628\u064e\u0628	font=SLArabic-Regular	font_size=10	x=10	y=50	read=blocks	U+0628 10 50 9 10;U+064E 19 50 0 10;U+0628 19 50 7 10
+draw_text	-	add=tests/corpus/shape/arabic.ttf	text=\u0628\u200c\u0628	font=SLArabic-Regular	font_size=10	x=10	y=50	read=blocks	U+0628 10 50 6 10;U+0628 16 50 6 10
+draw_text	-	add=tests/corpus/shape/arabic.ttf	text=\u0628\u200d	font=SLArabic-Regular	font_size=10	x=10	y=50	read=blocks	U+0628 10 50 7 10
+# OpenType 1.9.1, Registered features, rlig: the initial form of U+0644 and the final one of U+0627 are one glyph, 10 wide, though
+#   its lookup is listed before those that give the forms
+draw_text	-	add=tests/corpus/shape/arabic.ttf	text=\u0644\u0627	font=SLArabic-Regular	font_size=10	x=10	y=50	read=blocks	U+0644+U+0627 10 50 10 10
+# Both read back as typed
+draw_text	-	add=tests/corpus/shape/arabic.ttf	text=\u0628\u0628\u0628	font=SLArabic-Regular	font_size=10	x=10	y=50	read=blocks	unit=Line	U+0628+U+0628+U+0628 10 50 24 10
+draw_text	-	add=tests/corpus/shape/arabic.ttf	text=\u0628\u0628\u0628	font=SLArabic-Regular	font_size=10	x=10	y=50	read=search	find=\u0628\u0628\u0628	0 U+0628+U+0628+U+0628 10 50 24 10
+draw_text	-	add=tests/corpus/shape/arabic.ttf	text=\u0644\u0627	font=SLArabic-Regular	font_size=10	x=10	y=50	read=blocks	unit=Line	U+0644+U+0627 10 50 10 10
+draw_text	-	add=tests/corpus/shape/arabic.ttf	text=\u0644\u0627	font=SLArabic-Regular	font_size=10	x=10	y=50	read=search	find=\u0644\u0627	0 U+0644+U+0627 10 50 10 10
+# calt makes U+0648 5.5 wide, not 4.5, and liga two of U+062F, 6.5 each, one glyph of 9.5
+draw_text	-	add=tests/corpus/shape/arabic.ttf	text=\u0648\u062f\u062f	font=SLArabic-Regular	font_size=10	x=10	y=50	read=blocks	U+062F+U+062F 10 50 9.5 10;U+0648 19.5 50 5.5 10
+# GPOS LookupType 2, kern: U+0627 before U+0621 is placed 100 of 1,000 units left and advances as much less, so the two
+#   overlap by 1
+draw_text	-	add=tests/corpus/shape/arabic.ttf	text=\u0627\u0621	font=SLArabic-Regular	font_size=10	x=10	y=50	read=blocks	U+0621 10 50 1.5 10;U+0627 10.5 50 3.5 10
+# LookupType 3, curs: the entry anchor of each U+0631, 450, 0, is on the exit anchor of the one before, 50, 100: 4 left of it and 1
+#   up, the first on the baseline; of U+0632, with lookup flag RIGHT_TO_LEFT, the last
+draw_text	-	add=tests/corpus/shape/arabic.ttf	text=\u0631\u0631	font=SLArabic-Regular	font_size=10	x=10	y=50	read=blocks	U+0631 10 49 5 10;U+0631 14 50 5 10
+draw_text	-	add=tests/corpus/shape/arabic.ttf	text=\u0632\u0632	font=SLArabic-Regular	font_size=10	x=10	y=50	read=blocks	U+0632 10 50 5 10;U+0632 14 51 5 10
+# LookupType 4, mark: at size 20 the isolated U+0628 covers x 10 to 19 and y 12 to 25. U+064E, 100 x 700 units, its anchor 100, 500
+#   on 300, 700, is 4 right and 4 up: x 14 to 15 from y 8
+draw_text	-	page_width=40	page_height=40	add=tests/corpus/shape/arabic.ttf	text=\u0628\u064e	font=SLArabic-Regular	font_size=20	x=10	y=10	read=render	40x40 10,12=000000 19,25=000000 14,8=000000 15,11=000000 14,7=ffffff 13,9=ffffff 16,9=ffffff 13,11=ffffff 9,20=ffffff 20,20=ffffff
+# LookupType 6, mkmk: U+064E on U+0651, placed as it was there, at 250, 700, so 3 right and 4 up from it: x 17 to 18 from y 4
+draw_text	-	page_width=40	page_height=40	add=tests/corpus/shape/arabic.ttf	text=\u0628\u0651\u064e	font=SLArabic-Regular	font_size=20	x=10	y=10	read=render	40x40 14,8=000000 15,11=000000 14,7=ffffff 17,4=000000 18,11=000000 17,3=ffffff 16,5=ffffff 19,5=ffffff

@@ -1,0 +1,21 @@
+# operation	arguments	expected
+# draw_text as draw_font_glyphs.tsv says. The fonts, made by tests/corpus-generators/fonts.py and shape.py, have each character.
+# Not implemented yet: vertical text
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u05d0	font=SLScripts-Regular	direction=Vertical	NotImplemented
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u0627	font=SLScripts-Regular	direction=Vertical	NotImplemented
+# draw_font_scripts.tsv: the scripts that need a shaping engine are refused in every direction: Syriac, Mongolian and N'Ko
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u0710	font=SLScripts-Regular	direction=Auto	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u0710	font=SLScripts-Regular	direction=RightToLeft	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u0710	font=SLScripts-Regular	direction=LeftToRight	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u1820	font=SLScripts-Regular	direction=Auto	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u1820	font=SLScripts-Regular	direction=RightToLeft	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u1820	font=SLScripts-Regular	direction=LeftToRight	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u07ca	font=SLScripts-Regular	direction=Auto	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u07ca	font=SLScripts-Regular	direction=RightToLeft	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u07ca	font=SLScripts-Regular	direction=LeftToRight	Unsupported
+# Not implemented yet: a letter of class R or AL (UAX #9, 3.2) of a script neither Hebrew nor Arabic nor refused: Thaana, AL, and
+#   Samaritan, R
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u0780	font=SLScripts-Regular	direction=Auto	NotImplemented
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u0780	font=SLScripts-Regular	direction=RightToLeft	NotImplemented
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u0780	font=SLScripts-Regular	direction=LeftToRight	NotImplemented
+draw_text	-	add=tests/corpus/shape/bidi.ttf	text=\u0800	font=SLBidi-Regular	NotImplemented

@@ -1,8 +1,8 @@
 # operation	arguments	expected
-# draw_path PDF|- [page_width=W] [page_height=H] [index=I] OPTIONS [then OPTIONS]... [read=render|blocks] [fit=N]: draws on page I
-#   (default 0) of the PDF, or with - on a new document's one page (default A4), once for the options before each then and once
-#   after the last; saves twice alike, reopens strict and reads, which must leave no warning: without read= ok; render, the pixels
-#   render.tsv describes, N on the longer side with fit=; blocks, the characters blocks.tsv describes.
+# draw_path PDF|- [page_width=W] [page_height=H] [index=I] OPTIONS [then OPTIONS]... [read=render|blocks] [fit=N] [unit=U]: draws on
+#   page I (default 0) of the PDF, or with - on a new document's one page (default A4), once for the options before each then and
+#   once after the last; saves twice alike, reopens strict and reads, which must leave no warning: without read= ok; render, the
+#   pixels render.tsv describes, N on the longer side with fit=; blocks, the blocks blocks.tsv describes, Character without unit=.
 # An option is key=value, named as the core names it; dash= is a comma list; a number may also be NaN, Infinity or -Infinity.
 #   A draw that fails gives its error code, once the document saves as it did before that draw.
 # Coordinates are displayed points from the top left, one a pixel at the default resolution. A render passes without rendering
