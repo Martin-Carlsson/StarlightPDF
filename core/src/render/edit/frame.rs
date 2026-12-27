@@ -304,7 +304,7 @@ impl<'page> Frame<'page> {
             (row, _, _) = self.filled(job, own, place, false)?;
             let most = self.most(row.start);
             let Some((to, word)) = most
-                .filter(|limit| row.end > *limit)
+                .filter(|limit| row.end > *limit && !(self.mixed && row.whole))
                 .and_then(|_limit| before(tokens, from, row.text))
             else {
                 break;
@@ -402,6 +402,13 @@ impl<'page> Frame<'page> {
             to: tokens.len(),
             whole: false,
         };
+        let own = self
+            .lines
+            .get(number)
+            .map_or(0, |line| line.items[1].saturating_sub(line.items[0]));
+        // As it was, a line in an order of its own ends where it did, unless the word after it changed.
+        let stays = self.mixed && loose && own > 0 && kept >= own;
+        let ends = stays && self.is_next(job, rest.get(own..).unwrap_or_default(), number)?;
         let mut next = tokens.len();
         let mut wrapped = false;
         for (offset, token) in rest.iter().enumerate() {
@@ -435,7 +442,8 @@ impl<'page> Frame<'page> {
                 continue;
             }
             if let Some((last, short, word)) = cut
-                && most.is_some_and(|limit| reached > limit)
+                && (ends && offset >= own
+                    || most.is_some_and(|limit| reached > limit) && !(stays && offset < own))
             {
                 (row.text, row.end, row.to, next) = (last, short, last, word);
                 wrapped = true;
@@ -444,10 +452,6 @@ impl<'page> Frame<'page> {
             (row.text, row.end) = (after, reached);
         }
         let count = row.text.saturating_sub(from);
-        let own = self
-            .lines
-            .get(number)
-            .map_or(0, |line| line.items[1].saturating_sub(line.items[0]));
         row.whole = own > 0 && kept >= own && count == own;
         Ok((row, next, wrapped))
     }
@@ -519,6 +523,29 @@ impl<'page> Frame<'page> {
     /// Whether its new text is read from the right.
     pub(super) const fn is_leftward(&self) -> bool {
         self.level & 1 != 0
+    }
+
+    /// Whether `tokens`, those after the line numbered `number`, go on with the first word of the next as it was.
+    ///
+    /// # Errors
+    ///
+    /// As [`Job::spend`].
+    fn is_next(&self, job: &Job<'_>, tokens: &[Token], number: usize) -> Result<bool, PdfError> {
+        let next = number.checked_add(1).and_then(|at| self.lines.get(at));
+        let [first, past] = next.map_or([0; 2], |line| line.items);
+        let mut rest = tokens.iter().skip_while(|token| token.space);
+        for index in first..past {
+            job.spend(1)?;
+            if matches!(self.item(index), Some(Item::Space(_))) {
+                break;
+            }
+            let own = rest.next().map(|token| token.what);
+            if !matches!(own, Some(What::Old(old)) if old == index) {
+                return Ok(false);
+            }
+        }
+        let ends = |token: &Token| token.space || matches!(token.what, What::Break);
+        Ok(first < past && rest.next().is_none_or(ends))
     }
 
     /// The item at `index`.

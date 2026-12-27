@@ -69,6 +69,14 @@ edit_text	-	add=tests/corpus/shape/bidi.ttf	text=abab 1 aba \u05dc\u05dc 3321 \u
 # L4: nor does its bracket turn, shown at level 0, 27 from the left and 7 wide, but by the edit, which P2 and N1 have read from the
 #   right, at level 1
 edit_text	-	add=tests/corpus/shape/bidi.ttf	text=\u05e9 aabb ) \u05e9\u05dc	font=SLBidi-Regular	font_size=10	x=10	y=50	width=35	direction=LeftToRight	edit	x=10	y=50	width=34	height=22	text=\u05e9 aabb ) \u05e9\u05dc \u05e9	read=search	find=)	0 U+0029 37 50 7 10
+# L4: ) at the left end of a line read from the right, 54 wide, shows (. P2: the text is now read from the left, 41 wide to 64, and ) shows
+#   itself, 7 wide
+edit_text	-	add=tests/corpus/shape/bidi.ttf	text=\u05d5\u05dd\u05dc 12 (ab)	font=SLBidi-Regular	font_size=10	x=10	y=50	edit	x=10	y=50	width=54	height=10	add=tests/corpus/shape/bidi.ttf	text=12 12 (ab)	fallback=SLBidi-Regular	read=search	find=)	0 U+0029 57 50 7 10
+# Lines a word does not fit on, 17 and 26.5 wide to 45. The second reads from the left, its ab first, which would fit on the first: both
+#   stay, and the word is below
+edit_text	-	add=tests/corpus/shape/bidi.ttf	text=\u05e9\u05dc \u05e9\u05dc ab	font=SLBidi-Regular	font_size=10	x=10	y=50	width=35	edit	x=18.5	y=50	width=26.5	height=22	text=\u05e9\u05dc ab \u05e9\u05dc ab	read=search	find=ab	0 U+0061+U+0062 18.5 62 7 10;0 U+0061+U+0062 38 74 7 10
+# Centered lines, 25.5 and 25 wide, whose right edges agree: the first, the wider, keeps its last word
+edit_text	-	add=tests/corpus/shape/bidi.ttf	text=ab \u05e9\u05e9 \u05e9\u05dc 3	font=SLBidi-Regular	font_size=10	x=10	y=50	width=26	align=Center	edit	x=10	y=50	width=26	height=22	add=tests/corpus/shape/bidi.ttf	text=ab \u05e9\u05e9 \u05e9\u05dc 3 ab	fallback=SLBidi-Regular	read=search	find=\u05e9\u05e9	0 U+05E9+U+05E9 19.75 50 16 10
 # W4 to W7, N1, I1: digits of class AN, 6.5 and 7.5 wide, are at level 2 and the space between them at 1: the first is right of the second
 edit_text	-	add=tests/corpus/shape/bidi.ttf	text=abc 1	font=SLBidi-Regular	font_size=10	x=10	y=50	edit	x=10	y=50	width=18	height=10	add=tests/corpus/shape/bidi.ttf	text=abc \u0661 \u0662	fallback=SLBidi-Regular	read=blocks	unit=Character	U+0061 10 50 3 10;U+0062 13 50 4 10;U+0063 17 50 5 10;U+0020 22 50 2.5 10;U+0662 24.5 50 7.5 10;U+0020 32 50 2.5 10;U+0661 34.5 50 6.5 10
 # X4, X6: U+202E, which shows nothing, has Latin run from right to left

@@ -1,7 +1,7 @@
 //! The order a paragraph's lines were shown in (UAX #9, Unicode 16.0).
 
 use crate::PdfError;
-use crate::page::bidi::{Paragraph, order};
+use crate::page::bidi::order;
 use crate::page::text::hidden;
 use crate::render::bidi;
 use crate::render::data::wide;
@@ -16,7 +16,7 @@ pub(super) struct Shown {
     pub first: usize,
     /// Whether most of its strong characters are read from the right.
     pub leftward: bool,
-    /// The level of each item within a line, by its text.
+    /// The level of each item within a line, as the page has them.
     pub levels: Vec<u8>,
     /// The items of each line from left to right as the page has them, in the places of those of the line.
     pub places: Vec<usize>,
@@ -41,7 +41,7 @@ impl Shown {
     ///
     /// # Errors
     ///
-    /// As [`Paragraph::all`] and [`order`].
+    /// As [`order`] and [`Job::spend`].
     pub(super) fn new(
         job: &Job<'_>,
         view: &View<'_>,
@@ -78,9 +78,6 @@ impl Shown {
         for line in view.lines(index) {
             let mut scratch = held.hold(0, operation)?;
             let [start, end] = line.items;
-            let mut characters = Vec::new();
-            scratch.reserve(&mut characters, end.saturating_sub(start), operation)?;
-            characters.extend((start..end).map(|at| head(text(at))));
             let mut most = 0_i64;
             for character in (start..end).flat_map(|at| text(at).chars()) {
                 let class = bidi::class(character);
@@ -90,16 +87,12 @@ impl Shown {
             }
             all = all.saturating_add(most);
             let base = u8::from(most > 0);
-            let read = Paragraph::all(job.objects, &mut scratch, &characters, Some(base))?;
             let from = start.saturating_sub(first);
-            let own = made.levels.get_mut(from..).unwrap_or_default();
-            for (slot, level) in own.iter_mut().zip(read.levels) {
-                *slot = level.unwrap_or(base);
-            }
-            job.spend(wide(characters.len()))?;
+            let count = end.saturating_sub(start);
+            job.spend(wide(count))?;
             let mut levels = Vec::new();
-            scratch.reserve(&mut levels, characters.len(), operation)?;
-            levels.resize(characters.len(), Some(0));
+            scratch.reserve(&mut levels, count, operation)?;
+            levels.resize(count, Some(0));
             let raised = &view.groups.levels;
             let own_raised = raised.partition_point(|&(item, _)| item < start);
             for &(item, level) in raised.get(own_raised..).unwrap_or_default() {
@@ -107,6 +100,10 @@ impl Shown {
                     break;
                 };
                 *slot = Some(level);
+            }
+            let own = made.levels.get_mut(from..).unwrap_or_default();
+            for (slot, level) in own.iter_mut().zip(&levels) {
+                *slot = level.unwrap_or(base);
             }
             // Without a text, by L2 alone.
             let places = order(job.objects, &mut scratch, &[], &mut levels, base)?;
