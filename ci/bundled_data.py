@@ -2,15 +2,18 @@
 
 Usage: python3 ci/bundled_data.py fonts FOXIT
        python3 ci/bundled_data.py scripts SCRIPTS
+       python3 ci/bundled_data.py joining UCD
        python3 ci/bundled_data.py --unicode
 
---unicode: unicode/, each code point's Bidi_Class, from Python's unicodedata.
+--unicode: unicode/bidi-class.bin, from Python's unicodedata.
 
 FOXIT: fonts/, from PDFium
 chromium/8212 (commit 7febbd6a8148712538cee229965ec27e39a405ec),
 core/fxge/fontdata/chromefontdata/Foxit*.cpp and the root LICENSE as PDFIUM_LICENSE.
 SCRIPTS: src/unicode_tables/script.rs of regex-syntax 0.8.12, in cargo's registry: the
 Unicode Character Database 16.0's Scripts.txt as ucd-generate wrote it.
+UCD: unicode/'s other files, from ArabicShaping.txt, BidiMirroring.txt and
+BidiBrackets.txt of https://www.unicode.org/Public/16.0.0/ucd/.
 
 The pins hold the sha256 of these files, concatenated in the order read.
 """
@@ -22,6 +25,7 @@ import re
 import shutil
 import sys
 import unicodedata
+from collections.abc import Callable, Iterator
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 DATA = ROOT / "core/data"
@@ -29,16 +33,16 @@ NOTICES = ROOT / "core/THIRD-PARTY-NOTICES.txt"
 RULE = f"\n\n{'=' * 72}\n"
 FONTS_PIN = "cce6bb3cc8a5c13fc16833326357d3aa5d7b67dcb12378d34f0234f06cc7be38"
 SCRIPTS_PIN = "41bd424f1e3a03290cf4995ced678dcf24c94b38c905c62f6819bf67e098a2ec"
+UCD_PIN = "f6d7b070959361e470f784165adf2737ed48035ff558ed12b7662a131ef4cd1d"
 FACES = [
     f"Foxit{family}{style}"
     for family in ("Fixed", "Sans", "Serif")
     for style in ("", "Bold", "BoldItalic", "Italic")
 ] + ["FoxitSymbol", "FoxitDingbats"]
-# Scripts that need a shaping engine beyond the default one, by Script property value
-# (Microsoft Typography, script development specifications).
+# Scripts that need a shaping engine beyond the default one and Arabic's, by Script
+# property value (Microsoft Typography, script development specifications).
 REFUSED = [
     # With an engine of their own.
-    "Arabic",
     "Syriac",
     "Bengali",
     "Devanagari",
@@ -143,6 +147,7 @@ TAGS = {
     "Common": "\0\0\0\0",
     "Inherited": "\0\0\0\0",
     "Anatolian_Hieroglyphs": "hluw",
+    "Arabic": "arab",
     "Armenian": "armn",
     "Avestan": "avst",
     "Bamum": "bamu",
@@ -418,22 +423,71 @@ def bidi_class(code: int) -> str:
     return next((name for first, last, name in DEFAULTS if first <= code <= last), "L")
 
 
-def write_unicode() -> None:
-    """Write the Bidi_Class table and its notice."""
+def starts(value: Callable[[int], str]) -> Iterator[tuple[bytes, str]]:
+    """Yield each run of code points of one `value`: its first, in 3 bytes, and that."""
+    for name, run in itertools.groupby(range(sys.maxunicode + 1), value):
+        yield next(run).to_bytes(3, "big"), name
+
+
+def write_unicode(tables: dict[str, bytes]) -> None:
+    """Write `tables` by file name to core/data/unicode, and that folder's notice."""
     if unicodedata.unidata_version != UNICODE:
         sys.exit(f"Python has Unicode {unicodedata.unidata_version}, not {UNICODE}")
-    # The layout: `TABLE` in core/src/render/bidi.rs.
-    table = b"".join(
-        next(run).to_bytes(3, "big") + bytes([CLASSES.index(name)])
-        for name, run in itertools.groupby(range(sys.maxunicode + 1), bidi_class)
-    )
     folder = DATA / "unicode"
     folder.mkdir(parents=True, exist_ok=True)
-    (folder / "bidi-class.bin").write_bytes(table)
+    for name, table in tables.items():
+        (folder / name).write_bytes(table)
     text = (ROOT / "LICENSES/Unicode-3.0.txt").read_text(encoding="utf-8")
     write_notice(
-        f"Unicode Character Database, {UNICODE}, Bidi_Class in core/data/unicode:"
+        f"Unicode Character Database, {UNICODE}, Bidi_Class, ArabicShaping.txt,"
+        " BidiMirroring.txt and BidiBrackets.txt in core/data/unicode:"
         f" Unicode-3.0\n\n{text.strip()}"
+    )
+
+
+def write_classes() -> None:
+    """Write the Bidi_Class table."""
+    # The layout: `TABLE` in core/src/render/bidi.rs.
+    table = (at + bytes([CLASSES.index(name)]) for at, name in starts(bidi_class))
+    write_unicode({"bidi-class.bin": b"".join(table)})
+
+
+def records(data: bytes) -> list[list[str]]:
+    """Return the fields of each line of a Unicode Character Database file."""
+    lines = (line.partition("#")[0].strip() for line in data.decode().splitlines())
+    return [[field.strip() for field in line.split(";")] for line in lines if line]
+
+
+def point(code: str) -> bytes:
+    """Return the code point of hexadecimal digits `code` in three big-endian bytes."""
+    return int(code, 16).to_bytes(3, "big")
+
+
+def write_joining(ucd: pathlib.Path) -> None:
+    """Write the tables made from the files in `ucd`, in order of code point.
+
+    joining-type.bin: where each run of one Joining_Type starts, and its letter.
+    bidi-mirroring.bin: each code point with a Bidi_Mirroring_Glyph, and that.
+    bidi-brackets.bin: each with a Bidi_Paired_Bracket, that, and its type, o or c.
+    """
+    files = ["ArabicShaping.txt", "BidiMirroring.txt", "BidiBrackets.txt"]
+    shaping, mirroring, brackets = pinned([ucd / f for f in files], UCD_PIN)
+    listed = {int(code, 16): kind for code, _, kind, _ in records(shaping)}
+
+    def joining_type(code: int) -> str:
+        """Return the Joining_Type of code point `code`."""
+        mark = unicodedata.category(chr(code)) in {"Mn", "Me", "Cf"}
+        return listed.get(code, "T" if mark else "U")
+
+    joining = [at + kind.encode() for at, kind in starts(joining_type)]
+    mirrors = sorted(point(a) + point(b) for a, b in records(mirroring))
+    paired = sorted(point(a) + point(b) + t.encode() for a, b, t in records(brackets))
+    write_unicode(
+        {
+            "joining-type.bin": b"".join(joining),
+            "bidi-mirroring.bin": b"".join(mirrors),
+            "bidi-brackets.bin": b"".join(paired),
+        }
     )
 
 
@@ -444,8 +498,10 @@ def main() -> None:
             write_fonts(pathlib.Path(foxit))
         case [_, "scripts", source]:
             write_scripts(pathlib.Path(source))
+        case [_, "joining", ucd]:
+            write_joining(pathlib.Path(ucd))
         case [_, "--unicode"]:
-            write_unicode()
+            write_classes()
         case _:
             sys.exit(__doc__)
 
