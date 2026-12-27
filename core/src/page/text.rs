@@ -5,8 +5,6 @@ use alloc::collections::btree_map::Entry;
 use alloc::collections::{BTreeMap, BTreeSet};
 use core::cell::Cell;
 
-use stringprep::tables::bidi_r_or_al;
-
 use super::Page;
 use super::append::{Resource, Stamp, append, opacity};
 use super::bidi::{Paragraph, mirror, order};
@@ -796,7 +794,7 @@ impl Writer {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::Unsupported`] for a character no font has, [`ErrorCode::InvalidArgument`] where a line starts past [`FARTHEST`], else as [`Paragraph::all`], [`forms`], [`Font::letter`], [`Font::code`] and [`Shapers::laid`].
+    /// [`ErrorCode::Unsupported`] for a character no font has or one [`script::refused`], [`ErrorCode::NotImplemented`] for one [`foreign`], [`ErrorCode::InvalidArgument`] where a line starts past [`FARTHEST`], else as [`Paragraph::all`], [`forms`], [`Font::letter`], [`Font::code`] and [`Shapers::laid`].
     pub(super) fn lines(
         &self,
         objects: Objects<'_>,
@@ -804,6 +802,12 @@ impl Writer {
         (text, given): (&str, Option<u8>),
     ) -> Result<Text, PdfError> {
         let operation = objects.operation();
+        if text.contains(script::refused) {
+            return Err(PdfError::new(ErrorCode::Unsupported, operation));
+        }
+        if text.contains(foreign) {
+            return Err(PdfError::new(ErrorCode::NotImplemented, operation));
+        }
         // At size 0 all fits.
         let limit = self.layout.width.map_or(i128::MAX, |width| {
             width
@@ -1055,7 +1059,7 @@ fn breaks(span: &Span<'_, '_>, glyphs: &[Glyph<'_>]) -> Vec<Break> {
 ///
 /// # Errors
 ///
-/// [`ErrorCode::NotImplemented`] for vertical text or a character [`foreign`], [`ErrorCode::Unsupported`] for one [`script::refused`], else as [`Writer::new`], [`Writer::lines`] and [`Writer::append`].
+/// [`ErrorCode::NotImplemented`] for vertical text, else as [`Writer::new`], [`Writer::lines`] and [`Writer::append`].
 pub(super) fn draw(page: &Page, options: &DrawTextOptions) -> Result<(), PdfError> {
     let objects = page.store.objects(DRAW);
     let left = Cell::new(work_limit(objects, 0));
@@ -1066,21 +1070,7 @@ pub(super) fn draw(page: &Page, options: &DrawTextOptions) -> Result<(), PdfErro
         TextDirection::RightToLeft => Some(1),
         TextDirection::Vertical => return Err(PdfError::new(ErrorCode::NotImplemented, DRAW)),
     };
-    let refusal = if options.text.contains(script::refused) {
-        Some(ErrorCode::Unsupported)
-    } else {
-        options
-            .text
-            .contains(foreign)
-            .then_some(ErrorCode::NotImplemented)
-    };
-    let leftward = level.map_or_else(|| options.text.contains(bidi_r_or_al), |given| given == 1);
-    let checked = Writer::new(&page.overlay, options, DRAW);
-    // Before other failures only where the text is from right to left.
-    if let Some(code) = refusal.filter(|_code| leftward || checked.is_ok()) {
-        return Err(PdfError::new(code, DRAW));
-    }
-    let writer = checked?;
+    let writer = Writer::new(&page.overlay, options, DRAW)?;
     let held = page.store.hold(0, DRAW)?;
     let text = writer.lines(bounded, &held, (&options.text, level))?;
     writer.append(bounded, page, &text, None)
