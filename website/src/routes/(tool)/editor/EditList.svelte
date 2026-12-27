@@ -135,6 +135,11 @@ function told(edit: Listed): string {
   return parts.filter((part) => typeof part === "string").join(" · ");
 }
 
+/** The fonts that what is typed in a paragraph brought in. */
+function fontsOf(edit: Listed): readonly string[] {
+  return edit.kind === "retype" ? (session.triedOf(edit)?.fonts ?? []) : [];
+}
+
 /** What becomes of `held`. */
 function fate(held: HeldField | HeldNote): string {
   const { change, file } = held;
@@ -225,6 +230,7 @@ function putBack(held: HeldField | HeldNote, key: HTMLElement): void {
     {/each}
     {#each session.listed as edit (edit.id)}
       {const name = $derived(edit.name.toLowerCase())}
+      {const fonts = $derived(fontsOf(edit))}
       <li>
         <Button
           class="edit-row"
@@ -234,6 +240,9 @@ function putBack(held: HeldField | HeldNote, key: HTMLElement): void {
           <span>Page {edit.index + 1}, {name}</span>
           {#if told(edit)}
             <span class="hint">{told(edit)}</span>
+          {/if}
+          {#if fonts.length > 0}
+            <span class="hint" data-font-changed>Font changed to {LIST.format(fonts)}</span>
           {/if}
         </Button>
         <Told

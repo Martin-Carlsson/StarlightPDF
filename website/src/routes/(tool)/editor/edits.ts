@@ -64,6 +64,8 @@ export interface RetypeContent {
   /** The paragraph's number on its page, from 0. */
   readonly at: number;
   readonly color?: string;
+  /** The library's name of the font for typed characters that its own lacks. */
+  readonly fallback: string;
   readonly font?: AddedFont;
   /** In points. */
   readonly fontSize?: number;
@@ -139,7 +141,11 @@ const PEN_STEP = 1;
 const DRAWN: ReadonlySet<Kind> = new Set(["image", "shape", "text"]);
 const ANNOTATIONS: ReadonlySet<Kind> = new Set(["link", "marking", "note"]);
 const BOLD = /bold|black|heavy/iu;
+const FIXED = /courier|mono(?!type)|consol|typewriter|fixed/iu;
+const SERIF = /(?<!sans[-_ ]?)serif|times|georgia|garamond|palatino|cambria|baskerville|bodoni|schoolbook/iu;
 const ITALIC = /italic|oblique/iu;
+/** What the name of a font of a subset starts with (ISO 32000-2:2020, 9.9.2). */
+const TAG = /^[A-Z]{6}\+/u;
 const NAMES = {
   box: "Box",
   crop: "Crop",
@@ -265,6 +271,16 @@ function fontOf({ bold, family, italic }: Pick<TextLook, "bold" | "family" | "it
 /** The standard font of `family` that is bold and italic as `name`, a font's, says. */
 export function fontLike(name: string, family: Family): string {
   return fontOf({ bold: BOLD.test(name), family, italic: ITALIC.test(name) });
+}
+
+/** The name of a font of the file, without the tag of a subset. */
+export function plainName(font: string): string {
+  return font.replace(TAG, "");
+}
+
+/** The standard font nearest to that of the plain name `name`. */
+export function nearestTo(name: string): string {
+  return fontLike(name, FIXED.test(name) ? "Courier" : SERIF.test(name) ? "Times" : "Helvetica");
 }
 
 /** How the library draws the text `look`, from the top-left of `box`, wrapped in its width. */

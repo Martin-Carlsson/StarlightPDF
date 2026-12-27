@@ -9,11 +9,13 @@ interface Props {
   max: number;
   min: number;
   onChange: (value: number) => void;
+  /** Shows while there is no value. */
+  placeholder?: string | undefined;
   /** Any that it is already; null for none. */
   value: number | null;
 }
 
-const { label, max, min, onChange, value }: Props = $props();
+const { label, max, min, onChange, placeholder, value }: Props = $props();
 /** What was typed last, and the value then. */
 let typed = $state.raw<{ readonly text: number | null; readonly was: number | null } | null>(null);
 const now = steady(() => value);
@@ -24,6 +26,7 @@ const now = steady(() => value);
   {max}
   {min}
   now={now()}
+  {placeholder}
   bind:value={
     () => (typed?.was === now() ? typed.text : now()),
     (next) => {

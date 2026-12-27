@@ -19,6 +19,7 @@ import {
   isDrawn,
   type MarkingLook,
   NOTE,
+  nearestTo,
   nounOf,
   type RetypeContent,
   type ShapeLook,
@@ -42,7 +43,17 @@ import {
 import { addressOf, movedTarget, targetOf } from "./links.ts";
 import { type NoteChange, readNotes, type SourceNote, type SourceNotes } from "./notes.ts";
 import { type PageWork, readMarks, readSheets, type SourceMarks } from "./pdf.ts";
-import { NO_TEXT, type PageText, type Retype, readText, spansOf, tryRetypes } from "./retype.ts";
+import {
+  fontAt,
+  NO_TEXT,
+  type PageText,
+  type Retype,
+  readText,
+  spansOf,
+  type Tried,
+  tryRetypes,
+  whyFixed,
+} from "./retype.ts";
 import { Shelf } from "./shelf.svelte.ts";
 import { type Layout, lackingIn, layOut } from "./typeset.ts";
 import { markedIn, NO_WORDS, type PageWords, rangeOf, readWords } from "./words.ts";
@@ -174,7 +185,7 @@ const LOOKS: Looks = {
 interface TriedPage {
   readonly key: string;
   /** By the numbers of the paragraphs. */
-  readonly refused: ReadonlyMap<number, unknown>;
+  readonly tried: ReadonlyMap<number, Tried>;
 }
 
 /** What the tools put on a page, or in place of what it has. */
@@ -340,7 +351,11 @@ export class Session {
   readonly #words = new Shelf<string, PageWords>();
   /** By source and page. */
   readonly #texts = new Shelf<string, PageText>();
-  /** Why the library refused what was typed in place of paragraphs when last tried, by the `id`s of their pages. */
+  /** Why the library refuses to edit paragraphs, by `id`; null for those it does not. */
+  #refusedTexts: ReadonlyMap<string, string | null> = $state.raw(new Map());
+  /** The try of a paragraph under way. */
+  #refusing: Promise<void> | null = null;
+  /** What came of what was typed in place of paragraphs when last tried, by the `id`s of their pages. */
   #triedTexts: ReadonlyMap<string, TriedPage> = $state.raw(new Map());
   #tryingText = false;
   /** By `layoutKey`. */
@@ -494,8 +509,10 @@ export class Session {
       return { at, box: turnedBox(box, size, ref.turns), id, says: says.get(id) ?? text, text };
     });
   });
-  /** The paragraph selected. */
-  readonly paragraph: HeldParagraph | undefined = $derived(this.paragraphs.find(({ id }) => id === this.selected));
+  /** The paragraph selected, once the library is known to edit it. */
+  readonly paragraph: HeldParagraph | undefined = $derived(
+    this.paragraphs.find(({ id }) => id === this.selected && this.#refusedTexts.get(id) === null),
+  );
   /** How that looks in the file. */
   readonly spans: readonly TextSpan[] = $derived(
     this.paragraph && this.textHere ? spansOf(this.textHere, this.paragraph.at) : [],
@@ -509,9 +526,10 @@ export class Session {
         if (source.kind !== "pdf") {
           return [];
         }
-        const retypes = edits.map(({ at, box, color, font, fontSize, kind, text }) => ({
+        const retypes = edits.map(({ at, box, color, fallback, font, fontSize, kind, text }) => ({
           at,
           box: turnedBox(box, sizeOf(ref), FULL_TURN - ref.turns),
+          fallback,
           kind,
           text,
           ...(color !== undefined && { color }),
@@ -665,8 +683,8 @@ export class Session {
     if (next && !this.#tryingText) {
       const { key, ref, retypes } = next;
       this.#tryingText = true;
-      const refused = await tryRetypes(ref.source, ref.index, retypes);
-      this.#triedTexts = new Map([...this.#triedTexts, [ref.id, { key, refused }]]);
+      const tried = await tryRetypes(ref.source, ref.index, retypes);
+      this.#triedTexts = new Map([...this.#triedTexts, [ref.id, { key, tried }]]);
       this.#tryingText = false;
       await this.#tryNextText();
     }
@@ -744,8 +762,7 @@ export class Session {
       return edit.text.trim() === "" ? "Type its text" : (this.#layouts.get(layoutKey(edit))?.why ?? null);
     }
     if (edit.kind === "retype") {
-      const refused = this.refusalOfText(edit);
-      return refused === undefined ? null : plainly(refused);
+      return this.triedOf(edit)?.problem ?? null;
     }
     if (edit.kind === "note") {
       return edit.text.trim() === "" ? "Type its text" : null;
@@ -760,10 +777,10 @@ export class Session {
     return null;
   }
 
-  /** What the library says to the text of a paragraph that it refuses; undefined for one that it takes, or is still to try. */
-  refusalOfText({ at, page }: EditOf<"retype">): unknown {
-    const tried = this.#triedTexts.get(page);
-    return tried?.key === this.#retyped.get(page)?.key ? tried?.refused.get(at) : undefined;
+  /** What came of the text of a paragraph; undefined until it is tried. */
+  triedOf({ at, page }: EditOf<"retype">): Tried | undefined {
+    const last = this.#triedTexts.get(page);
+    return last?.key === this.#retyped.get(page)?.key ? last?.tried.get(at) : undefined;
   }
 
   #notesIn(file: DeskFile): HeldNote[] {
@@ -1120,16 +1137,49 @@ export class Session {
   open(id: string): void {
     const paragraph = this.paragraphs.find((other) => other.id === id);
     if (paragraph) {
-      this.placed = new Set([...this.placed, "retype"]);
       this.selected = id;
-      this.asked = id;
-      announce(`Editing ${paragraph.says}`);
+      this.said = "";
+      this.#openText(paragraph);
       return;
     }
     const edit = this.shown.find((other) => other.id === id);
     this.selected = id;
     if (edit && (edit.kind === "link" ? edit.leads === null : "text" in edit)) {
       this.asked = id;
+    }
+  }
+
+  /** Has a paragraph typed in if the library edits it, else says why not. */
+  async #openText(paragraph: HeldParagraph): Promise<void> {
+    const { id, says } = paragraph;
+    while (this.#refusing) {
+      await this.#refusing;
+    }
+    if (this.selected === id && !this.#refusedTexts.has(id)) {
+      this.#refusing = this.#tryParagraph(paragraph);
+      await this.#refusing;
+      this.#refusing = null;
+    }
+    const refused = this.#refusedTexts.get(id);
+    if (this.selected !== id) {
+      // Another was selected meanwhile.
+      return;
+    }
+    if (refused) {
+      this.said = refused;
+      return;
+    }
+    this.placed = new Set([...this.placed, "retype"]);
+    this.asked = id;
+    announce(`Editing ${says}`);
+  }
+
+  async #tryParagraph({ at, id, text }: HeldParagraph): Promise<void> {
+    const { ref, textHere } = this;
+    const box = textHere?.paragraphs[at]?.box;
+    if (ref?.source.kind === "pdf" && box) {
+      const refused = await whyFixed(ref.source, ref.index, { at, box, text });
+      this.#refusedTexts = new Map([...this.#refusedTexts, [id, refused]]);
     }
   }
 
@@ -1320,13 +1370,14 @@ export class Session {
   }
 
   /** Has a paragraph say or look otherwise, as an edit while it does; changes of the same in a row are one step. */
-  retype({ at, box, id, text }: HeldParagraph, how: Partial<Omit<RetypeContent, "at" | "kind">>): void {
-    if (this.applying || !this.paragraphs.some((paragraph) => paragraph.id === id)) {
+  retype({ at, box, id, text }: HeldParagraph, how: Partial<Omit<RetypeContent, "at" | "fallback" | "kind">>): void {
+    const { textHere } = this;
+    if (this.applying || !textHere || !this.paragraphs.some((paragraph) => paragraph.id === id)) {
       // A font may be read only once it is gone.
       return;
     }
     const [key = ""] = Object.keys(how);
-    const before = this.edits.find((edit) => edit.id === id);
+    const before = this.edits.find((edit) => edit.id === id && edit.kind === "retype") as EditOf<"retype"> | undefined;
     const next = {
       at,
       box,
@@ -1337,6 +1388,7 @@ export class Session {
       turns: 0,
       ...before,
       ...how,
+      fallback: nearestTo(fontAt(spansOf(textHere, at), text, how.text ?? before?.text ?? text)),
     } as EditOf<"retype">;
     const same = next.text === text && (next.color ?? next.font ?? next.fontSize) === undefined;
     const others = before ? this.edits : [...this.edits, next];
