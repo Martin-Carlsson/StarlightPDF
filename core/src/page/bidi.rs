@@ -202,7 +202,7 @@ pub(crate) struct Paragraph {
 
 impl Paragraph {
     /// As [`Self::new`], but with levels of their own for the characters after each paragraph separator in
-    /// `text`, at the same paragraph level (P1).
+    /// `text`, at the same paragraph level (P1), and for each BN that of the character before it (5.2).
     ///
     /// # Errors
     ///
@@ -213,20 +213,20 @@ impl Paragraph {
         text: &[char],
         given: Option<u8>,
     ) -> Result<Self, PdfError> {
-        let whole = Self::new(objects, held, text, given)?;
+        let mut whole = Self::new(objects, held, text, given)?;
         let ends = |character: &char| bidi::class(*character) == Class::ParagraphSeparator;
         if text
             .split_last()
-            .is_none_or(|(_, before)| !before.iter().any(ends))
+            .is_some_and(|(_, before)| before.iter().any(ends))
         {
-            return Ok(whole);
+            whole.levels.clear();
+            for part in text.split_inclusive(ends) {
+                let own = Self::new(objects, held, part, Some(whole.level))?;
+                whole.levels.extend(own.levels);
+            }
         }
-        let mut levels = Vec::new();
-        held.reserve(&mut levels, text.len(), objects.operation())?;
-        for part in text.split_inclusive(ends) {
-            levels.extend(Self::new(objects, held, part, Some(whole.level))?.levels);
-        }
-        Ok(Self { levels, ..whole })
+        follow(text, &mut whole.levels, Some(whole.level));
+        Ok(whole)
     }
 
     /// Resolves the levels of `text`, one paragraph, at paragraph level `given` (HL1), else by P2 and P3; `held`
@@ -460,6 +460,19 @@ fn directed(
     Ok(first.unwrap_or(false))
 }
 
+/// Gives each BN of `text` in `levels` the level of the character before it, at the start `first`; without that,
+/// only those that have one (5.2).
+fn follow(text: &[char], levels: &mut [Option<u8>], first: Option<u8>) {
+    let mut last = first;
+    for (character, slot) in text.iter().zip(levels) {
+        if (first.is_some() || slot.is_some()) && bidi::class(*character) == Class::BoundaryNeutral
+        {
+            *slot = last.or(*slot);
+        }
+        last = slot.or(last);
+    }
+}
+
 /// Whether `class` is an isolate initiator (BD8).
 const fn isolates(class: Class) -> bool {
     matches!(
@@ -480,8 +493,10 @@ pub(crate) fn mirror(character: char) -> Option<char> {
     char::from_u32(number(image))
 }
 
-/// The places in `text`, a line of a paragraph at `level`, from left to right, without those X9 removes (L2);
-/// first resets `levels`, its characters', by L1. `held` holds them.
+/// The places in `text`, a line of a paragraph at `level`, from left to right, without those of no level (L2).
+///
+/// First resets `levels`, its characters', by L1; a BN that has one takes that of the character before it. `held`
+/// holds the places.
 ///
 /// # Errors
 ///
@@ -500,6 +515,9 @@ pub(crate) fn order(
             continue;
         };
         let class = bidi::class(*character);
+        if class == Class::BoundaryNeutral {
+            continue;
+        }
         trailing = bidi::separates(class)
             || (trailing
                 && (isolates(class)
@@ -508,6 +526,7 @@ pub(crate) fn order(
             *own = level;
         }
     }
+    follow(text, levels, None);
     let mut places = Vec::new();
     held.reserve(&mut places, levels.len(), objects.operation())?;
     places
