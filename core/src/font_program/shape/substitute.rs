@@ -145,7 +145,9 @@ fn joined(
         let mut end = walk.past(at);
         let mut whole = true;
         for component in components.as_chunks::<2>().0 {
-            whole = walk.shows(lookup, end) && walk.glyph(end) == short(component, 0);
+            whole = walk.shows(lookup, end)
+                && walk.takes(end)
+                && walk.glyph(end) == short(component, 0);
             if !whole {
                 break;
             }

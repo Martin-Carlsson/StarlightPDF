@@ -20,24 +20,19 @@ const REPLACES: u16 = 8;
 /// The pairs of a subtable, sorted, and whether it replaces what those before it give.
 type Pairs<'font> = (&'font [u8], bool);
 
-/// Moves the glyphs of `walk`, drawn from the last to the first where `leftward`, by the pairs of `tables`,
-/// each of a left-hand glyph and a right-hand one.
+/// Moves the glyphs of `walk` by the pairs of `tables`, each of a left-hand glyph and a right-hand one.
 ///
 /// # Errors
 ///
 /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) out of work.
-pub(super) fn apply(
-    walk: &mut Walk<'_, '_>,
-    tables: &[Pairs<'_>],
-    leftward: bool,
-) -> Result<(), PdfError> {
+pub(super) fn apply(walk: &mut Walk<'_, '_>, tables: &[Pairs<'_>]) -> Result<(), PdfError> {
     let mut at = 0;
     while let Some(first) = walk.glyph(at) {
         let next = walk.past(at);
         let Some(second) = walk.glyph(next) else {
             break;
         };
-        let (left, pair) = if leftward {
+        let (left, pair) = if walk.leftward {
             (next, [second, first])
         } else {
             (at, [first, second])

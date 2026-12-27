@@ -201,6 +201,9 @@ fn follow<'font>(
     let Some(last) = matched(walk, lookup, (at, false), (inside, rest), &mut note)? else {
         return Ok(None);
     };
+    if !places.iter().all(|place| walk.takes(*place)) {
+        return Ok(None);
+    }
     let around = [
         (at, true, before, rule.before),
         (last, false, after, rule.after),

@@ -14,8 +14,9 @@ use crate::drawing::{Align, BlendMode, DrawTextOptions, TextDirection};
 use crate::embedding::{Added, Codes, spend};
 use crate::font_program::Program;
 use crate::font_program::encoding::{Base, ansi_code};
+use crate::font_program::joining::{Form, forms};
 use crate::font_program::script;
-use crate::font_program::shape::Shaper;
+use crate::font_program::shape::{Shaper, Typed};
 use crate::objects::ObjectId;
 use crate::overlay::{Object, Overlay, fonts};
 use crate::render::bidi;
@@ -156,6 +157,7 @@ impl Font {
         };
         Ok(found.map(|glyph| Letter {
             font: u32::try_from(index).unwrap_or(u32::MAX),
+            form: None,
             glyph,
         }))
     }
@@ -382,6 +384,8 @@ struct Layout {
 pub(crate) struct Letter {
     /// The font's index.
     pub font: u32,
+    /// The form the character takes, where the text around it gave one.
+    pub form: Option<Form>,
     /// As [`Glyph::number`].
     pub glyph: u16,
 }
@@ -532,9 +536,14 @@ impl<'fonts> Shapers<'fonts> {
                 Entry::Occupied(known) => known.into_mut(),
                 Entry::Vacant(place) => place.insert(file.shaper(objects)?),
             };
-            let own: Vec<(char, u16)> = rest
+            let own: Vec<Typed> = rest
                 .chars()
-                .zip(run.iter().flatten().map(|letter| letter.glyph))
+                .zip(run.iter().flatten())
+                .map(|(character, letter)| Typed {
+                    character,
+                    form: letter.form,
+                    glyph: letter.glyph,
+                })
                 .collect();
             for shaped in shaper.shape(objects, &own, own_levels)? {
                 glyphs.push(Glyph {
@@ -785,7 +794,7 @@ impl Writer {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::Unsupported`] for a character no font has, [`ErrorCode::InvalidArgument`] where a line starts past [`FARTHEST`], else as [`Paragraph::all`], [`Font::letter`], [`Font::code`] and [`Shapers::laid`].
+    /// [`ErrorCode::Unsupported`] for a character no font has, [`ErrorCode::InvalidArgument`] where a line starts past [`FARTHEST`], else as [`Paragraph::all`], [`forms`], [`Font::letter`], [`Font::code`] and [`Shapers::laid`].
     pub(super) fn lines(
         &self,
         objects: Objects<'_>,
@@ -811,9 +820,10 @@ impl Writer {
             characters.extend(paragraph.chars());
             let Paragraph { level, levels } =
                 Paragraph::all(objects, &mut room, &characters, given)?;
+            let joined = forms(objects, &mut room, (&characters, &levels))?;
             let mut letters = Vec::new();
             room.reserve(&mut letters, count, operation)?;
-            for (&character, own) in characters.iter().zip(&levels) {
+            for ((&character, own), form) in characters.iter().zip(&levels).zip(joined) {
                 if hidden(character) {
                     letters.push(None);
                     continue;
@@ -821,10 +831,11 @@ impl Writer {
                 // L4.
                 let image = mirror(character).filter(|_image| own.is_some_and(|at| at & 1 != 0));
                 let shown = (image.unwrap_or(character), image.is_some());
-                letters.push(Some(match known.entry(shown) {
+                let letter = match known.entry(shown) {
                     Entry::Occupied(letter) => *letter.get(),
                     Entry::Vacant(place) => *place.insert(self.letter(objects, shown)?),
-                }));
+                };
+                letters.push(Some(Letter { form, ..letter }));
             }
             let span = Span {
                 characters: &characters,
