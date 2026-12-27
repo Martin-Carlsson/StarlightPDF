@@ -438,17 +438,14 @@ def wrapping() -> dict[str, bytes]:
     """Return fonts that kern letters with the space after them."""
     spaced = Face("SLSpaced", {" ": 250, "A": 600, "V": 500})
     after = pair(spaced["V"], spaced[" "], 1000)
-    # Of two scripts, one without lookups; the pairs undo each other.
-    apart = Face("SLApart", {" ": 10, "x": 10, "\u0436": 1})
-    x, space = apart.of("x ")
-    away, back = pair(x, space, -30000), pair(space, x, 30000)
+    # Of two scripts, one without lookups.
+    apart = Face("SLApart", {" ": 20, "x": 20000, "\u0436": 0})
+    back = pair(apart["x"], apart[" "], -20000)
     return {
         "spaced.ttf": spaced.file(
             GPOS=layout.layout(latin(kern=[0]), [lookup(2, after)])
         ),
-        "apart.ttf": apart.file(
-            GPOS=layout.layout(latin(kern=[0, 1]), [lookup(2, away), lookup(2, back)])
-        ),
+        "apart.ttf": apart.file(GPOS=layout.layout(latin(kern=[0]), [lookup(2, back)])),
     }
 
 
@@ -485,7 +482,8 @@ def nested() -> dict[str, bytes]:
 def missing() -> bytes:
     """Return a font of a feature that lists 65,535 lookups, none of which it has."""
     face = Face("SLMissing", letters("a\u0436"))
-    return face.file(GSUB=layout.layout(latin(liga=range(0xFFFF)), []))
+    scripts: Scripts = {"DFLT": {"": {"liga": range(0xFFFF)}}}
+    return face.file(GSUB=layout.layout(scripts, []))
 
 
 def files() -> dict[str, bytes]:
