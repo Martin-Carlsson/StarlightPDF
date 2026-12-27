@@ -114,9 +114,9 @@ draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=𐺀	font=SLScripts-Regular	
 draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=𑨋	font=SLScripts-Regular	Unsupported
 # In a fallback font too
 draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=A\u0915	fallback=SLScripts-Regular	Unsupported
-# Not refused: Hebrew, Thai, Lao and Hangul, and U+0964, danda, of Script Common though Devanagari uses it, 200 to 400, 600 and 700
-#   of 1,000 units an em wide
-draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u05d0\u0e01\u0e81\uac00\u0964	font=SLScripts-Regular	direction=LeftToRight	font_size=20	x=10	y=50	read=blocks	U+05D0 10 50 4 20;U+0E01 14 50 6 20;U+0E81 20 50 8 20;U+AC00 28 50 12 20;U+0964 40 50 14 20
+# Not refused: Hebrew, Thai, Lao, Thaana and Hangul, and U+0964, danda, of Script Common though Devanagari uses it, 200 to 700 of
+#   1,000 units an em wide
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u05d0\u0e01\u0e81\u0780\uac00\u0964	font=SLScripts-Regular	direction=LeftToRight	font_size=20	x=10	y=50	read=blocks	U+05D0 10 50 4 20;U+0E01 14 50 6 20;U+0E81 20 50 8 20;U+0780 28 50 10 20;U+AC00 38 50 12 20;U+0964 50 50 14 20
 # Nor is Arabic, 800 wide, asked for left to right or, as by default, taken as right to left; nor Hebrew
 draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u0627	font=SLScripts-Regular	direction=LeftToRight	font_size=20	x=10	y=50	read=blocks	U+0627 10 50 16 20
 draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u05d0	font=SLScripts-Regular	font_size=20	x=10	y=50	read=blocks	U+05D0 10 50 4 20

@@ -13,12 +13,6 @@ draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u1820	font=SLScripts-Regula
 draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u07ca	font=SLScripts-Regular	direction=Auto	Unsupported
 draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u07ca	font=SLScripts-Regular	direction=RightToLeft	Unsupported
 draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u07ca	font=SLScripts-Regular	direction=LeftToRight	Unsupported
-# Not implemented yet: a letter of class R or AL (UAX #9, 3.2) of a script neither Hebrew nor Arabic nor refused: Thaana, AL, and
-#   Samaritan, R
-draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u0780	font=SLScripts-Regular	direction=Auto	NotImplemented
-draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u0780	font=SLScripts-Regular	direction=RightToLeft	NotImplemented
-draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u0780	font=SLScripts-Regular	direction=LeftToRight	NotImplemented
-draw_text	-	add=tests/corpus/shape/bidi.ttf	text=\u0800	font=SLBidi-Regular	NotImplemented
 # UAX #9, 5.2: a character of class BN may be kept, and U+0001 is, so it needs a glyph, which no standard font has
 draw_text	-	text=A\u0001B	Unsupported
 # Arguments are checked before scripts

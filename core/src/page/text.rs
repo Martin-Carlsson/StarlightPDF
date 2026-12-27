@@ -19,7 +19,6 @@ use crate::font_program::script;
 use crate::font_program::shape::{Shaper, Typed};
 use crate::objects::ObjectId;
 use crate::overlay::{Object, Overlay, fonts};
-use crate::render::bidi;
 use crate::render::latin;
 use crate::store::{Held, Objects, work_limit};
 use crate::syntax::write_string;
@@ -794,7 +793,7 @@ impl Writer {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::Unsupported`] for a character no font has or one [`script::refused`], [`ErrorCode::NotImplemented`] for one [`foreign`], [`ErrorCode::InvalidArgument`] where a line starts past [`FARTHEST`], else as [`Paragraph::all`], [`forms`], [`Font::letter`], [`Font::code`] and [`Shapers::laid`].
+    /// [`ErrorCode::Unsupported`] for a character no font has or one [`script::refused`], [`ErrorCode::InvalidArgument`] where a line starts past [`FARTHEST`], else as [`Paragraph::all`], [`forms`], [`Font::letter`], [`Font::code`] and [`Shapers::laid`].
     pub(super) fn lines(
         &self,
         objects: Objects<'_>,
@@ -804,9 +803,6 @@ impl Writer {
         let operation = objects.operation();
         if text.contains(script::refused) {
             return Err(PdfError::new(ErrorCode::Unsupported, operation));
-        }
-        if text.contains(foreign) {
-            return Err(PdfError::new(ErrorCode::NotImplemented, operation));
         }
         // At size 0 all fits.
         let limit = self.layout.width.map_or(i128::MAX, |width| {
@@ -1074,12 +1070,6 @@ pub(super) fn draw(page: &Page, options: &DrawTextOptions) -> Result<(), PdfErro
     let held = page.store.hold(0, DRAW)?;
     let text = writer.lines(bounded, &held, (&options.text, level))?;
     writer.append(bounded, page, &text, None)
-}
-
-/// Whether `character` is written from right to left in a script neither Hebrew nor Arabic.
-pub(crate) fn foreign(character: char) -> bool {
-    bidi::backward(bidi::class(character))
-        && script::tag(character).is_some_and(|tag| !matches!(&tag, b"arab" | b"hebr"))
 }
 
 /// Whether `character` is one of the formatting characters of UAX #9 (2), which show nothing.

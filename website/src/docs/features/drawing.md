@@ -273,8 +273,7 @@ Fails with:
 
 - `InvalidArgument` for a color in another form, a number that is not finite, beyond ±1,000,000 or outside the range
   above, or a line that would start beyond ±1,000,000.
-- `NotImplemented` for a font neither added nor standard, a gradient, `direction` `Vertical`, a right-to-left
-  character of a script other than Hebrew and Arabic, such as Thaana, or a `layer`.
+- `NotImplemented` for a font neither added nor standard, a gradient, `direction` `Vertical`, or a `layer`.
 - `Unsupported` for a character none of the fonts has, such as a tab or a mirrored bracket in a standard font, or of a
   script that needs [its own shaping engine](#limits).
 - `CapabilityMissing` without the [rendering capability](/docs/installation#rendering).
@@ -411,8 +410,8 @@ supplies it:
 
 ## Limits
 
-- Gradients, `pattern`, `layer`, other fonts, vertical text, right-to-left scripts other than Hebrew and Arabic, and
-  stamps in an added font or with right-to-left characters fail `NotImplemented`.
+- Gradients, `pattern`, `layer`, other fonts, vertical text, and stamps in an added font or with right-to-left
+  characters fail `NotImplemented`.
 - Text in a standard font is not shaped. You cannot choose features; device and variation adjustments are ignored, and
   a substitution that would not read back as the text in order is not made.
 - Characters of scripts that need their own shaping engine, such as the Indic scripts, Khmer, Myanmar, Syriac and N'Ko,

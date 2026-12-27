@@ -378,8 +378,7 @@ Fails with:
 
 - `InvalidArgument` for a box that holds no character, a control character other than U+000A in `text`, a color in
   another form, or a number negative, not finite or beyond 1,000,000.
-- `NotImplemented` for a new right-to-left character of a script other than Hebrew and Arabic, vertical writing on the
-  page, a font neither added nor standard, or a gradient.
+- `NotImplemented` for vertical writing on the page, a font neither added nor standard, or a gradient.
 - `Unsupported` for a new character that neither its font nor a `fallback` has or of a script that needs
   [its own shaping engine](/docs/features/drawing#limits), text it cannot place again, such as of size 0, a paragraph to
   wrap again two of whose lines share a baseline, and what `Page.blocks` fails so for.

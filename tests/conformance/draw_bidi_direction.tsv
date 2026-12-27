@@ -22,3 +22,8 @@ draw_text	-	add=tests/corpus/shape/bidi.ttf	text=\u05e9!\n1!	font=SLBidi-Regular
 # HL1: RightToLeft and LeftToRight set it, of every paragraph, whatever its characters
 draw_text	-	add=tests/corpus/shape/bidi.ttf	text=a \u05e9!\n1!	font=SLBidi-Regular	font_size=10	x=10	y=50	direction=RightToLeft	read=blocks	U+0021 10 50 1.5 10;U+05E9 11.5 50 8 10;U+0020 19.5 50 2.5 10;U+0061 22 50 3 10;U+0021 20 62 1.5 10;U+0031 21.5 62 3.5 10
 draw_text	-	add=tests/corpus/shape/bidi.ttf	text=\u05e9 a!\n1!	font=SLBidi-Regular	font_size=10	x=10	y=50	direction=LeftToRight	read=blocks	U+05E9 10 50 8 10;U+0020 18 50 2.5 10;U+0061 20.5 50 3 10;U+0021 23.5 50 1.5 10;U+0031 10 62 3.5 10;U+0021 13.5 62 1.5 10
+# Of other scripts too: Thaana, AL, U+0780 11 and U+0781 12 wide, and Samaritan, R, U+0800 5
+draw_text	-	add=tests/corpus/shape/bidi.ttf	text=\u0780\u0781!	font=SLBidi-Regular	font_size=10	x=10	y=50	direction=Auto	read=blocks	U+0021 10 50 1.5 10;U+0781 11.5 50 12 10;U+0780 23.5 50 11 10
+draw_text	-	add=tests/corpus/shape/bidi.ttf	text=\u0780\u0781!	font=SLBidi-Regular	font_size=10	x=10	y=50	direction=RightToLeft	read=blocks	U+0021 10 50 1.5 10;U+0781 11.5 50 12 10;U+0780 23.5 50 11 10
+draw_text	-	add=tests/corpus/shape/bidi.ttf	text=\u0780\u0781!	font=SLBidi-Regular	font_size=10	x=10	y=50	direction=LeftToRight	read=blocks	U+0781 10 50 12 10;U+0780 22 50 11 10;U+0021 33 50 1.5 10
+draw_text	-	add=tests/corpus/shape/bidi.ttf	text=\u0800!	font=SLBidi-Regular	font_size=10	x=10	y=50	read=blocks	U+0021 10 50 1.5 10;U+0800 11.5 50 5 10

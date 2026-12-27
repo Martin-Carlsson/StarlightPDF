@@ -11,6 +11,8 @@ edit_text	tests/corpus/edit/bidi-hebrew.pdf	x=76	y=22	width=44	height=10	add=tes
 edit_text	tests/corpus/edit/bidi-hebrew.pdf	x=76	y=22	width=44	height=10	add=tests/corpus/shape/bidi.ttf,tests/corpus/fonts/scripts.ttf	text=\u05e9\u05dc\u05d5\u05dd \u05e2\u05d5\u05dc\u05dd \u05d0	fallback=SLBidi-Regular,SLScripts-Regular	read=text	reading_order	U+05E9+U+05DC+U+05D5+U+05DD+U+0020+U+05E2+U+05D5+U+05DC+U+05DD+U+0020 [ABCDEF+SLHebrew-Regular] 10 [#000000] 1 76 22 44 10;U+05D0 [TAG+SLScripts-Regular] 10 [#000000] 1 71 22 2 10
 edit_text	tests/corpus/edit/bidi-hebrew.pdf	x=76	y=22	width=44	height=10	add=tests/corpus/shape/bidi.ttf	text=\u05e9\u05dc\u05d5\u05dd \u05e2\u05d5\u05dc\u05dd \u05d0	fallback=SLBidi-Regular	Unsupported
 edit_text	tests/corpus/edit/bidi-hebrew.pdf	x=76	y=22	width=44	height=10	text=\u05e9\u05dc\u05d5\u05dd \u05e2\u05d5\u05dc\u05dd \u05d0	Unsupported
+# So is a letter of another script: U+0780, of Thaana, 5 wide
+edit_text	tests/corpus/edit/bidi-hebrew.pdf	x=76	y=22	width=44	height=10	add=tests/corpus/fonts/scripts.ttf	text=\u05e9\u05dc\u05d5\u05dd \u05e2\u05d5\u05dc\u05dd \u0780	fallback=SLScripts-Regular	read=text	reading_order	U+05E9+U+05DC+U+05D5+U+05DD+U+0020+U+05E2+U+05D5+U+05DC+U+05DD+U+0020 [ABCDEF+SLHebrew-Regular] 10 [#000000] 1 76 22 44 10;U+0780 [TAG+SLScripts-Regular] 10 [#000000] 1 68 22 5 10
 # UAX #9, L4: ( after shalom and a space, 24, at level 1, shows the glyph of ), 7 wide in the fallback font, whose ( is 6. The text's
 #   font has both, 2.5 and 3.5, but no code that shows ) and reads as (
 edit_text	tests/corpus/edit/bidi-hebrew.pdf	x=76	y=22	width=44	height=10	add=tests/corpus/shape/bidi.ttf	text=\u05e9\u05dc\u05d5\u05dd (\u05e2\u05d5\u05dc\u05dd	fallback=SLBidi-Regular	read=search	find=(	0 U+0028 89 22 7 10

@@ -8,7 +8,7 @@ use crate::font_program::joining::Form;
 use crate::font_program::script;
 use crate::objects::ObjectId;
 use crate::page::bidi::mirror;
-use crate::page::text::{Font, Glyph, Letter, Shapers, foreign, only};
+use crate::page::text::{Font, Glyph, Letter, Shapers, only};
 use crate::render::edit::view::Mark;
 use crate::render::fixed::Fixed;
 use crate::render::geometry::Point;
@@ -116,25 +116,23 @@ impl<'request> Fonts<'request> {
     }
 
     /// The code of the new `character`: of `own`, where given, the font of what it stands beside,
-    /// where that has it, else of the fonts to draw in; of those alone where `mirrored` (UAX #9, L4).
+    /// where that has it, and where `exact` as in [`coded`], else of the fonts to draw in; of those alone
+    /// where `mirrored` (UAX #9, L4).
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) where no font has it or it is [`script::refused`], [`ErrorCode::NotImplemented`](crate::ErrorCode::NotImplemented) where [`foreign`], else as [`coded`], [`Font::letter`] and [`Font::code`].
+    /// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) where no font has it or it is [`script::refused`], else as [`coded`], [`Font::letter`] and [`Font::code`].
     pub(super) fn mark(
         &mut self,
         run: &mut Run<'_, '_>,
-        own: Option<&font::Font>,
+        (own, exact): (Option<&font::Font>, bool),
         (character, mirrored): (char, bool),
     ) -> Result<Mark, PdfError> {
         if script::refused(character) {
             return Err(run.job.unsupported());
         }
-        if foreign(character) {
-            return Err(run.job.unimplemented());
-        }
         let kept = match own.filter(|_font| !mirrored) {
-            Some(shown) => beside(run, shown, character)?,
+            Some(shown) => beside(run, shown, (character, exact))?,
             None => None,
         };
         kept.map_or_else(|| self.drawn(run, (character, mirrored)), Ok)
@@ -304,7 +302,7 @@ impl Shaped {
     }
 }
 
-/// The code of `own` for `character`, where it has one.
+/// The code of `own` for `character`, where it has one, `exact` or not as in [`coded`].
 ///
 /// # Errors
 ///
@@ -312,9 +310,9 @@ impl Shaped {
 pub(super) fn beside(
     run: &mut Run<'_, '_>,
     own: &font::Font,
-    character: char,
+    (character, exact): (char, bool),
 ) -> Result<Option<Mark>, PdfError> {
-    Ok(coded(run, own, character)?.map(|found| Mark {
+    Ok(coded(run, own, (character, exact))?.map(|found| Mark {
         advance: found.code.advance,
         divisor: own.divisor(),
         font: None,

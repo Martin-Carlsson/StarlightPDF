@@ -63,7 +63,7 @@ const OPERATION: &str = "Page::edit_text";
 ///
 /// # Errors
 ///
-/// As [`Request::new`]; [`ErrorCode::InvalidArgument`] for a box without a character, [`ErrorCode::NotImplemented`] for text read downwards or, new, from the right but in Hebrew or Arabic, [`ErrorCode::Unsupported`] for a character no font has, text or a color it cannot set again or lines to lay out anew two of which share a baseline, [`ErrorCode::Malformed`] for a damaged object or, under strict, a deviation, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::StaleHandle`] once the document changed.
+/// As [`Request::new`]; [`ErrorCode::InvalidArgument`] for a box without a character, [`ErrorCode::NotImplemented`] for text read downwards, [`ErrorCode::Unsupported`] for a character no font has, text or a color it cannot set again or lines to lay out anew two of which share a baseline, [`ErrorCode::Malformed`] for a damaged object or, under strict, a deviation, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::StaleHandle`] once the document changed.
 pub(crate) fn apply(
     target: &Subject<'_>,
     options: &EditTextOptions,

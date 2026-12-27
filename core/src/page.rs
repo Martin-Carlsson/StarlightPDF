@@ -566,8 +566,7 @@ impl Page {
     /// Draws text, its lines starting and numbers at most 1,000,000, ordered by UAX #9, in fonts added
     /// with [`Document::add_font`](crate::document::Document::add_font), embedded and shaped
     /// (OpenType 1.9.1), or in standard ones, neither, in `WinAnsiEncoding` (ISO 32000-2:2020, 9.4,
-    /// 9.6.2.2, 9.7). Right-to-left scripts but Hebrew and Arabic, vertical text, other fonts,
-    /// gradients and `layer` are not implemented.
+    /// 9.6.2.2, 9.7). Vertical text, other fonts, gradients and `layer` are not implemented.
     ///
     /// A character no font has, or of a script that needs its own shaping engine, is
     /// [`ErrorCode::Unsupported`]; a damaged glyph [`ErrorCode::Malformed`]. A failure changes nothing.
@@ -604,12 +603,11 @@ impl Page {
     /// An incremental save keeps the old words in the file's earlier bytes; only
     /// [redaction](crate::document::Document::apply_redactions) removes text for good.
     ///
-    /// Vertical text and new letters of right-to-left scripts but Hebrew and Arabic are not
-    /// implemented. A box holding no character, or a control character other than U+000A in `text`,
-    /// is [`ErrorCode::InvalidArgument`]; a new character neither its font nor a fallback has, or
-    /// of a script that needs its own shaping engine, text or a color that cannot be set again, and a
-    /// paragraph to wrap again two of whose lines share a baseline, [`ErrorCode::Unsupported`]. A
-    /// failure changes nothing.
+    /// Vertical text is not implemented. A box holding no character, or a control character other
+    /// than U+000A in `text`, is [`ErrorCode::InvalidArgument`]; a new character neither its font nor
+    /// a fallback has, or of a script that needs its own shaping engine, text or a color that cannot
+    /// be set again, and a paragraph to wrap again two of whose lines share a baseline,
+    /// [`ErrorCode::Unsupported`]. A failure changes nothing.
     ///
     /// # Errors
     ///

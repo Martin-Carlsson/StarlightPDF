@@ -147,7 +147,9 @@ impl Maker<'_, '_> {
             let level = token.level.unwrap_or_default();
             let mirrored = level & 1 != 0 && mirror(token.character).is_some();
             let shown = (token.character, mirrored);
-            let mark = self.fonts.mark(run, own.as_deref(), shown)?;
+            let mark = self
+                .fonts
+                .mark(run, (own.as_deref(), self.request.directed), shown)?;
             token.what = if self.fonts.is_added(&mark) {
                 let index = tokens.shaped.len();
                 let form = joined.get(at).copied().flatten().map(arabic::shape);
@@ -310,7 +312,7 @@ impl Maker<'_, '_> {
         held: &mut Held,
     ) -> Result<What, PdfError> {
         let found = match self.font(style) {
-            Some(own) => beside(run, &own, ' ')?,
+            Some(own) => beside(run, &own, (' ', true))?,
             None => None,
         };
         found.map_or(Ok(What::Gap), |mark| tokens.made(run.job, mark, held))
@@ -470,7 +472,7 @@ impl Maker<'_, '_> {
             let (Some(form), Some(held)) = (arabic::form(&letters, joined), font) else {
                 return Ok(None);
             };
-            let Some(mark) = beside(run, &held, form)? else {
+            let Some(mark) = beside(run, &held, (form, true))? else {
                 return Ok(None);
             };
             fates.push(Fate::Coded(mark));
