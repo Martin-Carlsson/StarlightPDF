@@ -12,6 +12,7 @@ use crate::render::data;
 use crate::render::edit::host::{NEAR, is_near};
 use crate::render::edit::plan::{Placed, Plan};
 use crate::render::edit::request::Request;
+use crate::render::edit::tokens::Source;
 use crate::render::edit::view::View;
 use crate::render::fixed::{Fixed, quotient, saturated};
 use crate::render::geometry::{Matrix, Point};
@@ -101,7 +102,7 @@ impl<'page> Moves<'page> {
             };
             let first = self.after.len();
             let shape = glyph.shape.then(&turn);
-            let old = Place::new((line, first), &shape, glyph.corners, (space, true));
+            let old = Place::new((line, first), &shape, glyph.corners, (space, Source::Kept));
             let edges = old.edges;
             if plan.gone.binary_search(&index).is_err() {
                 push(job, held, &mut self.after, old)?;
@@ -116,9 +117,9 @@ impl<'page> Moves<'page> {
                     continue;
                 };
                 let at = ((line.0, placed.line), self.after.len());
-                let is = (placed.space, placed.kept);
+                let is = (placed.space, placed.source);
                 let new = Place::new(at, &map.then(&turn), corners, is);
-                if placed.kept {
+                if placed.source == Source::Kept {
                     moved |= !edges
                         .into_iter()
                         .zip(new.edges)
@@ -146,8 +147,9 @@ impl<'page> Moves<'page> {
     /// they cover moves or goes, none stays on the page or a coordinate overflows.
     ///
     /// Each run of the characters covered on a line gets one: a character that stayed and is neither
-    /// covered nor a space ends it. `noted` holds, for each of `after`, the last `number` that covered
-    /// it, and whether by an area replaced.
+    /// covered nor a space ends it, as do typed ones between two that no area covers both of. `noted`
+    /// holds, for each of `after`, the last `number` that covered it, whether by an area replaced, and
+    /// the last one before it that an area covering it covers too.
     ///
     /// # Errors
     ///
@@ -157,13 +159,14 @@ impl<'page> Moves<'page> {
         job: &Job<'_>,
         covering: &Covering,
         matrix: &Affine,
-        (noted, number): (&mut [(usize, bool)], usize),
+        (noted, number): (&mut [Note], usize),
         held: &mut Held,
     ) -> Result<Option<Vec<i128>>, PdfError> {
         let Some(shown) = annotations::transformed(matrix, &covering.quads, true) else {
             return Ok(None);
         };
         let mut covered = Vec::new();
+        let mut inside = Vec::new();
         let mut stays = Vec::new();
         let (mut kept, mut moved) = (false, false);
         for (quad, own) in covering
@@ -196,19 +199,29 @@ impl<'page> Moves<'page> {
             if !replaced {
                 stays.extend(quad);
             }
+            inside.clear();
             for found in band.iter().filter(|found| holds(&area, found.middle)) {
                 let [first, last] = found.places;
                 for &rank in self.ranks.get(first..last).unwrap_or_default() {
                     job.spend(TEST_WORK)?;
-                    match noted.get_mut(rank) {
-                        Some(known) if known.0 == number => known.1 |= replaced,
-                        Some(known) => {
-                            *known = (number, replaced);
-                            push(job, held, &mut covered, rank)?;
-                        }
-                        None => {}
-                    }
+                    push(job, held, &mut inside, rank)?;
                 }
+            }
+            sort(job, &mut inside, |&rank| rank)?;
+            let mut before = None;
+            for &rank in &inside {
+                match noted.get_mut(rank) {
+                    Some(known) if known.0 == number => {
+                        known.1 |= replaced;
+                        known.2 = known.2.max(before);
+                    }
+                    Some(known) => {
+                        *known = (number, replaced, before);
+                        push(job, held, &mut covered, rank)?;
+                    }
+                    None => {}
+                }
+                before = Some(rank);
             }
         }
         if !(kept && moved) {
@@ -223,8 +236,12 @@ impl<'page> Moves<'page> {
                 .filter_map(|&rank| Some((rank, self.after.get(rank)?, noted.get(rank)?.1))),
         );
         let mut made = Vec::new();
-        for run in places.chunk_by(|&(_, one, _), &(_, next, _)| {
-            one.line == next.line && next.solid[0] <= one.solid[1]
+        let shared =
+            |from: usize, rank: usize| noted.get(rank).is_some_and(|own| own.2 == Some(from));
+        for run in places.chunk_by(|&(from, one, _), &(rank, next, _)| {
+            one.line == next.line
+                && next.solid[0] <= one.solid[1]
+                && (next.typed == one.typed || shared(from, rank))
         }) {
             held.take(NUMBER.saturating_mul(8), job.objects.operation())?;
             let clear = covering.kind == AnnotationKind::Redact;
@@ -342,7 +359,9 @@ impl<'page> Moves<'page> {
             job.spend(1)?;
             push(job, held, &mut anew, (placed.glyph, placed))?;
         }
-        sort(job, &mut anew, |entry| (entry.0, !entry.1.kept))?;
+        sort(job, &mut anew, |entry| {
+            (entry.0, entry.1.source != Source::Kept)
+        })?;
         let mut made = Self {
             after: Vec::new(),
             before: Vec::new(),
@@ -372,12 +391,14 @@ impl<'page> Moves<'page> {
         })?;
         held.reserve(&mut made.ranks, made.after.len(), job.objects.operation())?;
         made.ranks.resize(made.after.len(), 0);
-        let mut solid = 0_usize;
+        let (mut solid, mut typed) = (0_usize, 0_usize);
         for (rank, place) in made.after.iter_mut().enumerate() {
             job.spend(1)?;
             let [_, own] = place.solid;
             place.solid = [solid, solid.saturating_add(own)];
             solid = place.solid[1];
+            typed = typed.saturating_add(place.typed);
+            place.typed = typed;
             if let Some(slot) = made.ranks.get_mut(place.index) {
                 *slot = rank;
             }
@@ -393,6 +414,9 @@ impl<'page> Moves<'page> {
     }
 }
 
+/// What is known of a character covered, as [`Moves::areas`] notes it.
+type Note = (usize, bool, Option<usize>);
+
 /// A character after the edit.
 struct Place {
     /// Its box: left, top, right and bottom, its line being level and its sides upright.
@@ -407,6 +431,8 @@ struct Place {
     solid: [usize; 2],
     /// Whether it is a space.
     space: bool,
+    /// How many typed characters there are up to it.
+    typed: usize,
 }
 
 impl Place {
@@ -417,12 +443,12 @@ impl Place {
     }
 
     /// That of a glyph of the box `corners`, which `shape` maps to where `line` is level, a space or
-    /// not and on the page before or not.
+    /// not and from `source`.
     fn new(
         (line, index): (Line, usize),
         shape: &Matrix,
         corners: [Fixed; 4],
-        (space, kept): (bool, bool),
+        (space, source): (bool, Source),
     ) -> Self {
         let [_, _, along, across, _, _] = shape.terms;
         let slant = along.over(across).unwrap_or_default();
@@ -435,8 +461,9 @@ impl Place {
             index,
             line,
             slant,
-            solid: [0, usize::from(kept && !space)],
+            solid: [0, usize::from(source == Source::Kept && !space)],
             space,
+            typed: usize::from(source == Source::Typed),
         }
     }
 
@@ -560,7 +587,7 @@ pub(super) fn followed(
     let moves = Moves::new(job, view, (request, plan), &mut lent)?;
     let mut noted = Vec::new();
     lent.reserve(&mut noted, moves.after.len(), job.objects.operation())?;
-    noted.resize(moves.after.len(), (0, false));
+    noted.resize(moves.after.len(), (0, false, None));
     let mut seen = BTreeSet::new();
     let mut direct = false;
     for (number, item) in (1..).zip(&mut listed) {

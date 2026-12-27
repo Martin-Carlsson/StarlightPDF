@@ -114,7 +114,7 @@ impl Maker<'_, '_> {
         self.written(
             run,
             tokens,
-            (insert.style, &insert.text, whole, false),
+            (insert.style, &insert.text, whole, Source::Typed),
             held,
         )
     }
@@ -233,7 +233,11 @@ impl Maker<'_, '_> {
             let Some(style) = shown.or_else(|| Style::of(view, lines, at.checked_sub(1)?)) else {
                 continue;
             };
-            let kept = shown.is_some();
+            let source = if shown.is_some() {
+                Source::Kept
+            } else {
+                Source::Joining
+            };
             if leads && tokens.list.len() == tokens.lead {
                 tokens.lead = tokens.lead.saturating_add(1);
             }
@@ -248,7 +252,7 @@ impl Maker<'_, '_> {
             if chosen && request.restyled {
                 self.remove(job, (at, false), held)?;
                 let text = view.text(view.groups.items.get(at));
-                self.written(run, &mut tokens, (style, text, true, kept), held)?;
+                self.written(run, &mut tokens, (style, text, true, source), held)?;
                 continue;
             }
             let space = matches!(view.groups.items.get(at), Some(&Item::Space(_)));
@@ -260,8 +264,8 @@ impl Maker<'_, '_> {
             };
             let token = Token {
                 factor: larger,
-                kept,
                 recolored: chosen && request.color.is_some(),
+                source,
                 space,
                 style,
                 what,
@@ -275,7 +279,7 @@ impl Maker<'_, '_> {
     }
 
     /// Adds `text` to `tokens` as new characters of `style`, where `whole` in the fonts to draw in
-    /// alone, that show its glyph again where `kept`.
+    /// alone, that come from `source`.
     ///
     /// # Errors
     ///
@@ -284,7 +288,7 @@ impl Maker<'_, '_> {
         &mut self,
         run: &mut Run<'_, '_>,
         tokens: &mut Tokens,
-        (style, text, whole, kept): (Style, &str, bool, bool),
+        (style, text, whole, source): (Style, &str, bool, Source),
         held: &mut Held,
     ) -> Result<(), PdfError> {
         let sized = (style.glyph, style.size);
@@ -304,8 +308,8 @@ impl Maker<'_, '_> {
             };
             let token = Token {
                 factor: larger,
-                kept,
                 recolored: self.request.color.is_some(),
+                source,
                 space: character == ' ',
                 style,
                 what,
@@ -316,15 +320,26 @@ impl Maker<'_, '_> {
     }
 }
 
+/// Where a character comes from.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum Source {
+    /// The end of a line, for which it is a space.
+    Joining,
+    /// The page: it shows the glyph of its style again.
+    Kept,
+    /// The edit's text.
+    Typed,
+}
+
 /// A part of a paragraph's text.
 #[derive(Clone, Copy)]
 pub(super) struct Token {
     /// How much larger it gets.
     pub factor: Growth,
-    /// Whether it shows the glyph of its style again.
-    pub kept: bool,
     /// Whether it takes the new color.
     pub recolored: bool,
+    /// Where it comes from.
+    pub source: Source,
     /// Whether a line may break at it.
     pub space: bool,
     /// The character it looks as.
