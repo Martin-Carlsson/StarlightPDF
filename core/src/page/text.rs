@@ -5,6 +5,8 @@ use alloc::collections::btree_map::Entry;
 use alloc::collections::{BTreeMap, BTreeSet};
 use core::cell::Cell;
 
+use stringprep::tables::bidi_r_or_al;
+
 use super::Page;
 use super::append::{Resource, Stamp, append, opacity};
 use super::bidi::{Paragraph, mirror, order};
@@ -1064,13 +1066,21 @@ pub(super) fn draw(page: &Page, options: &DrawTextOptions) -> Result<(), PdfErro
         TextDirection::RightToLeft => Some(1),
         TextDirection::Vertical => return Err(PdfError::new(ErrorCode::NotImplemented, DRAW)),
     };
-    if options.text.contains(script::refused) {
-        return Err(PdfError::new(ErrorCode::Unsupported, DRAW));
+    let refusal = if options.text.contains(script::refused) {
+        Some(ErrorCode::Unsupported)
+    } else {
+        options
+            .text
+            .contains(foreign)
+            .then_some(ErrorCode::NotImplemented)
+    };
+    let leftward = level.map_or_else(|| options.text.contains(bidi_r_or_al), |given| given == 1);
+    let checked = Writer::new(&page.overlay, options, DRAW);
+    // Before other failures only where the text is from right to left.
+    if let Some(code) = refusal.filter(|_code| leftward || checked.is_ok()) {
+        return Err(PdfError::new(code, DRAW));
     }
-    if options.text.contains(foreign) {
-        return Err(PdfError::new(ErrorCode::NotImplemented, DRAW));
-    }
-    let writer = Writer::new(&page.overlay, options, DRAW)?;
+    let writer = checked?;
     let held = page.store.hold(0, DRAW)?;
     let text = writer.lines(bounded, &held, (&options.text, level))?;
     writer.append(bounded, page, &text, None)

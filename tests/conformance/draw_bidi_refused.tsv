@@ -21,3 +21,6 @@ draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u0780	font=SLScripts-Regula
 draw_text	-	add=tests/corpus/shape/bidi.ttf	text=\u0800	font=SLBidi-Regular	NotImplemented
 # UAX #9, 5.2: a character of class BN may be kept, and U+0001 is, so it needs a glyph, which no standard font has
 draw_text	-	text=A\u0001B	Unsupported
+# An argument draw_text.tsv refuses fails before a script, but not where the text is from right to left: Devanagari and Thaana
+draw_text	-	text=\u0915	color=black	InvalidArgument
+draw_text	-	text=\u0780	color=black	NotImplemented
