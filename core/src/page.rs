@@ -7,6 +7,8 @@
 //! (ISO 32000-2:2020, 14.11.2).
 
 pub(crate) mod append;
+#[cfg(feature = "rendering")]
+pub(crate) mod bidi;
 mod boundary;
 pub(crate) mod display;
 mod image;
