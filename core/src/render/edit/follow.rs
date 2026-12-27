@@ -1,10 +1,12 @@
 //! Links, text markup and redaction marks kept on the characters they cover
 //! (ISO 32000-2:2020, 12.5.6.5, 12.5.6.10, 12.5.6.23).
 
-use alloc::collections::BTreeSet;
+use alloc::collections::BTreeMap;
+use alloc::collections::btree_map::Entry;
 
 use crate::PdfError;
 use crate::annotations::{self, AnnotationKind, array, bounds, tolerated};
+use crate::limits::mapped;
 use crate::objects::ObjectId;
 use crate::overlay::Object;
 use crate::page::display::{Affine, SCALE, display, units};
@@ -476,6 +478,10 @@ impl Place {
     }
 }
 
+/// The annotations and `Annots` arrays met, by number and generation: of an array, itself where none of its annotations
+/// moved, else the page that has them, or the new array once another page lists it.
+pub(super) type Seen = BTreeMap<(u32, u16), Option<ObjectId>>;
+
 /// What `annotation` covers; none for one of another kind or not valid.
 ///
 /// Its `QuadPoints`, or its `Rect` without them or, of a link, where they go outside it
@@ -535,18 +541,25 @@ fn covering(job: &Job<'_>, annotation: &Object) -> Result<Option<Covering>, PdfE
     }))
 }
 
-/// `value` followed through references, and the last; none where it cannot be read.
+/// `value` followed through references, and the last; none where it cannot be read or is in `seen`.
 ///
 /// # Errors
 ///
 /// As [`tolerated`] and [`Job::spend`].
-fn ended(job: &Job<'_>, value: Object) -> Result<Option<(Object, Option<ObjectId>)>, PdfError> {
+fn ended(
+    job: &Job<'_>,
+    value: Object,
+    seen: &Seen,
+) -> Result<Option<(Object, Option<ObjectId>)>, PdfError> {
     let (mut found, mut last) = (value, None);
     for _ in 0..=job.objects.depth_limit() {
         let Object::Reference(id) = found else {
             job.spend(data::size(&found).saturating_mul(BYTE_WORK))?;
             return Ok(Some((found, last)));
         };
+        if seen.contains_key(&key(id)) {
+            return Ok(None);
+        }
         job.spend(REFERENCE_WORK)?;
         let next = job.overlay.resolve(job.objects, id).map(Some);
         let Some(reached) = tolerated(job.objects, next, None)? else {
@@ -563,6 +576,9 @@ fn ended(job: &Job<'_>, value: Object) -> Result<Option<(Object, Option<ObjectId
 /// Puts the annotations of the page `id`, which showed `view`, on the characters they cover where
 /// `plan`, written in `stage`, has them, as `request` asks; one that cannot be read stays.
 ///
+/// Those in `seen` are skipped; a page whose `Annots` array is there takes it as moved. Those met are added, annotations
+/// held in `kept`.
+///
 /// # Errors
 ///
 /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) under strict for a damaged object, else as
@@ -572,15 +588,27 @@ pub(super) fn followed(
     view: &View<'_>,
     (id, request, plan): (ObjectId, &Request, &Plan),
     (stage, held): (&mut Stage, &Held),
+    (seen, kept): (&mut Seen, &mut Held),
 ) -> Result<(), PdfError> {
     let (objects, overlay) = (job.objects, &*job.overlay);
     let page = stage.get(job, id)?;
-    let found = annotations::annots(objects, overlay, &page);
-    let mut listed = tolerated(objects, found, Vec::new())?;
+    let (annots, source) = tolerated(objects, listing(job, &page, seen), (Object::Null, None))?;
+    if let Object::Reference(own) = annots {
+        return shared(job, (id, page), own, (stage, seen));
+    }
+    let mut listed = if let Object::Array(items) = annots {
+        items
+    } else {
+        Vec::new()
+    };
     // Fails if no work was left to read them.
     job.spend(1)?;
     if listed.is_empty() {
         return Ok(());
+    }
+    if let Some(own) = source {
+        // First, as it may list itself.
+        let _old: Option<Option<ObjectId>> = seen.insert(key(own), Some(own));
     }
     let matrix = display(objects, overlay, &page)?.matrix;
     let mut lent = held.hold(0, job.objects.operation())?;
@@ -588,20 +616,22 @@ pub(super) fn followed(
     let mut noted = Vec::new();
     lent.reserve(&mut noted, moves.after.len(), job.objects.operation())?;
     noted.resize(moves.after.len(), (0, false, None));
-    let mut seen = BTreeSet::new();
     let mut direct = false;
+    let size = data::wide(size_of::<Object>());
+    let entry = mapped::<(u32, u16), Option<ObjectId>>(1);
     for (number, item) in (1..).zip(&mut listed) {
-        lent.take(
-            data::wide(size_of::<Object>()).saturating_mul(2),
-            job.objects.operation(),
-        )?;
+        lent.take(size.saturating_mul(2), objects.operation())?;
         job.spend(1)?;
-        if let Object::Reference(own) = *item
-            && !seen.insert(own.number)
-        {
-            continue;
+        let found = ended(job, item.clone(), seen)?;
+        if let Object::Reference(given) = *item {
+            let last = found.as_ref().and_then(|met| met.1).unwrap_or(given);
+            if let Entry::Vacant(free) = seen.entry(key(last)) {
+                let _none: &mut Option<ObjectId> = free.insert(None);
+                lent.give(entry);
+                kept.take(entry, objects.operation())?;
+            }
         }
-        let Some((annotation, own)) = ended(job, item.clone())? else {
+        let Some((annotation, own)) = found else {
             continue;
         };
         let Some(covered) = covering(job, &annotation)? else {
@@ -648,6 +678,9 @@ pub(super) fn followed(
         let mut dictionary = stage.get(job, id)?;
         dictionary.set(b"Annots", Some(Object::Array(listed)));
         stage.set(job, id, dictionary)?;
+        if let Some(own) = source {
+            let _old: Option<Option<ObjectId>> = seen.insert(key(own), Some(id));
+        }
     }
     Ok(())
 }
@@ -666,6 +699,42 @@ fn holds(area: &[Point], point: Point) -> bool {
             .iter()
             .zip(next)
             .all(|(&from, &to)| cross(from, to, point) >= 0)
+}
+
+/// What [`Seen`] knows `id` by.
+const fn key(id: ObjectId) -> (u32, u16) {
+    (id.number, id.generation)
+}
+
+/// The `Annots` of the page `dictionary`, an array or null, and the last reference to it; the reference itself where it
+/// is an array in `seen`, which is not read (7.7.3.3).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for another value, else as [`Overlay::direct`](crate::overlay::Overlay::direct).
+fn listing(
+    job: &Job<'_>,
+    dictionary: &Object,
+    seen: &Seen,
+) -> Result<(Object, Option<ObjectId>), PdfError> {
+    let mut found = dictionary.get(b"Annots").unwrap_or(Object::Null);
+    let mut last = None;
+    for _ in 0..=job.objects.depth_limit() {
+        if let Object::Reference(id) = found
+            && !matches!(seen.get(&key(id)), Some(&Some(_)))
+        {
+            found = job.overlay.resolve(job.objects, id)?;
+            last = Some(id);
+        } else if matches!(
+            found,
+            Object::Array(_) | Object::Null | Object::Reference(_)
+        ) {
+            return Ok((found, last));
+        } else {
+            return Err(job.objects.malformed());
+        }
+    }
+    Err(PdfError::unended(job.objects.operation()))
 }
 
 /// The appearance of `annotation` of `kind` put at `places`, its new entries, on a page displayed
@@ -740,13 +809,13 @@ fn polygon(quad: &[i128; 8]) -> Option<Vec<Point>> {
 /// As [`ended`].
 fn read(job: &Job<'_>, object: &Object, key: &[u8]) -> Result<Option<Object>, PdfError> {
     let value = object.get(key).unwrap_or(Object::Null);
-    let Some((mut found, _)) = ended(job, value)? else {
+    let Some((mut found, _)) = ended(job, value, &Seen::new())? else {
         return Ok(None);
     };
     if let Object::Array(ref mut items) = found {
         for item in items {
             if let Object::Reference(_) = *item {
-                let Some((reached, _)) = ended(job, item.clone())? else {
+                let Some((reached, _)) = ended(job, item.clone(), &Seen::new())? else {
                     return Ok(None);
                 };
                 *item = units(&reached).map_or(Object::Null, |_number| reached);
@@ -754,6 +823,39 @@ fn read(job: &Job<'_>, object: &Object, key: &[u8]) -> Result<Option<Object>, Pd
         }
     }
     Ok(Some(found))
+}
+
+/// Lists on the page `id`, `page`, the array `own` of `seen` as moved, a new object from the second page on; nothing
+/// where none of its annotations moved.
+///
+/// # Errors
+///
+/// As [`Job::spend`], [`Stage::add`] and [`Stage::set`].
+fn shared(
+    job: &Job<'_>,
+    (id, mut page): (ObjectId, Object),
+    own: ObjectId,
+    (stage, seen): (&mut Stage, &mut Seen),
+) -> Result<(), PdfError> {
+    let known = seen.get(&key(own)).copied().flatten();
+    let Some(last) = known.filter(|&found| found != own) else {
+        return Ok(());
+    };
+    let first = stage.look(job, last)?;
+    let array = if let Some(moved) = first.get(b"Annots") {
+        job.spend(data::size(&moved).saturating_mul(BYTE_WORK))?;
+        job.spend(data::size(&first))?;
+        let mut dictionary = first.into_owned();
+        let added = stage.add(job, moved)?;
+        dictionary.set(b"Annots", Some(Object::Reference(added)));
+        stage.set(job, last, dictionary)?;
+        let _page: Option<Option<ObjectId>> = seen.insert(key(own), Some(added));
+        added
+    } else {
+        last
+    };
+    page.set(b"Annots", Some(Object::Reference(array)));
+    stage.set(job, id, page)
 }
 
 /// The map to displayed points and the box there of what `placed` shows on the page of `view`, that

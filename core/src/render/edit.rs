@@ -30,7 +30,7 @@ use crate::progress::Progress;
 use crate::render::characters::recorded;
 use crate::render::data::wide;
 use crate::render::edit::change::{Change, compared, inside, replacing, selected};
-use crate::render::edit::follow::followed;
+use crate::render::edit::follow::{Seen, followed};
 use crate::render::edit::fonts::Fonts;
 use crate::render::edit::plan::Plan;
 use crate::render::edit::request::Request;
@@ -50,8 +50,8 @@ use crate::render::{Subject, search};
 use crate::store::{Bounds, Held, Objects, Store, allowed, work_limit};
 use crate::{ErrorCode, PdfError};
 
-/// About the bytes the count of a page's matches takes.
-const COUNTED: u64 = 64;
+/// About the bytes the count of a page's matches and its `Annots` array, as [`followed`] notes it, take.
+const COUNTED: u64 = 0x80;
 
 /// The operation errors of an edit name.
 const OPERATION: &str = "Page::edit_text";
@@ -140,11 +140,13 @@ fn changed<'request>(
             push(job, held, &mut plan.gone, index)?;
         }
     }
+    let mut kept = held.hold(0, OPERATION)?;
     made(
         run,
         (&view, &change, plan),
         (id, request, fonts),
         (stage, held),
+        (&mut Seen::new(), &mut kept),
     )
 }
 
@@ -176,7 +178,7 @@ fn committed(
 }
 
 /// Makes `change` of the text `view` shows of the page `id`, beside what `plan` has go, in `stage`,
-/// drawing in `fonts`.
+/// drawing in `fonts`; `seen` as [`followed`] takes it.
 ///
 /// # Errors
 ///
@@ -186,6 +188,7 @@ fn made<'request>(
     (view, change, plan): (&View<'_>, &Change<'request>, Plan),
     (id, request, fonts): (ObjectId, &'request Request, &mut Fonts<'request>),
     (stage, held): (&mut Stage, &mut Held),
+    seen: (&mut Seen, &mut Held),
 ) -> Result<(), PdfError> {
     let job = run.job;
     let mut maker = Maker {
@@ -227,7 +230,7 @@ fn made<'request>(
         (id, request, &mut used.ids),
         (&mut *stage, held),
     )?;
-    followed(job, view, (id, request, &whole), (stage, held))
+    followed(job, view, (id, request, &whole), (stage, held), seen)
 }
 
 /// The pace of a replacement doing at most `work` in `bounds` on the page after `done` of `total`,
@@ -304,6 +307,7 @@ fn replaced<'request>(
     let mut kept = store.hold(0, REPLACE)?;
     // The matches of each page changed, which a page tree may list twice.
     let mut known: BTreeMap<u32, u64> = BTreeMap::new();
+    let mut seen = Seen::new();
     let (mut count, mut done) = (0_u64, 0_u64);
     loop {
         let (at, searched) = ((done, total), Bounds::default());
@@ -330,6 +334,7 @@ fn replaced<'request>(
         let request = asked
             .as_ref()
             .map_err(|&code| PdfError::new(code, REPLACE))?;
+        kept.take(COUNTED, REPLACE)?;
         let bounds = Bounds::default();
         // Each deviation once.
         bounds.warned.swap(&searched.warned);
@@ -357,11 +362,11 @@ fn replaced<'request>(
                     (&view, &change, plan),
                     (id, request, &mut *fonts),
                     (&mut *stage, own),
+                    (&mut seen, &mut kept),
                 )?;
                 Ok(found)
             },
         )?;
-        kept.take(COUNTED, REPLACE)?;
         let _none: Option<u64> = known.insert(id.number, found);
         count = count.saturating_add(found);
     }
