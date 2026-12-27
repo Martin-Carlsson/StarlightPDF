@@ -19,6 +19,7 @@ import copy from "@phosphor-icons/core/regular/copy.svg?raw";
 import copySimple from "@phosphor-icons/core/regular/copy-simple.svg?raw";
 import cornersOut from "@phosphor-icons/core/regular/corners-out.svg?raw";
 import crop from "@phosphor-icons/core/regular/crop.svg?raw";
+import cursorText from "@phosphor-icons/core/regular/cursor-text.svg?raw";
 import dotsSixVertical from "@phosphor-icons/core/regular/dots-six-vertical.svg?raw";
 import dotsThree from "@phosphor-icons/core/regular/dots-three.svg?raw";
 import downloadSimple from "@phosphor-icons/core/regular/download-simple.svg?raw";
@@ -81,6 +82,7 @@ export const ICONS = {
   download: downloadSimple,
   draw: scribbleLoop,
   duplicate: copy,
+  "edit-text": cursorText,
   edits: listBullets,
   extract: exportIcon,
   eye,

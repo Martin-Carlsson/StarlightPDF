@@ -472,11 +472,17 @@
         stroke: var(--ui-destructive);
       }
 
+      &[data-paragraph] {
+        cursor: text;
+        fill: transparent;
+        stroke: none;
+      }
+
       &[data-kind="trace"] {
         display: none;
       }
 
-      &:is([data-selected], [data-kind="crop"]) {
+      &:is([data-selected], [data-kind="crop"], [data-paragraph]:where(:hover)) {
         stroke: var(--ui-primary);
         stroke-dasharray: none;
         stroke-width: 2;

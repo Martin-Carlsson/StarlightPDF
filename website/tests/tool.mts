@@ -577,10 +577,17 @@ await until("the page to rest", () => {
   async touchOnly(): Promise<void> {
     await this.#send("Emulation.setDeviceMetricsOverride", { ...WINDOW, height: 844, mobile: true, width: 390 });
     await this.#send("Emulation.setTouchEmulationEnabled", { enabled: true });
+    // As in `resize`.
+    await this.run("await new Promise(requestAnimationFrame);");
   }
 
   async type(text: string): Promise<void> {
     await this.#send("Input.insertText", { text });
+  }
+
+  /** Shows `text` as what an input method composes, in place of what it did; `type` then ends that. */
+  async compose(text: string): Promise<void> {
+    await this.#send("Input.imeSetComposition", { selectionEnd: text.length, selectionStart: text.length, text });
   }
 
   /** Replaces the text of the input or text area `name`, once it shows, and keeps the focus on it. */
