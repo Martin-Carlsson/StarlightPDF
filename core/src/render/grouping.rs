@@ -152,8 +152,7 @@ pub(crate) struct LineGroup {
     pub leading: [usize; 2],
     /// Its characters' most common font size as displayed.
     pub size: Fixed,
-    /// The blanks after its last word, first and past the last; all of its blanks where a
-    /// character is read from the right.
+    /// The blanks after its last word, first and past the last.
     pub trailing: [usize; 2],
 }
 
@@ -1097,27 +1096,30 @@ fn read(
     }
     moved.clear();
     reading.clear();
-    for (count, word) in words.drain(first..).enumerate() {
-        if count > 0 {
+    let mut opened = words.drain(first..).map(|word| word.glyphs[0]).peekable();
+    for (index, &item) in (base..).zip(&*chunk) {
+        job.spend(1)?;
+        // A gap parts it from the word before.
+        if opened.next_if_eq(&index).is_some()
+            && moved
+                .last()
+                .is_some_and(|last: &Option<Placed>| last.is_some_and(|before| !before.space))
+        {
             reading.add(job, scratch, Class::WhiteSpace)?;
             push(job, scratch, moved, None)?;
         }
-        let [start, past] = word.glyphs.map(|index| index.saturating_sub(base));
-        for &item in chunk.get(start..past).unwrap_or_default() {
-            job.spend(1)?;
-            let head = glyphs
-                .get(item.glyph)
-                .and_then(|glyph| glyph.text.chars().next());
-            let class = head.map_or(Class::OtherNeutral, bidi::class);
-            reading.add(job, scratch, class)?;
-            push(job, scratch, moved, Some(item))?;
-        }
-    }
-    let units = moved.len();
-    spend(job, chunk.len())?;
-    for &item in chunk.iter().filter(|item| item.space) {
+        let head = glyphs
+            .get(item.glyph)
+            .and_then(|glyph| glyph.text.chars().next());
+        let class = if item.space {
+            Class::WhiteSpace
+        } else {
+            head.map_or(Class::OtherNeutral, bidi::class)
+        };
+        reading.add(job, scratch, class)?;
         push(job, scratch, moved, Some(item))?;
     }
+    drop(opened);
     let order = reading.order(job, scratch, backward > strong.saturating_sub(backward))?;
     spend(job, moved.len())?;
     let mut slots = (base..).zip(chunk);
@@ -1131,6 +1133,10 @@ fn read(
             break;
         };
         *slot = *item;
+        if item.space {
+            close(job, scratch, words, word.take())?;
+            continue;
+        }
         let extent = glyphs
             .get(item.glyph)
             .map_or_else(Default::default, |glyph| glyph.extent);
@@ -1140,12 +1146,7 @@ fn read(
             word = Some(Word::new(item, extent, index));
         }
     }
-    close(job, scratch, words, word)?;
-    let spaces = moved.get(units..).unwrap_or_default();
-    for ((_, slot), item) in slots.zip(spaces.iter().flatten()) {
-        *slot = *item;
-    }
-    Ok(())
+    close(job, scratch, words, word)
 }
 
 /// Whether sizes `one` and `other` are the same.

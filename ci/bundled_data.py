@@ -5,7 +5,8 @@ Usage: python3 ci/bundled_data.py fonts FOXIT
        python3 ci/bundled_data.py joining UCD
        python3 ci/bundled_data.py --unicode
 
---unicode: unicode/bidi-class.bin, from Python's unicodedata.
+--unicode: unicode/bidi-class.bin and unicode/presentation-forms.bin, from Python's
+unicodedata.
 
 FOXIT: fonts/, from PDFium
 chromium/8212 (commit 7febbd6a8148712538cee229965ec27e39a405ec),
@@ -439,17 +440,37 @@ def write_unicode(tables: dict[str, bytes]) -> None:
         (folder / name).write_bytes(table)
     text = (ROOT / "LICENSES/Unicode-3.0.txt").read_text(encoding="utf-8")
     write_notice(
-        f"Unicode Character Database, {UNICODE}, Bidi_Class, ArabicShaping.txt,"
-        " BidiMirroring.txt and BidiBrackets.txt in core/data/unicode:"
-        f" Unicode-3.0\n\n{text.strip()}"
+        f"Unicode Character Database, {UNICODE}, Bidi_Class, Decomposition_Mapping,"
+        " ArabicShaping.txt, BidiMirroring.txt and BidiBrackets.txt in"
+        f" core/data/unicode: Unicode-3.0\n\n{text.strip()}"
     )
 
 
-def write_classes() -> None:
-    """Write the Bidi_Class table."""
+def forms() -> Iterator[bytes]:
+    """Yield a record of each Arabic presentation form, in order of code point.
+
+    It holds the form, 1 where it joins the letter before and 2 more the one after, and
+    its letters, four at most, zeros after; each code point in 3 bytes. One that holds a
+    space is no form of a letter.
+    """
+    tags = ["<isolated>", "<final>", "<initial>", "<medial>"]
+    for code in range(sys.maxunicode + 1):
+        tag, *letters = unicodedata.decomposition(chr(code)).split() or [""]
+        if tag in tags and "0020" not in letters:
+            known = b"".join(map(point, letters)).ljust(12, b"\0")
+            yield code.to_bytes(3, "big") + bytes([tags.index(tag)]) + known
+
+
+def write_properties() -> None:
+    """Write the tables of the Bidi_Class and of the presentation forms."""
     # The layout: `TABLE` in core/src/render/bidi.rs.
     table = (at + bytes([CLASSES.index(name)]) for at, name in starts(bidi_class))
-    write_unicode({"bidi-class.bin": b"".join(table)})
+    write_unicode(
+        {
+            "bidi-class.bin": b"".join(table),
+            "presentation-forms.bin": b"".join(forms()),
+        }
+    )
 
 
 def records(data: bytes) -> list[list[str]]:
@@ -501,7 +522,7 @@ def main() -> None:
         case [_, "joining", ucd]:
             write_joining(pathlib.Path(ucd))
         case [_, "--unicode"]:
-            write_classes()
+            write_properties()
         case _:
             sys.exit(__doc__)
 

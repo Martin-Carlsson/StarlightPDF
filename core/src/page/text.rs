@@ -1038,14 +1038,14 @@ pub(super) fn draw(page: &Page, options: &DrawTextOptions) -> Result<(), PdfErro
 }
 
 /// Whether `character` is written from right to left in a script neither Hebrew nor Arabic.
-fn foreign(character: char) -> bool {
+pub(crate) fn foreign(character: char) -> bool {
     bidi::backward(bidi::class(character))
         && script::tag(character).is_some_and(|tag| !matches!(&tag, b"arab" | b"hebr"))
 }
 
 /// Whether `character` shows nothing: one X9 removes, but not a soft hyphen, or another control or mark of
 /// direction (UAX #9, 2).
-pub(super) fn hidden(character: char) -> bool {
+pub(crate) fn hidden(character: char) -> bool {
     match character {
         '\u{61c}' | '\u{200e}' | '\u{200f}' => true,
         '\u{ad}' => false,

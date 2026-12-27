@@ -2262,7 +2262,7 @@ impl Page {
     ///
     /// # Errors
     ///
-    /// A `TypeError` for an unknown keyword or a value of the wrong type; else a `PdfError` from [`page::Page::edit_text`]: [`ErrorCode::NotImplemented`] for another font, a gradient or text not left to right, [`ErrorCode::InvalidArgument`] for a colour or number not valid, a box holding no character or a control character, [`ErrorCode::Unsupported`] for a character the fonts lack or that needs shaping or text it cannot place again, [`ErrorCode::CapabilityMissing`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
+    /// A `TypeError` for an unknown keyword or a value of the wrong type; else a `PdfError` from [`page::Page::edit_text`]: [`ErrorCode::NotImplemented`] for another font, a gradient, vertical text or a new letter of a right-to-left script but Hebrew and Arabic, [`ErrorCode::InvalidArgument`] for a colour or number not valid, a box holding no character or a control character, [`ErrorCode::Unsupported`] for a character the fonts lack or that needs shaping or text it cannot place again, [`ErrorCode::CapabilityMissing`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
     #[pyo3(signature = (**keywords))]
     fn edit_text(&self, py: Python<'_>, keywords: Option<Bound<'_, PyDict>>) -> PyResult<()> {
         let options = keywords!(keywords, |given, key| EditTextOptions {

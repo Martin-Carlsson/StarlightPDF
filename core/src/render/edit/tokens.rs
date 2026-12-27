@@ -1,10 +1,18 @@
 //! A paragraph's text as an edit leaves it, before it is laid out.
 
+use alloc::rc::Rc;
+use core::mem;
+
 use crate::PdfError;
+use crate::page::bidi::{Paragraph, mirror};
+use crate::page::text::{hidden, only};
+use crate::render::data::wide;
+use crate::render::edit::arabic::{self, Joined, LETTERS};
 use crate::render::edit::change::{Change, Insert, Style, line_of};
 use crate::render::edit::fonts::{Fonts, Shaped, beside};
 use crate::render::edit::plan::Plan;
-use crate::render::edit::request::Request;
+use crate::render::edit::request::{Request, is_backward};
+use crate::render::edit::shown::{Shown, head};
 use crate::render::edit::view::{Mark, View};
 use crate::render::fixed::Fixed;
 use crate::render::geometry::Point;
@@ -12,6 +20,7 @@ use crate::render::grouping::{Item, dot, push};
 use crate::render::interpret::Run;
 use crate::render::job::Job;
 use crate::render::math;
+use crate::render::text::font::Font;
 use crate::store::Held;
 
 /// Once.
@@ -19,6 +28,17 @@ pub(super) const ONE: Fixed = Fixed::from_i64(1);
 
 /// As it was.
 pub(super) const WHOLE: Growth = Growth::By(Fixed::from_i64(1));
+
+/// What becomes of a part of a word written with presentation forms.
+#[derive(Clone, Copy)]
+enum Fate {
+    /// This code shows it.
+    Coded(Mark),
+    /// The code before shows it too.
+    Joined,
+    /// It stays as it is.
+    Stays,
+}
 
 /// How much larger text gets.
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -95,6 +115,132 @@ pub(super) struct Maker<'making, 'request> {
 }
 
 impl Maker<'_, '_> {
+    /// Gives each new character of `tokens` its code.
+    ///
+    /// # Errors
+    ///
+    /// As [`Fonts::mark`], and [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
+    fn coded(
+        &mut self,
+        run: &mut Run<'_, '_>,
+        tokens: &mut Tokens,
+        held: &mut Held,
+    ) -> Result<(), PdfError> {
+        let mut list = mem::take(&mut tokens.list);
+        for token in &mut list {
+            run.job.spend(1)?;
+            let What::New(whole) = token.what else {
+                continue;
+            };
+            let own = self.font(token.style).filter(|_font| !whole);
+            let mirrored = token.level & 1 != 0 && mirror(token.character).is_some();
+            let shown = (token.character, mirrored);
+            let mark = self.fonts.mark(run, own.as_deref(), shown)?;
+            token.what = if self.fonts.is_added(&mark) {
+                let index = tokens.shaped.len();
+                let shaped = Shaped::new(shown, token.level, mark);
+                push(run.job, held, &mut tokens.shaped, shaped)?;
+                What::Shaped(index)
+            } else {
+                tokens.made(run.job, mark, held)?
+            };
+        }
+        tokens.list = list;
+        Ok(())
+    }
+
+    /// The font of what `style` is of.
+    fn font(&self, style: Style) -> Option<Rc<Font>> {
+        let (_, show) = self.view.origin(style.glyph)?;
+        show.settings.font.clone()
+    }
+
+    /// Writes the Arabic words of `tokens`, the paragraph at `index`, that have a new letter or one whose form
+    /// changes: in the text's own font where that has each of their forms, else all but what is there in the
+    /// fonts to draw in (Unicode 16.0, 9.2).
+    ///
+    /// # Errors
+    ///
+    /// As [`arabic::joined`] and [`Self::spelled`].
+    fn formed(
+        &mut self,
+        run: &mut Run<'_, '_>,
+        (index, tokens): (usize, &mut Tokens),
+        held: &mut Held,
+    ) -> Result<(), PdfError> {
+        let (job, view) = (run.job, self.view);
+        let mut scratch = held.hold(0, job.objects.operation())?;
+        let [first, past] = view.items(index);
+        let items = view.groups.items.get(first..past).unwrap_or_default();
+        let old = items
+            .iter()
+            .enumerate()
+            .flat_map(|(at, item)| view.text(Some(item)).chars().map(move |own| (at, own)));
+        let before = arabic::joined(job, &mut scratch, old)?;
+        let list = mem::take(&mut tokens.list);
+        let new = list
+            .iter()
+            .enumerate()
+            .flat_map(|(at, token)| characters(view, token).map(move |own| (at, own)));
+        let after = arabic::joined(job, &mut scratch, new)?;
+        let form = |forms: &[Joined], at: usize| forms.get(at).copied().unwrap_or_default();
+        let mut wanted: Vec<Option<Joined>> = Vec::new();
+        scratch.reserve(&mut wanted, list.len(), job.objects.operation())?;
+        for (at, token) in list.iter().enumerate() {
+            let own = form(&after, at);
+            let changes = match token.what {
+                What::New(whole) => !whole,
+                What::Old(item) => form(&before, item.saturating_sub(first)) != own,
+                What::Break | What::Gap | What::Made(_) | What::Nothing | What::Shaped(_) => false,
+            };
+            let mut letters = characters(view, token);
+            wanted.push((changes && letters.any(arabic::is_letter)).then_some(own));
+        }
+        let within = |token: &Token| {
+            characters(view, token).any(|own| arabic::is_within(own) || hidden(own))
+        };
+        let mut rest = wanted.as_slice();
+        for word in list.chunk_by(|one, next| within(one) == within(next)) {
+            let (own, later) = rest.split_at_checked(word.len()).unwrap_or_default();
+            rest = later;
+            let fates = if own.iter().any(Option::is_some) {
+                self.spelled(run, (word, own), &mut scratch)?
+            } else {
+                Some(Vec::new())
+            };
+            for (at, token) in word.iter().enumerate() {
+                job.spend(1)?;
+                let fate = fates.as_ref().map(|all| all.get(at).copied());
+                let what = match (fate, token.what) {
+                    (Some(Some(Fate::Coded(mark))), _) => tokens.made(job, mark, held)?,
+                    (Some(Some(Fate::Joined)), _) => What::Nothing,
+                    (None, What::New(_) | What::Old(_)) | (_, What::New(true)) => {
+                        self.replaced(job, token, held)?;
+                        for own_character in characters(view, token) {
+                            for character in arabic::letters(own_character) {
+                                let what = What::New(true);
+                                let letter = Token {
+                                    character,
+                                    what,
+                                    ..*token
+                                };
+                                push(job, held, &mut tokens.list, letter)?;
+                            }
+                        }
+                        continue;
+                    }
+                    (_, what) => {
+                        push(job, held, &mut tokens.list, Token { what, ..*token })?;
+                        continue;
+                    }
+                };
+                self.replaced(job, token, held)?;
+                push(job, held, &mut tokens.list, Token { what, ..*token })?;
+            }
+        }
+        Ok(())
+    }
+
     /// Adds to `tokens` the characters of `insert`.
     ///
     /// # Errors
@@ -102,7 +248,7 @@ impl Maker<'_, '_> {
     /// As [`Self::written`].
     fn insert(
         &mut self,
-        run: &mut Run<'_, '_>,
+        run: &Run<'_, '_>,
         (tokens, insert): (&mut Tokens, &Insert<'_>),
         held: &mut Held,
     ) -> Result<(), PdfError> {
@@ -132,15 +278,70 @@ impl Maker<'_, '_> {
         style: Style,
         held: &mut Held,
     ) -> Result<What, PdfError> {
-        let font = self
-            .view
-            .origin(style.glyph)
-            .and_then(|(_, show)| show.settings.font.clone());
-        let found = match font {
+        let found = match self.font(style) {
             Some(own) => beside(run, &own, ' ')?,
             None => None,
         };
         found.map_or(Ok(What::Gap), |mark| tokens.made(run.job, mark, held))
+    }
+
+    /// Orders `tokens`, the paragraph at `index`, where it has or had a character read from the right, as one
+    /// paragraph of a direction of its own (UAX #9, P2, P3): a control shows nothing, and what is there is new
+    /// where its mirror image takes its place or gives it back (L4).
+    ///
+    /// # Errors
+    ///
+    /// As [`Shown::new`], [`Self::formed`] and [`Paragraph::all`].
+    fn ordered(
+        &mut self,
+        run: &mut Run<'_, '_>,
+        (index, tokens): (usize, &mut Tokens),
+        held: &mut Held,
+    ) -> Result<(), PdfError> {
+        let job = run.job;
+        tokens.shown = Shown::new(job, self.view, index, held)?;
+        job.spend(wide(tokens.list.len()))?;
+        tokens.mixed =
+            tokens.shown.is_some() || tokens.list.iter().any(|token| is_backward(token.character));
+        if !tokens.mixed {
+            return Ok(());
+        }
+        self.formed(run, (index, &mut *tokens), held)?;
+        let operation = job.objects.operation();
+        let mut scratch = held.hold(0, operation)?;
+        let mut text = Vec::new();
+        scratch.reserve(&mut text, tokens.list.len(), operation)?;
+        // A soft hyphen is shown, so it is ordered as a hyphen.
+        text.extend(tokens.list.iter().map(|token| match token.character {
+            '\u{ad}' => '-',
+            own => own,
+        }));
+        let made = Paragraph::all(job.objects, &mut scratch, &text, None)?;
+        tokens.level = made.level;
+        for (token, level) in tokens.list.iter_mut().zip(made.levels) {
+            job.spend(1)?;
+            // What X9 removes shows nothing.
+            token.level = level.unwrap_or(made.level);
+            match token.what {
+                What::New(_) if hidden(token.character) => token.what = What::Nothing,
+                What::Old(item) => {
+                    let own = self.view.text(self.view.groups.items.get(item));
+                    let shown = tokens.shown.as_ref().and_then(|order| order.level(item));
+                    let turns = (shown.unwrap_or(0) ^ token.level) & 1 != 0;
+                    if turns && only(own).is_some_and(|character| mirror(character).is_some()) {
+                        self.replaced(job, token, held)?;
+                        token.what = What::New(false);
+                    }
+                }
+                What::Break
+                | What::Gap
+                | What::Made(_)
+                | What::New(_)
+                | What::Nothing
+                | What::Shaped(_) => {}
+            }
+        }
+        Ok(())
     }
 
     /// Notes that the glyphs of the item at `index` go, and where `replaced` that the text of what
@@ -173,12 +374,95 @@ impl Maker<'_, '_> {
         }
     }
 
+    /// Notes that what shows `token` goes, where the page does.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::remove`].
+    fn replaced(&mut self, job: &Job<'_>, token: &Token, held: &mut Held) -> Result<(), PdfError> {
+        if let What::Old(item) = token.what {
+            self.remove(job, (item, true), held)?;
+        }
+        Ok(())
+    }
+
+    /// What becomes of each part of `word` where its own font has a code of each presentation form it needs,
+    /// `wanted` telling those that do and how they join; none where it lacks one.
+    ///
+    /// # Errors
+    ///
+    /// As [`beside`], and [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
+    fn spelled(
+        &self,
+        run: &mut Run<'_, '_>,
+        (word, wanted): (&[Token], &[Option<Joined>]),
+        scratch: &mut Held,
+    ) -> Result<Option<Vec<Fate>>, PdfError> {
+        let (job, view) = (run.job, self.view);
+        let mut fates = Vec::new();
+        scratch.reserve(&mut fates, word.len(), job.objects.operation())?;
+        for (at, (token, own)) in word.iter().zip(wanted).enumerate() {
+            if fates.len() > at {
+                continue;
+            }
+            let Some(mut joined) = *own else {
+                fates.push(Fate::Stays);
+                continue;
+            };
+            job.spend(arabic::WORK)?;
+            let spelling = |part: &Token| -> Vec<char> {
+                characters(view, part)
+                    .flat_map(arabic::letters)
+                    .take(LETTERS.saturating_add(1))
+                    .collect()
+            };
+            let mut letters = spelling(token);
+            let mut taken = false;
+            if letters == ['\u{644}'] {
+                let rest = word.get(at..).unwrap_or_default().iter().skip(1);
+                let mut later = rest.enumerate();
+                let next = loop {
+                    let Some((marks, part)) = later.next() else {
+                        break None;
+                    };
+                    job.spend(1)?;
+                    if !characters(view, part).all(arabic::is_transparent) {
+                        break Some((marks, part));
+                    }
+                };
+                if let Some((marks, part)) = next
+                    && let &[alef] = &*spelling(part)
+                    && arabic::is_alef(alef)
+                {
+                    // Its code cannot show what is between, nor in another font.
+                    if marks > 0 || matches!(part.what, What::New(true)) {
+                        return Ok(None);
+                    }
+                    letters.push(alef);
+                    (joined[1], taken) = (false, true);
+                }
+            }
+            let font = self.font(token.style);
+            let (Some(form), Some(held)) = (arabic::form(&letters, joined), font) else {
+                return Ok(None);
+            };
+            let Some(mark) = beside(run, &held, form)? else {
+                return Ok(None);
+            };
+            fates.push(Fate::Coded(mark));
+            if taken {
+                fates.push(Fate::Joined);
+            }
+        }
+        Ok(Some(fates))
+    }
+
     /// The text of the paragraph at `index` as the edit leaves it, held in `held`; what goes is
     /// noted.
     ///
     /// # Errors
     ///
-    /// As [`Self::written`].
+    /// As [`Self::written`], [`Self::ordered`] and [`Self::coded`].
     pub(super) fn tokens(
         &mut self,
         run: &mut Run<'_, '_>,
@@ -262,8 +546,11 @@ impl Maker<'_, '_> {
             } else {
                 What::Old(at)
             };
+            let text = view.text(view.groups.items.get(at));
             let token = Token {
+                character: head(text),
                 factor: larger,
+                level: 0,
                 recolored: chosen && request.color.is_some(),
                 source,
                 space,
@@ -275,6 +562,10 @@ impl Maker<'_, '_> {
         if let Some(insert) = coming.next() {
             self.insert(run, (&mut tokens, insert), held)?;
         }
+        if tokens.anew {
+            self.ordered(run, (index, &mut tokens), held)?;
+            self.coded(run, &mut tokens, held)?;
+        }
         Ok(tokens)
     }
 
@@ -283,38 +574,27 @@ impl Maker<'_, '_> {
     ///
     /// # Errors
     ///
-    /// As [`Fonts::mark`], and [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
+    /// As [`Growth::of`], [`push`] and [`Job::spend`].
     fn written(
-        &mut self,
-        run: &mut Run<'_, '_>,
+        &self,
+        run: &Run<'_, '_>,
         tokens: &mut Tokens,
         (style, text, whole, source): (Style, &str, bool, Source),
         held: &mut Held,
     ) -> Result<(), PdfError> {
         let sized = (style.glyph, style.size);
         let larger = Growth::of(run.job, self.view, self.request.size, sized)?;
-        let own = self
-            .view
-            .origin(style.glyph)
-            .and_then(|(_, show)| show.settings.font.clone())
-            .filter(|_font| !whole);
         for character in text.chars() {
             run.job.spend(1)?;
             let what = if character == '\n' {
                 What::Break
             } else {
-                let mark = self.fonts.mark(run, own.as_deref(), character)?;
-                if self.fonts.is_added(&mark) {
-                    let index = tokens.shaped.len();
-                    let shaped = Shaped::new(character, mark);
-                    push(run.job, held, &mut tokens.shaped, shaped)?;
-                    What::Shaped(index)
-                } else {
-                    tokens.made(run.job, mark, held)?
-                }
+                What::New(whole)
             };
             let token = Token {
+                character,
                 factor: larger,
+                level: 0,
                 recolored: self.request.color.is_some(),
                 source,
                 space: character == ' ',
@@ -341,8 +621,12 @@ pub(super) enum Source {
 /// A part of a paragraph's text.
 #[derive(Clone, Copy)]
 pub(super) struct Token {
+    /// What orders it; new, it.
+    pub character: char,
     /// How much larger it gets.
     pub factor: Growth,
+    /// Its level (UAX #9).
+    pub level: u8,
     /// Whether it takes the new color.
     pub recolored: bool,
     /// Where it comes from.
@@ -362,12 +646,18 @@ pub(super) struct Tokens {
     pub anew: bool,
     /// How many of the first are the spaces before its first line.
     pub lead: usize,
+    /// Its level, where `mixed`.
+    pub level: u8,
     /// Its parts.
     pub list: Vec<Token>,
     /// Its new codes but those of `shaped`.
     pub marks: Vec<Mark>,
+    /// Whether it has or had a character read from the right.
+    pub mixed: bool,
     /// Its new characters in added fonts.
     pub shaped: Vec<Shaped>,
+    /// The order it was shown in, where it had one.
+    pub shown: Option<Shown>,
 }
 
 impl Tokens {
@@ -392,10 +682,28 @@ pub(super) enum What {
     Gap,
     /// A new code, by its index.
     Made(usize),
+    /// A new character without a code yet, where told of the fonts to draw in alone.
+    New(bool),
+    /// Nothing: the code before shows it too, or it is a control.
+    Nothing,
     /// The item it was.
     Old(usize),
     /// A new character in an added font, by its index.
     Shaped(usize),
+}
+
+/// The characters `token` shows.
+fn characters<'page>(view: &View<'page>, token: &Token) -> impl Iterator<Item = char> + 'page {
+    let (text, own) = match token.what {
+        What::Old(item) => (view.text(view.groups.items.get(item)), None),
+        What::Break
+        | What::Gap
+        | What::Made(_)
+        | What::New(_)
+        | What::Nothing
+        | What::Shaped(_) => ("", Some(token.character)),
+    };
+    text.chars().chain(own)
 }
 
 /// How much larger what is of `size` gets where `asked` is wanted.
