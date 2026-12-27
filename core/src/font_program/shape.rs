@@ -10,8 +10,6 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::rc::Rc;
 use core::ops::Range;
 
-use stringprep::tables::bidi_r_or_al;
-
 use crate::PdfError;
 use crate::embedding::spend;
 use crate::font_program::shape::tables::{Classes, MARK, below, covered, entry, holds, offset};
@@ -29,9 +27,6 @@ const EXTENSIONS: [u16; 2] = [7, 9];
 const FEATURES: [&[u8]; 9] = [
     b"ccmp", b"locl", b"rlig", b"liga", b"clig", b"calt", b"kern", b"mark", b"mkmk",
 ];
-
-/// The script here of characters written from right to left, whose text is not shaped.
-const LEFTWARD: [u8; 4] = [0; 4];
 
 /// The work of each character of a run.
 const LETTER_WORK: u64 = 8;
@@ -207,7 +202,8 @@ pub(crate) struct Shaped {
     pub glyph: u16,
     /// How much more than its own advance it moves on, in font units.
     pub moved: i32,
-    /// How far right and up it is drawn, in font units.
+    /// How far right and up it is drawn, in font units, where the glyphs of a run read from the right are
+    /// drawn from its last to its first.
     pub shift: [i32; 2],
 }
 
@@ -298,7 +294,8 @@ impl<'font> Shaper<'font> {
         Ok(plan)
     }
 
-    /// Appends to `out` the run `letters`, characters of `script` and their glyphs, shaped.
+    /// Appends to `out` the run `letters`, characters of `script` and their glyphs, read from the right
+    /// where `leftward`, shaped.
     ///
     /// # Errors
     ///
@@ -306,12 +303,13 @@ impl<'font> Shaper<'font> {
     fn run(
         &mut self,
         objects: Objects<'_>,
-        (script, letters): ([u8; 4], &[(char, u16)]),
+        (script, leftward): ([u8; 4], bool),
+        letters: &[(char, u16)],
         out: &mut Vec<Shaped>,
     ) -> Result<(), PdfError> {
         let plan = self.plan(objects, script)?;
         let [ref substitutions, ref positions] = *plan;
-        let kerned = script != LEFTWARD && !self.kerning.is_empty();
+        let kerned = !self.kerning.is_empty();
         if substitutions.is_empty() && positions.is_empty() && !kerned {
             out.extend(letters.iter().map(|&(_, glyph)| Shaped {
                 behind: 0,
@@ -344,19 +342,19 @@ impl<'font> Shaper<'font> {
             walk.each(*index)?;
         }
         if kerned {
-            kerning::apply(&mut walk, &self.kerning)?;
+            kerning::apply(&mut walk, &self.kerning, leftward)?;
         }
         walk.table = placing;
         walk.based();
         for index in positions {
             walk.each(*index)?;
         }
-        walk.settle(out);
+        walk.settle(leftward, out);
         Ok(())
     }
 
-    /// The glyphs of the characters `letters`, one after another on a line, each with the glyph the
-    /// font maps it to.
+    /// The glyphs of the characters `letters`, one after another as read, each with the glyph the font maps
+    /// it to and its level in `levels` (UAX #9), odd where read from the right.
     ///
     /// # Errors
     ///
@@ -365,30 +363,26 @@ impl<'font> Shaper<'font> {
         &mut self,
         objects: Objects<'_>,
         letters: &[(char, u16)],
+        levels: &[Option<u8>],
     ) -> Result<Vec<Shaped>, PdfError> {
         begin(objects, letters)?;
-        let of = |letter: &(char, u16)| {
-            if bidi_r_or_al(letter.0) {
-                Some(LEFTWARD)
-            } else {
-                script::tag(letter.0)
-            }
-        };
+        let of = |letter: &(char, u16)| script::tag(letter.0);
         // A character of no script of its own takes that before it, else that after.
         let mut last = letters.iter().find_map(of).unwrap_or(DEFAULT);
-        let scripts: Vec<[u8; 4]> = letters
+        let runs: Vec<([u8; 4], u8)> = letters
             .iter()
-            .map(|letter| {
+            .zip(levels)
+            .map(|(letter, level)| {
                 last = of(letter).unwrap_or(last);
-                last
+                (last, level.unwrap_or_default())
             })
             .collect();
         let mut out = Vec::with_capacity(letters.len());
         let mut start = 0_usize;
-        for run in scripts.chunk_by(|before, after| before == after) {
+        for run in runs.chunk_by(|before, after| before == after) {
             let end = start.saturating_add(run.len());
-            if let (Some(own), Some(script)) = (letters.get(start..end), run.first()) {
-                self.run(objects, (*script, own), &mut out)?;
+            if let (Some(own), Some(&(script, level))) = (letters.get(start..end), run.first()) {
+                self.run(objects, (script, level & 1 != 0), own, &mut out)?;
             }
             start = end;
         }
@@ -701,20 +695,27 @@ impl<'font> Walk<'_, 'font> {
         Ok(found)
     }
 
-    /// Appends the glyphs to `out`, each placed from where it would be by the advances alone.
-    fn settle(mut self, out: &mut Vec<Shaped>) {
+    /// Appends the glyphs, drawn from the last to the first where `leftward`, to `out`, each placed from
+    /// where it would be by the advances alone.
+    fn settle(mut self, leftward: bool, out: &mut Vec<Shaped>) {
         let (mut pen, mut before) = (0_i64, 0_usize);
         // Where each glyph is by the advances alone, and how many are before it.
         let mut pens = Vec::new();
         if self.slots.iter().any(|slot| slot.link.is_some()) {
             for slot in &self.slots {
-                pens.push((pen, before));
-                if slot.characters > 0 {
-                    before = before.saturating_add(1);
-                    pen = pen
-                        .saturating_add(self.width(slot.glyph))
-                        .saturating_add(slot.moved.into());
+                let own = if slot.characters > 0 {
+                    self.width(slot.glyph).saturating_add(slot.moved.into())
+                } else {
+                    0
+                };
+                if leftward {
+                    pen = pen.saturating_sub(own);
                 }
+                pens.push((pen, before));
+                if !leftward {
+                    pen = pen.saturating_add(own);
+                }
+                before = before.saturating_add(usize::from(slot.characters > 0));
             }
         }
         let mut chain = Vec::new();
@@ -779,7 +780,7 @@ impl<'font> Walk<'_, 'font> {
 /// [`Flaw::Damaged`] for a damaged table, [`Flaw::Failed`] out of work.
 fn applied(objects: Objects<'_>, data: &[u8], script: [u8; 4]) -> Result<BTreeSet<u16>, Flaw> {
     let mut found = BTreeSet::new();
-    if script == LEFTWARD || data.is_empty() {
+    if data.is_empty() {
         return Ok(found);
     }
     let [scripts, features, lookups] = [4, 6, 8].map(|at| below(data, at));

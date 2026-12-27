@@ -9,6 +9,7 @@ use core::{iter, mem};
 use self::brackets::Brackets;
 use crate::PdfError;
 use crate::embedding::spend;
+use crate::pull::number;
 use crate::render::bidi::{self, Class};
 use crate::store::{Held, Objects};
 
@@ -20,6 +21,10 @@ const LETTER_WORK: u64 = 16;
 
 /// The work of a character in [`order`], beside that of L2.
 const LINE_WORK: u64 = 8;
+
+/// `BidiMirroring.txt`: each character that has a mirror image, in order, and that, code points of three
+/// big-endian bytes.
+static MIRRORS: &[u8] = include_bytes!("../../data/unicode/bidi-mirroring.bin");
 
 /// The state of X1 to X8.
 struct Explicit {
@@ -196,6 +201,34 @@ pub(crate) struct Paragraph {
 }
 
 impl Paragraph {
+    /// As [`Self::new`], but with levels of their own for the characters after each paragraph separator in
+    /// `text`, at the same paragraph level (P1).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::new`].
+    pub(crate) fn all(
+        objects: Objects<'_>,
+        held: &mut Held,
+        text: &[char],
+        given: Option<u8>,
+    ) -> Result<Self, PdfError> {
+        let whole = Self::new(objects, held, text, given)?;
+        let ends = |character: &char| bidi::class(*character) == Class::ParagraphSeparator;
+        if text
+            .split_last()
+            .is_none_or(|(_, before)| !before.iter().any(ends))
+        {
+            return Ok(whole);
+        }
+        let mut levels = Vec::new();
+        held.reserve(&mut levels, text.len(), objects.operation())?;
+        for part in text.split_inclusive(ends) {
+            levels.extend(Self::new(objects, held, part, Some(whole.level))?.levels);
+        }
+        Ok(Self { levels, ..whole })
+    }
+
     /// Resolves the levels of `text`, one paragraph, at paragraph level `given` (HL1), else by P2 and P3; `held`
     /// holds them.
     ///
@@ -433,6 +466,18 @@ const fn isolates(class: Class) -> bool {
         class,
         Class::FirstStrongIsolate | Class::LeftToRightIsolate | Class::RightToLeftIsolate
     )
+}
+
+/// The character whose glyph shows `character` in text read from the right, where it has a mirror image (L4).
+pub(crate) fn mirror(character: char) -> Option<char> {
+    let (pairs, _) = MIRRORS.as_chunks::<6>();
+    let found = pairs
+        .binary_search_by_key(&u32::from(character), |&[ref own @ .., _, _, _]| {
+            number(own)
+        })
+        .ok()?;
+    let &[_, _, _, ref image @ ..] = pairs.get(found)?;
+    char::from_u32(number(image))
 }
 
 /// The places in `text`, a line of a paragraph at `level`, from left to right, without those X9 removes (L2);

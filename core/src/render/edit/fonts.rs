@@ -154,12 +154,13 @@ impl<'request> Fonts<'request> {
         job.spend(count.saturating_mul(WORK))?;
         let _room = held.hold(count.saturating_mul(ROOM), job.objects.operation())?;
         let text: String = own.iter().map(|shaped| shaped.character).collect();
-        let letters: Vec<Letter> = text
+        let letters: Vec<Option<Letter>> = text
             .chars()
-            .filter_map(|character| Some(self.known.get(&character)?.0))
+            .map(|character| Some(self.known.get(&character)?.0))
             .collect();
+        let levels = vec![Some(0); letters.len()];
         let mut rest = own;
-        for glyph in self.shapers.line(job.objects, &text, &letters)? {
+        for glyph in self.shapers.line(job.objects, &text, (&letters, &levels))? {
             let shown = glyph.text.chars().count();
             let Some((now, later)) = rest.split_at_mut_checked(shown) else {
                 break;

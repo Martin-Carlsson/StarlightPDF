@@ -840,7 +840,7 @@ export interface DrawTextOptions {
   readonly align?: Align;
   /** `#rgb`, `#rrggbb` or `device-cmyk()`; unset or empty black. */
   readonly color?: string;
-  /** Unset: `Auto`. `RightToLeft` and `Vertical` fail with `NotImplemented`. */
+  /** Unset: `Auto`. `Vertical` fails with `NotImplemented`. */
   readonly direction?: TextDirection;
   /** Fonts, named as `font`, tried in order for characters `font` lacks. */
   readonly fallback?: readonly string[];

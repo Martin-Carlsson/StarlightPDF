@@ -5,10 +5,9 @@ use alloc::collections::btree_map::Entry;
 use alloc::collections::{BTreeMap, BTreeSet};
 use core::cell::Cell;
 
-use stringprep::tables::bidi_r_or_al;
-
 use super::Page;
 use super::append::{Resource, Stamp, append, opacity};
+use super::bidi::{Paragraph, mirror, order};
 use super::display::{SCALE, decimal};
 use super::path::{FARTHEST, coloured, is_gradient, measured};
 use crate::drawing::{Align, BlendMode, DrawTextOptions, TextDirection};
@@ -19,8 +18,9 @@ use crate::font_program::script;
 use crate::font_program::shape::Shaper;
 use crate::objects::ObjectId;
 use crate::overlay::{Object, Overlay, fonts};
+use crate::render::bidi::{self, Class};
 use crate::render::latin;
-use crate::store::{Objects, work_limit};
+use crate::store::{Held, Objects, work_limit};
 use crate::syntax::write_string;
 use crate::writer::highest_first;
 use crate::{ErrorCode, PdfError};
@@ -294,7 +294,7 @@ pub(crate) struct Glyph<'text> {
     pub font: u32,
     /// Its number in an added font, its code in a standard one.
     pub number: u16,
-    /// How far right and up it is drawn, [`EM`] units an em.
+    /// How far right and up it is drawn, [`EM`] units an em, where its line is as [`Laid::shown`] gives it.
     pub shift: [i64; 2],
     /// The characters it shows.
     pub text: &'text str,
@@ -319,6 +319,47 @@ impl<'text> Glyph<'text> {
             text,
             units,
         }
+    }
+}
+
+/// Text shaped as a line of its own.
+pub(crate) struct Laid<'text> {
+    /// Its glyphs as read.
+    pub glyphs: Vec<Glyph<'text>>,
+    /// What holds `places`.
+    pub held: Held,
+    /// As [`order`] gives.
+    pub places: Vec<usize>,
+}
+
+impl<'text> Laid<'text> {
+    /// Its glyphs from left to right, where the fonts have `letters` for its characters.
+    pub(crate) fn shown(self, letters: &[Option<Letter>]) -> Vec<Glyph<'text>> {
+        let Self {
+            glyphs,
+            held,
+            places,
+        } = self;
+        // Each glyph at the place of its first character.
+        let mut slots: Vec<Option<Glyph<'_>>> = Vec::new();
+        slots.resize_with(letters.len(), || None);
+        let mut free = slots
+            .iter_mut()
+            .zip(letters)
+            .filter_map(|(slot, letter)| letter.is_some().then_some(slot));
+        for glyph in glyphs {
+            let others = glyph.text.chars().skip(1).count();
+            if let Some(slot) = free.next() {
+                *slot = Some(glyph);
+            }
+            for _other in free.by_ref().take(others) {}
+        }
+        let shown = places
+            .into_iter()
+            .filter_map(|place| slots.get_mut(place)?.take())
+            .collect();
+        drop(held);
+        shown
     }
 }
 
@@ -349,6 +390,8 @@ pub(crate) struct Letter {
 struct Line<'text> {
     /// Its glyphs.
     glyphs: Vec<Glyph<'text>>,
+    /// Whether its paragraph is read from the right.
+    leftward: bool,
     /// The space it ends at for want of room, which is not shown.
     space: Option<Glyph<'text>>,
     /// Its width, [`EM`] units an em.
@@ -426,8 +469,32 @@ pub(crate) struct Shapers<'fonts> {
 }
 
 impl<'fonts> Shapers<'fonts> {
-    /// The glyphs of `text`, all on one line, where the fonts have `letters` for its characters: shaped
-    /// where the font was added, without codes yet.
+    /// `span` as a line of its own, ordered by the levels of its paragraph (UAX #9, 3.4).
+    ///
+    /// # Errors
+    ///
+    /// As [`order`] and [`Self::line`].
+    pub(crate) fn laid<'text>(
+        &mut self,
+        objects: Objects<'_>,
+        held: &Held,
+        span: &Span<'text, '_>,
+    ) -> Result<Laid<'text>, PdfError> {
+        let operation = objects.operation();
+        let mut room = held.hold(0, operation)?;
+        let mut levels = Vec::new();
+        room.reserve(&mut levels, span.levels.len(), operation)?;
+        levels.extend_from_slice(span.levels);
+        let places = order(objects, &mut room, span.characters, &mut levels, span.level)?;
+        Ok(Laid {
+            glyphs: self.line(objects, span.text, (span.letters, &levels))?,
+            held: room,
+            places,
+        })
+    }
+
+    /// The glyphs of `text`, all on one line, as read, where the fonts have `letters` for its characters, none
+    /// for one that shows nothing, of `levels` (UAX #9): shaped where the font was added, without codes yet.
     ///
     /// # Errors
     ///
@@ -436,18 +503,25 @@ impl<'fonts> Shapers<'fonts> {
         &mut self,
         objects: Objects<'_>,
         text: &'text str,
-        letters: &[Letter],
+        (letters, levels): (&[Option<Letter>], &[Option<u8>]),
     ) -> Result<Vec<Glyph<'text>>, PdfError> {
         let mut glyphs = Vec::with_capacity(letters.len());
         let mut rest = text;
-        for run in letters.chunk_by(|before, after| before.font == after.font) {
-            let index = run.first().map_or(0, |letter| letter.font);
+        let mut ranks = levels;
+        let of = |letter: &Option<Letter>| letter.map(|own| own.font);
+        for run in letters.chunk_by(|before, after| of(before) == of(after)) {
+            let (own_levels, later) = ranks.split_at_checked(run.len()).unwrap_or_default();
+            ranks = later;
+            let Some(index) = run.first().and_then(of) else {
+                let _hidden = taken(&mut rest, run.len());
+                continue;
+            };
             let font = usize::try_from(index)
                 .ok()
                 .and_then(|at| self.fonts.get(at));
             let Some(added) = font.and_then(Font::added) else {
                 spend(objects, u64::try_from(run.len()).unwrap_or(u64::MAX))?;
-                for letter in run {
+                for letter in run.iter().flatten() {
                     let units = font.map_or(0, |own| own.advance(letter.glyph));
                     glyphs.push(Glyph::plain(*letter, taken(&mut rest, 1), units));
                 }
@@ -460,9 +534,9 @@ impl<'fonts> Shapers<'fonts> {
             };
             let own: Vec<(char, u16)> = rest
                 .chars()
-                .zip(run.iter().map(|letter| letter.glyph))
+                .zip(run.iter().flatten().map(|letter| letter.glyph))
                 .collect();
-            for shaped in shaper.shape(objects, &own)? {
+            for shaped in shaper.shape(objects, &own, own_levels)? {
                 glyphs.push(Glyph {
                     behind: shaped.behind,
                     code: 0,
@@ -488,13 +562,42 @@ impl<'fonts> Shapers<'fonts> {
     }
 
     /// Whether a font of `letters` was added, so that a line may measure otherwise alone.
-    fn shapes(&self, letters: &[Letter]) -> bool {
-        letters.iter().any(|letter| {
+    fn shapes(&self, letters: &[Option<Letter>]) -> bool {
+        letters.iter().flatten().any(|letter| {
             let index = usize::try_from(letter.font).ok();
             index
                 .and_then(|at| self.fonts.get(at))
                 .is_some_and(Font::is_added)
         })
+    }
+}
+
+/// Characters of a paragraph next to each other.
+#[derive(Clone, Copy)]
+pub(crate) struct Span<'text, 'own> {
+    /// They.
+    pub characters: &'own [char],
+    /// What the fonts have for each, none for one that shows nothing.
+    pub letters: &'own [Option<Letter>],
+    /// The paragraph's level (UAX #9).
+    pub level: u8,
+    /// Theirs, as [`Paragraph::levels`].
+    pub levels: &'own [Option<u8>],
+    /// They as text.
+    pub text: &'text str,
+}
+
+impl Span<'_, '_> {
+    /// Those between two breaks.
+    fn part(&self, [from, to]: [Break; 2]) -> Self {
+        let own = from.letter..to.letter;
+        Self {
+            characters: self.characters.get(own.clone()).unwrap_or_default(),
+            letters: self.letters.get(own.clone()).unwrap_or_default(),
+            level: self.level,
+            levels: self.levels.get(own).unwrap_or_default(),
+            text: self.text.get(from.byte..to.byte).unwrap_or_default(),
+        }
     }
 }
 
@@ -525,6 +628,8 @@ pub(super) struct Writer {
     fonts: Vec<Font>,
     /// Where it goes.
     layout: Layout,
+    /// The level of its paragraphs (UAX #9, HL1), none where from their text.
+    level: Option<u8>,
     /// Its opacity.
     opacity: f64,
     /// The operation errors name.
@@ -633,28 +738,40 @@ impl Writer {
         Ok(codes)
     }
 
-    /// What the first font that has `character` has for it.
+    /// What the first font that has `character` has for it, an added one where `mirrored`: a standard one's
+    /// code reads back as what it shows.
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::Unsupported`] where none has it or it is [`script::refused`], else as [`Font::letter`].
-    fn letter(&self, objects: Objects<'_>, character: char) -> Result<Letter, PdfError> {
-        if !script::refused(character) {
-            for (index, font) in self.fonts.iter().enumerate() {
-                if let Some(letter) = font.letter(objects, character, index)? {
-                    return Ok(letter);
-                }
+    /// [`ErrorCode::Unsupported`] where none has it, else as [`Font::letter`].
+    fn letter(
+        &self,
+        objects: Objects<'_>,
+        (character, mirrored): (char, bool),
+    ) -> Result<Letter, PdfError> {
+        for (index, font) in self.fonts.iter().enumerate() {
+            if mirrored && !font.is_added() {
+                continue;
+            }
+            if let Some(letter) = font.letter(objects, character, index)? {
+                return Ok(letter);
             }
         }
         Err(PdfError::new(ErrorCode::Unsupported, self.operation))
     }
 
-    /// `text` laid out.
+    /// `text` laid out, what that holds beside `held`.
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::Unsupported`] for a character no font has or one [`script::refused`], [`ErrorCode::InvalidArgument`] where a line starts past [`FARTHEST`], else as [`Font::letter`], [`Font::code`] and [`Shapers::line`].
-    pub(super) fn lines(&self, objects: Objects<'_>, text: &str) -> Result<Text, PdfError> {
+    /// [`ErrorCode::Unsupported`] for a character no font has, [`ErrorCode::InvalidArgument`] where a line starts past [`FARTHEST`], else as [`Paragraph::all`], [`Font::letter`], [`Font::code`] and [`Shapers::laid`].
+    pub(super) fn lines(
+        &self,
+        objects: Objects<'_>,
+        held: &Held,
+        text: &str,
+    ) -> Result<Text, PdfError> {
+        let operation = objects.operation();
         // At size 0 all fits.
         let limit = self.layout.width.map_or(i128::MAX, |width| {
             width
@@ -663,25 +780,46 @@ impl Writer {
                 .unwrap_or(i128::MAX)
         });
         let mut shapers = Shapers::new(&self.fonts);
-        let mut known: BTreeMap<char, Letter> = BTreeMap::new();
+        let mut known: BTreeMap<(char, bool), Letter> = BTreeMap::new();
         let mut lines = Vec::new();
         for paragraph in text.split('\n') {
-            let letters = paragraph
-                .chars()
-                .map(|character| {
-                    Ok(match known.entry(character) {
-                        Entry::Occupied(letter) => *letter.get(),
-                        Entry::Vacant(place) => *place.insert(self.letter(objects, character)?),
-                    })
-                })
-                .collect::<Result<Vec<Letter>, PdfError>>()?;
-            wrap(
-                objects,
-                &mut shapers,
-                (paragraph, &letters),
-                limit,
-                &mut lines,
-            )?;
+            let mut room = held.hold(0, operation)?;
+            let count = paragraph.chars().count();
+            let mut characters = Vec::new();
+            room.reserve(&mut characters, count, operation)?;
+            // A soft hyphen is shown, so it is ordered as a hyphen.
+            characters.extend(paragraph.chars().map(|character| {
+                if character == '\u{ad}' {
+                    '-'
+                } else {
+                    character
+                }
+            }));
+            let Paragraph { level, levels } =
+                Paragraph::all(objects, &mut room, &characters, self.level)?;
+            let mut letters = Vec::new();
+            room.reserve(&mut letters, count, operation)?;
+            for (character, own) in paragraph.chars().zip(&levels) {
+                if hidden(character) {
+                    letters.push(None);
+                    continue;
+                }
+                // L4.
+                let image = mirror(character).filter(|_image| own.is_some_and(|at| at & 1 != 0));
+                let shown = (image.unwrap_or(character), image.is_some());
+                letters.push(Some(match known.entry(shown) {
+                    Entry::Occupied(letter) => *letter.get(),
+                    Entry::Vacant(place) => *place.insert(self.letter(objects, shown)?),
+                }));
+            }
+            let span = Span {
+                characters: &characters,
+                letters: &letters,
+                level,
+                levels: &levels,
+                text: paragraph,
+            };
+            wrap(objects, (&mut shapers, &room), &span, limit, &mut lines)?;
         }
         let mut codes = self.coded(objects, &mut lines)?;
         let (pen, size) = self
@@ -699,24 +837,29 @@ impl Writer {
         })
     }
 
-    /// Checks `options`, their text only for its direction, for a page of `overlay` and `operation`.
+    /// Checks `options`, their text only for its scripts, for a page of `overlay` and `operation`.
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::NotImplemented`] for a font neither added nor one of the twelve standard Latin ones, a gradient or text not left to right, [`ErrorCode::InvalidArgument`] for a colour that does not parse, an opacity outside 0 to 1, or a number negative, too large or not finite.
+    /// [`ErrorCode::Unsupported`] for a character [`script::refused`], [`ErrorCode::NotImplemented`] for one [`foreign`], a font neither added nor one of the twelve standard Latin ones, a gradient or vertical text, [`ErrorCode::InvalidArgument`] for a colour that does not parse, an opacity outside 0 to 1, or a number negative, too large or not finite.
     pub(super) fn new(
         overlay: &Overlay,
         options: &DrawTextOptions,
         operation: &'static str,
     ) -> Result<Self, PdfError> {
         let invalid = || PdfError::new(ErrorCode::InvalidArgument, operation);
-        let leftward = match options.direction {
-            TextDirection::Auto => options.text.contains(bidi_r_or_al),
-            TextDirection::LeftToRight => false,
-            TextDirection::RightToLeft | TextDirection::Vertical => true,
+        let unwritten = || PdfError::new(ErrorCode::NotImplemented, operation);
+        let level = match options.direction {
+            TextDirection::Auto => None,
+            TextDirection::LeftToRight => Some(0),
+            TextDirection::RightToLeft => Some(1),
+            TextDirection::Vertical => return Err(unwritten()),
         };
-        if leftward || is_gradient(&options.color) {
-            return Err(PdfError::new(ErrorCode::NotImplemented, operation));
+        if options.text.contains(script::refused) {
+            return Err(PdfError::new(ErrorCode::Unsupported, operation));
+        }
+        if options.text.contains(foreign) || is_gradient(&options.color) {
+            return Err(unwritten());
         }
         let first = Font::named(overlay, named(&options.font), operation)?;
         let [_, top] = first.reach();
@@ -733,6 +876,7 @@ impl Writer {
             colour,
             fonts,
             layout,
+            level,
             opacity: shown,
             operation,
         })
@@ -741,21 +885,28 @@ impl Writer {
     /// Shows `line` by `pen` in `room` on `baseline`; none where it starts past [`FARTHEST`].
     fn show(&self, line: &Line<'_>, (room, baseline): (i128, i128), pen: &mut Pen) -> Option<()> {
         let near = |place: i128| (place.saturating_abs() <= FARTHEST).then_some(place);
-        // A line too wide starts at the left edge.
-        let free = room
-            .saturating_sub(points(line.units, self.layout.size))
-            .max(0);
+        let width = points(line.units, self.layout.size);
+        // A line too wide starts at the edge its paragraph is read from.
+        let free = room.saturating_sub(width).max(0);
         let shift = match self.align {
             Align::Center => free.checked_div(2)?,
             Align::End => free,
             Align::Justify | Align::Start => 0,
         };
-        let wider = if self.align == Align::Justify && line.space.is_some() {
+        let (wider, widened) = if self.align == Align::Justify && line.space.is_some() {
             let spaces = line.glyphs.iter().filter(|glyph| glyph.is_space()).count();
-            free.checked_div(i128::try_from(spaces).ok()?)
-                .unwrap_or_default()
+            let count = i128::try_from(spaces).ok()?;
+            let each = free.checked_div(count).unwrap_or_default();
+            (each, each.saturating_mul(count))
         } else {
-            0
+            (0, 0)
+        };
+        let edge = if line.leftward {
+            room.saturating_sub(width)
+                .saturating_sub(widened)
+                .saturating_sub(shift)
+        } else {
+            shift
         };
         let font = |glyph: &Glyph<'_>| usize::try_from(glyph.font).ok();
         let added = line.glyphs.iter().any(|glyph| {
@@ -765,7 +916,7 @@ impl Writer {
         });
         // `Tw` widens no code of two bytes (9.3.3): what follows a space is placed instead.
         let [spacing, gap] = if added { [0, wider] } else { [wider, 0] };
-        let mut across = near(self.layout.left.saturating_add(shift))?;
+        let mut across = near(self.layout.left.saturating_add(edge))?;
         let down = near(baseline)?;
         let mut units = 0_i128;
         // The text position, once set, and the height it is at.
@@ -843,20 +994,28 @@ fn advance(glyphs: &[Glyph<'_>]) -> i128 {
         .fold(0, |sum, glyph| sum.saturating_add(glyph.units.into()))
 }
 
-/// The spaces of the paragraph `glyphs` show, and its end.
-fn breaks(glyphs: &[Glyph<'_>]) -> Vec<Break> {
+/// The spaces of the paragraph `span`, which `glyphs` show, and its end.
+fn breaks(span: &Span<'_, '_>, glyphs: &[Glyph<'_>]) -> Vec<Break> {
     let mut found = Vec::new();
     let mut at = Break::default();
-    for glyph in glyphs {
-        at.before = at.after;
-        at.after = at.after.saturating_add(glyph.units.into());
-        for character in glyph.text.chars() {
-            if character == ' ' {
-                found.push(at);
-            }
-            at.byte = at.byte.saturating_add(character.len_utf8());
-            at.letter = at.letter.saturating_add(1);
+    let mut left = glyphs.iter();
+    // The characters the last glyph shows yet.
+    let mut own = "".chars();
+    for (character, letter) in span.text.chars().zip(span.letters) {
+        if letter.is_some() && own.next().is_none() {
+            let glyph = left.next();
+            own = glyph.map_or("", |next| next.text).chars();
+            let _first = own.next();
+            at.before = at.after;
+            at.after = at
+                .after
+                .saturating_add(glyph.map_or(0, |next| next.units.into()));
         }
+        if character == ' ' {
+            found.push(at);
+        }
+        at.byte = at.byte.saturating_add(character.len_utf8());
+        at.letter = at.letter.saturating_add(1);
     }
     at.before = at.after;
     found.push(at);
@@ -873,8 +1032,37 @@ pub(super) fn draw(page: &Page, options: &DrawTextOptions) -> Result<(), PdfErro
     let left = Cell::new(work_limit(objects, 0));
     let bounded = objects.worked(&left);
     let writer = Writer::new(&page.overlay, options, DRAW)?;
-    let text = writer.lines(bounded, &options.text)?;
+    let held = page.store.hold(0, DRAW)?;
+    let text = writer.lines(bounded, &held, &options.text)?;
     writer.append(bounded, page, &text, None)
+}
+
+/// Whether `character` is written from right to left in a script neither Hebrew nor Arabic.
+fn foreign(character: char) -> bool {
+    bidi::backward(bidi::class(character))
+        && script::tag(character).is_some_and(|tag| !matches!(&tag, b"arab" | b"hebr"))
+}
+
+/// Whether `character` shows nothing: one X9 removes, but not a soft hyphen, or another control or mark of
+/// direction (UAX #9, 2).
+pub(super) fn hidden(character: char) -> bool {
+    match character {
+        '\u{61c}' | '\u{200e}' | '\u{200f}' => true,
+        '\u{ad}' => false,
+        _ => matches!(
+            bidi::class(character),
+            Class::BoundaryNeutral
+                | Class::FirstStrongIsolate
+                | Class::LeftToRightEmbedding
+                | Class::LeftToRightIsolate
+                | Class::LeftToRightOverride
+                | Class::PopDirectionalFormat
+                | Class::PopDirectionalIsolate
+                | Class::RightToLeftEmbedding
+                | Class::RightToLeftIsolate
+                | Class::RightToLeftOverride
+        ),
+    }
 }
 
 /// The font name `given`, Helvetica where empty.
@@ -929,52 +1117,41 @@ fn taken<'text>(text: &mut &'text str, count: usize) -> &'text str {
     own
 }
 
-/// Appends to `lines` those of `paragraph`, a text and its letters, each shaped alone: broken at the
-/// last space that fits in `limit`, or the first after a wider word.
+/// Appends to `lines` those of `paragraph`, each shaped alone by `shapers`, holding what it needs beside
+/// `held`: broken as read at the last space that fits in `limit`, or the first after a wider word.
 ///
 /// # Errors
 ///
-/// As [`Shapers::line`].
+/// As [`Shapers::laid`].
 fn wrap<'text>(
     objects: Objects<'_>,
-    shapers: &mut Shapers<'_>,
-    paragraph: (&'text str, &[Letter]),
+    (shapers, held): (&mut Shapers<'_>, &Held),
+    paragraph: &Span<'text, '_>,
     limit: i128,
     lines: &mut Vec<Line<'text>>,
 ) -> Result<(), PdfError> {
-    let (text, letters) = paragraph;
-    let whole = shapers.line(objects, text, letters)?;
-    let units = advance(&whole);
+    let leftward = paragraph.level & 1 != 0;
+    let whole = shapers.laid(objects, held, paragraph)?;
+    let units = advance(&whole.glyphs);
     if units <= limit {
         lines.push(Line {
-            glyphs: whole,
+            glyphs: whole.shown(paragraph.letters),
+            leftward,
             space: None,
             units,
         });
         return Ok(());
     }
-    let added = shapers.shapes(letters);
-    let ends = breaks(&whole);
+    let added = shapers.shapes(paragraph.letters);
+    let ends = breaks(paragraph, &whole.glyphs);
+    drop(whole);
     let mut rest = &*ends;
     let mut from = Break::default();
     while let Some((_, more)) = rest.split_first() {
         let mut alone = |others: usize| {
             let end = rest.get(others).copied().unwrap_or(from);
-            let glyphs = shapers.line(
-                objects,
-                text.get(from.byte..end.byte).unwrap_or_default(),
-                letters.get(from.letter..end.letter).unwrap_or_default(),
-            )?;
-            let own = advance(&glyphs);
-            let space = text.get(end.byte..end.byte.saturating_add(1));
-            let line = Line {
-                glyphs,
-                space: space
-                    .zip(letters.get(end.letter))
-                    .map(|(blank, letter)| Glyph::plain(*letter, blank, 0)),
-                units: own,
-            };
-            Ok((end, line))
+            let laid = shapers.laid(objects, held, &paragraph.part([from, end]))?;
+            Ok((end, advance(&laid.glyphs), laid))
         };
         // The words past the first, as shaped in the paragraph; a glyph over a break counts for no line.
         let mut others = more
@@ -985,24 +1162,33 @@ fn wrap<'text>(
         let mut found = None;
         while added && others < more.len() {
             let longer = alone(others.saturating_add(1))?;
-            if longer.1.units > limit {
+            if longer.1 > limit {
                 break;
             }
             found = Some(longer);
             others = others.saturating_add(1);
         }
-        let (end, line) = if let Some(longest) = found {
+        let (end, own, laid) = if let Some(longest) = found {
             longest
         } else {
             loop {
                 let own = alone(others)?;
-                if own.1.units <= limit || others == 0 {
+                if own.1 <= limit || others == 0 {
                     break own;
                 }
                 others = others.saturating_sub(1);
             }
         };
-        lines.push(line);
+        let space = paragraph.text.get(end.byte..end.byte.saturating_add(1));
+        let letter = paragraph.letters.get(end.letter).copied().flatten();
+        lines.push(Line {
+            glyphs: laid.shown(paragraph.part([from, end]).letters),
+            leftward,
+            space: space
+                .zip(letter)
+                .map(|(blank, own_letter)| Glyph::plain(own_letter, blank, 0)),
+            units: own,
+        });
         from = Break {
             byte: end.byte.saturating_add(1),
             letter: end.letter.saturating_add(1),

@@ -20,19 +20,30 @@ const REPLACES: u16 = 8;
 /// The pairs of a subtable, sorted, and whether it replaces what those before it give.
 type Pairs<'font> = (&'font [u8], bool);
 
-/// Moves the glyphs of `walk` by the pairs of `tables`.
+/// Moves the glyphs of `walk`, drawn from the last to the first where `leftward`, by the pairs of `tables`,
+/// each of a left-hand glyph and a right-hand one.
 ///
 /// # Errors
 ///
 /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) out of work.
-pub(super) fn apply(walk: &mut Walk<'_, '_>, tables: &[Pairs<'_>]) -> Result<(), PdfError> {
+pub(super) fn apply(
+    walk: &mut Walk<'_, '_>,
+    tables: &[Pairs<'_>],
+    leftward: bool,
+) -> Result<(), PdfError> {
     let mut at = 0;
     while let Some(first) = walk.glyph(at) {
         let next = walk.past(at);
         let Some(second) = walk.glyph(next) else {
             break;
         };
-        let wanted = u32::from(first).wrapping_shl(16) | u32::from(second);
+        let (left, pair) = if leftward {
+            (next, [second, first])
+        } else {
+            (at, [first, second])
+        };
+        let [high, low] = pair.map(u32::from);
+        let wanted = high.wrapping_shl(16) | low;
         let mut moved = 0_i16;
         for &(pairs, replaces) in tables {
             spend(walk.objects, SEARCH_WORK)?;
@@ -51,7 +62,7 @@ pub(super) fn apply(walk: &mut Walk<'_, '_>, tables: &[Pairs<'_>]) -> Result<(),
                 };
             }
         }
-        walk.adjust(at, [0, 0, moved]);
+        walk.adjust(left, [0, 0, moved]);
         at = next;
     }
     Ok(())

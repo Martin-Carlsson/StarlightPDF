@@ -4,11 +4,14 @@
 
 use alloc::sync::Arc;
 
+#[cfg(feature = "rendering")]
+use stringprep::tables::bidi_r_or_al;
+
 use super::append::{Shared, Stamp};
 use super::display::{Affine, Display, SCALE, fixed, product, turned};
 use super::image::Picture;
 #[cfg(feature = "rendering")]
-use super::text::{Writer, named};
+use super::text::{Writer, hidden, named};
 use super::{Page, find, tree};
 use crate::drawing::DrawImageOptions;
 #[cfg(feature = "rendering")]
@@ -41,7 +44,7 @@ impl Content {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::InvalidArgument`] for both text and an image or neither, [`ErrorCode::CapabilityMissing`] for text without rendering built in, [`ErrorCode::NotImplemented`] for text in an added font, else as [`Picture::read`] and [`Writer::new`](super::text::Writer::new).
+    /// [`ErrorCode::InvalidArgument`] for both text and an image or neither, [`ErrorCode::CapabilityMissing`] for text without rendering built in, [`ErrorCode::NotImplemented`] for text in an added font or from right to left, [`ErrorCode::Unsupported`] for a character that shows nothing, else as [`Picture::read`] and [`Writer::new`](super::text::Writer::new).
     fn new(
         (objects, overlay): (Objects<'_>, &Overlay),
         image: Option<&Source>,
@@ -65,6 +68,9 @@ impl Content {
                     if fonts::find(overlay, named(&options.font)).is_some() {
                         return Err(PdfError::new(ErrorCode::NotImplemented, STAMP));
                     }
+                    if options.text.contains(bidi_r_or_al) {
+                        return Err(PdfError::new(ErrorCode::NotImplemented, STAMP));
+                    }
                     let drawn = DrawTextOptions {
                         color: options.color.clone(),
                         font: options.font.clone(),
@@ -73,7 +79,11 @@ impl Content {
                         text: options.text.clone(),
                         ..DrawTextOptions::default()
                     };
-                    Writer::new(overlay, &drawn, STAMP).map(|writer| Self::Text(Box::new(writer)))
+                    let writer = Writer::new(overlay, &drawn, STAMP)?;
+                    if options.text.contains(hidden) {
+                        return Err(PdfError::new(ErrorCode::Unsupported, STAMP));
+                    }
+                    Ok(Self::Text(Box::new(writer)))
                 }
                 #[cfg(not(feature = "rendering"))]
                 {
@@ -219,7 +229,7 @@ pub(crate) fn stamp(
                     .replace("{page}", &index.saturating_add(1).to_string())
                     .replace("{pages}", &count.to_string())
                     .replace("{bates}", &first.saturating_add(before.into()).to_string());
-                let lines = writer.lines(objects, &text)?;
+                let lines = writer.lines(objects, &store.hold(0, STAMP)?, &text)?;
                 writer.append(
                     objects,
                     &stamped,
