@@ -4,8 +4,10 @@ use alloc::rc::Rc;
 use core::mem;
 
 use crate::PdfError;
+use crate::font_program::script;
 use crate::page::bidi::{Paragraph, mirror};
 use crate::page::text::{hidden, only};
+use crate::render::bidi::{self, Class};
 use crate::render::data::wide;
 use crate::render::edit::arabic::{self, Joined, LETTERS};
 use crate::render::edit::change::{Change, Insert, Style, line_of};
@@ -119,7 +121,7 @@ impl Maker<'_, '_> {
     ///
     /// # Errors
     ///
-    /// As [`Fonts::mark`], and [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
+    /// As [`Fonts::mark`], [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) also for Arabic script where not [`Request::directed`], and [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     fn coded(
         &mut self,
         run: &mut Run<'_, '_>,
@@ -138,6 +140,9 @@ impl Maker<'_, '_> {
             let What::New(whole) = token.what else {
                 continue;
             };
+            if !self.request.directed && script::tag(token.character) == Some(*b"arab") {
+                return Err(run.job.unsupported());
+            }
             let own = self.font(token.style).filter(|_font| !whole);
             let level = token.level.unwrap_or_default();
             let mirrored = level & 1 != 0 && mirror(token.character).is_some();
@@ -311,13 +316,12 @@ impl Maker<'_, '_> {
         found.map_or(Ok(What::Gap), |mark| tokens.made(run.job, mark, held))
     }
 
-    /// Orders `tokens`, the paragraph at `index`, where it has or had a character read from the right, each
-    /// part that a break ends in a direction of its own (UAX #9, P1 to P3): a control shows nothing, and what is there is new
-    /// where its mirror image takes its place or gives it back (L4).
+    /// Orders `tokens`, the paragraph at `index`, where it is [`Tokens::mixed`], each part that a break ends in a
+    /// direction of its own (UAX #9, P1 to P3): a control shows nothing.
     ///
     /// # Errors
     ///
-    /// As [`Shown::new`], [`Self::formed`] and [`Paragraph::all`].
+    /// As [`Shown::new`], [`Self::turned`], [`Self::formed`] and [`Paragraph::all`].
     fn ordered(
         &mut self,
         run: &mut Run<'_, '_>,
@@ -329,7 +333,7 @@ impl Maker<'_, '_> {
         job.spend(wide(tokens.list.len()))?;
         tokens.mixed =
             tokens.shown.is_some() || tokens.list.iter().any(|token| is_backward(token.character));
-        if !tokens.mixed {
+        if !tokens.mixed && !tokens.list.iter().any(|token| is_turning(token.character)) {
             return Ok(());
         }
         let operation = job.objects.operation();
@@ -345,28 +349,19 @@ impl Maker<'_, '_> {
             let made = Paragraph::all(job.objects, &mut scratch, part, None)?;
             read.extend(made.levels.into_iter().map(|level| (made.level, level)));
         }
+        let odd = |level: Option<u8>| level.is_some_and(|own| own & 1 != 0);
+        tokens.mixed = tokens.mixed || read.iter().any(|&(_, level)| odd(level));
+        if !tokens.mixed {
+            return Ok(());
+        }
         for (token, (base, level)) in tokens.list.iter_mut().zip(read) {
             job.spend(1)?;
             (token.base, token.level) = (base, level);
-            match token.what {
-                What::New(_) if hidden(token.character) => token.what = What::Nothing,
-                What::Old(item) => {
-                    let own = self.view.text(self.view.groups.items.get(item));
-                    let shown = tokens.shown.as_ref().and_then(|order| order.level(item));
-                    let turns = (shown.unwrap_or(0) ^ level.unwrap_or(0)) & 1 != 0;
-                    if turns && only(own).is_some_and(|character| mirror(character).is_some()) {
-                        self.replaced(job, token, held)?;
-                        token.what = What::New(false);
-                    }
-                }
-                What::Break
-                | What::Gap
-                | What::Made(_)
-                | What::New(_)
-                | What::Nothing
-                | What::Shaped(_) => {}
+            if matches!(token.what, What::New(_)) && hidden(token.character) {
+                token.what = What::Nothing;
             }
         }
+        self.turned(job, (index, tokens), held)?;
         self.formed(run, (index, tokens), held)
     }
 
@@ -593,10 +588,61 @@ impl Maker<'_, '_> {
             self.insert(run, (&mut tokens, insert), held)?;
         }
         if tokens.anew {
-            self.ordered(run, (index, &mut tokens), held)?;
+            if request.directed {
+                self.ordered(run, (index, &mut tokens), held)?;
+            }
             self.coded(run, &mut tokens, held)?;
         }
         Ok(tokens)
+    }
+
+    /// Has what is there in `tokens`, the paragraph at `index`, be new where its mirror image takes its place or
+    /// gives it back (UAX #9, L4); in a line kept whole only where the edit turns it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Paragraph::all`] and [`Self::remove`].
+    fn turned(
+        &mut self,
+        job: &Job<'_>,
+        (index, tokens): (usize, &mut Tokens),
+        held: &mut Held,
+    ) -> Result<(), PdfError> {
+        let (view, operation) = (self.view, job.objects.operation());
+        let lines = view.lines(index);
+        let [first, past] = view.items(index);
+        let items = view.groups.items.get(first..past).unwrap_or_default();
+        job.spend(wide(items.len()))?;
+        let mut scratch = held.hold(0, operation)?;
+        let mut text = Vec::new();
+        scratch.reserve(&mut text, items.len(), operation)?;
+        text.extend(items.iter().map(|item| head(view.text(Some(item)))));
+        let before = Paragraph::all(job.objects, &mut scratch, &text, None)?.levels;
+        let shown = tokens.shown.as_ref();
+        for stretch in tokens.list.chunk_by_mut(follows) {
+            let Some(What::Old(from)) = stretch.first().map(|token| token.what) else {
+                continue;
+            };
+            let end = from.saturating_add(stretch.len());
+            for (item, token) in (from..).zip(stretch) {
+                job.spend(1)?;
+                let own = only(view.text(view.groups.items.get(item)));
+                if own.and_then(mirror).is_none() {
+                    continue;
+                }
+                let turns =
+                    |level: Option<u8>| (level.unwrap_or(0) ^ token.level.unwrap_or(0)) & 1 != 0;
+                let whole = lines
+                    .get(line_of(lines, item))
+                    .is_some_and(|line| from <= line.items[0] && line.items[1] <= end);
+                let earlier = before.get(item.saturating_sub(first)).copied().flatten();
+                if turns(shown.and_then(|order| order.level(item))) && (!whole || turns(earlier)) {
+                    self.replaced(job, token, held)?;
+                    token.what = What::New(false);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Adds `text` to `tokens` as new characters of `style`, where `whole` in the fonts to draw in
@@ -685,7 +731,7 @@ pub(super) struct Tokens {
     pub list: Vec<Token>,
     /// Its new codes but those of `shaped`.
     pub marks: Vec<Mark>,
-    /// Whether it has or had a character read from the right.
+    /// Whether it has or had a character read from the right, or its order is else not that typed (UAX #9, L2).
     pub mixed: bool,
     /// Its new characters in added fonts.
     pub shaped: Vec<Shaped>,
@@ -754,4 +800,20 @@ pub(super) fn factor(job: &Job<'_>, asked: Option<Fixed>, size: Fixed) -> Result
         return Ok(ONE);
     }
     wanted.over(size).ok_or_else(|| job.unsupported())
+}
+
+/// Whether `next` is the item after `one`.
+fn follows(one: &Token, next: &Token) -> bool {
+    matches!((one.what, next.what), (What::Old(own), What::Old(other)) if own.checked_add(1) == Some(other))
+}
+
+/// Whether `character` may give text of no class R or AL an odd level (UAX #9).
+fn is_turning(character: char) -> bool {
+    matches!(
+        bidi::class(character),
+        Class::ArabicNumber
+            | Class::RightToLeftEmbedding
+            | Class::RightToLeftIsolate
+            | Class::RightToLeftOverride
+    )
 }

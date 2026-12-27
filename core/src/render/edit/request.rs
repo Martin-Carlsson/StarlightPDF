@@ -17,6 +17,8 @@ pub(super) struct Request {
     pub area: [Fixed; 4],
     /// The operators that set the new color, to fill and to stroke.
     pub color: Option<[String; 2]>,
+    /// Whether text of Arabic script or read from the right may be written.
+    pub directed: bool,
     /// The fonts new characters are drawn in, each for those the ones before lack.
     pub fonts: Vec<Font>,
     /// Whether an operand strict reading may refuse is refused.
@@ -60,6 +62,7 @@ impl Request {
         Ok(Self {
             area: [left, top, left.plus(width), top.plus(height)],
             color,
+            directed: true,
             fonts,
             readable: false,
             restyled: options.font.is_some(),
@@ -83,6 +86,7 @@ impl Request {
         Ok(Self {
             area: [Fixed::default(); 4],
             color: None,
+            directed: false,
             fonts,
             readable: true,
             restyled: false,

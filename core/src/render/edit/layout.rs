@@ -5,7 +5,7 @@ use core::mem;
 use crate::PdfError;
 use crate::render::edit::change::{Style, is_below, line_of};
 use crate::render::edit::fonts::Fonts;
-use crate::render::edit::frame::{Frame, NONE, Row};
+use crate::render::edit::frame::{Frame, NONE, Row, placed};
 use crate::render::edit::host::passed;
 use crate::render::edit::plan::{Placed, Plan};
 use crate::render::edit::request::Request;
@@ -143,7 +143,9 @@ impl Placer<'_, '_, '_> {
         let (mut reached, mut wider) = (row.start, row.moved);
         for rank in 0..count {
             job.spend(1)?;
-            let place = order.get(rank).copied().unwrap_or(rank);
+            let Some(place) = placed(&order, rank) else {
+                break;
+            };
             let at = row.from.saturating_add(place);
             let Some(token) = tokens.get(at) else {
                 continue;

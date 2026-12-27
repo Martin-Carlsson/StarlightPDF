@@ -16,9 +16,9 @@ pub(super) struct Shown {
     pub first: usize,
     /// Whether most of its strong characters are read from the right.
     pub leftward: bool,
-    /// The level of each item within a line.
+    /// The level of each item within a line, by its text.
     pub levels: Vec<u8>,
-    /// The items of each line from left to right, in the places of those of the line.
+    /// The items of each line from left to right as the page has them, in the places of those of the line.
     pub places: Vec<usize>,
     /// Where in `places` each item is.
     pub ranks: Vec<usize>,
@@ -91,13 +91,25 @@ impl Shown {
             all = all.saturating_add(most);
             let base = u8::from(most > 0);
             let read = Paragraph::all(job.objects, &mut scratch, &characters, Some(base))?;
-            let mut levels = read.levels;
-            let places = order(job.objects, &mut scratch, &characters, &mut levels, base)?;
             let from = start.saturating_sub(first);
             let own = made.levels.get_mut(from..).unwrap_or_default();
-            for (slot, level) in own.iter_mut().zip(levels) {
+            for (slot, level) in own.iter_mut().zip(read.levels) {
                 *slot = level.unwrap_or(base);
             }
+            job.spend(wide(characters.len()))?;
+            let mut levels = Vec::new();
+            scratch.reserve(&mut levels, characters.len(), operation)?;
+            levels.resize(characters.len(), Some(0));
+            let raised = &view.groups.levels;
+            let own_raised = raised.partition_point(|&(item, _)| item < start);
+            for &(item, level) in raised.get(own_raised..).unwrap_or_default() {
+                let Some(slot) = levels.get_mut(item.saturating_sub(start)) else {
+                    break;
+                };
+                *slot = Some(level);
+            }
+            // Without a text, by L2 alone.
+            let places = order(job.objects, &mut scratch, &[], &mut levels, base)?;
             for (rank, place) in (from..).zip(places) {
                 if let Some(slot) = made.places.get_mut(rank) {
                     *slot = start.saturating_add(place);

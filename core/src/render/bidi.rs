@@ -445,8 +445,8 @@ impl Reading {
         self.classes.clear();
     }
 
-    /// Sets `next` to [`u8::MAX`] in each part whose levels do not settle, else to `levels`: strong
-    /// units of the line's direction part it, and no rule looks past them.
+    /// Sets `levels` to [`u8::MAX`] in each part that does not settle: strong units of the line's
+    /// direction part it, and no rule looks past them.
     fn free(&mut self, leftward: bool) {
         let parts = |class: &Class| strong(*class) && backward(*class) == leftward;
         let mut start = 0_usize;
@@ -455,10 +455,10 @@ impl Reading {
             .chunk_by(|one, other| parts(one) == parts(other))
         {
             let past = start.saturating_add(part.len());
-            let levels = self.levels.get(start..past).unwrap_or_default();
-            let next = self.next.get_mut(start..past).unwrap_or_default();
+            let levels = self.levels.get_mut(start..past).unwrap_or_default();
+            let next = self.next.get(start..past).unwrap_or_default();
             if levels != next {
-                next.fill(u8::MAX);
+                levels.fill(u8::MAX);
             }
             start = past;
         }
@@ -505,7 +505,8 @@ impl Reading {
     }
 
     /// The units in the order whose display is the order shown, in a line read from the right
-    /// where `leftward`; the last guess where there is none, or finding it takes too many states.
+    /// where `leftward`, and the level of each as shown, which give that display (L2); the last guess
+    /// where there is none, or finding it takes too many states.
     ///
     /// # Errors
     ///
@@ -515,7 +516,7 @@ impl Reading {
         job: &Job<'_>,
         scratch: &mut Held,
         leftward: bool,
-    ) -> Result<&[usize], PdfError> {
+    ) -> Result<(&[usize], &[u8]), PdfError> {
         let count = self.classes.len();
         let operation = job.objects.operation();
         self.levels.clear();
@@ -532,7 +533,7 @@ impl Reading {
         if !self.settle(job, leftward)? {
             self.solve(job, scratch, leftward)?;
         }
-        Ok(&self.order)
+        Ok((&self.order, &self.next))
     }
 
     /// Whether the levels settle: `order` has the levels it is arranged by.
@@ -582,7 +583,7 @@ impl Reading {
         let base = u8::from(leftward);
         let units = (0..count).filter_map(|index| {
             let unit = shown(index);
-            Some((*self.classes.get(unit)?, *self.next.get(unit)?))
+            Some((*self.classes.get(unit)?, *self.levels.get(unit)?))
         });
         // The end is read as B, then as the start.
         let end = [
@@ -608,6 +609,7 @@ impl Reading {
             }
         }
         self.arrange();
+        mem::swap(&mut self.next, &mut self.levels);
         Ok(())
     }
 }

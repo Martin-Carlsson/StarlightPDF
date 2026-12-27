@@ -105,6 +105,8 @@ pub(crate) struct Groups {
     /// The paragraphs' text; the spaces between two lines, or before the first or after the last, lie
     /// beside their items.
     pub items: Vec<Item>,
+    /// The places in `items` of what a line shows at a level above 0, in order, and that level (UAX #9).
+    pub levels: Vec<(usize, u8)>,
     /// The lines.
     pub lines: Vec<LineGroup>,
     /// The paragraphs' lines, first and past the last.
@@ -189,6 +191,8 @@ struct Placed {
     class: usize,
     /// Its glyph.
     glyph: usize,
+    /// Its level and that of the gap before it (UAX #9).
+    levels: [u8; 2],
     /// Its line.
     line: usize,
     /// Its font size as displayed.
@@ -423,6 +427,7 @@ fn directed(
             baseline: none,
             class: 0,
             glyph: index,
+            levels: [0; 2],
             line: 0,
             size: none,
             space: glyph.text.chars().all(char::is_whitespace),
@@ -678,13 +683,17 @@ pub(crate) fn groups(
         }
         paragraph = Some(line.paragraph);
         let start = made.items.len();
-        members(job, &found, *head, (&mut made.items, scratch))?;
+        members(job, &found, *head, (&mut made, scratch))?;
         for word in words {
             let [begins, ends] = word.glyphs;
             let between = placed.get(past..begins).unwrap_or_default();
             let shown = blank(job, between, &mut made.blanks, scratch)?;
+            let gap = placed.get(begins).filter(|_item| between.is_empty());
+            let parted = between.iter().map(|item| item.levels[0]);
+            let levels = parted.chain(gap.map(|item| item.levels[1]));
+            raised(job, levels, (&mut made, scratch))?;
             spaces(job, shown, (&mut made.items, scratch))?;
-            members(job, &found, *word, (&mut made.items, scratch))?;
+            members(job, &found, *word, (&mut made, scratch))?;
             past = ends;
         }
         let later = placed.get(past..).unwrap_or_default();
@@ -887,7 +896,7 @@ const fn member(item: &Placed) -> Member {
     }
 }
 
-/// Adds the characters of `word` of `found` to `items`, which `scratch` holds.
+/// Adds the characters of `word` of `found` to the items of `made`, which `scratch` holds.
 ///
 /// # Errors
 ///
@@ -896,13 +905,16 @@ fn members(
     job: &Job<'_>,
     found: &Grouped,
     word: Word,
-    (items, scratch): (&mut Vec<Item>, &mut Held),
+    (made, scratch): (&mut Groups, &mut Held),
 ) -> Result<(), PdfError> {
     let [first, past] = word.glyphs;
     let placed = found.placed.get(first..past).unwrap_or_default();
     spend(job, placed.len())?;
-    scratch.reserve(items, placed.len(), job.objects.operation())?;
-    items.extend(placed.iter().map(member).map(Item::Character));
+    let levels = placed.iter().map(|item| item.levels[0]);
+    raised(job, levels, (&mut *made, &mut *scratch))?;
+    scratch.reserve(&mut made.items, placed.len(), job.objects.operation())?;
+    let items = placed.iter().map(member).map(Item::Character);
+    made.items.extend(items);
     Ok(())
 }
 
@@ -1026,6 +1038,24 @@ pub(crate) fn push<T>(
     Ok(())
 }
 
+/// Notes in `made`, which `scratch` holds, the `levels` of the next items.
+///
+/// # Errors
+///
+/// As [`push`].
+fn raised(
+    job: &Job<'_>,
+    levels: impl Iterator<Item = u8>,
+    (made, scratch): (&mut Groups, &mut Held),
+) -> Result<(), PdfError> {
+    for (index, level) in (made.items.len()..).zip(levels) {
+        if level > 0 {
+            push(job, scratch, &mut made.levels, (index, level))?;
+        }
+    }
+    Ok(())
+}
+
 /// Ranks `columns`: next comes one that no unranked column lies above, the leftmost, then the
 /// topmost.
 ///
@@ -1066,7 +1096,7 @@ fn ranked(job: &Job<'_>, columns: &mut [Column], scratch: &mut Held) -> Result<(
     Ok(())
 }
 
-/// Puts the characters of the line `chunk`, which starts at `base`, in the order read (UAX #9), and
+/// Puts the characters of the line `chunk`, which starts at `base`, in the order read (UAX #9), sets their levels and
 /// cuts its words, those from `first` on, anew; `moved` and `reading` are reused.
 ///
 /// A line without a character of class R or AL stays.
@@ -1120,19 +1150,28 @@ fn read(
         push(job, scratch, moved, Some(item))?;
     }
     drop(opened);
-    let order = reading.order(job, scratch, backward > strong.saturating_sub(backward))?;
+    let (order, levels) =
+        reading.order(job, scratch, backward > strong.saturating_sub(backward))?;
     spend(job, moved.len())?;
     let mut slots = (base..).zip(chunk);
     let mut word: Option<Word> = None;
-    for unit in order.iter().filter_map(|&unit| moved.get(unit)) {
+    let mut gap = 0;
+    for (unit, level) in order
+        .iter()
+        .filter_map(|&unit| moved.get(unit).zip(levels.get(unit)))
+    {
         let Some(item) = unit.as_ref() else {
+            gap = *level;
             close(job, scratch, words, word.take())?;
             continue;
         };
         let Some((index, slot)) = slots.next() else {
             break;
         };
-        *slot = *item;
+        *slot = Placed {
+            levels: [*level, gap],
+            ..*item
+        };
         if item.space {
             close(job, scratch, words, word.take())?;
             continue;

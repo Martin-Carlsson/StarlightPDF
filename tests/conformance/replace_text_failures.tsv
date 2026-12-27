@@ -14,6 +14,8 @@ replace_text	tests/corpus/edit/failures-scripts.pdf	query=\u0915	replacement=on	
 # Right to left, then a script that needs shaping, in replacement, though the fallback font has it
 replace_text	tests/corpus/edit/fox.pdf	add=tests/corpus/fonts/scripts.ttf	query=quick	replacement=\u05d0	fallback=SLScripts-Regular	NotImplemented
 replace_text	tests/corpus/edit/fox.pdf	add=tests/corpus/fonts/scripts.ttf	query=quick	replacement=\u0915	fallback=SLScripts-Regular	Unsupported
+# So are Arabic digits and marks
+replace_text	tests/corpus/edit/fox.pdf	add=tests/corpus/shape/bidi.ttf	query=quick	replacement=\u0661	fallback=SLBidi-Regular	Unsupported
 # No font has A, a fallback that is no font, though no character needs it, and a control character but U+000A
 replace_text	tests/corpus/edit/fox.pdf	query=quick	replacement=A	Unsupported
 replace_text	tests/corpus/edit/fox.pdf	query=quick	replacement=box	fallback=Arial	NotImplemented

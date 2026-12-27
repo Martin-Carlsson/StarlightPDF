@@ -46,3 +46,11 @@ edit_text	tests/corpus/edit/bidi-arabic.pdf	index=2	x=109	y=22	width=11	height=1
 edit_text	tests/corpus/edit/bidi-arabic.pdf	index=2	x=109	y=22	width=11	height=10	add=tests/corpus/shape/arabic.ttf	text=\u0628\u0628\u0628	font=SLArabic-Regular	read=text	reading_order	U+0628+U+0628+U+0628 [TAG+SLArabic-Regular] 10 [#000000] 1 96 22 24 10
 # Page 3 shows U+FE91 U+FE90, 9 wide to 120. U+0628 after them: the second, kept, is now medial, so written anew
 edit_text	tests/corpus/edit/bidi-arabic.pdf	index=3	x=111	y=22	width=9	height=10	text=\ufe91\ufe90\u0628	read=search	find=\u0628	3 U+FE91 116.5 22 3.5 10;3 U+FE92 112 22 4.5 10;3 U+FE90 106.5 22 5.5 10
+# L4 mirrors at an odd level alone. bidi.ttf (draw_bidi_direction.tsv) draws a ( after U+05E9 by a code that shows ), 7 wide, and reads
+#   as (: no code for the ( of a(b, 6 wide, 13 in all
+edit_text	-	add=tests/corpus/shape/bidi.ttf	text=\u05e9(\u05dc	font=SLBidi-Regular	font_size=10	x=10	y=50	then	text=ab	font=SLBidi-Regular	font_size=10	x=10	y=100	edit	x=10	y=100	width=7	height=10	add=tests/corpus/shape/bidi.ttf	text=a(b	fallback=SLBidi-Regular	read=search	find=a(b	0 U+0061+U+0028+U+0062 10 100 13 10
+edit_text	-	add=tests/corpus/shape/bidi.ttf	text=\u05e9(\u05dc	font=SLBidi-Regular	font_size=10	x=10	y=50	then	text=ab	font=SLBidi-Regular	font_size=10	x=10	y=100	edit	x=10	y=100	width=7	height=10	text=a(b	Unsupported
+# Of two codes that read as ), the first shows (: the other is 7 wide, a)b 14
+edit_text	-	add=tests/corpus/shape/bidi.ttf	text=\u05e9)\u05dc	font=SLBidi-Regular	font_size=10	x=10	y=50	then	text=b) ab	font=SLBidi-Regular	font_size=10	x=10	y=100	edit	x=10	y=100	width=20.5	height=10	text=b) a)b	read=search	find=a)b	0 U+0061+U+0029+U+0062 23.5 100 14 10
+# P2, N0: with a for U+05E9 the brackets kept are at level 0, so ( is 6 wide again; the line, 25 wide, ends at 40 as before, so ( is at 18
+edit_text	-	add=tests/corpus/shape/bidi.ttf	text=\u05e9(\u05dc)	font=SLBidi-Regular	font_size=10	x=10	y=50	edit	x=10	y=50	width=30	height=10	add=tests/corpus/shape/bidi.ttf	text=a(\u05dc)	fallback=SLBidi-Regular	read=search	find=(	0 U+0028 18 50 6 10

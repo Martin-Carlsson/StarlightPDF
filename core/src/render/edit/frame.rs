@@ -55,7 +55,7 @@ pub(super) struct Frame<'page> {
     pub lines: &'page [LineGroup],
     /// The new codes of its text but those of `shaped`.
     pub marks: &'page [Mark],
-    /// Whether it has or had a character read from the right.
+    /// As [`Tokens::mixed`].
     pub mixed: bool,
     /// Between baselines past its last.
     pub pitch: Fixed,
@@ -134,7 +134,7 @@ impl<'page> Frame<'page> {
     }
 
     /// The tokens of `row` of `tokens`, the line numbered `number`, by how many are before each in it, in the
-    /// order it shows them; empty where that is theirs. Held in `scratch`.
+    /// order it shows them, without those X9 removes; empty where that is theirs. Held in `scratch`.
     ///
     /// # Errors
     ///
@@ -173,7 +173,7 @@ impl<'page> Frame<'page> {
         scratch.reserve(&mut text, own.len(), operation)?;
         scratch.reserve(&mut levels, own.len(), operation)?;
         text.extend(own.iter().map(|token| token.character));
-        levels.extend(own.iter().map(|token| Some(token.level.unwrap_or(base))));
+        levels.extend(own.iter().map(|token| token.level));
         let mut places = order(job.objects, scratch, &text, &mut levels, base)?;
         if self.is_leftward() {
             places.reverse();
@@ -473,10 +473,9 @@ impl<'page> Frame<'page> {
             Align::Center | Align::End => row.moved = self.left.minus(start),
             Align::Justify if wrapped && end < right => {
                 let count = |first: usize| {
-                    let shown = (first..row.to.saturating_sub(row.from)).map(|at| {
-                        let place = places.get(at).copied().unwrap_or(at);
-                        row.from.saturating_add(place)
-                    });
+                    let shown = (first..row.to.saturating_sub(row.from))
+                        .filter_map(|rank| placed(places, rank))
+                        .map(|place| row.from.saturating_add(place));
                     shown
                         .filter(|at| *at < row.text && self.widens(tokens, *at))
                         .count()
@@ -1036,4 +1035,13 @@ fn ended(job: &Job<'_>, tokens: &[Token], word: usize) -> Result<(usize, usize, 
 /// The middle of `edge`.
 const fn halfway([start, end]: [Fixed; 2]) -> Fixed {
     Fixed::from_bits(start.bits().midpoint(end.bits()))
+}
+
+/// The token of a line shown at `rank`, by its `places` as [`Frame::arranged`] gives them.
+pub(super) fn placed(places: &[usize], rank: usize) -> Option<usize> {
+    if places.is_empty() {
+        Some(rank)
+    } else {
+        places.get(rank).copied()
+    }
 }

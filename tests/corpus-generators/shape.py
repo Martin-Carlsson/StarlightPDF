@@ -498,6 +498,9 @@ def bidirectional() -> bytes:
         "\u05e9": 800,
         # Of Samaritan.
         "\u0800": 500,
+        # Of class AN.
+        "\u0661": 650,
+        "\u0662": 750,
     }
     return Face("SLBidi", advances).file()
 

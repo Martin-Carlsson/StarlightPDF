@@ -2,7 +2,9 @@
 
 use alloc::rc::Rc;
 
+use crate::font_program::Table;
 use crate::overlay::Object;
+use crate::page::bidi::mirror;
 use crate::render::data;
 use crate::render::interpret::Run;
 use crate::render::text::cmap::Cmap;
@@ -52,6 +54,8 @@ pub(crate) fn coded(
 
 /// Whether `code` of `font`, the bytes `bytes`, has a glyph for `character`: not `.notdef` and, but
 /// for white space, an outline neither empty nor broken; a Type 3 font's is a stream.
+///
+/// That of its mirror image alone, as text read from the right shows it (UAX #9, L4), is none.
 ///
 /// # Errors
 ///
@@ -103,6 +107,10 @@ fn has_glyph(
     };
     if blank {
         return Ok(true);
+    }
+    let maps = |own: char| program.mapped(Table::Unicode, own.into()) == Some(chosen);
+    if mirror(character).is_some_and(maps) && !maps(character) {
+        return Ok(false);
     }
     let traced = cache.traced(job, &embedded, chosen)?;
     Ok(traced.bounds.is_some() && !traced.broken)
