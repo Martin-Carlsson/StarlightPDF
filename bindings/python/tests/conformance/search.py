@@ -5,10 +5,15 @@ A failing call's code follows the hits read before it.
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import starlightpdf
 
 from conformance import OPEN, U32, integers, open_document, parse, rounded, source
 from conformance.draw import unescaped
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
 
 # The search's flags.
 FLAGS = {"case_sensitive", "regex", "whole_words"}
@@ -23,6 +28,11 @@ def shown(hit: starlightpdf.Hit) -> str:
     text = "+".join(f"U+{ord(character):04X}" for character in hit.text)
     numbers = (hit.x, hit.y, hit.width, hit.height)
     return " ".join([str(hit.page), text, *map(rounded, numbers)])
+
+
+def listed(hits: Iterable[starlightpdf.Hit]) -> str:
+    """`hits` as `shown`, `;`-separated, or `none`."""
+    return ";".join(map(shown, hits)) or "none"
 
 
 def search(kind: str, args: list[str]) -> str:
