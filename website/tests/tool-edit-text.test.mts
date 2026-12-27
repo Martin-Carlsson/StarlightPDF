@@ -639,3 +639,83 @@ it("closing asks before it loses a text edit", { timeout: LIMIT }, async () => {
     assert.deepEqual(texts, [TEXT, TEXT]);
   });
 });
+
+it("two text edits on a page never write each other's words", { timeout: LIMIT }, async () => {
+  const script = `const pdf = await Document.create();
+const first = await pdf.insertBlankPage({ height: 200, width: 300 });
+await first.drawText(null, { font: "Helvetica", fontSize: 14, text: "Dear all", x: 20, y: 88 });
+await first.drawText(null, { font: "Helvetica", fontSize: 14, text: "Sale", x: 20, y: 120 });`;
+  await onTool(async (page) => {
+    await page.give("letter.pdf", script);
+    await edit(page, "letter.pdf");
+    await retype(page, 0, "Dear all", "Dear everyone");
+    await pick(page, 1);
+    assert.deepEqual(await page.settled(TYPED, ["Sale"]), ["Sale"]);
+    // Its letters then reach up, over the other's.
+    await page.fill("Size, points", "90");
+    assert.equal(await page.settled(BLOCKED, true), true);
+    await pick(page, 0, { x: 0.9, y: 0.5 });
+    assert.equal(await page.settled(`(${WHY}).includes("covers this paragraph")`, true), true);
+    await pick(page, 1);
+    await page.fill("Size, points", "20");
+    assert.equal(await page.settled(BLOCKED, false), false);
+    await apply(page);
+    const texts = ((await page.read("letter.pdf", READ)) as unknown[][]).map(([text]) => text);
+    assert.deepEqual(texts, ["Dear everyone", "Sale"]);
+  });
+});
+
+it("a typed character written in a font the paragraph already had elsewhere is reported", {
+  timeout: LIMIT,
+}, async () => {
+  await onTool(async (page) => {
+    await editFox(page);
+    // The font has no y and no z.
+    for (const index of PLACES.keys()) {
+      await retype(page, index, TEXT, `${TEXT} z`);
+    }
+    await apply(page);
+    await retype(page, 0, `${TEXT} z`, `${TEXT} zz`);
+    await retype(page, 1, `${TEXT} z`, "The quick brown foxy jumps z");
+    // The other z is beside one in the font that has it.
+    assert.deepEqual(await page.settled(FONT_CHANGED, [false, true]), [false, true]);
+    await apply(page);
+    const spans = ((await page.read("fox.pdf", SPANS)) as string[][]).map(([text = "", font]) => [text.trim(), font]);
+    assert.deepEqual(
+      spans.filter(([, font]) => font === "Helvetica"),
+      [
+        ["zz", "Helvetica"],
+        ["y", "Helvetica"],
+        ["z", "Helvetica"],
+      ],
+    );
+  });
+});
+
+it("a paragraph over the page edge can be edited", { timeout: LIMIT }, async () => {
+  const content = "BT /F 10 Tf 48 100 Td (Left) Tj ET BT /F 10 Tf 100 194 Td (Upper) Tj ET";
+  const script = raw(
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /CropBox [50 0 250 200] /Resources << /Font << /F 4 0 R >> >> /Contents 5 0 R >>",
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+    `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
+  );
+  await onTool(async (page) => {
+    await page.give("edge.pdf", script);
+    await edit(page, "edge.pdf");
+    await retype(page, 0, "Left", "Lift");
+    await retype(page, 1, "Upper", "Up");
+    assert.equal(await page.settled(`${ROWS}.length`, 2), 2);
+    await apply(page);
+    const read = (await page.read("edge.pdf", READ)) as unknown[][];
+    // Left stays 2 points before the edge, at 50.
+    assert.deepEqual(
+      read.map(([text, x]) => [text, x]),
+      [
+        ["Lift", -2],
+        ["Up", 50],
+      ],
+    );
+  });
+});

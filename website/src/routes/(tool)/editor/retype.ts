@@ -1,7 +1,7 @@
 // The text a page has already, and what is typed in its place. Places are in points from the top-left of the page as its
 // PDF displays it.
 import type { ResizeBox } from "@ui-sdk/core";
-import type { Document, TextSpan } from "starlightpdf";
+import type { Block, Document, Page, TextSpan } from "starlightpdf";
 import { openSource, type PdfSource } from "../desk/source.ts";
 import { failedWith, loadLibrary, plainly } from "../library.ts";
 import { named } from "../tools/characters.ts";
@@ -28,6 +28,7 @@ export const NO_TEXT: PageText = { paragraphs: [], spans: [], why: "The page has
 
 const SPACES = /\s+/gu;
 const REFUSED = "This paragraph cannot be edited";
+const COVERED = "Another edit now covers this paragraph";
 
 /** What `act` gives for a copy of `source`. */
 async function inCopy<Value>(source: PdfSource, act: (pdf: Document) => Promise<Value>): Promise<Value> {
@@ -100,48 +101,91 @@ export async function readFont(file: File): Promise<AddedFont> {
   }
 }
 
-/** `retypes`, of one page, from its last paragraph up: one that grows, along its line or down, meets none still to be found. */
-export function upwards<Its extends Pick<Retype, "at">>(retypes: readonly Its[]): Its[] {
-  return retypes.toSorted((one, other) => other.at - one.at);
+async function charactersOf(page: Page): Promise<Block[]> {
+  return await Array.fromAsync(page.blocks({ unit: "Character" }));
 }
 
-/** Has a paragraph of the page at `index` of `pdf` say and look as `retype` does. */
-export async function retypeOn(pdf: Document, index: number, retype: Retype): Promise<void> {
-  const { box, color, fallback, font, fontSize, text } = retype;
+/** The texts of those of `characters` in `box`. */
+function textIn(characters: readonly Block[], box: ResizeBox): string {
+  return JSON.stringify(characters.filter((character) => isIn(character, box)).map(({ text }) => text));
+}
+
+/**
+ * Has a paragraph of the page at `index` of `pdf`, which shows `characters`, say and look as `retype` does; gives whether
+ * its fallback font is used.
+ */
+async function retypeOn(
+  pdf: Document,
+  index: number,
+  { box, color, fallback, font, fontSize, text }: Retype,
+  characters: readonly Block[],
+): Promise<boolean> {
+  // The library takes no place left of the page or above it.
+  const area = {
+    height: box.height + Math.min(box.y, 0),
+    width: box.width + Math.min(box.x, 0),
+    x: Math.max(box.x, 0),
+    y: Math.max(box.y, 0),
+  };
+  if (textIn(characters, area) !== textIn(characters, box)) {
+    throw new Error("Part of it is off the page");
+  }
   if (font?.file) {
     const { Source } = await loadLibrary();
     await pdf.addFont(await Source.fromBlob(font.file.blob));
   }
-  await (await pdf.page({ index })).editText({
-    ...box,
-    fallback: [fallback],
+  const page = await pdf.page({ index });
+  const options = {
+    ...area,
     text,
     ...(color !== undefined && { color }),
     ...(font !== undefined && { font: font.name }),
     ...(fontSize !== undefined && { fontSize }),
-  });
+  };
+  try {
+    await page.editText(options);
+    return false;
+  } catch {
+    // What fails for more than a character its font lacks fails again.
+    await page.editText({ ...options, fallback: [fallback] });
+    return true;
+  }
 }
 
-/** As `retypeOn`, for all `retypes`; gives why the library refuses any, by the numbers of their paragraphs. */
-export async function retypeAll(
-  pdf: Document,
-  index: number,
-  retypes: readonly Retype[],
-): Promise<ReadonlyMap<number, unknown>> {
+/** What came of retyping paragraphs of a page, by their numbers. */
+interface Retyped {
+  /** Those with a character in their fallback font. */
+  readonly fallen: ReadonlySet<number>;
+  /** Why the others stay as they were. */
+  readonly refused: ReadonlyMap<number, unknown>;
+}
+
+/** As `retypeOn`, for all `retypes`, from the page's last paragraph up; one that another has grown over is refused. */
+export async function retypeAll(pdf: Document, index: number, retypes: readonly Retype[]): Promise<Retyped> {
+  const page = await pdf.page({ index });
+  const before = await charactersOf(page);
+  const fallen = new Set<number>();
   const refused = new Map<number, unknown>();
-  for (const retype of upwards(retypes)) {
+  for (const [turn, retype] of retypes.toSorted((one, other) => other.at - one.at).entries()) {
+    const { at, box } = retype;
     try {
-      await retypeOn(pdf, index, retype);
+      const now = turn === 0 ? before : await charactersOf(page);
+      if (textIn(now, box) !== textIn(before, box)) {
+        throw new Error(COVERED);
+      }
+      if (await retypeOn(pdf, index, retype, now)) {
+        fallen.add(at);
+      }
     } catch (error) {
-      refused.set(retype.at, error);
+      refused.set(at, error);
     }
   }
-  return refused;
+  return { fallen, refused };
 }
 
 /** What came of trying to retype a paragraph. */
 export interface Tried {
-  /** The fonts in it that were not. */
+  /** The fonts that characters went to from another. */
   readonly fonts: readonly string[];
   /** Why the library refuses it; null if it does not. */
   readonly problem: string | null;
@@ -155,15 +199,14 @@ export async function whyFixed(
 ): Promise<string | null> {
   try {
     return await inCopy(source, async (pdf) => {
-      let others = -lettersIn(text);
-      for await (const character of (await pdf.page({ index })).blocks({ unit: "Character" })) {
-        others += isIn(character, box) ? lettersIn(character.text) : 0;
-      }
-      if (others > 0) {
+      const characters = await charactersOf(await pdf.page({ index }));
+      const own = characters.filter((character) => isIn(character, box));
+      if (lettersIn(own.map((character) => character.text).join("")) > lettersIn(text)) {
         return `${REFUSED}: other text overlaps it.`;
       }
       // The fallback has the letter if its own font does not.
-      await retypeOn(pdf, index, { at, box, fallback: "Helvetica", kind: "retype", text: `x${text}` });
+      const retype = { at, box, fallback: "Helvetica", kind: "retype", text: `x${text}` } as const;
+      await retypeOn(pdf, index, retype, characters);
       return null;
     });
   } catch (error) {
@@ -181,7 +224,7 @@ async function lackedBy(
   async function fails(count: number): Promise<boolean> {
     const start = { at, box, fallback, kind, text: characters.slice(0, count).join(""), ...(font && { font }) };
     // One that succeeds changes the copy.
-    return (await inCopy(source, async (pdf) => retypeAll(pdf, index, [start]))).size > 0;
+    return (await inCopy(source, async (pdf) => retypeAll(pdf, index, [start]))).refused.size > 0;
   }
   let [taken, refused] = [0, characters.length];
   if (!(await fails(refused))) {
@@ -206,18 +249,6 @@ async function problemWith(error: unknown, source: PdfSource, index: number, ret
     : `The fonts do not have ${named([lacked])}: choose a font file that does`;
 }
 
-/** The fonts, by name, that show more of `after` than of `before`, but nothing of `before` in `box`. */
-function newFonts(before: readonly TextSpan[], after: readonly TextSpan[], box: ResizeBox): string[] {
-  const more = new Map<string, number>();
-  for (const [spans, sign] of [[before, -1] as const, [after, 1] as const]) {
-    for (const { font, text } of spans) {
-      more.set(font, (more.get(font) ?? 0) + sign * lettersIn(text));
-    }
-  }
-  const own = new Set(before.filter((span) => isIn(span, box)).map(({ font }) => font));
-  return [...more].filter(([font, count]) => count > 0 && !own.has(font)).map(([font]) => plainName(font));
-}
-
 /** What comes of all `retypes` in a copy of a page of `source`, by the numbers of their paragraphs. */
 export async function tryRetypes(
   source: PdfSource,
@@ -226,17 +257,18 @@ export async function tryRetypes(
 ): Promise<ReadonlyMap<number, Tried>> {
   try {
     return await inCopy(source, async (pdf) => {
-      const page = await pdf.page({ index });
+      const spans = await Array.fromAsync((await pdf.page({ index })).text());
+      const { fallen, refused } = await retypeAll(pdf, index, retypes);
       const tried = new Map<number, Tried>();
-      let before = await Array.fromAsync(page.text());
-      for (const retype of upwards(retypes)) {
-        const refused = await retypeAll(pdf, index, [retype]);
-        const after = await Array.fromAsync(page.text());
-        tried.set(retype.at, {
-          fonts: newFonts(before, after, retype.box),
-          problem: refused.size > 0 ? await problemWith(refused.get(retype.at), source, index, retype) : null,
-        });
-        before = after;
+      for (const retype of retypes) {
+        const { at, box, fallback, font } = retype;
+        if (refused.has(at)) {
+          tried.set(at, { fonts: [], problem: await problemWith(refused.get(at), source, index, retype) });
+        } else {
+          const picked = font && spans.some((span) => isIn(span, box) && span.font !== font.name);
+          const fonts = [...(picked ? [font.name] : []), ...(fallen.has(at) ? [fallback] : [])];
+          tried.set(at, { fonts, problem: null });
+        }
       }
       return tried;
     });

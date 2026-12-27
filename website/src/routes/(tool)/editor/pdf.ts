@@ -11,7 +11,7 @@ import { fill } from "./fields.ts";
 import { boundsOf, hull, near, type Point, turnedBox } from "./geometry.ts";
 import { addressOf } from "./links.ts";
 import { amend, type NoteChange } from "./notes.ts";
-import { retypeOn, upwards } from "./retype.ts";
+import { retypeAll } from "./retype.ts";
 import type { Listed } from "./session.svelte.ts";
 
 /** How a JPEG (ISO/IEC 10918-1, B.1.1.3) and a PNG (ISO/IEC 15948:2004, 5.2) start. */
@@ -324,10 +324,12 @@ export async function applied(
     }
     // Before what is redacted, as a mark is over what the page showed.
     const retypes = edits.filter((edit): edit is ListedOf<"retype"> => edit.kind === "retype");
-    for (const edit of upwards(retypes)) {
-      await inFile(`${name}, page ${edit.index + 1}, ${edit.name.toLowerCase()}`, async () =>
-        retypeOn(pdf, edit.index, edit),
-      );
+    for (const [index, here] of Map.groupBy(retypes, (edit) => edit.index)) {
+      const page = `${name}, page ${index + 1}`;
+      const { refused } = await inFile(page, async () => retypeAll(pdf, index, here));
+      for (const edit of here.filter(({ at }) => refused.has(at))) {
+        await inFile(`${page}, ${edit.name.toLowerCase()}`, async () => Promise.reject(refused.get(edit.at)));
+      }
     }
     await each(edits.filter(isDrawn), draw);
     for (const work of redactions) {
