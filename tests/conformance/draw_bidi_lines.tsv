@@ -15,8 +15,10 @@ draw_text	-	add=tests/corpus/shape/bidi.ttf	text=\u05e9	font=SLBidi-Regular	font
 # P1: of each paragraph by its own direction
 draw_text	-	add=tests/corpus/shape/bidi.ttf	text=a\n\u05e9	font=SLBidi-Regular	font_size=10	x=10	y=50	width=60	read=blocks	U+0061 10 50 3 10;U+05E9 62 62 8 10
 draw_text	-	add=tests/corpus/shape/bidi.ttf	text=a\n\u05e9	font=SLBidi-Regular	font_size=10	x=10	y=50	width=60	align=End	read=blocks	U+0061 67 50 3 10;U+05E9 10 62 8 10
-# A line wider than width starts at the left edge, as with End in a left-to-right paragraph
-draw_text	-	add=tests/corpus/shape/bidi.ttf	text=\u05e9\u05dc\u05d5\u05dd	font=SLBidi-Regular	font_size=10	x=10	y=50	width=20	read=blocks	U+05DD 10 50 10 10;U+05D5 20 50 2 10;U+05DC 22 50 9 10;U+05E9 31 50 8 10
+# A line wider than width keeps its right edge at that of the box, 30, whatever align is, the mirror image of a left-to-right one
+draw_text	-	add=tests/corpus/shape/bidi.ttf	text=\u05e9\u05dc\u05d5\u05dd	font=SLBidi-Regular	font_size=10	x=10	y=50	width=20	read=blocks	U+05DD 1 50 10 10;U+05D5 11 50 2 10;U+05DC 13 50 9 10;U+05E9 22 50 8 10
+draw_text	-	add=tests/corpus/shape/bidi.ttf	text=\u05e9\u05dc\u05d5\u05dd	font=SLBidi-Regular	font_size=10	x=10	y=50	width=20	align=End	read=blocks	U+05DD 1 50 10 10;U+05D5 11 50 2 10;U+05DC 13 50 9 10;U+05E9 22 50 8 10
+draw_text	-	add=tests/corpus/shape/bidi.ttf	text=\u05e9\u05dc\u05d5\u05dd	font=SLBidi-Regular	font_size=10	x=10	y=50	width=20	align=Center	read=blocks	U+05DD 1 50 10 10;U+05D5 11 50 2 10;U+05DC 13 50 9 10;U+05E9 22 50 8 10
 # 3.4: lines break in reading order: the first word and U+05DC U+05D5, 42.5, fit 45, not with U+05E9, which the next line shows
 draw_text	-	add=tests/corpus/shape/bidi.ttf	text=\u05e9\u05dc\u05d5\u05dd \u05dc\u05d5 \u05e9	font=SLBidi-Regular	font_size=10	x=10	y=50	width=45	read=blocks	U+05D5 12.5 50 2 10;U+05DC 14.5 50 9 10;U+0020 23.5 50 2.5 10;U+05DD 26 50 10 10;U+05D5 36 50 2 10;U+05DC 38 50 9 10;U+05E9 47 50 8 10;U+05E9 47 62 8 10
 # Each line is ordered on its own: abc 123 is one left-to-right run, but U+05E9 abc, 22.5, fits 30 and with 123 is 38.5
