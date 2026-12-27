@@ -1,7 +1,7 @@
 //! What an edit makes of the operators that show text (ISO 32000-2:2020, 9.4.3).
 
 use crate::PdfError;
-use crate::render::edit::tokens::Growth;
+use crate::render::edit::tokens::{Growth, Source};
 use crate::render::edit::view::Mark;
 use crate::render::geometry::Point;
 use crate::render::grouping::{push, sort};
@@ -13,6 +13,10 @@ use crate::store::Held;
 pub(super) struct Placed {
     /// How much larger than the operator's it is.
     pub factor: Growth,
+    /// The glyph it shows again or, new, looks as.
+    pub glyph: usize,
+    /// The line of its paragraph it is on.
+    pub line: usize,
     /// The code.
     pub mark: Mark,
     /// The first glyph of those shown after it; it itself may be past its operator's last.
@@ -23,6 +27,10 @@ pub(super) struct Placed {
     pub recolored: bool,
     /// The operator whose state it takes, and among whose codes it is shown.
     pub show: usize,
+    /// Where it comes from.
+    pub source: Source,
+    /// Whether it is a space.
+    pub space: bool,
     /// Its place among those before the same glyph.
     pub turn: usize,
 }

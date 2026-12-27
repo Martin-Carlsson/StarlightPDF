@@ -2,6 +2,7 @@
 //! written with what changes, staged and set at once (ISO 32000-2:2020, 9.4).
 
 mod change;
+mod follow;
 mod fonts;
 mod frame;
 mod host;
@@ -29,6 +30,7 @@ use crate::progress::Progress;
 use crate::render::characters::recorded;
 use crate::render::data::wide;
 use crate::render::edit::change::{Change, compared, inside, replacing, selected};
+use crate::render::edit::follow::followed;
 use crate::render::edit::fonts::Fonts;
 use crate::render::edit::plan::Plan;
 use crate::render::edit::request::Request;
@@ -223,8 +225,9 @@ fn made<'request>(
         run,
         (view.origins, &whole),
         (id, request, &mut used.ids),
-        (stage, held),
-    )
+        (&mut *stage, held),
+    )?;
+    followed(job, view, (id, request, &whole), (stage, held))
 }
 
 /// The pace of a replacement doing at most `work` in `bounds` on the page after `done` of `total`,

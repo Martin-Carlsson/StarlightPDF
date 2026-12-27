@@ -170,7 +170,7 @@ impl Font {
     }
 
     /// How far below and above the baseline its characters' boxes reach, [`EM`] units an em.
-    fn reach(&self) -> [i128; 2] {
+    pub(crate) fn reach(&self) -> [i128; 2] {
         match self.face {
             Face::Added(ref added) => added.file().reach().map(i128::from),
             Face::Standard(ref metrics) => [metrics.bottom, metrics.top],

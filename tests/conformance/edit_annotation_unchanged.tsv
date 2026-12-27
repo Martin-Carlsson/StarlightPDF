@@ -1,0 +1,9 @@
+# operation	arguments	expected
+# edit_text as edit_text.tsv says. An annotation none of whose characters the edit kept, one over no edited text and one of another kind stay as they were
+# hen replaces quick, 38 to 59, and moves brown, from 62, by 7: a highlight over quick, an underline over jumps below and a rectangle over brown, each 1 beyond
+#   its word on each side
+edit_text	-	add=tests/corpus/edit/fox.ttf	font=SLFox-Regular	font_size=10	x=20	y=20	text=The quick brown	then	add=tests/corpus/edit/fox.ttf	font=SLFox-Regular	font_size=10	x=20	y=60	text=jumps	annotate	add=Highlight	x=37	y=19	width=23	height=12	then	add=Underline	x=19	y=59	width=26	height=12	then	add=Rectangle	x=61	y=19	width=27	height=12	edit	x=38	y=20	width=21	height=10	text=hen	read=info	Highlight 37,19,23,12|author=|color=#ffff00|contents=|icon=|line_ending=Plain|modified=|name=|opacity=1|path=|popup=false|quads=37,19,60,19,37,31,60,31|target=;Underline 19,59,26,12|author=|color=#ff0000|contents=|icon=|line_ending=Plain|modified=|name=|opacity=1|path=|popup=false|quads=19,59,45,59,19,71,45,71|target=;Rectangle 61,19,27,12|author=|color=#ff0000|contents=|icon=|line_ending=Plain|modified=|name=|opacity=1|path=|popup=false|quads=|target=
+# annotations-odd.pdf, made by tests/corpus-generators/edit_annotations.py: 12.5.6.10: QuadPoints are 8 numbers each, not the 6 of this one over brown
+edit_text	tests/corpus/edit/annotations-odd.pdf	x=38	y=20	width=21	height=10	text=fox	read=object	at=Pages/Kids/0/Annots/0/Rect,Pages/Kids/0/Annots/0/QuadPoints	[62 170 87 180] [62 180 87 180 62 170]
+# An edit that changes no text
+edit_text	-	add=tests/corpus/edit/fox.ttf	font=SLFox-Regular	font_size=10	x=20	y=20	text=The brown	annotate	add=Highlight	x=37	y=19	width=27	height=12	edit	x=20	y=20	width=43	height=10	text=The brown	read=info	Highlight 37,19,27,12|author=|color=#ffff00|contents=|icon=|line_ending=Plain|modified=|name=|opacity=1|path=|popup=false|quads=37,19,64,19,37,31,64,31|target=

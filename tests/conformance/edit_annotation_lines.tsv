@@ -1,0 +1,7 @@
+# operation	arguments	expected
+# edit_text as edit_text.tsv says. Covered words on two lines have a quadrilateral on each (ISO 32000-2:2020, 12.5.6.10)
+# The quick brown, 67 wide, over fox jumps, lines 12 apart. After fox and a space, 16, The ends at 51 and quick is from 54 to 75; brown would end at
+#   103, past 87, so begins the next line, where with fox it is 41, and jumps, 24 more and a space, does not fit
+edit_text	-	add=tests/corpus/edit/fox.ttf	font=SLFox-Regular	font_size=10	x=20	y=20	text=The quick brown\nfox jumps	annotate	add=Highlight	x=38	y=20	width=49	height=10	edit	x=20	y=20	width=15	height=10	text=fox The	read=info	Highlight 20,20,55,22|author=|color=#ffff00|contents=|icon=|line_ending=Plain|modified=|name=|opacity=1|path=|popup=false|quads=54,20,75,20,54,30,75,30,20,32,45,32,20,42,45,42|target=
+# One quadrilateral over brown of two paragraphs, 40 apart, the first edited: brown goes from 38 to 55 there and stays below
+edit_text	-	add=tests/corpus/edit/fox.ttf	font=SLFox-Regular	font_size=10	x=20	y=20	text=The brown	then	add=tests/corpus/edit/fox.ttf	font=SLFox-Regular	font_size=10	x=20	y=60	text=The brown	annotate	add=Highlight	x=37	y=18	width=27	height=54	edit	x=20	y=20	width=15	height=10	text=The hen	read=info	Highlight 38,20,42,50|author=|color=#ffff00|contents=|icon=|line_ending=Plain|modified=|name=|opacity=1|path=|popup=false|quads=55,20,80,20,55,30,80,30,38,60,63,60,38,70,63,70|target=
