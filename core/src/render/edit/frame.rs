@@ -168,15 +168,13 @@ impl<'page> Frame<'page> {
             places.extend(places.len()..own.len());
             return Ok(places);
         }
+        let base = own.first().map_or(self.level, |token| token.base);
         let (mut text, mut levels) = (Vec::new(), Vec::new());
         scratch.reserve(&mut text, own.len(), operation)?;
         scratch.reserve(&mut levels, own.len(), operation)?;
         text.extend(own.iter().map(|token| token.character));
-        levels.extend(
-            own.iter()
-                .map(|token| Some(token.level.unwrap_or(self.level))),
-        );
-        let mut places = order(job.objects, scratch, &text, &mut levels, self.level)?;
+        levels.extend(own.iter().map(|token| Some(token.level.unwrap_or(base))));
+        let mut places = order(job.objects, scratch, &text, &mut levels, base)?;
         if self.is_leftward() {
             places.reverse();
         }
@@ -315,24 +313,31 @@ impl<'page> Frame<'page> {
         }
         let mut scratch = held.hold(0, job.objects.operation())?;
         let places = self.arranged(job, &mut scratch, (tokens, &row, number))?;
+        // How wide the spaces are that end a line read the other way than the frame, and so are before its start.
+        let mut hang = NONE;
         if self.mixed {
             let own = tokens.get(from..row.to).unwrap_or_default();
             if kept > 0 {
                 row.kept = self.matching(own, &places, number);
             }
             let mut pen = row.start;
+            let mut opened = row.kept > 0;
             for (at, &shown) in places.iter().enumerate() {
                 job.spend(1)?;
                 let Some(token) = own.get(shown) else {
                     continue;
                 };
-                let [_, reached] = self.step(token, (at < row.kept, false), &mut pen);
+                let [begins, reached] = self.step(token, (at < row.kept, false), &mut pen);
                 if from.saturating_add(shown) < row.text {
-                    row.end = reached;
+                    if !opened {
+                        (hang, opened) = (begins.minus(row.start), true);
+                    }
+                    row.end = reached.minus(hang);
                 }
             }
         }
         self.fit(&mut row, (tokens, &places), wrapped);
+        row.start = row.start.minus(hang);
         Ok((row, next))
     }
 
