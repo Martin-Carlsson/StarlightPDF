@@ -253,7 +253,7 @@ def draw_text(
 | `font_size`   | number                                                 | 12                | Points; 0 or more.                                                                                      |
 | `line_height` | number                                                 | 1.2 × `font_size` | Points from one line to the next; 0 or more.                                                            |
 | `align`       | [`Align`](/docs/reference/types#align)                 | `Start`           | Where lines go in `width`.                                                                              |
-| `direction`   | [`TextDirection`](/docs/reference/types#textdirection) | `Auto`            | `Auto` or `LeftToRight`.                                                                                |
+| `direction`   | [`TextDirection`](/docs/reference/types#textdirection) | `Auto`            | Direction of each paragraph, the text between line feeds; not `Vertical`.                               |
 | `color`       | string                                                 | black             | Color of the text.                                                                                      |
 | `opacity`     | number                                                 | 1                 | 0 to 1.                                                                                                 |
 
@@ -264,14 +264,19 @@ A line breaks at each line feed and, with `width`, at the last space that fits, 
 `x`. `Justify` widens the spaces of each wrapped line to fill `width`, but not of a paragraph's last line; without
 `width` it is `Start`.
 
+Each line is ordered by [UAX #9](https://www.unicode.org/reports/tr9/). `Auto` takes a paragraph's direction from its
+first strong character; `LeftToRight` and `RightToLeft` set only that: `abc` runs left to right under either. A
+right-to-left paragraph is aligned in mirror image: `Start` is the right edge, `End` the left, and a line wider than
+`width` extends past the left. Where text runs right to left, a bracket shows its mirror image and reads back as typed.
+
 Fails with:
 
 - `InvalidArgument` for a color in another form, a number that is not finite, beyond ±1,000,000 or outside the range
   above, or a line that would start beyond ±1,000,000.
-- `NotImplemented` for a font neither added nor standard, a gradient, `direction` `RightToLeft` or `Vertical`, a right-to-left
-  character under `Auto`, or a `layer`.
-- `Unsupported` for a character none of the fonts has, such as a tab in a standard font, or of a script that needs
-  [shaping](#limits).
+- `NotImplemented` for a font neither added nor standard, a gradient, `direction` `Vertical`, a right-to-left
+  character of a script other than Hebrew and Arabic, such as Thaana, or a `layer`.
+- `Unsupported` for a character none of the fonts has, such as a tab or a mirrored bracket in a standard font, or of a
+  script that needs [its own shaping engine](#limits).
 - `CapabilityMissing` without the [rendering capability](/docs/installation#rendering).
 - `Malformed` for a damaged glyph or page, or one whose content ends inside a string, array, dictionary or inline image.
 
@@ -338,7 +343,7 @@ Fails with:
 - `InvalidArgument` for both `text` and `image` or neither, a page past the last, or a `margin` or `degrees` that is not
   finite.
 - `Cancelled` when `progress` cancels.
-- `NotImplemented` for an added font.
+- `NotImplemented` for an added font or a right-to-left character.
 - What `draw_text` fails with for text, and [`draw_image`](/docs/features/images) for an image.
 
 ### `Document.add_font`
@@ -393,7 +398,7 @@ def info(self) -> FontInfo
 Names are exact. An added font goes by its PostScript name, before a standard font of that name, and has the characters
 its Unicode `cmap` maps. Its OpenType tables kern the text, form ligatures, which read back as their characters, and
 place marks: the features `ccmp`, `locl`, `rlig`, `liga`, `clig`, `calt`, `kern`, `mark` and `mkmk` of the script's
-default language system.
+default language system. In Arabic, `isol`, `init`, `medi`, `fina` and `curs` too, which join its letters.
 
 A standard font has the characters of WinAnsiEncoding (ISO 32000-2:2020, Annex D). It is not embedded; the viewer
 supplies it:
@@ -406,11 +411,13 @@ supplies it:
 
 ## Limits
 
-- Gradients, `pattern`, `layer`, other fonts, stamps in an added font, and right-to-left and vertical text fail
-  `NotImplemented`.
-- Text in a standard font and right-to-left characters are not shaped. You cannot choose features; device and variation
-  adjustments are ignored, and a substitution that would not read back as the text in order is not made.
-- Characters of scripts that need their own shaping engine, such as the Indic scripts, Khmer, Myanmar and, under
-  `LeftToRight`, Arabic, fail `Unsupported`.
+- Gradients, `pattern`, `layer`, other fonts, vertical text, right-to-left scripts other than Hebrew and Arabic, and
+  stamps in an added font or with right-to-left characters fail `NotImplemented`.
+- Text in a standard font is not shaped. You cannot choose features; device and variation adjustments are ignored, and
+  a substitution that would not read back as the text in order is not made.
+- Characters of scripts that need their own shaping engine, such as the Indic scripts, Khmer, Myanmar, Syriac and N'Ko,
+  fail `Unsupported`.
+- `Justify` does not stretch Arabic letters.
+- A line whose direction is not [that of most of its letters](/docs/features/text) may read back in another order.
 - `Page.draw_barcode` and `Page.draw_chart` exist in Rust only and fail `NotImplemented`. See
   [Not yet implemented](/docs/reference/unimplemented).

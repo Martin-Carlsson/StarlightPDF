@@ -125,12 +125,12 @@ These operations work, but the listed values fail `NotImplemented`. Columns JS a
 |                              | `layer` set                                                                                                                                             | No     | No     |
 | `Page.draw_text`             | `font` or a `fallback` neither [added nor standard](/docs/features/drawing#fonts), such as `Symbol`, `ZapfDingbats` or a font the document already held | Yes    | Yes    |
 |                              | `color` a gradient                                                                                                                                      | Yes    | Yes    |
-|                              | `direction` `RightToLeft` or `Vertical`, or `Auto` with a right-to-left character                                                                       | Yes    | Yes    |
+|                              | `direction` `Vertical`; a right-to-left character of a script other than Hebrew and Arabic                                                              | Yes    | Yes    |
 |                              | `layer` set                                                                                                                                             | No     | No     |
 | `Page.edit_text`             | a `font`, `fallback` or `color` `Page.draw_text` fails it for                                                                                           | Yes    | Yes    |
-|                              | a right-to-left character in `text` or a paragraph edited; vertical writing on the page                                                                 | Yes    | Yes    |
+|                              | a new right-to-left character of a script other than Hebrew and Arabic; vertical writing on the page                                                    | Yes    | Yes    |
 | `Document.replace_text`      | with a match: a `fallback` `Page.draw_text` fails it for; a right-to-left character in `replacement` or its paragraph                                   | Yes    | Yes    |
-| `Document.stamp`             | `font` an added font; `font`, `color` or a character `Page.draw_text` fails it for                                                                      | Yes    | Yes    |
+| `Document.stamp`             | `font` an added font; a right-to-left character in `text`; `font`, `color` or a character `Page.draw_text` fails it for                                 | Yes    | Yes    |
 | `Document.split`             | `by` `Bookmarks` or `Size`                                                                                                                              | Yes    | Yes    |
 | `Document.prepare_signature` | `kind` `DocumentTimestamp`                                                                                                                              | Yes    | Yes    |
 | `PendingSignature.finalize`  | `private_key` without `signature`                                                                                                                       | Yes    | Yes    |

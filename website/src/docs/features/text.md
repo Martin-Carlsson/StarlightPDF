@@ -354,9 +354,15 @@ def edit_text(
 - **Look:** what the old and new text share at the start and at the end keeps its look. New characters take that of the
   first character they replace, else of the one before them, else after. An embedded subset font often has only the
   letters already used; name a `fallback` for others.
+- **Arabic:** a word with a new letter, or one that now joins otherwise, stays in its font only where that has codes
+  that read back as the presentation forms needed (U+FB50 to U+FDFF, U+FE70 to U+FEFF); else all of it goes to a
+  `fallback`, and with none the call fails `Unsupported`.
+- **Direction:** a paragraph with right-to-left characters is ordered as `draw_text` does under `Auto`, but stays at the
+  edges it had. A new bracket mirrored there needs an added `fallback`.
 - **Layout:** a paragraph of several lines wraps again between its edges, keeping its alignment, first-line indent and
-  baseline distance; one of a single line grows or shrinks from its start. Lines added go below the last; but for the
-  annotations below, nothing else on the page moves. Each paragraph in the box is edited on its own.
+  baseline distance; one of a single line grows or shrinks from its start, the right edge if it read right
+  to left. Lines added go below the last; but for the annotations below, nothing else on the page moves. Each paragraph
+  in the box is edited on its own.
 - **Content:** the text keeps its place in the paint order, its clipping path, layer and marked content. Tagged content
   whose text changed loses its `ActualText` and `E` (ISO 32000-2:2020, 14.9.4, 14.9.5), which would give the old words.
 - **Annotations:** links, highlights, underlines, squigglies, strikeouts and redaction marks stay on the characters they
@@ -372,11 +378,11 @@ Fails with:
 
 - `InvalidArgument` for a box that holds no character, a control character other than U+000A in `text`, a color in
   another form, or a number negative, not finite or beyond 1,000,000.
-- `NotImplemented` for a right-to-left character in `text` or a paragraph edited, vertical writing on the page, a font
-  neither added nor standard, or a gradient.
+- `NotImplemented` for a new right-to-left character of a script other than Hebrew and Arabic, vertical writing on the
+  page, a font neither added nor standard, or a gradient.
 - `Unsupported` for a new character that neither its font nor a `fallback` has or of a script that needs
-  [shaping](/docs/features/drawing#limits), text it cannot place again, such as of size 0, a paragraph to wrap again
-  two of whose lines share a baseline, and what `Page.blocks` fails so for.
+  [its own shaping engine](/docs/features/drawing#limits), text it cannot place again, such as of size 0, a paragraph to
+  wrap again two of whose lines share a baseline, and what `Page.blocks` fails so for.
 - `CapabilityMissing` without the [rendering capability](/docs/installation#rendering).
 - `LimitExceeded` past the [work limit](/docs/concepts/resource-limits), `BudgetExceeded` past the memory budget.
 - `Malformed` for a damaged page.
@@ -566,8 +572,8 @@ Fails with:
 
 ## Limits
 
-- Order comes from layout alone, not the structure tree or `ActualText`; a bracket mirrored in
-  right-to-left text stays as shown; hyphenated words stay split.
+- Order comes from layout alone, not the structure tree or `ActualText`; a bracket mirrored in right-to-left text reads
+  as its font maps it, as typed or as shown; hyphenated words stay split.
 - Vertical writing fails `Unsupported`.
 - Text in a predefined CMap other than Identity that you did not [supply](/docs/features/open), and what follows it on
   the line, is left out with a warning.
