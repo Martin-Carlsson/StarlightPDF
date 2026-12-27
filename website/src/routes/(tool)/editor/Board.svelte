@@ -63,6 +63,7 @@ const whole = $derived.by(() => {
 });
 const edits = $derived(new Map(session.shown.map((edit) => [edit.id, edit])));
 const held = $derived(new Map(session.held.map((one) => [one.id, one])));
+const paragraphs = $derived(new Map(session.paragraphs.map((paragraph) => [paragraph.id, paragraph])));
 /** What cannot be told from what it lies on, or is thinner than a pointer is exact, in points. */
 const THIN = 6;
 let failed = $state.raw<{ readonly page: PageRef; readonly why: string } | null>(null);
@@ -124,12 +125,16 @@ function struck({ height, width, x, y }: ResizeBox): string {
 }
 
 function nameOf(id: string): string {
+  const paragraph = paragraphs.get(id);
+  if (paragraph) {
+    return paragraph.says || "Emptied";
+  }
   return session.mode === "crop" ? "Crop" : (edits.get(id)?.name ?? held.get(id)?.name ?? "New box");
 }
 
-/** Whether `id` stays where it is: it is on words of the page, or in the file already. */
+/** Whether `id` stays where it is: it is on text of the page, or in the file already. */
 function isFixed(id: string): boolean {
-  return held.has(id) || edits.get(id)?.kind === "marking";
+  return held.has(id) || paragraphs.has(id) || edits.get(id)?.kind === "marking";
 }
 
 /** What tells the look of `id`; `draft` is the key of what is being drawn. */
@@ -139,6 +144,9 @@ function kindOf(id: string, draft: string | null): string {
   }
   if (id === draft) {
     return session.mode === "redact" ? "box" : "draft";
+  }
+  if (paragraphs.has(id)) {
+    return "paragraph";
   }
   return held.has(id) ? "held" : (edits.get(id)?.kind ?? "box");
 }
@@ -183,7 +191,7 @@ function restarted(_page: PageRef, _whole: Size | null): () => void {
   class="board select-none"
   hidden={failure !== null}
   {controller}
-  drawing={!(session.mode === "hand" || session.mode === "forms" || (session.mode === "crop" && sheet === null))}
+  drawing={!(["forms", "hand", "retype"].includes(session.mode) || (session.mode === "crop" && sheet === null))}
   draws={session.mode === "crop" ? (Object.keys(session.boxes)[0] ?? null) : null}
   {size}
   label={nameOf}
@@ -202,10 +210,15 @@ function restarted(_page: PageRef, _whole: Size | null): () => void {
   }}
   onNudge={(id: string, by: Point, shift: boolean) => session.nudge(id, by.x + by.y, shift)}
   {onOpen}
-  onPress={(id: string) => session.mode === "forms" && onOpen(id)}
+  onPress={(id: string) => (session.mode === "forms" || paragraphs.has(id)) && onOpen(id)}
   onTap={(at: Point) => session.tap(at)}
   selected={session.selected}
-  onSelectedChange={(selected: string | null) => {
+  onSelectedChange={(selected: string | null, details: ChangeDetails) => {
+    if (details.reason === "focus-in" && selected !== null && paragraphs.has(selected)) {
+      // It is only pointed at.
+      details.cancel();
+      return;
+    }
     session.selected = selected;
     session.marked = null;
   }}
@@ -236,6 +249,7 @@ function restarted(_page: PageRef, _whole: Size | null): () => void {
           {page}
           pixels={scale === 0 ? 0 : (Math.max(size.width, size.height) / scale) * devicePixelRatio}
           {onBlurred}
+          retypes={session.retypesHere}
           {whole}
           onOutcome={(why) => {
             failed = why === null ? null : { page, why };
@@ -273,6 +287,7 @@ function restarted(_page: PageRef, _whole: Size | null): () => void {
           aria-label={nameOf(id)}
           data-all={session.mode === "crop" && sameSize(box, size) ? "" : undefined}
           data-kind={kind}
+          data-paragraph={paragraphs.has(id) ? "" : undefined}
           data-problem={edit && session.problemOf(edit) !== null ? "" : undefined}
           data-thin={Math.min(box.width, box.height) < THIN ? "" : undefined}
           x={box.x}

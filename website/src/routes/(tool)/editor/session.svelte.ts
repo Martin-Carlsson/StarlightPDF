@@ -1,5 +1,6 @@
 // What the editor shows and what is put on pages while it is open, until that is applied; and its own undo.
 import { announce, createUndoStack } from "@ui-sdk/core";
+import type { TextSpan } from "starlightpdf";
 import { desk } from "../desk/desk.svelte.ts";
 import { type DeskFile, type PageRef, pdfsOf, pristine, sizeOf } from "../desk/file.ts";
 import { counted } from "../desk/names.ts";
@@ -18,7 +19,9 @@ import {
   isDrawn,
   type MarkingLook,
   NOTE,
+  nearestTo,
   nounOf,
+  type RetypeContent,
   type ShapeLook,
   sameContent,
   type TextLook,
@@ -40,11 +43,22 @@ import {
 import { addressOf, movedTarget, targetOf } from "./links.ts";
 import { type NoteChange, readNotes, type SourceNote, type SourceNotes } from "./notes.ts";
 import { type PageWork, readMarks, readSheets, type SourceMarks } from "./pdf.ts";
+import {
+  fontAt,
+  NO_TEXT,
+  type PageText,
+  type Retype,
+  readText,
+  spansOf,
+  type Tried,
+  tryRetypes,
+  whyFixed,
+} from "./retype.ts";
 import { Shelf } from "./shelf.svelte.ts";
 import { type Layout, lackingIn, layOut } from "./typeset.ts";
 import { markedIn, NO_WORDS, type PageWords, rangeOf, readWords } from "./words.ts";
 
-export type Mode = "crop" | "draw" | "forms" | "hand" | "highlight" | "link" | "note" | "redact" | "text";
+export type Mode = "crop" | "draw" | "forms" | "hand" | "highlight" | "link" | "note" | "redact" | "retype" | "text";
 
 export type { Edit } from "./edits.ts";
 
@@ -86,6 +100,27 @@ export interface HeldNote extends Held {
 /** A field of the form of a file. */
 export interface HeldField extends Held {
   readonly field: SourceField;
+}
+
+/** A paragraph of the page shown. */
+interface HeldParagraph {
+  /** Its number on its page, from 0. */
+  readonly at: number;
+  readonly box: Edit["box"];
+  /** Of its edit too, which it has once something of it changed. */
+  readonly id: string;
+  /** What it says now. */
+  readonly says: string;
+  /** What it says in the file. */
+  readonly text: string;
+}
+
+/** What is typed in place of the paragraphs of a page. */
+interface RetypedPage {
+  /** What tells it from all other. */
+  readonly key: string;
+  readonly ref: PageRef & { readonly source: PdfSource };
+  readonly retypes: readonly Retype[];
 }
 
 /** How what is put on a page next looks. */
@@ -146,13 +181,21 @@ const LOOKS: Looks = {
   shape: { color: "#d92d20", fill: null, shape: "rectangle", width: 2 },
   text: { align: "Start", bold: false, color: "#000000", family: "Helvetica", italic: false, size: 12 },
 };
-/** What the tools put on a page. */
+/** What came of trying a `RetypedPage`. */
+interface TriedPage {
+  readonly key: string;
+  /** By the numbers of the paragraphs. */
+  readonly tried: ReadonlyMap<number, Tried>;
+}
+
+/** What the tools put on a page, or in place of what it has. */
 export const PUTS = {
   draw: "shape",
   highlight: "marking",
   link: "link",
   note: "note",
   redact: "box",
+  retype: "retype",
   text: "text",
 } as const satisfies Partial<Readonly<Record<Mode, Edit["kind"]>>>;
 /** Where edits are listed on their page, by kind; the others are between. */
@@ -196,6 +239,15 @@ function isBlank(content: Content): boolean {
 
 function wordsKey({ index, source }: PageRef): string {
   return `${source.id} ${index}`;
+}
+
+/** Of the same `source`, the same paragraph always. */
+function paragraphId({ id, source }: PageRef, at: number): string {
+  return `${id} ${source.id} paragraph ${at}`;
+}
+
+function isRetype(edit: Listed): edit is EditOf<"retype"> & Listed {
+  return edit.kind === "retype";
 }
 
 function refusalKey(id: string, value: string): string {
@@ -297,6 +349,15 @@ export class Session {
   readonly #forms = new Shelf<PdfSource, { readonly fields: readonly SourceField[]; readonly why: string | null }>();
   /** By source and page. */
   readonly #words = new Shelf<string, PageWords>();
+  /** By source and page. */
+  readonly #texts = new Shelf<string, PageText>();
+  /** Why the library refuses to edit paragraphs, by `id`; null for those it does not. */
+  #refusedTexts: ReadonlyMap<string, string | null> = $state.raw(new Map());
+  /** The try of a paragraph under way. */
+  #refusing: Promise<void> | null = null;
+  /** What came of what was typed in place of paragraphs when last tried, by the `id`s of their pages. */
+  #triedTexts: ReadonlyMap<string, TriedPage> = $state.raw(new Map());
+  #tryingText = false;
   /** By `layoutKey`. */
   readonly #layouts = new Shelf<string, Layout>();
   /** The last known of each text, by `id`, to show until the next is. */
@@ -329,10 +390,15 @@ export class Session {
       ),
     );
   });
-  /** What is put on the page shown, in the order it is applied: what is drawn, the boxes over it, then annotations. */
+  /** What is put on the page shown, in the order it is applied: its text, what is drawn, the boxes over it, then annotations. */
   readonly shown: readonly Listed[] = $derived.by(() => {
     const here = this.listed.filter(({ page }) => page === this.page).map((edit) => this.#laidOut(edit));
-    return [...here.filter(isDrawn), ...here.filter(({ kind }) => kind === "box"), ...here.filter(isAnnotation)];
+    return [
+      ...here.filter(isRetype),
+      ...here.filter(isDrawn),
+      ...here.filter(({ kind }) => kind === "box"),
+      ...here.filter(isAnnotation),
+    ];
   });
   /** How the page shown is to be cropped, if it is. */
   readonly crop: Listed | undefined = $derived(
@@ -346,7 +412,12 @@ export class Session {
   readonly boxes: Boxes = $derived.by(() => {
     const { crop, mode, ref, sheet } = this;
     if (mode !== "crop") {
-      return Object.fromEntries([...this.shown, ...this.held].map(({ box, id }) => [id, box]));
+      return Object.fromEntries(
+        [...this.paragraphs, ...this.shown.filter(({ kind }) => kind !== "retype"), ...this.held].map(({ box, id }) => [
+          id,
+          box,
+        ]),
+      );
     }
     return ref && sheet ? { [cropId(ref.id)]: shifted(crop?.box ?? shownOf(ref), { x: -sheet.x, y: -sheet.y }) } : {};
   });
@@ -417,6 +488,64 @@ export class Session {
   readonly wordsHere: PageWords | undefined = $derived(
     this.ref && (this.ref.source.kind === "pdf" ? this.#words.get(wordsKey(this.ref)) : NO_WORDS),
   );
+  /** The text of the page shown, null while it is not to be edited; undefined until it is read. */
+  readonly textHere: PageText | null | undefined = $derived.by(() => {
+    const { mode, ref } = this;
+    if (mode !== "retype" || !ref) {
+      return null;
+    }
+    return ref.source.kind === "pdf" ? this.#texts.get(wordsKey(ref)) : NO_TEXT;
+  });
+  /** The paragraphs of the page shown, while they can be edited. */
+  readonly paragraphs: readonly HeldParagraph[] = $derived.by(() => {
+    const { ref, textHere } = this;
+    if (!(ref && textHere)) {
+      return [];
+    }
+    const says = new Map(this.edits.flatMap((edit) => (edit.kind === "retype" ? [[edit.id, edit.text] as const] : [])));
+    const size: Size = ref.source.sizes[ref.index] ?? { height: 1, width: 1 };
+    return textHere.paragraphs.map(({ box, text }, at) => {
+      const id = paragraphId(ref, at);
+      return { at, box: turnedBox(box, size, ref.turns), id, says: says.get(id) ?? text, text };
+    });
+  });
+  /** The paragraph selected, once the library is known to edit it. */
+  readonly paragraph: HeldParagraph | undefined = $derived(
+    this.paragraphs.find(({ id }) => id === this.selected && this.#refusedTexts.get(id) === null),
+  );
+  /** How that looks in the file. */
+  readonly spans: readonly TextSpan[] = $derived(
+    this.paragraph && this.textHere ? spansOf(this.textHere, this.paragraph.at) : [],
+  );
+  /** By the `id`s of the pages. */
+  readonly #retyped: ReadonlyMap<string, RetypedPage> = $derived.by(() => {
+    const byPage = Map.groupBy(this.listed.filter(isRetype), ({ ref }) => ref);
+    return new Map(
+      [...byPage].flatMap(([ref, edits]) => {
+        const { source } = ref;
+        if (source.kind !== "pdf") {
+          return [];
+        }
+        const retypes = edits.map(({ at, box, color, fallback, font, fontSize, kind, text }) => ({
+          at,
+          box: turnedBox(box, sizeOf(ref), FULL_TURN - ref.turns),
+          fallback,
+          kind,
+          text,
+          ...(color !== undefined && { color }),
+          ...(font !== undefined && { font }),
+          ...(fontSize !== undefined && { fontSize }),
+        }));
+        return [[ref.id, { key: `${wordsKey(ref)} ${JSON.stringify(retypes)}`, ref: { ...ref, source }, retypes }]];
+      }),
+    );
+  });
+  /** What is typed in place of the paragraphs of the page shown, whatever its turns. */
+  readonly retypesHere: readonly Retype[] = $derived(this.#retyped.get(this.page)?.retypes ?? []);
+  /** The pages whose text is edited as was not tried yet. */
+  readonly #untriedTexts: readonly RetypedPage[] = $derived(
+    [...this.#retyped.values()].filter(({ key, ref }) => this.#triedTexts.get(ref.id)?.key !== key),
+  );
   /** What is filled in and not tried yet. */
   readonly #untried: readonly HeldField[] = $derived(
     this.fields.filter(
@@ -434,6 +563,9 @@ export class Session {
     const held = this.amended.find(({ problem }) => problem !== null);
     if (held) {
       return `${held.index === null ? "" : `Page ${held.index + 1}, `}${held.name}: ${held.problem}`;
+    }
+    if (this.#untriedTexts.length > 0) {
+      return "Checking the text";
     }
     return this.#untried.length > 0 ? "Checking what is filled in" : null;
   });
@@ -522,6 +654,9 @@ export class Session {
     if (source && ref && mode === "highlight") {
       this.#words.load(wordsKey(ref), async () => readWords(source, ref.index));
     }
+    if (source && ref && mode === "retype") {
+      this.#texts.load(wordsKey(ref), async () => readText(source, ref.index));
+    }
     const form = mode === "forms" && file ? pristine(file) : null;
     if (form) {
       this.#forms.load(form, async () =>
@@ -538,7 +673,21 @@ export class Session {
       }
     }
     this.#tryNext();
+    this.#tryNextText();
     this.#seek();
+  }
+
+  /** As `#tryNext`, what is typed in place of paragraphs, a page at a time. */
+  async #tryNextText(): Promise<void> {
+    const [next] = this.#untriedTexts;
+    if (next && !this.#tryingText) {
+      const { key, ref, retypes } = next;
+      this.#tryingText = true;
+      const tried = await tryRetypes(ref.source, ref.index, retypes);
+      this.#triedTexts = new Map([...this.#triedTexts, [ref.id, { key, tried }]]);
+      this.#tryingText = false;
+      await this.#tryNextText();
+    }
   }
 
   /** Tries what is filled in, a field at a time, so that only the last of what is typed fast is. */
@@ -612,6 +761,9 @@ export class Session {
       }
       return edit.text.trim() === "" ? "Type its text" : (this.#layouts.get(layoutKey(edit))?.why ?? null);
     }
+    if (edit.kind === "retype") {
+      return this.triedOf(edit)?.problem ?? null;
+    }
     if (edit.kind === "note") {
       return edit.text.trim() === "" ? "Type its text" : null;
     }
@@ -623,6 +775,12 @@ export class Session {
       return "why" in found ? found.why : null;
     }
     return null;
+  }
+
+  /** What came of the text of a paragraph; undefined until it is tried. */
+  triedOf({ at, page }: EditOf<"retype">): Tried | undefined {
+    const last = this.#triedTexts.get(page);
+    return last?.key === this.#retyped.get(page)?.key ? last?.tried.get(at) : undefined;
   }
 
   #notesIn(file: DeskFile): HeldNote[] {
@@ -744,7 +902,9 @@ export class Session {
 
   /** Takes up the tool that `kind` takes. */
   #takeUpFor(kind: Edit["kind"]): void {
-    if ((kind === "crop") !== (this.mode === "crop")) {
+    if (kind === "retype") {
+      this.use("retype");
+    } else if ((kind === "crop") !== (this.mode === "crop")) {
       this.use(kind === "crop" ? "crop" : "hand");
     }
   }
@@ -946,6 +1106,10 @@ export class Session {
       this.show(page);
     }
     this.#takeUpFor(kind);
+    if (kind === "retype") {
+      // To focus a paragraph does not select it.
+      this.selected = id;
+    }
     this.marked = null;
     this.wanted = id;
   }
@@ -969,12 +1133,53 @@ export class Session {
     announce(name);
   }
 
-  /** Selects an edit of the page shown and has it typed in, if it says anything. */
+  /** Selects an edit or a paragraph of the page shown and has it typed in, if it says anything. */
   open(id: string): void {
+    const paragraph = this.paragraphs.find((other) => other.id === id);
+    if (paragraph) {
+      this.selected = id;
+      this.said = "";
+      this.#openText(paragraph);
+      return;
+    }
     const edit = this.shown.find((other) => other.id === id);
     this.selected = id;
     if (edit && (edit.kind === "link" ? edit.leads === null : "text" in edit)) {
       this.asked = id;
+    }
+  }
+
+  /** Has a paragraph typed in if the library edits it, else says why not. */
+  async #openText(paragraph: HeldParagraph): Promise<void> {
+    const { id, says } = paragraph;
+    while (this.#refusing) {
+      await this.#refusing;
+    }
+    if (this.selected === id && !this.#refusedTexts.has(id)) {
+      this.#refusing = this.#tryParagraph(paragraph);
+      await this.#refusing;
+      this.#refusing = null;
+    }
+    const refused = this.#refusedTexts.get(id);
+    if (this.selected !== id) {
+      // Another was selected meanwhile.
+      return;
+    }
+    if (refused) {
+      this.said = refused;
+      return;
+    }
+    this.placed = new Set([...this.placed, "retype"]);
+    this.asked = id;
+    announce(`Editing ${says}`);
+  }
+
+  async #tryParagraph({ at, id, text }: HeldParagraph): Promise<void> {
+    const { ref, textHere } = this;
+    const box = textHere?.paragraphs[at]?.box;
+    if (ref?.source.kind === "pdf" && box) {
+      const refused = await whyFixed(ref.source, ref.index, { at, box, text });
+      this.#refusedTexts = new Map([...this.#refusedTexts, [id, refused]]);
     }
   }
 
@@ -1162,6 +1367,33 @@ export class Session {
     const [key = ""] = Object.keys(how);
     this.edits = this.edits.map((other) => (other.id === edit.id ? ({ ...other, ...how } as Edit) : other));
     this.#record(`${this.#nameOf(edit.id)} changed`, { at: edit.page, group: `${edit.id} ${key}` });
+  }
+
+  /** Has a paragraph say or look otherwise, as an edit while it does; changes of the same in a row are one step. */
+  retype({ at, box, id, text }: HeldParagraph, how: Partial<Omit<RetypeContent, "at" | "fallback" | "kind">>): void {
+    const { textHere } = this;
+    if (this.applying || !textHere || !this.paragraphs.some((paragraph) => paragraph.id === id)) {
+      // A font may be read only once it is gone.
+      return;
+    }
+    const [key = ""] = Object.keys(how);
+    const before = this.edits.find((edit) => edit.id === id && edit.kind === "retype") as EditOf<"retype"> | undefined;
+    const next = {
+      at,
+      box,
+      id,
+      kind: "retype",
+      page: this.page,
+      text,
+      turns: 0,
+      ...before,
+      ...how,
+      fallback: nearestTo(fontAt(spansOf(textHere, at), text, how.text ?? before?.text ?? text)),
+    } as EditOf<"retype">;
+    const same = next.text === text && (next.color ?? next.font ?? next.fontSize) === undefined;
+    const others = before ? this.edits : [...this.edits, next];
+    this.edits = others.flatMap((edit) => (edit.id === id ? (same ? [] : [next]) : [edit]));
+    this.#record("text edit changed", { group: `${id} ${key}` });
   }
 
   /** Has what is put there next look otherwise, and what is selected too if it is of that kind. */
