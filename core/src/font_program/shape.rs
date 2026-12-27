@@ -32,20 +32,6 @@ const FEATURES: [&[u8]; 9] = [
     b"ccmp", b"locl", b"rlig", b"liga", b"clig", b"calt", b"kern", b"mark", b"mkmk",
 ];
 
-/// The features that apply to Arabic text before [`FORMS`].
-const FIRST: [&[u8]; 2] = [b"ccmp", b"locl"];
-
-/// The features that give letters their forms, in the order they apply in.
-const FORMS: [(&[u8], Form); 4] = [
-    (b"isol", Form::Isolated),
-    (b"fina", Form::Final),
-    (b"medi", Form::Medial),
-    (b"init", Form::Initial),
-];
-
-/// The stage of the features after [`FORMS`].
-const LAST: usize = FORMS.len() + 1;
-
 /// The work of each character of a run.
 const LETTER_WORK: u64 = 8;
 
@@ -60,6 +46,19 @@ const RUN_WORK: u64 = 16;
 
 /// The work of looking a glyph up in a table.
 const SEARCH_WORK: u64 = 2;
+
+/// The features of GSUB that apply to Arabic text, in stages, and the form of the glyphs that each is for, none
+/// where for all.
+const STAGES: [(Option<Form>, &[&[u8]]); 8] = [
+    (None, &[b"ccmp", b"locl"]),
+    (Some(Form::Isolated), &[b"isol"]),
+    (Some(Form::Final), &[b"fina"]),
+    (Some(Form::Medial), &[b"medi"]),
+    (Some(Form::Initial), &[b"init"]),
+    (None, &[b"rlig"]),
+    (None, &[b"calt"]),
+    (None, &[b"liga", b"clig"]),
+];
 
 /// Why a table or lookup is not used.
 enum Flaw {
@@ -302,8 +301,10 @@ impl<'font> Shaper<'font> {
         }
         let mut found = [Vec::new(), Vec::new()];
         for (own, table) in found.iter_mut().zip(&self.tables) {
-            if let Some(lookups) = Flaw::sound(applied(objects, table.data, script))? {
-                let form = |stage: usize| Some(FORMS.get(stage.checked_sub(1)?)?.1);
+            if let Some(lookups) =
+                Flaw::sound(applied(objects, (table.data, table.places), script))?
+            {
+                let form = |stage: usize| STAGES.get(stage)?.0;
                 own.extend(
                     lookups
                         .into_iter()
@@ -828,14 +829,14 @@ impl<'font> Walk<'_, 'font> {
 }
 
 /// The lookups that apply to text of `script`, each after its stage, as [`staged`] gives, then in the order of
-/// the lookup list of the layout table `data`.
+/// the lookup list of the layout table `data`, GPOS where it `places`.
 ///
 /// # Errors
 ///
 /// [`Flaw::Damaged`] for a damaged table, [`Flaw::Failed`] out of work.
 fn applied(
     objects: Objects<'_>,
-    data: &[u8],
+    (data, places): (&[u8], bool),
     script: [u8; 4],
 ) -> Result<BTreeSet<(usize, u16)>, Flaw> {
     let mut found = BTreeSet::new();
@@ -878,7 +879,7 @@ fn applied(
             return Err(Flaw::Damaged);
         }
         let tag = named.get(record..record.saturating_add(4));
-        let Some(stage) = staged(script, tag.unwrap_or_default(), required) else {
+        let Some(stage) = staged((script, places), tag.unwrap_or_default(), required) else {
             continue;
         };
         let feature = below(named, record.saturating_add(4)).ok_or(Flaw::Damaged)?;
@@ -911,19 +912,14 @@ fn count(length: usize) -> u64 {
     u64::try_from(length).unwrap_or(u64::MAX)
 }
 
-/// The stage the feature `tag` applies in to text of `script`: that of [`FIRST`], 0, that of each of [`FORMS`]
-/// or [`LAST`]; none where it does not and is not `required`.
-fn staged(script: [u8; 4], tag: &[u8], required: bool) -> Option<usize> {
-    if script == ARABIC {
-        if FIRST.contains(&tag) {
-            return Some(0);
-        }
-        if let Some(form) = FORMS.iter().position(|own| own.0 == tag) {
-            return form.checked_add(1);
-        }
-        if tag == b"curs" {
-            return Some(LAST);
-        }
-    }
-    (required || FEATURES.contains(&tag)).then_some(LAST)
+/// The stage the feature `tag` applies in to text of `script`, by GPOS where it `places`: of [`STAGES`] for GSUB
+/// and Arabic, else one for all; none where it does not and is not `required`.
+fn staged((script, places): ([u8; 4], bool), tag: &[u8], required: bool) -> Option<usize> {
+    let arabic = script == ARABIC;
+    let own = if arabic && !places {
+        STAGES.iter().position(|stage| stage.1.contains(&tag))
+    } else {
+        (FEATURES.contains(&tag) || arabic && tag == b"curs").then_some(0)
+    };
+    own.or_else(|| required.then_some(0))
 }
