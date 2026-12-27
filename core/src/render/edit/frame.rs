@@ -2,6 +2,7 @@
 
 use crate::PdfError;
 use crate::render::edit::change::line_of;
+use crate::render::edit::fonts::{Fonts, Shaped};
 use crate::render::edit::request::Request;
 use crate::render::edit::tokens::{Growth, ONE, Token, WHOLE, What, factor};
 use crate::render::edit::view::{Mark, View};
@@ -10,6 +11,7 @@ use crate::render::geometry::Point;
 use crate::render::grouping::{Item, LineGroup, dot};
 use crate::render::job::Job;
 use crate::render::math;
+use crate::store::Held;
 
 /// Nothing.
 pub(super) const NONE: Fixed = Fixed::from_i64(0);
@@ -43,12 +45,14 @@ pub(super) struct Frame<'page> {
     pub left: Fixed,
     /// Its lines as they were.
     pub lines: &'page [LineGroup],
-    /// The new codes of its text.
+    /// The new codes of its text but those of `shaped`.
     pub marks: &'page [Mark],
     /// Between baselines past its last.
     pub pitch: Fixed,
     /// The rightmost edge; none where it does not wrap.
     pub right: Option<Fixed>,
+    /// The new characters of its text in added fonts.
+    pub shaped: Vec<Shaped>,
     /// Its size.
     pub size: Fixed,
     /// What the page shows.
@@ -149,29 +153,107 @@ impl<'page> Frame<'page> {
     ///
     /// # Errors
     ///
-    /// As [`Job::spend`].
+    /// As [`Self::shape`].
     fn broken(
+        &mut self,
+        job: &Job<'_>,
+        (fonts, held): (&mut Fonts<'_>, &Held),
+        tokens: &[Token],
+        (from, number, kept): (usize, usize, usize),
+    ) -> Result<(Row, usize), PdfError> {
+        self.cut(job, tokens, from)?;
+        let place = (from, number, kept);
+        let (mut row, mut next, mut wrapped) = self.filled(job, tokens, place, true)?;
+        // Shaped alone, it may hold more words.
+        while wrapped && fonts.shapes() {
+            let (to, word, more) = ended(job, tokens, next)?;
+            let own = tokens.get(..to).unwrap_or_default();
+            let line = own.get(from..).unwrap_or_default();
+            if !line
+                .iter()
+                .any(|token| matches!(token.what, What::Shaped(_)))
+            {
+                break;
+            }
+            self.shape(job, (&mut *fonts, held), (line, false))?;
+            let (longer, _, _) = self.filled(job, own, place, false)?;
+            if self
+                .most(longer.start)
+                .is_some_and(|limit| longer.end > limit)
+            {
+                break;
+            }
+            (row, next, wrapped) = (longer, word, more);
+        }
+        // Or it gives up its last until it fits.
+        while fonts.shapes() {
+            let own = tokens.get(..row.to).unwrap_or_default();
+            let line = own.get(from..).unwrap_or_default();
+            self.shape(job, (&mut *fonts, held), (line, false))?;
+            (row, _, _) = self.filled(job, own, place, false)?;
+            let most = self.most(row.start);
+            let Some((to, word)) = most
+                .filter(|limit| row.end > *limit)
+                .and_then(|_limit| before(tokens, from, row.text))
+            else {
+                break;
+            };
+            (row.to, next, wrapped) = (to, word, true);
+        }
+        self.fit(&mut row, tokens, wrapped);
+        Ok((row, next))
+    }
+
+    /// Has a glyph that also shows what is before `from` of `tokens`, where a line begins, take no room
+    /// there.
+    ///
+    /// # Errors
+    ///
+    /// As [`Job::spend`].
+    fn cut(&mut self, job: &Job<'_>, tokens: &[Token], from: usize) -> Result<(), PdfError> {
+        let last = from.checked_sub(1).and_then(|at| tokens.get(at));
+        let Some(What::Shaped(index)) = last.map(|token| token.what) else {
+            return Ok(());
+        };
+        let own = self.shaped.get_mut(index..).unwrap_or_default();
+        if own.first().is_none_or(|shaped| shaped.loose.is_some()) {
+            return Ok(());
+        }
+        for shaped in own {
+            job.spend(1)?;
+            if let Some(loose) = shaped.loose.as_mut() {
+                *loose = NONE;
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// The line of `tokens` that begins at `from`, not aligned, `kept` of them where they were, where
+    /// the next does and whether it ends for want of room, which it does only where `loose`: as
+    /// [`Shaped::loose`] says.
+    ///
+    /// # Errors
+    ///
+    /// As [`Job::spend`].
+    fn filled(
         &self,
         job: &Job<'_>,
         tokens: &[Token],
         (from, number, kept): (usize, usize, usize),
-    ) -> Result<(Row, usize), PdfError> {
+        loose: bool,
+    ) -> Result<(Row, usize, bool), PdfError> {
         let rest = tokens.get(from..).unwrap_or_default();
         let start = match rest.first().map(|token| token.what) {
             Some(What::Old(index)) if kept > 0 => self.begins(index),
             _ => self.starts(number),
         };
-        let edge = self.right.map(|right| match self.align {
-            Align::Center | Align::End => start.plus(right.minus(self.left)),
-            Align::Justify | Align::Start => right,
-        });
-        // What rounding adds is no overflow.
-        let most = edge.map(|found| found.plus(Fixed::from_bits(self.size.bits() >> 10_u32)));
+        let most = self.most(start).filter(|_most| loose);
         let mut pen = start;
-        // The end of the text so far, the last place to break and the word after it.
-        let (mut end, mut text) = (start, from);
+        // The last place to break and the word after it.
         let mut cut: Option<(usize, Fixed, usize)> = None;
         let mut row = Row {
+            end: start,
             from,
             kept,
             moved: NONE,
@@ -192,39 +274,37 @@ impl<'page> Frame<'page> {
                 (row.to, next) = (at, after);
                 break;
             }
-            let [_, reached] = self.step(token, offset < kept, &mut pen);
+            let [_, reached] = self.step(token, (offset < kept, loose), &mut pen);
             if token.space {
-                if text > from {
-                    cut = Some((text, end, after));
+                if row.text > from {
+                    cut = Some((row.text, row.end, after));
                 }
                 continue;
             }
             if let Some((last, short, word)) = cut
                 && most.is_some_and(|limit| reached > limit)
             {
-                (text, end, row.to, next) = (last, short, last, word);
+                (row.text, row.end, row.to, next) = (last, short, last, word);
                 wrapped = true;
                 break;
             }
-            (text, end) = (after, reached);
+            (row.text, row.end) = (after, reached);
         }
-        row.text = text;
-        let count = text.saturating_sub(from);
+        let count = row.text.saturating_sub(from);
         let own = self
             .lines
             .get(number)
             .map_or(0, |line| line.items[1].saturating_sub(line.items[0]));
         row.whole = own > 0 && kept >= own && count == own;
-        self.fit(&mut row, tokens, end, wrapped);
-        Ok((row, next))
+        Ok((row, next, wrapped))
     }
 
-    /// Aligns `row` of `tokens`, which ends at `end`, for want of room where `wrapped`.
-    fn fit(&self, row: &mut Row, tokens: &[Token], end: Fixed, wrapped: bool) {
+    /// Aligns `row` of `tokens`, which ends for want of room where `wrapped`.
+    fn fit(&self, row: &mut Row, tokens: &[Token], wrapped: bool) {
         let Some(right) = self.right else {
             return;
         };
-        let start = row.start;
+        let (start, end) = (row.start, row.end);
         let width = end.minus(start);
         let fits = width <= right.minus(self.left);
         match self.align {
@@ -237,8 +317,8 @@ impl<'page> Frame<'page> {
             Align::Center | Align::End => row.moved = self.left.minus(start),
             Align::Justify if wrapped && end < right => {
                 let count = |first: usize| {
-                    let spaces = tokens.get(first..row.text).unwrap_or_default();
-                    spaces.iter().filter(|token| token.space).count()
+                    let spaces = (first..row.text).filter(|at| self.widens(tokens, *at));
+                    spaces.count()
                 };
                 let each = i64::try_from(count(row.from.saturating_add(row.kept)))
                     .ok()
@@ -307,7 +387,18 @@ impl<'page> Frame<'page> {
         })
     }
 
-    /// The frame of `lines`, whose text gets the codes `marks`, its distances across scaled as `request` asks.
+    /// Where a line that starts at `start` ends at most; none where it does not wrap.
+    fn most(&self, start: Fixed) -> Option<Fixed> {
+        let right = self.right?;
+        let edge = match self.align {
+            Align::Center | Align::End => start.plus(right.minus(self.left)),
+            Align::Justify | Align::Start => right,
+        };
+        // What rounding adds is no overflow.
+        Some(edge.plus(Fixed::from_bits(self.size.bits() >> 10_u32)))
+    }
+
+    /// The frame of `lines`, whose text gets the codes `marks` and the characters `shaped`, its distances across scaled as `request` asks.
     ///
     /// # Errors
     ///
@@ -315,7 +406,7 @@ impl<'page> Frame<'page> {
     pub(super) fn new(
         job: &Job<'_>,
         view: &'page View<'page>,
-        (lines, marks): (&'page [LineGroup], &'page [Mark]),
+        (lines, (marks, shaped)): (&'page [LineGroup], (&'page [Mark], Vec<Shaped>)),
         request: &Request,
     ) -> Result<Option<Self>, PdfError> {
         let Some(first) = lines.first() else {
@@ -338,6 +429,7 @@ impl<'page> Frame<'page> {
             marks,
             pitch: NONE,
             right: None,
+            shaped,
             size: first.size,
             view,
         };
@@ -415,16 +507,17 @@ impl<'page> Frame<'page> {
     ///
     /// # Errors
     ///
-    /// As [`Job::spend`].
+    /// As [`Self::shape`].
     pub(super) fn row(
-        &self,
+        &mut self,
         job: &Job<'_>,
+        (fonts, held): (&mut Fonts<'_>, &Held),
         tokens: &[Token],
         (from, number): (usize, usize),
     ) -> Result<(Row, usize), PdfError> {
         let rest = tokens.get(from..).unwrap_or_default();
         let kept = self.kept(rest, number);
-        let made = self.broken(job, tokens, (from, number, kept))?;
+        let made = self.broken(job, (&mut *fonts, held), tokens, (from, number, kept))?;
         // Where it would lose its alignment, it moves as one.
         let anew = match self.align {
             Align::Center | Align::End => !made.0.whole,
@@ -437,7 +530,35 @@ impl<'page> Frame<'page> {
         if kept == 0 || !anew {
             return Ok(made);
         }
-        self.broken(job, tokens, (from, number, 0))
+        self.broken(job, (fonts, held), tokens, (from, number, 0))
+    }
+
+    /// Shapes the new characters of `tokens` by `fonts`, each stretch of one look alone, `loose` as
+    /// [`Fonts::shape`] says.
+    ///
+    /// # Errors
+    ///
+    /// As [`Fonts::shape`].
+    pub(super) fn shape(
+        &mut self,
+        job: &Job<'_>,
+        (fonts, held): (&mut Fonts<'_>, &Held),
+        (tokens, loose): (&[Token], bool),
+    ) -> Result<(), PdfError> {
+        if !fonts.shapes() {
+            return Ok(());
+        }
+        job.spend(u64::try_from(tokens.len()).unwrap_or(u64::MAX))?;
+        let view = self.view;
+        for stretch in tokens.chunk_by(|one, next| alike(view, one, next)) {
+            let Some(What::Shaped(first)) = stretch.first().map(|token| token.what) else {
+                continue;
+            };
+            let past = first.saturating_add(stretch.len());
+            let own = self.shaped.get_mut(first..past).unwrap_or_default();
+            fonts.shape(job, (own, loose), held)?;
+        }
+        Ok(())
     }
 
     /// Whether two of its lines share a baseline.
@@ -465,23 +586,29 @@ impl<'page> Frame<'page> {
     }
 
     /// Where the token at `index` begins and its glyphs end, `pen` being past the one before, then
-    /// past it; one `kept` is where it was.
-    pub(super) fn step(&self, token: &Token, kept: bool, pen: &mut Fixed) -> [Fixed; 2] {
+    /// past it; one `kept` is where it was, `loose` is as [`Self::token`] has it.
+    pub(super) fn step(
+        &self,
+        token: &Token,
+        (kept, loose): (bool, bool),
+        pen: &mut Fixed,
+    ) -> [Fixed; 2] {
         let old = match token.what {
             What::Old(index) if kept => Some(index),
-            What::Break | What::Gap | What::Made(_) | What::Old(_) => None,
+            What::Break | What::Gap | What::Made(_) | What::Old(_) | What::Shaped(_) => None,
         };
         let begins = old.map_or(*pen, |index| self.begins(index));
         let [wide, bare] = match old {
             Some(index) if token.space && !self.is_after(index) => [self.wide(index); 2],
-            Some(_) | None => self.token(token),
+            Some(_) | None => self.token(token, loose),
         };
         *pen = begins.plus(wide);
         [begins, begins.plus(bare)]
     }
 
-    /// How far `token` goes on, laid out anew, and how far without the spacing after it.
-    pub(super) fn token(&self, token: &Token) -> [Fixed; 2] {
+    /// How far `token` goes on, laid out anew, and how far without the spacing after it; where
+    /// `loose`, as [`Shaped::loose`] says.
+    pub(super) fn token(&self, token: &Token, loose: bool) -> [Fixed; 2] {
         // Justified, a space is as wide as its line needs.
         let plain = token.space && self.align == Align::Justify;
         let gap = self.gap.times(token.factor.ratio());
@@ -494,6 +621,18 @@ impl<'page> Frame<'page> {
                 });
             }
             What::Old(index) => index,
+            What::Shaped(index) => {
+                let moved = self.shaped.get(index).and_then(|shaped| {
+                    let advance = if loose { shaped.loose } else { shaped.moves }?;
+                    Some(Mark {
+                        advance,
+                        ..shaped.mark
+                    })
+                });
+                return moved.map_or([NONE; 2], |mark| {
+                    self.measured(&mark, (token.style.glyph, token.factor), plain)
+                });
+            }
         };
         match self.item(index) {
             Some(Item::Character(member)) => {
@@ -519,11 +658,27 @@ impl<'page> Frame<'page> {
         self.begins(index.saturating_add(1))
             .minus(self.begins(index))
     }
+
+    /// Whether the token at `at` of `tokens` is a space of its own, not joined to what is beside it.
+    pub(super) fn widens(&self, tokens: &[Token], at: usize) -> bool {
+        let token = |index: usize| tokens.get(index);
+        let joined = |index: usize| {
+            let Some(What::Shaped(own)) = token(index).map(|found| found.what) else {
+                return false;
+            };
+            self.shaped
+                .get(own)
+                .is_some_and(|shaped| shaped.moves.is_none())
+        };
+        token(at).is_some_and(|own| own.space) && !joined(at) && !joined(at.saturating_add(1))
+    }
 }
 
 /// Where a line of tokens lies.
 #[derive(Clone, Copy)]
 pub(super) struct Row {
+    /// Where its text ends, before it moves.
+    pub end: Fixed,
     /// Its first token.
     pub from: usize,
     /// How many of its first tokens are those the line of its number began with, at their places.
@@ -542,6 +697,58 @@ pub(super) struct Row {
     pub to: usize,
     /// It is the line of its number, all of it.
     pub whole: bool,
+}
+
+/// Whether `one` and `next` are new characters in added fonts that look the same, so that one glyph
+/// may show both.
+fn alike(view: &View<'_>, one: &Token, next: &Token) -> bool {
+    let look = |token: &Token| {
+        let (_, show) = view.origin(token.style.glyph)?;
+        let settings = &show.settings;
+        let shape = [show.matrix, show.text].map(|matrix| {
+            let [aa, bb, cc, dd, _, _] = matrix.terms;
+            [aa, bb, cc, dd]
+        });
+        let spacing = [settings.character, settings.rise, settings.scale];
+        let size = token.factor.size(settings.size);
+        Some((shape, spacing, size, settings.mode))
+    };
+    matches!((one.what, next.what), (What::Shaped(_), What::Shaped(_)))
+        && (one.style.glyph == next.style.glyph || look(one) == look(next))
+}
+
+/// Where the line of `tokens` from `from` to `text` ends without its last word, and that begins; none
+/// where it has one word.
+fn before(tokens: &[Token], from: usize, text: usize) -> Option<(usize, usize)> {
+    let line = tokens.get(from..text)?;
+    let space = line.iter().rposition(|token| token.space)?;
+    let last = line.get(..space)?.iter().rposition(|token| !token.space)?;
+    let past = |at: usize| from.saturating_add(at).saturating_add(1);
+    Some((past(last), past(space)))
+}
+
+/// Where a line of `tokens` ends that takes the word at `word`, where the next begins and whether a
+/// word does.
+///
+/// # Errors
+///
+/// As [`Job::spend`].
+fn ended(job: &Job<'_>, tokens: &[Token], word: usize) -> Result<(usize, usize, bool), PdfError> {
+    let mut past = word;
+    for (at, token) in tokens.iter().enumerate().skip(word) {
+        job.spend(1)?;
+        if matches!(token.what, What::Break) {
+            return Ok((at, at.saturating_add(1), false));
+        }
+        if token.space {
+            continue;
+        }
+        if at > past {
+            return Ok((past, at, true));
+        }
+        past = at.saturating_add(1);
+    }
+    Ok((tokens.len(), tokens.len(), false))
 }
 
 /// The middle of `edge`.

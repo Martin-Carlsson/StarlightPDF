@@ -14,6 +14,7 @@
 # READ, each number rounded to 4 fraction digits; without read= ok:
 #   blocks unit=Character|Column|Line|Paragraph|Word: the page's blocks as blocks.tsv describes.
 #   info: its annotations, each as read=info of annotation_info.tsv, ;-separated, or none.
+#   search find=TEXT: the hits of TEXT, with the escapes of text=, as search.tsv describes.
 #   text [reading_order]: its spans as text.tsv describes; a subset tag (ISO 32000-2:2020, 9.9.2) but the corpus's ABCDEF is TAG.
 #   render [fit=N]: the pixels render.tsv describes, one a displayed point without fit=.
 #   pixels [except=x,y,w,h;...]: same when its render equals that before the edits but in those areas, else how many pixels

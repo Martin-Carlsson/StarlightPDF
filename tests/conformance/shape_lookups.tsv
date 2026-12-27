@@ -1,0 +1,75 @@
+# operation	arguments	expected
+# draw_text as draw_font_glyphs.tsv says, edit_text as edit_text.tsv does. The fonts are made by tests/corpus-generators/shape.py
+# OpenType 1.9.1, GSUB. A letter advances 5 at size 10 and its substitutes 6 and 7.
+# LookupType 1: format 1 for a, and 2, with a Coverage of format 2, for b and c
+draw_text	-	add=tests/corpus/shape/substitute.ttf	text=abc	font=SLSubstitute-Regular	font_size=10	x=10	y=50	read=blocks	U+0061 10 50 6 10;U+0062 16 50 6 10;U+0063 22 50 7 10
+# LookupType 2: the ligature of f i is split again, each part with its character
+draw_text	-	add=tests/corpus/shape/substitute.ttf	text=fi	font=SLSubstitute-Regular	font_size=10	x=10	y=50	read=blocks	U+0066 10 50 6 10;U+0069 16 50 7 10
+# Not of j into two glyphs, which one character cannot give their text
+draw_text	-	add=tests/corpus/shape/substitute.ttf	text=j	font=SLSubstitute-Regular	font_size=10	x=10	y=50	read=blocks	U+006A 10 50 5 10
+# LookupType 3: the first alternate
+draw_text	-	add=tests/corpus/shape/substitute.ttf	text=d	font=SLSubstitute-Regular	font_size=10	x=10	y=50	read=blocks	U+0064 10 50 6 10
+# LookupType 4: of g g h, 10 wide, and g g, 11, the first in the set that matches
+draw_text	-	add=tests/corpus/shape/substitute.ttf	text=gghgg	font=SLSubstitute-Regular	font_size=10	x=10	y=50	read=blocks	U+0067+U+0067+U+0068 10 50 10 10;U+0067+U+0067 20 50 11 10
+# LookupType 5, format 1: n after m; the lookup it applies is no feature's, so not the second n
+draw_text	-	add=tests/corpus/shape/substitute.ttf	text=mnn	font=SLSubstitute-Regular	font_size=10	x=10	y=50	read=blocks	U+006D 10 50 5 10;U+006E 15 50 6 10;U+006E 21 50 5 10
+# Format 2: class 2, p, after class 1, o; r has class 0
+draw_text	-	add=tests/corpus/shape/substitute.ttf	text=opor	font=SLSubstitute-Regular	font_size=10	x=10	y=50	read=blocks	U+006F 10 50 5 10;U+0070 15 50 6 10;U+006F 21 50 5 10;U+0072 26 50 5 10
+# Format 3: a lookup for s and another for u, of s t u
+draw_text	-	add=tests/corpus/shape/substitute.ttf	text=stu	font=SLSubstitute-Regular	font_size=10	x=10	y=50	read=blocks	U+0073 10 50 6 10;U+0074 16 50 5 10;U+0075 21 50 7 10
+# LookupType 6, format 1: w after v z, listed backwards, and before x; not w after x
+draw_text	-	add=tests/corpus/shape/substitute.ttf	text=vzwxw	font=SLSubstitute-Regular	font_size=10	x=10	y=50	read=blocks	U+0076 10 50 5 10;U+007A 15 50 5 10;U+0077 20 50 6 10;U+0078 26 50 5 10;U+0077 31 50 5 10
+# Format 2: B between the classes of A and C, not after C
+draw_text	-	add=tests/corpus/shape/substitute.ttf	text=ABCB	font=SLSubstitute-Regular	font_size=10	x=10	y=50	read=blocks	U+0041 10 50 5 10;U+0042 15 50 6 10;U+0043 21 50 5 10;U+0042 26 50 5 10
+# Format 3: F after D E and before G, not after G
+draw_text	-	add=tests/corpus/shape/substitute.ttf	text=DEFGF	font=SLSubstitute-Regular	font_size=10	x=10	y=50	read=blocks	U+0044 10 50 5 10;U+0045 15 50 5 10;U+0046 20 50 6 10;U+0047 26 50 5 10;U+0046 31 50 5 10
+# LookupType 7: a LookupType 1
+draw_text	-	add=tests/corpus/shape/substitute.ttf	text=H	font=SLSubstitute-Regular	font_size=10	x=10	y=50	read=blocks	U+0048 10 50 6 10
+# LookupType 8, from the end: I before J, then I before that substitute
+draw_text	-	add=tests/corpus/shape/substitute.ttf	text=IIJ	font=SLSubstitute-Regular	font_size=10	x=10	y=50	read=blocks	U+0049 10 50 6 10;U+0049 16 50 6 10;U+004A 22 50 5 10
+# GPOS. LookupType 1, format 1: a is placed 50 right and 100 up of 1,000 units and advances 200 more: 0.5, 1 and 2
+draw_text	-	add=tests/corpus/shape/position.ttf	text=aa	font=SLPosition-Regular	font_size=10	x=10	y=50	read=blocks	U+0061 10.5 49 5 10;U+0061 17.5 49 5 10
+# Format 2: b advances 1 more and c 1 less, each value with a null device offset
+draw_text	-	add=tests/corpus/shape/position.ttf	text=bcb	font=SLPosition-Regular	font_size=10	x=10	y=50	read=blocks	U+0062 10 50 5 10;U+0063 16 50 5 10;U+0062 20 50 5 10
+# LookupType 2, format 1: d d advance 1 and 0.5 less; the second, with a value of its own, begins no other pair
+draw_text	-	add=tests/corpus/shape/position.ttf	text=dddn	font=SLPosition-Regular	font_size=10	x=10	y=50	read=blocks	U+0064 10 50 5 10;U+0064 14 50 5 10;U+0064 18.5 50 5 10;U+006E 23.5 50 5 10
+# Format 2: f, class 0, before h, class 1, is 1 less, and g, class 1, before i, class 2, 1 more; h g and g n are 0
+draw_text	-	add=tests/corpus/shape/position.ttf	text=fhgin	font=SLPosition-Regular	font_size=10	x=10	y=50	read=blocks	U+0066 10 50 5 10;U+0068 14 50 5 10;U+0067 19 50 5 10;U+0069 25 50 5 10;U+006E 30 50 5 10
+# LookupType 3: the entry anchor of each j, 50, 0, on the exit anchor of the one before, 450, 100, so 4 right and 1 up, the first
+#   on the baseline; of k, with lookup flag RIGHT_TO_LEFT, the last
+draw_text	-	add=tests/corpus/shape/position.ttf	text=jjjn	font=SLPosition-Regular	font_size=10	x=10	y=50	read=blocks	U+006A 10 50 5 10;U+006A 14 49 5 10;U+006A 18 48 5 10;U+006E 23 50 5 10
+draw_text	-	add=tests/corpus/shape/position.ttf	text=kkkn	font=SLPosition-Regular	font_size=10	x=10	y=50	read=blocks	U+006B 10 52 5 10;U+006B 14 51 5 10;U+006B 18 50 5 10;U+006E 23 50 5 10
+# LookupType 4: shape_mark.tsv. 5: U+0301, its anchor 40, 500, on the second component of f i joined, 4.5 wide, at 400, 700: 3.6
+#   right and 2 up
+draw_text	-	add=tests/corpus/shape/mark.ttf	text=fi\u0301	font=SLMark-Regular	font_size=10	x=10	y=50	read=blocks	U+0066+U+0069 10 50 4.5 10;U+0301 13.6 48 0 10
+# LookupType 6: U+0302, its anchor 40, 500, on U+0301 at 60, 760: 0.2 right and 2.6 up from U+0301, which is 2.2 right and 2.2 up
+#   from e
+draw_text	-	add=tests/corpus/shape/mark.ttf	text=e\u0301\u0302	font=SLMark-Regular	font_size=10	x=10	y=50	read=blocks	U+0065 10 50 5 10;U+0301 12.2 47.8 0 10;U+0302 12.4 45.2 0 10
+# LookupType 7: l before m, class o before class p, and q before r advance 1 more, those before n nothing
+draw_text	-	add=tests/corpus/shape/position.ttf	text=lmln	font=SLPosition-Regular	font_size=10	x=10	y=50	read=blocks	U+006C 10 50 5 10;U+006D 16 50 5 10;U+006C 21 50 5 10;U+006E 26 50 5 10
+draw_text	-	add=tests/corpus/shape/position.ttf	text=opon	font=SLPosition-Regular	font_size=10	x=10	y=50	read=blocks	U+006F 10 50 5 10;U+0070 16 50 5 10;U+006F 21 50 5 10;U+006E 26 50 5 10
+draw_text	-	add=tests/corpus/shape/position.ttf	text=qrqn	font=SLPosition-Regular	font_size=10	x=10	y=50	read=blocks	U+0071 10 50 5 10;U+0072 16 50 5 10;U+0071 21 50 5 10;U+006E 26 50 5 10
+# LookupType 8: t between s and u, class w between classes v and x, and B between A and C, not after u, x and C
+draw_text	-	add=tests/corpus/shape/position.ttf	text=stutn	font=SLPosition-Regular	font_size=10	x=10	y=50	read=blocks	U+0073 10 50 5 10;U+0074 15 50 5 10;U+0075 21 50 5 10;U+0074 26 50 5 10;U+006E 31 50 5 10
+draw_text	-	add=tests/corpus/shape/position.ttf	text=vwxwn	font=SLPosition-Regular	font_size=10	x=10	y=50	read=blocks	U+0076 10 50 5 10;U+0077 15 50 5 10;U+0078 21 50 5 10;U+0077 26 50 5 10;U+006E 31 50 5 10
+draw_text	-	add=tests/corpus/shape/position.ttf	text=ABCBn	font=SLPosition-Regular	font_size=10	x=10	y=50	read=blocks	U+0041 10 50 5 10;U+0042 15 50 5 10;U+0043 21 50 5 10;U+0042 26 50 5 10;U+006E 31 50 5 10
+# LookupType 9: a LookupType 1
+draw_text	-	add=tests/corpus/shape/position.ttf	text=Dn	font=SLPosition-Regular	font_size=10	x=10	y=50	read=blocks	U+0044 10 50 5 10;U+006E 16 50 5 10
+# Lookup flags, with GDEF's classes: pairs 1 closer over the glyphs their lookup ignores, and only those: b is a base, U+FB01 a
+#   ligature.
+# IGNORE_BASE_GLYPHS, A V
+draw_text	-	add=tests/corpus/shape/flags.ttf	text=AbVA\ufb01V	font=SLFlags-Regular	font_size=10	x=10	y=50	read=blocks	U+0041 10 50 5 10;U+0062 14 50 5 10;U+0056 19 50 5 10;U+0041 24 50 5 10;U+FB01 29 50 5 10;U+0056 34 50 5 10
+# IGNORE_LIGATURES, C D
+draw_text	-	add=tests/corpus/shape/flags.ttf	text=C\ufb01DCbD	font=SLFlags-Regular	font_size=10	x=10	y=50	read=blocks	U+0043 10 50 5 10;U+FB01 14 50 5 10;U+0044 19 50 5 10;U+0043 24 50 5 10;U+0062 29 50 5 10;U+0044 34 50 5 10
+# IGNORE_MARKS, E F
+draw_text	-	add=tests/corpus/shape/flags.ttf	text=E\u0301FEbF	font=SLFlags-Regular	font_size=10	x=10	y=50	read=blocks	U+0045 10 50 5 10;U+0301 14 50 0 10;U+0046 14 50 5 10;U+0045 19 50 5 10;U+0062 24 50 5 10;U+0046 29 50 5 10
+# MARK_ATTACHMENT_TYPE_MASK, G H: marks but those of attachment class 1, U+0301
+draw_text	-	add=tests/corpus/shape/flags.ttf	text=G\u0323HG\u0301H	font=SLFlags-Regular	font_size=10	x=10	y=50	read=blocks	U+0047 10 50 5 10;U+0323 14 50 0 10;U+0048 14 50 5 10;U+0047 19 50 5 10;U+0301 24 50 0 10;U+0048 24 50 5 10
+# USE_MARK_FILTERING_SET, I J: marks but those of set 1, U+0301
+draw_text	-	add=tests/corpus/shape/flags.ttf	text=I\u0323JI\u0301J	font=SLFlags-Regular	font_size=10	x=10	y=50	read=blocks	U+0049 10 50 5 10;U+0323 14 50 0 10;U+004A 14 50 5 10;U+0049 19 50 5 10;U+0301 24 50 0 10;U+004A 24 50 5 10
+# A substitution that ignores bases skips b, though it covers it, and K, of no class, is 6 wide
+draw_text	-	add=tests/corpus/shape/flags.ttf	text=bK	font=SLFlags-Regular	font_size=10	x=10	y=50	read=blocks	U+0062 10 50 5 10;U+004B 15 50 6 10
+# L M joined, 7 wide, but not over a mark its lookup ignores, whose character would lose its place
+draw_text	-	add=tests/corpus/shape/flags.ttf	text=LML\u0301M	font=SLFlags-Regular	font_size=10	x=10	y=50	read=blocks	U+004C+U+004D 10 50 7 10;U+004C 17 50 5 10;U+0301 22 50 0 10;U+004D 22 50 5 10
+# SequenceLookupRecord: an index counts no glyph the lookup ignores: O, 1 after N over a mark, is 6 wide
+draw_text	-	add=tests/corpus/shape/flags.ttf	text=N\u0301O	font=SLFlags-Regular	font_size=10	x=10	y=50	read=blocks	U+004E 10 50 5 10;U+0301 15 50 0 10;U+004F 15 50 6 10

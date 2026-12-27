@@ -2,7 +2,7 @@
 
 use crate::PdfError;
 use crate::render::edit::change::{Change, Insert, Style, line_of};
-use crate::render::edit::fonts::{Fonts, beside};
+use crate::render::edit::fonts::{Fonts, Shaped, beside};
 use crate::render::edit::plan::Plan;
 use crate::render::edit::request::Request;
 use crate::render::edit::view::{Mark, View};
@@ -304,7 +304,14 @@ impl Maker<'_, '_> {
                 What::Break
             } else {
                 let mark = self.fonts.mark(run, own.as_deref(), character)?;
-                tokens.made(run.job, mark, held)?
+                if self.fonts.is_added(&mark) {
+                    let index = tokens.shaped.len();
+                    let shaped = Shaped::new(character, mark);
+                    push(run.job, held, &mut tokens.shaped, shaped)?;
+                    What::Shaped(index)
+                } else {
+                    tokens.made(run.job, mark, held)?
+                }
             };
             let token = Token {
                 factor: larger,
@@ -357,8 +364,10 @@ pub(super) struct Tokens {
     pub lead: usize,
     /// Its parts.
     pub list: Vec<Token>,
-    /// Its new codes.
+    /// Its new codes but those of `shaped`.
     pub marks: Vec<Mark>,
+    /// Its new characters in added fonts.
+    pub shaped: Vec<Shaped>,
 }
 
 impl Tokens {
@@ -385,6 +394,8 @@ pub(super) enum What {
     Made(usize),
     /// The item it was.
     Old(usize),
+    /// A new character in an added font, by its index.
+    Shaped(usize),
 }
 
 /// How much larger what is of `size` gets where `asked` is wanted.

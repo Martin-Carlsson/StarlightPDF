@@ -1,0 +1,12 @@
+# operation	arguments	expected
+# draw_text as draw_font_glyphs.tsv says, edit_text as edit_text.tsv does. The fonts are made by tests/corpus-generators/shape.py
+# OpenType 1.9.1, glyf: f, i and the two joined are 200, 100 and 350 wide of 1,000 units an em and 700 high, f and i advance 300
+#   and 200. At size 20 the baseline is at 20: joined they cover x 10 to 16 and y 6 to 19; apart, 10 to 13 and 16 to 17
+draw_text	-	page_width=40	page_height=40	add=tests/corpus/shape/liga.ttf	text=fi	font=SLLiga-Regular	font_size=20	x=10	y=4	read=render	40x40 10,6=000000 16,6=000000 10,19=000000 16,19=000000 9,12=ffffff 17,12=ffffff 13,5=ffffff 13,20=ffffff
+edit_text	-	page_width=40	page_height=40	add=tests/corpus/fonts/sans.ttf	text=A	font=SLSans-Regular	font_size=20	x=10	y=4	edit	x=10	y=4	width=12	height=20	add=tests/corpus/shape/liga.ttf	text=fi	font=SLLiga-Regular	read=render	40x40 10,6=000000 16,6=000000 10,19=000000 16,19=000000 9,12=ffffff 17,12=ffffff 13,5=ffffff 13,20=ffffff
+# The same of CID-keyed CFF outlines, whose CIDs are not its glyph numbers (Adobe TN 5176, 13)
+draw_text	-	page_width=40	page_height=40	add=tests/corpus/shape/liga-cid.otf	text=fi	font=SLLigaCid-Regular	font_size=20	x=10	y=4	read=render	40x40 10,6=000000 16,6=000000 10,19=000000 16,19=000000 9,12=ffffff 17,12=ffffff 13,5=ffffff 13,20=ffffff
+# ISO 32000-2:2020, 9.9.2: the program holds the glyph that joins them and not f nor i, told by their points
+#   (draw_font_subset.tsv); drawn apart too, all three
+draw_text	-	add=tests/corpus/shape/liga.ttf	text=fi	font=SLLiga-Regular	font_size=10	x=10	y=50	find=015e0000000002bc,00c80000000002bc,00640000000002bc	read=program	present absent absent
+draw_text	-	add=tests/corpus/shape/liga.ttf	text=fi if	font=SLLiga-Regular	font_size=10	x=10	y=50	find=015e0000000002bc,00c80000000002bc,00640000000002bc	read=program	present present present

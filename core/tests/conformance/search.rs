@@ -50,14 +50,11 @@ pub(crate) fn call(
         return render::without_rendering(operation, error, expected);
     }
     found.extend(error.map(|failure| failed(&failure, expected)));
-    Ok(listed(&found))
+    Ok(joined(&found))
 }
 
 /// The hits of `options` in `document`, each as [`shown`] gives it, and the failure that ended them, if any.
-pub(crate) fn hits(
-    document: &Document,
-    options: &SearchOptions,
-) -> (Vec<String>, Option<PdfError>) {
+fn hits(document: &Document, options: &SearchOptions) -> (Vec<String>, Option<PdfError>) {
     let found = match document.search(options) {
         Ok(found) => found,
         Err(error) => return (Vec::new(), Some(error)),
@@ -72,13 +69,25 @@ pub(crate) fn hits(
     }
 }
 
-/// `found`, `;`-separated, or `none`.
-pub(crate) fn listed(found: &[String]) -> String {
-    if found.is_empty() {
+/// `hits`, `;`-separated, or `none`.
+fn joined(hits: &[String]) -> String {
+    if hits.is_empty() {
         String::from("none")
     } else {
-        found.join(";")
+        hits.join(";")
     }
+}
+
+/// The hits of `query` in `document`, each as [`shown`] gives it, `;`-separated, or `none`.
+///
+/// # Errors
+///
+/// The failure of the search.
+pub(crate) fn listed(document: &Document, query: &str) -> Result<String, PdfError> {
+    let mut options = SearchOptions::default();
+    options.query = String::from(query);
+    let (found, error) = hits(document, &options);
+    error.map_or_else(|| Ok(joined(&found)), Err)
 }
 
 /// The search options of `query=`, `pages=`, `case_sensitive`, `regex` and `whole_words` in `args`, and the other

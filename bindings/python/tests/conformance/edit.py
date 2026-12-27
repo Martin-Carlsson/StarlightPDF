@@ -46,6 +46,7 @@ from conformance.draw import (
     added,
     attempt,
     blank,
+    hits,
     resaved,
     unescaped,
 )
@@ -62,7 +63,6 @@ from conformance.redact import (
     snapshot,
 )
 from conformance.render import render_options, shown_at
-from conformance.search import listed
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator
@@ -327,7 +327,7 @@ def shown(
         "object": reached,
         "pixels": pixels,
         "render": lambda: shown_at(saved, index, render_options(given), expected),
-        "search": lambda: listed(saved.search(query=unescaped(given["find"]))),
+        "search": lambda: hits(saved, given["find"]),
         "text": lambda: TAG.sub("[TAG+", spans(saved, given | at, lambda: None)),
     }
     return reads[given.get("read", "")]()

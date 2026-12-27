@@ -562,11 +562,11 @@ impl Page {
     }
 
     /// Draws left-to-right text, its lines starting and numbers at most 1,000,000, in fonts added
-    /// with [`Document::add_font`](crate::document::Document::add_font), embedded, or in standard
-    /// ones, not embedded, in `WinAnsiEncoding` (ISO 32000-2:2020, 9.4, 9.6.2.2, 9.7). Other fonts,
-    /// gradients and `layer` are not implemented.
+    /// with [`Document::add_font`](crate::document::Document::add_font), embedded and shaped
+    /// (OpenType 1.9.1), or in standard ones, neither, in `WinAnsiEncoding` (ISO 32000-2:2020, 9.4,
+    /// 9.6.2.2, 9.7). Other fonts, gradients and `layer` are not implemented.
     ///
-    /// A character no font has, or of a script that needs shaping, which is not done, is
+    /// A character no font has, or of a script that needs its own shaping engine, is
     /// [`ErrorCode::Unsupported`]; a damaged glyph [`ErrorCode::Malformed`]. A failure changes nothing.
     ///
     /// # Errors

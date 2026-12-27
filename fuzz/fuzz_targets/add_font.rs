@@ -6,20 +6,17 @@
 extern crate alloc;
 
 mod policy;
+mod reread;
 
-use alloc::sync::Arc;
-
+use reread::{read, source};
+use starlightpdf::ErrorCode;
 use starlightpdf::arrange::InsertBlankPageOptions;
-use starlightpdf::document::{CreateOptions, Document, OpenOptions, PageOptions, SaveOptions};
+use starlightpdf::document::{CreateOptions, Document, SaveOptions};
 use starlightpdf::drawing::{DrawTextOptions, TextDirection};
-use starlightpdf::extract::BlocksOptions;
 use starlightpdf::fonts::AddFontOptions;
-use starlightpdf::input::{BytesSourceOptions, Source};
 use starlightpdf::limits::ResourcePolicy;
 use starlightpdf::output::{MemorySinkOptions, Sink};
 use starlightpdf::page::Page;
-use starlightpdf::rendering::RenderOptions;
-use starlightpdf::{ErrorCode, PdfError};
 
 /// What is drawn, each apart as a font lacking one character fails its text: characters the seeds map, two of one glyph
 /// and one above U+FFFF among them.
@@ -61,36 +58,6 @@ fn drawn(data: &[u8], policy: &ResourcePolicy) -> Option<Vec<u8>> {
     let sink = Sink::in_memory(&MemorySinkOptions::default()).ok()?;
     drop(document.save(&sink, None, &SaveOptions::default()).ok()?);
     sink.take_bytes().ok()
-}
-
-/// The page's text and render of the file `bytes` opened strictly.
-///
-/// # Errors
-///
-/// [`ErrorCode::Malformed`] when the file or its text is malformed.
-fn read(bytes: Vec<u8>, policy: &ResourcePolicy) -> Result<(), PdfError> {
-    let mut options = OpenOptions::default();
-    options.strict = true;
-    let document = Document::open(&source(bytes)?, Some(policy), &options)?;
-    let page = document.page(&PageOptions::default())?;
-    let blocks = page.blocks(&BlocksOptions::default())?;
-    while blocks.next()?.is_some() {}
-    let mut rendering = RenderOptions::default();
-    rendering.fit = Some(32);
-    let sink = Sink::in_memory(&MemorySinkOptions::default())?;
-    drop(page.render(&sink, None, &rendering));
-    Ok(())
-}
-
-/// A source of `bytes`.
-///
-/// # Errors
-///
-/// As [`Source::from_bytes`].
-fn source(bytes: Vec<u8>) -> Result<Source, PdfError> {
-    let mut options = BytesSourceOptions::default();
-    options.bytes = Arc::new(bytes);
-    Source::from_bytes(&options)
 }
 
 libfuzzer_sys::fuzz_target!(|data: &[u8]| {

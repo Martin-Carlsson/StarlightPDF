@@ -347,7 +347,7 @@ fn moving(long: Fixed, size: Fixed, scale: Fixed) -> Option<Fixed> {
 }
 
 /// Where the text matrix of `show` is, `moved` along its text space from `place`.
-fn passed(show: &Show, place: Point, moved: Point) -> Point {
+pub(super) fn passed(show: &Show, place: Point, moved: Point) -> Point {
     let vector = show.text.linear(moved);
     Point {
         across: place.across.plus(vector.across),

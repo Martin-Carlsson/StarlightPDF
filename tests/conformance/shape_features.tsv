@@ -1,0 +1,27 @@
+# operation	arguments	expected
+# draw_text as draw_font_glyphs.tsv says, edit_text as edit_text.tsv does. The fonts are made by tests/corpus-generators/shape.py
+# OpenType 1.9.1, Registered features, Script, Feature and Lookup lists. A letter advances 5 at size 10; its substitutes advance
+#   6, 7 and 8.
+# ccmp, locl, rlig, liga, clig and calt substitute a, b, c, d, e and g; dlig, h, does not apply
+draw_text	-	add=tests/corpus/shape/features.ttf	text=abcdegh	font=SLFeatures-Regular	font_size=10	x=10	y=50	read=blocks	U+0061 10 50 6 10;U+0062 16 50 6 10;U+0063 22 50 6 10;U+0064 28 50 6 10;U+0065 34 50 6 10;U+0067 40 50 6 10;U+0068 46 50 5 10
+# kern, mark and mkmk advance j, k and l by 1 more; cpsp, m, does not apply
+draw_text	-	add=tests/corpus/shape/features.ttf	text=jklmj	font=SLFeatures-Regular	font_size=10	x=10	y=50	read=blocks	U+006A 10 50 5 10;U+006B 16 50 5 10;U+006C 22 50 5 10;U+006D 28 50 5 10;U+006A 33 50 5 10
+# Lookups apply in the order of the lookup list, not of the features: calt's lookup 7 makes n 6 wide before ccmp's 8 would make it
+#   7, and ccmp's 9 makes o 6 wide before calt's 10 would, though calt is first in the feature list
+draw_text	-	add=tests/corpus/shape/features.ttf	text=no	font=SLFeatures-Regular	font_size=10	x=10	y=50	read=blocks	U+006E 10 50 6 10;U+006F 16 50 6 10
+# Each once: lookup 11, of both liga and clig, makes p 7 wide and what is 7 wide 8
+draw_text	-	add=tests/corpus/shape/features.ttf	text=p	font=SLFeatures-Regular	font_size=10	x=10	y=50	read=blocks	U+0070 10 50 7 10
+# LangSys: the required feature, an rlig, applies to s; those of another language system, TRK, to t, do not
+draw_text	-	add=tests/corpus/shape/features.ttf	text=st	font=SLFeatures-Regular	font_size=10	x=10	y=50	read=blocks	U+0073 10 50 6 10;U+0074 16 50 5 10
+# UAX #24: each run has its script's lookups: Latin's make a and ! 7 wide, Greek's U+03B1 and ! 8. 5.1: ! is of Script Common and
+#   takes the script before it, or else the one after
+draw_text	-	add=tests/corpus/shape/scripts.ttf	text=!\u03b1!a!	font=SLScript-Regular	font_size=10	x=10	y=50	read=blocks	U+0021 10 50 8 10;U+03B1 18 50 8 10;U+0021 26 50 8 10;U+0061 34 50 7 10;U+0021 41 50 7 10
+# Script tags: Hiragana's is kana and Lao's is lao and a space: 9 and 10 wide
+draw_text	-	add=tests/corpus/shape/scripts.ttf	text=\u3042\u0e81	font=SLScript-Regular	font_size=10	x=10	y=50	read=blocks	U+3042 10 50 9 10;U+0E81 19 50 10 10
+# DFLT, 6 wide, for U+0561, of Armenian, which the font lacks, and for ! alone, of no script
+draw_text	-	add=tests/corpus/shape/scripts.ttf	text=\u0561	font=SLScript-Regular	font_size=10	x=10	y=50	read=blocks	U+0561 10 50 6 10
+draw_text	-	add=tests/corpus/shape/scripts.ttf	text=!	font=SLScript-Regular	font_size=10	x=10	y=50	read=blocks	U+0021 10 50 6 10
+# Not for U+0416: the font has Cyrillic, with no default language system
+draw_text	-	add=tests/corpus/shape/scripts.ttf	text=\u0416	font=SLScript-Regular	font_size=10	x=10	y=50	read=blocks	U+0416 10 50 5 10
+# Of a font with Latin alone, no lookup applies to U+03B1
+draw_text	-	add=tests/corpus/shape/scripts-latin.ttf	text=a\u03b1	font=SLLatin-Regular	font_size=10	x=10	y=50	read=blocks	U+0061 10 50 7 10;U+03B1 17 50 5 10
