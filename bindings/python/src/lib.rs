@@ -1174,7 +1174,7 @@ impl Document {
     ///
     /// # Errors
     ///
-    /// The exception `progress` raised; a `TypeError` without `query`, for an unknown keyword or a value of the wrong type; else a `PdfError` from [`document::Document::replace_text`]: [`ErrorCode::InvalidArgument`] for a `query` or page [`Self::search`] refuses or, with a match, a control character, [`ErrorCode::NotImplemented`], with a match, for another font or text not left to right, [`ErrorCode::Unsupported`] for a character the fonts lack or that needs shaping or text it cannot place again, [`ErrorCode::Cancelled`] when `progress` returns other than `True`, [`ErrorCode::CapabilityMissing`] without rendering built in, [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
+    /// The exception `progress` raised; a `TypeError` without `query`, for an unknown keyword or a value of the wrong type; else a `PdfError` from [`document::Document::replace_text`]: [`ErrorCode::InvalidArgument`] for a `query` or page [`Self::search`] refuses or, with a match, a control character, [`ErrorCode::NotImplemented`], with a match, for another font or text not left to right, [`ErrorCode::Unsupported`] for a character the fonts lack or of a script that needs its own shaping engine or text it cannot place again, [`ErrorCode::Cancelled`] when `progress` returns other than `True`, [`ErrorCode::CapabilityMissing`] without rendering built in, [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
     #[pyo3(signature = (progress = None, *, query, **keywords))]
     fn replace_text(
         &self,
@@ -2230,7 +2230,7 @@ impl Page {
     ///
     /// # Errors
     ///
-    /// A `TypeError` for an unknown keyword or a value of the wrong type; a `ValueError` for an unknown name; else a `PdfError` from [`page::Page::draw_text`]: [`ErrorCode::NotImplemented`] for another font, a gradient or text not left to right, [`ErrorCode::InvalidArgument`] for a colour or number not valid, [`ErrorCode::Unsupported`] for a character the fonts lack or that needs shaping, [`ErrorCode::CapabilityMissing`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
+    /// A `TypeError` for an unknown keyword or a value of the wrong type; a `ValueError` for an unknown name; else a `PdfError` from [`page::Page::draw_text`]: [`ErrorCode::NotImplemented`] for another font, a gradient, vertical text or a right-to-left script but Hebrew and Arabic, [`ErrorCode::InvalidArgument`] for a colour or number not valid, [`ErrorCode::Unsupported`] for a character the fonts lack or of a script that needs its own shaping engine, [`ErrorCode::CapabilityMissing`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
     #[pyo3(signature = (layer = None, **keywords))]
     fn draw_text(
         &self,
@@ -2262,7 +2262,7 @@ impl Page {
     ///
     /// # Errors
     ///
-    /// A `TypeError` for an unknown keyword or a value of the wrong type; else a `PdfError` from [`page::Page::edit_text`]: [`ErrorCode::NotImplemented`] for another font, a gradient, vertical text or a new letter of a right-to-left script but Hebrew and Arabic, [`ErrorCode::InvalidArgument`] for a colour or number not valid, a box holding no character or a control character, [`ErrorCode::Unsupported`] for a character the fonts lack or that needs shaping or text it cannot place again, [`ErrorCode::CapabilityMissing`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
+    /// A `TypeError` for an unknown keyword or a value of the wrong type; else a `PdfError` from [`page::Page::edit_text`]: [`ErrorCode::NotImplemented`] for another font, a gradient, vertical text or a new letter of a right-to-left script but Hebrew and Arabic, [`ErrorCode::InvalidArgument`] for a colour or number not valid, a box holding no character or a control character, [`ErrorCode::Unsupported`] for a character the fonts lack or of a script that needs its own shaping engine or text it cannot place again, [`ErrorCode::CapabilityMissing`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
     #[pyo3(signature = (**keywords))]
     fn edit_text(&self, py: Python<'_>, keywords: Option<Bound<'_, PyDict>>) -> PyResult<()> {
         let options = keywords!(keywords, |given, key| EditTextOptions {
