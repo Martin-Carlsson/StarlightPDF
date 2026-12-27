@@ -4,6 +4,7 @@ mod cff;
 mod charstring;
 pub(crate) mod encoding;
 pub(crate) mod script;
+pub(crate) mod shape;
 pub(crate) mod subset;
 pub(crate) mod truetype;
 mod type1;

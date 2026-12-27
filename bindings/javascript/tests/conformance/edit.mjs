@@ -86,7 +86,7 @@ const ADD_FLAGS = new Map([
   ["reading_order", true],
   ["redacted", true],
 ]);
-/** What only a `read=` of the case takes, which `object` and `blocks` need. */
+/** What only a `read=` of the case takes, which `object`, `search` and `blocks` need. */
 const NEEDS = /** @type {const} */ ([
   ["at", "object", true],
   ["except", "pixels", false],

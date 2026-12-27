@@ -5,7 +5,7 @@ use starlightpdf::arrange::InsertBlankPageOptions;
 use starlightpdf::document::{CreateOptions, Document, SaveMode, SaveOptions};
 use starlightpdf::drawing::EditTextOptions;
 use starlightpdf::edit::ApplyRedactionsOptions;
-use starlightpdf::extract::{BlockUnit, BlocksOptions, SearchOptions, TextOptions};
+use starlightpdf::extract::{BlockUnit, BlocksOptions, TextOptions};
 use starlightpdf::input::Source;
 use starlightpdf::limits::ResourcePolicy;
 use starlightpdf::page::Page;
@@ -253,7 +253,7 @@ pub(crate) struct Request {
     /// `except=`.
     except: Vec<Area>,
     /// `find=`.
-    find: SearchOptions,
+    find: String,
     /// `fit=`.
     fit: Option<u32>,
     /// `index=`.
@@ -380,7 +380,7 @@ impl Request {
                     .map(|item| redact::places(item).map(|place| Area::of(&place)))
                     .collect::<Option<_>>()?;
             }
-            "find" => self.find.query = unescaped(value)?,
+            "find" => self.find = unescaped(value)?,
             "fit" => self.fit = Some(integer(value)?),
             "index" => self.index = Some(integer(value)?),
             "page_count" => self.pages = Some(integer(value)?),
@@ -665,10 +665,7 @@ fn shown(
         }
         "pixels" => redact::same(before, saved, index, &request.except, expected),
         "render" => render::shown_at(saved, index, request.fit, expected),
-        "search" => {
-            let (found, error) = search::hits(saved, &request.find);
-            error.map_or_else(|| Ok(search::listed(&found)), |failure| Err(failure.into()))
-        }
+        "search" => Ok(search::listed(saved, &request.find)?),
         "text" => {
             let mut options = TextOptions::default();
             options.reading_order = request.reading_order;

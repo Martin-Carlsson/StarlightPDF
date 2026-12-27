@@ -1,0 +1,11 @@
+# operation	arguments	expected
+# draw_text as draw_font_glyphs.tsv says, edit_text as edit_text.tsv does. The fonts are made by tests/corpus-generators/shape.py
+# OpenType 1.9.1, GPOS LookupType 2 and feature kern: at size 10 A and V advance 6 and 5, and V after A moves 100 of 1,000 units,
+#   1, left: from 16 to 15. A after V does not: 15 + 5
+draw_text	-	add=tests/corpus/shape/kern.ttf	text=AVA	font=SLKern-Regular	font_size=10	x=10	y=50	read=blocks	U+0041 10 50 6 10;U+0056 15 50 5 10;U+0041 20 50 6 10
+edit_text	-	add=tests/corpus/fonts/sans.ttf	text=A	font=SLSans-Regular	font_size=10	x=10	y=50	edit	x=10	y=50	width=6	height=10	add=tests/corpus/shape/kern.ttf	text=AVA	font=SLKern-Regular	read=blocks	unit=Character	U+0041 10 50 6 10;U+0056 15 50 5 10;U+0041 20 50 6 10
+# kern, format 0: the same of a font with only that table
+draw_text	-	add=tests/corpus/shape/kern-table.ttf	text=AVA	font=SLKernTable-Regular	font_size=10	x=10	y=50	read=blocks	U+0041 10 50 6 10;U+0056 15 50 5 10;U+0041 20 50 6 10
+edit_text	-	add=tests/corpus/fonts/sans.ttf	text=A	font=SLSans-Regular	font_size=10	x=10	y=50	edit	x=10	y=50	width=6	height=10	add=tests/corpus/shape/kern-table.ttf	text=AVA	font=SLKernTable-Regular	read=blocks	unit=Character	U+0041 10 50 6 10;U+0056 15 50 5 10;U+0041 20 50 6 10
+# kern: with GPOS's kern feature too, only that applies: 1, not the table's 3 nor 4
+draw_text	-	add=tests/corpus/shape/kern-both.ttf	text=AV	font=SLKernBoth-Regular	font_size=10	x=10	y=50	read=blocks	U+0041 10 50 6 10;U+0056 15 50 5 10

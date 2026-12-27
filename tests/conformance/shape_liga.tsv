@@ -1,0 +1,17 @@
+# operation	arguments	expected
+# draw_text as draw_font_glyphs.tsv says, edit_text as edit_text.tsv does and replace_text as replace_text.tsv does. The fonts are made by tests/corpus-generators/shape.py
+# OpenType 1.9.1, GSUB LookupType 4 and feature liga: at size 10 f and i advance 3 and 2 and the glyph that joins them 4.5. ISO
+#   32000-2:2020, 9.10.3: its code maps to both characters
+draw_text	-	add=tests/corpus/shape/liga.ttf	text=fif	font=SLLiga-Regular	font_size=10	x=10	y=50	read=blocks	U+0066+U+0069 10 50 4.5 10;U+0066 14.5 50 3 10
+draw_text	-	add=tests/corpus/shape/liga.ttf	text=fi	font=SLLiga-Regular	font_size=10	x=10	y=50	find=fi	read=search	0 U+0066+U+0069 10 50 4.5 10
+edit_text	-	add=tests/corpus/fonts/sans.ttf	text=A	font=SLSans-Regular	font_size=10	x=10	y=50	edit	x=10	y=50	width=6	height=10	add=tests/corpus/shape/liga.ttf	text=fif	font=SLLiga-Regular	read=blocks	unit=Character	U+0066+U+0069 10 50 4.5 10;U+0066 14.5 50 3 10
+edit_text	-	add=tests/corpus/fonts/sans.ttf	text=A	font=SLSans-Regular	font_size=10	x=10	y=50	edit	x=10	y=50	width=6	height=10	add=tests/corpus/shape/liga.ttf	text=fi	font=SLLiga-Regular	find=fi	read=search	0 U+0066+U+0069 10 50 4.5 10
+# As a fallback, for what the font before it lacks: A, 6 wide, is SLSans-Regular's
+draw_text	-	add=tests/corpus/fonts/sans.ttf,tests/corpus/shape/liga.ttf	text=AfiA	font=SLSans-Regular	fallback=SLLiga-Regular	font_size=10	x=10	y=50	read=blocks	U+0041 10 50 6 10;U+0066+U+0069 16 50 4.5 10;U+0041 20.5 50 6 10
+edit_text	-	add=tests/corpus/fonts/sans.ttf	text=A	font=SLSans-Regular	font_size=10	x=10	y=50	edit	x=10	y=50	width=6	height=10	add=tests/corpus/shape/liga.ttf	text=AfiA	fallback=SLLiga-Regular	read=blocks	unit=Character	U+0041 10 50 6 10;U+0066+U+0069 16 50 4.5 10;U+0041 20.5 50 6 10
+# As a match's replacement, which its font, SLSans-Regular, lacks
+replace_text	-	add=tests/corpus/fonts/sans.ttf	text=A	font=SLSans-Regular	font_size=10	x=10	y=50	replace	add=tests/corpus/shape/liga.ttf	query=A	replacement=fif	fallback=SLLiga-Regular	read=blocks	unit=Character	1 U+0066+U+0069 10 50 4.5 10;U+0066 14.5 50 3 10
+# Text kept and set in the font: f and i of SLFox-Regular are 3 and 2 wide
+edit_text	-	add=tests/corpus/edit/fox.ttf	text=fi	font=SLFox-Regular	font_size=10	x=10	y=50	edit	x=10	y=50	width=5	height=10	add=tests/corpus/shape/liga.ttf	font=SLLiga-Regular	read=blocks	unit=Character	U+0066+U+0069 10 50 4.5 10
+# A redaction mark on such text follows the glyph that shows it (ISO 32000-2:2020, 12.5.6.23): i, from 13 to 15, is then in that from 10 to 14.5, which goes whole
+edit_text	-	add=tests/corpus/edit/fox.ttf	text=fif	font=SLFox-Regular	font_size=10	x=10	y=50	annotate	add=Redact	x=13	y=50	width=2	height=10	edit	x=10	y=50	width=8	height=10	add=tests/corpus/shape/liga.ttf	font=SLLiga-Regular	redacted	read=blocks	unit=Character	U+0066 14.5 50 3 10

@@ -44,6 +44,8 @@ pub(super) struct Plan {
     pub changed: Vec<usize>,
     /// The glyphs their operators no longer show.
     pub gone: Vec<usize>,
+    /// The glyphs of what the code before shows too, each with that's [`Placed::turn`].
+    pub joined: Vec<(usize, usize)>,
     /// The codes shown anew.
     pub placed: Vec<Placed>,
     /// The operators written anew.
@@ -64,6 +66,7 @@ impl Plan {
     ) -> Result<(), PdfError> {
         sort(job, &mut self.changed, |&show| show)?;
         sort(job, &mut self.gone, |&glyph| glyph)?;
+        sort(job, &mut self.joined, |&entry| entry)?;
         sort(job, &mut self.placed, |placed| {
             (placed.show, placed.next, placed.turn)
         })?;

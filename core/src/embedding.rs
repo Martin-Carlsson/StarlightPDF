@@ -7,6 +7,7 @@ use core::fmt::{self, Debug, Formatter};
 use core::iter::once;
 
 use crate::crypto::md5::Md5;
+use crate::font_program::shape::Shaper;
 use crate::font_program::subset::{is_separable, measured, smaller};
 use crate::font_program::truetype::facts::{self, Facts, Refusal};
 use crate::font_program::{Fault, Ignored, Program, Table};
@@ -22,6 +23,9 @@ use crate::render::{FONTS, allocate, tagged};
 use crate::store::{Held, Objects, Store, work_limit};
 use crate::writer::highest_first;
 use crate::{ErrorCode, PdfError};
+
+/// The bytes a shared text takes beside its own: its two counts.
+const COUNTS: usize = 16;
 
 /// The name of the `CMap` of a font of which a glyph has two codes.
 const ENCODING: &str = "SL-Spare-H";
@@ -52,22 +56,26 @@ pub(crate) struct Added {
 }
 
 impl Added {
-    /// The code to draw `character` by, of the glyph `cid` selects, with `more` codes drawn beside
-    /// its own: the CID, else, where another character has that, the highest free.
+    /// The code to draw `glyph` by as `text`, with `more` codes drawn beside its own: its CID, else,
+    /// where another text has that, the highest free.
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::Unsupported`] without a free code, [`ErrorCode::LimitExceeded`] out of work.
+    /// [`ErrorCode::Unsupported`] without a CID or a free code, [`ErrorCode::LimitExceeded`] out of work.
     pub(crate) fn code(
         &self,
         objects: Objects<'_>,
-        (character, cid): (char, u16),
+        (text, glyph): (&str, u32),
         more: &Codes,
     ) -> Result<u16, PdfError> {
-        for code in once(cid).chain((1..=u16::MAX).rev()) {
+        let own = self.file.cid(glyph);
+        for code in own
+            .into_iter()
+            .flat_map(|cid| once(cid).chain((1..=u16::MAX).rev()))
+        {
             spend(objects, 1)?;
             let holder = self.codes.get(&code).or_else(|| more.get(&code));
-            if holder.is_none_or(|found| found.0 == character) {
+            if holder.is_none_or(|found| *found.0 == *text && found.1 == glyph) {
                 return Ok(code);
             }
         }
@@ -79,7 +87,7 @@ impl Added {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::StaleHandle`] where another character took a code since, [`ErrorCode::LimitExceeded`] out of work or object numbers, [`ErrorCode::BudgetExceeded`] out of memory.
+    /// [`ErrorCode::StaleHandle`] where another text took a code since, [`ErrorCode::LimitExceeded`] out of work or object numbers, [`ErrorCode::BudgetExceeded`] out of memory.
     pub(crate) fn drawn(
         &self,
         objects: Objects<'_>,
@@ -97,7 +105,10 @@ impl Added {
         }
         let mut codes = Codes::clone(&self.codes);
         for (code, own) in more {
-            if codes.insert(*code, *own).is_some_and(|held| held != *own) {
+            if codes
+                .insert(*code, own.clone())
+                .is_some_and(|held| held != *own)
+            {
                 return Err(PdfError::new(ErrorCode::StaleHandle, operation));
             }
         }
@@ -116,8 +127,12 @@ impl Added {
             });
         }
         let glyphs: BTreeSet<u32> = codes.values().map(|own| own.1).collect();
-        let entries =
-            mapped::<u16, (char, u32)>(codes.len()).saturating_add(mapped::<u32, ()>(glyphs.len()));
+        let texts = codes
+            .values()
+            .map(|own| size(own.0.len().saturating_add(COUNTS)));
+        let entries = mapped::<u16, (Arc<str>, u32)>(codes.len())
+            .saturating_add(mapped::<u32, ()>(glyphs.len()))
+            .saturating_add(texts.fold(0, u64::saturating_add));
         added.codes = Arc::new(codes);
         let made = added.objects(objects, glyphs)?;
         let bytes = made
@@ -230,11 +245,9 @@ impl Added {
             descendant.extend(dictionary([("CIDToGIDMap", named("Identity"))]));
         }
         let texts = self.codes.iter().map(|(code, own)| {
-            let mut units = [0; 2];
             let text: Vec<String> = own
                 .0
-                .encode_utf16(&mut units)
-                .iter()
+                .encode_utf16()
                 .map(|unit| format!("{unit:04X}"))
                 .collect();
             format!("<{code:04X}> <{}>\n", text.concat())
@@ -312,8 +325,8 @@ impl Added {
     }
 }
 
-/// The characters drawn, each with its glyph, by code.
-pub(crate) type Codes = BTreeMap<u16, (char, u32)>;
+/// The texts drawn, each with its glyph, by code.
+pub(crate) type Codes = BTreeMap<u16, (Arc<str>, u32)>;
 
 /// The program of a font, made as it is read.
 #[derive(Debug)]
@@ -445,10 +458,11 @@ impl File {
         ])
     }
 
-    /// The glyph `cmap` gives `character` and the CID that selects it.
-    pub(crate) fn glyph(&self, character: char) -> Option<(u32, u16)> {
+    /// The glyph `cmap` gives `character`, where a CID selects it.
+    pub(crate) fn glyph(&self, character: char) -> Option<u16> {
         let glyph = self.program.mapped(Table::Unicode, character.into())?;
-        Some((glyph, self.cid(glyph)?))
+        let _cid: u16 = self.cid(glyph)?;
+        u16::try_from(glyph).ok()
     }
 
     /// Whether its outlines are of CFF.
@@ -527,6 +541,25 @@ impl File {
         self.program.bytes() == other.program.bytes()
     }
 
+    /// What shapes its text.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] out of work.
+    pub(crate) fn shaper(&self, objects: Objects<'_>) -> Result<Shaper<'_>, PdfError> {
+        let selects = |asking: Objects<'_>, glyph: u16| {
+            let number = u32::from(glyph);
+            if number >= self.program.glyphs() || self.cid(number).is_none() {
+                return Ok(false);
+            }
+            match self.check(asking, number) {
+                Err(error) if error.code() == ErrorCode::Malformed => Ok(false),
+                checked => checked.map(|()| true),
+            }
+        };
+        Shaper::new(objects, &self.program, Box::new(selects))
+    }
+
     /// The tag of a subset of `glyphs`, from them and the file's checksum (9.9.2).
     fn tag(&self, glyphs: &BTreeSet<u32>) -> u32 {
         let mut hash = Md5::default();
@@ -539,7 +572,7 @@ impl File {
     }
 
     /// `value`, in units of the font, in thousandths of an em with 16 fraction bits.
-    fn thousandths(&self, value: i64) -> i64 {
+    pub(crate) fn thousandths(&self, value: i64) -> i64 {
         let scaled = i128::from(value).saturating_mul(1000 << 16_u32);
         quotient(scaled, self.facts.units.into()).map_or(0, saturated)
     }
@@ -693,7 +726,7 @@ fn size(length: usize) -> u64 {
 /// # Errors
 ///
 /// [`ErrorCode::LimitExceeded`] past it.
-fn spend(objects: Objects<'_>, steps: u64) -> Result<(), PdfError> {
+pub(crate) fn spend(objects: Objects<'_>, steps: u64) -> Result<(), PdfError> {
     objects
         .work()
         .map_or(Ok(()), |work| work.take(steps, objects.operation()))

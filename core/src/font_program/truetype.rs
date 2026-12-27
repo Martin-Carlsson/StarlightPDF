@@ -40,6 +40,8 @@ pub(crate) struct Font {
     glyf: Option<Span>,
     /// The `hmtx` table and its count of advances, `hhea`'s `numberOfHMetrics`.
     hmtx: Option<(Span, u16)>,
+    /// The tables it shapes text by.
+    layout: Box<Layout>,
     /// The `loca` table.
     loca: Span,
     /// Whether `loca` holds 32-bit offsets.
@@ -167,6 +169,11 @@ impl Font {
         self.names.held()
     }
 
+    /// The tables that shape its text.
+    pub(crate) fn layout(&self) -> Layout {
+        *self.layout
+    }
+
     /// The glyph of `character` in `table`.
     pub(crate) fn mapped(&self, bytes: &[u8], table: Table, character: u32) -> Option<u32> {
         let at = match table {
@@ -283,6 +290,7 @@ impl Font {
             directory,
             glyf: tables.glyf,
             hmtx: tables.hmtx.zip(metrics),
+            layout: Box::new(tables.layout),
             loca: tables.loca.unwrap_or_default(),
             long: false,
             maps: tables.cmap.map_or_default(|span| Maps::read(bytes, span)),
@@ -337,6 +345,19 @@ impl Font {
             })
             .collect()
     }
+}
+
+/// The tables that shape text (OpenType 1.9.1).
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Layout {
+    /// `GDEF`.
+    pub classes: Option<Span>,
+    /// `kern`.
+    pub kerning: Option<Span>,
+    /// `GPOS`.
+    pub positions: Option<Span>,
+    /// `GSUB`.
+    pub substitutions: Option<Span>,
 }
 
 /// The positions of `cmap` subtables.
@@ -420,6 +441,8 @@ struct Tables {
     hhea: Option<Span>,
     /// `hmtx`.
     hmtx: Option<Span>,
+    /// Those it shapes text by.
+    layout: Layout,
     /// `loca`.
     loca: Option<Span>,
     /// `maxp`.
@@ -446,12 +469,16 @@ impl Tables {
             };
             let slot = match tag {
                 b"CFF " => &mut tables.compact,
+                b"GDEF" => &mut tables.layout.classes,
+                b"GPOS" => &mut tables.layout.positions,
+                b"GSUB" => &mut tables.layout.substitutions,
                 b"OS/2" => &mut tables.rights,
                 b"cmap" => &mut tables.cmap,
                 b"glyf" => &mut tables.glyf,
                 b"head" => &mut tables.head,
                 b"hhea" => &mut tables.hhea,
                 b"hmtx" => &mut tables.hmtx,
+                b"kern" => &mut tables.layout.kerning,
                 b"loca" => &mut tables.loca,
                 b"maxp" => &mut tables.maxp,
                 b"name" => &mut tables.name,

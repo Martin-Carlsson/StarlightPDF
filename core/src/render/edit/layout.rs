@@ -2,10 +2,12 @@
 
 use crate::PdfError;
 use crate::render::edit::change::{Style, is_below, line_of};
+use crate::render::edit::fonts::Fonts;
 use crate::render::edit::frame::{Frame, NONE, Row};
+use crate::render::edit::host::passed;
 use crate::render::edit::plan::{Placed, Plan};
 use crate::render::edit::request::Request;
-use crate::render::edit::tokens::{ONE, Token, Tokens, WHOLE, What};
+use crate::render::edit::tokens::{ONE, Source, Token, Tokens, WHOLE, What};
 use crate::render::edit::view::{Mark, View};
 use crate::render::fixed::Fixed;
 use crate::render::geometry::{Matrix, Point};
@@ -91,6 +93,21 @@ impl Placer<'_, '_, '_> {
                 });
             }
             What::Old(index) => index,
+            What::Shaped(index) => {
+                let Some(shaped) = self.frame.shaped.get(index) else {
+                    return Ok(());
+                };
+                if shaped.moves.is_some() {
+                    return self.show(token, (token.style, shaped.mark), Some((along, number)));
+                }
+                return match self.plan.placed.last() {
+                    Some(before) if token.source == Source::Kept => {
+                        let entry = (token.style.glyph, before.turn);
+                        push(self.job, self.held, &mut self.plan.joined, entry)
+                    }
+                    Some(_) | None => Ok(()),
+                };
+            }
         };
         if stays && !token.recolored {
             return Ok(());
@@ -152,6 +169,12 @@ impl Placer<'_, '_, '_> {
                 down: found.down.plus(shift.down),
             };
         }
+        if let What::Shaped(index) = token.what
+            && let Some(shaped) = frame.shaped.get(index)
+        {
+            let size = token.factor.size(show.settings.size);
+            found = passed(show, found, shaped.placed(&show.settings, size));
+        }
         let placed = Placed {
             factor: token.factor,
             glyph: style.glyph,
@@ -170,19 +193,20 @@ impl Placer<'_, '_, '_> {
 }
 
 /// Lays `tokens`, the text of the paragraph at `index`, out as `request` asks: what moves is put in
-/// `plan`, held in `held`.
+/// `plan`, held in `held`, its new characters shaped by `fonts`.
 ///
 /// # Errors
 ///
-/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for lines to lay out anew two of which share a baseline, else as [`Placer::show`].
+/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for lines to lay out anew two of which share a baseline, else as [`Placer::show`] and [`Fonts::shape`].
 pub(super) fn laid(
     job: &Job<'_>,
     view: &View<'_>,
-    (index, tokens, request): (usize, &Tokens, &Request),
-    (plan, held): (&mut Plan, &mut Held),
+    (index, tokens, request): (usize, Tokens, &Request),
+    (fonts, plan, held): (&mut Fonts<'_>, &mut Plan, &mut Held),
 ) -> Result<(), PdfError> {
     let lines = view.lines(index);
-    let Some(frame) = Frame::new(job, view, (lines, &tokens.marks), request)? else {
+    let new = (&*tokens.marks, tokens.shaped);
+    let Some(mut frame) = Frame::new(job, view, (lines, new), request)? else {
         return Ok(());
     };
     let list = tokens.list.as_slice();
@@ -193,6 +217,7 @@ pub(super) fn laid(
     for line in staying {
         let [start, past] = line.items.map(|item| item.saturating_sub(base));
         let row = Row {
+            end: NONE,
             from: start,
             kept: past.saturating_sub(start),
             moved: NONE,
@@ -206,8 +231,12 @@ pub(super) fn laid(
         push(job, held, &mut rows, row)?;
     }
     let mut from = if tokens.anew { tokens.lead } else { list.len() };
+    if frame.right.is_some() {
+        let rest = list.get(from..).unwrap_or_default();
+        frame.shape(job, (fonts, held), (rest, true))?;
+    }
     while from < list.len() {
-        let (row, next) = frame.row(job, list, (from, rows.len()))?;
+        let (row, next) = frame.row(job, (fonts, held), list, (from, rows.len()))?;
         push(job, held, &mut rows, row)?;
         from = next;
     }
@@ -231,7 +260,7 @@ pub(super) fn laid(
     let first = rows.first();
     let still = first.is_none_or(|row| row.kept > 0 && row.moved == NONE);
     let start = first.map_or_else(|| frame.starts(0), |row| row.start.plus(row.moved));
-    let wide = |token: &Token| frame.token(token)[0];
+    let wide = |token: &Token| frame.token(token, false)[0];
     let mut pen = start.minus(leading.iter().map(wide).fold(NONE, Fixed::plus));
     for token in leading {
         job.spend(1)?;
@@ -246,10 +275,10 @@ pub(super) fn laid(
                 continue;
             };
             let kept = at.saturating_sub(row.from) < row.kept;
-            let [begins, _] = frame.step(token, kept, &mut reached);
+            let [begins, _] = frame.step(token, (kept, false), &mut reached);
             let stays = kept && level(number) && row.moved == NONE;
             placer.put(token, (begins.plus(wider), number), stays)?;
-            if token.space && !kept && at < row.text {
+            if !kept && at < row.text && frame.widens(list, at) {
                 wider = wider.plus(row.spread);
             }
         }

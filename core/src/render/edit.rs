@@ -208,8 +208,8 @@ fn made<'request>(
             layout::laid(
                 job,
                 view,
-                (index, &tokens, request),
-                (&mut maker.plan, held),
+                (index, tokens, request),
+                (&mut *maker.fonts, &mut maker.plan, held),
             )?;
         }
     }

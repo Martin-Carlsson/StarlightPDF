@@ -74,7 +74,7 @@ struct Moves<'page> {
     before: Vec<Character>,
     /// The lines after it, in order, and the box around the characters of each, as theirs.
     lines: Vec<(Line, [Fixed; 4])>,
-    /// Where in `after` each is, as [`Character::places`] counts.
+    /// Where in `after` the places of each of `before` are.
     ranks: Vec<usize>,
     /// What the page showed.
     view: &'page View<'page>,
@@ -100,14 +100,23 @@ impl<'page> Moves<'page> {
             let Some(glyph) = self.view.glyphs.get(index) else {
                 continue;
             };
-            let first = self.after.len();
+            let first = self.ranks.len();
             let shape = glyph.shape.then(&turn);
-            let old = Place::new((line, first), &shape, glyph.corners, (space, Source::Kept));
+            let old = Place::new((line, index), &shape, glyph.corners, (space, Source::Kept));
             let edges = old.edges;
             if plan.gone.binary_search(&index).is_err() {
+                push(job, held, &mut self.ranks, index)?;
                 push(job, held, &mut self.after, old)?;
             }
-            let (mut moved, mut past) = (false, self.after.len());
+            let mut moved = false;
+            let code = |at: usize| self.view.glyphs.len().saturating_add(at);
+            let earlier = plan.joined.partition_point(|entry| entry.0 < index);
+            let shared = plan.joined.get(earlier..).unwrap_or_default();
+            for &(_, before) in shared.iter().take_while(|entry| entry.0 == index) {
+                job.spend(1)?;
+                push(job, held, &mut self.ranks, code(before))?;
+                moved = true;
+            }
             let from = anew.partition_point(|entry| entry.0 < index);
             let own = anew.get(from..).unwrap_or_default();
             // Those that show it again are first.
@@ -116,7 +125,7 @@ impl<'page> Moves<'page> {
                 let Some((map, corners)) = shown(self.view, request, placed, glyph.corners) else {
                     continue;
                 };
-                let at = ((line.0, placed.line), self.after.len());
+                let at = ((line.0, placed.line), code(placed.turn));
                 let is = (placed.space, placed.source);
                 let new = Place::new(at, &map.then(&turn), corners, is);
                 if placed.source == Source::Kept {
@@ -124,10 +133,11 @@ impl<'page> Moves<'page> {
                         .into_iter()
                         .zip(new.edges)
                         .all(|(one, next)| is_near(one, next));
-                    past = past.saturating_add(1);
+                    push(job, held, &mut self.ranks, at.1)?;
                 }
                 push(job, held, &mut self.after, new)?;
             }
+            let past = self.ranks.len();
             moved |= past == first;
             let [left, top, right, bottom] = glyph.extent;
             let character = Character {
@@ -208,6 +218,7 @@ impl<'page> Moves<'page> {
                 }
             }
             sort(job, &mut inside, |&rank| rank)?;
+            inside.dedup();
             let mut before = None;
             for &rank in &inside {
                 match noted.get_mut(rank) {
@@ -389,8 +400,10 @@ impl<'page> Moves<'page> {
         sort(job, &mut made.after, |place| {
             (place.line, place.middle(), place.index)
         })?;
-        held.reserve(&mut made.ranks, made.after.len(), job.objects.operation())?;
-        made.ranks.resize(made.after.len(), 0);
+        let count = view.glyphs.len().saturating_add(plan.placed.len());
+        let mut ranks = Vec::new();
+        held.reserve(&mut ranks, count, job.objects.operation())?;
+        ranks.resize(count, usize::MAX);
         let (mut solid, mut typed) = (0_usize, 0_usize);
         for (rank, place) in made.after.iter_mut().enumerate() {
             job.spend(1)?;
@@ -399,9 +412,13 @@ impl<'page> Moves<'page> {
             solid = place.solid[1];
             typed = typed.saturating_add(place.typed);
             place.typed = typed;
-            if let Some(slot) = made.ranks.get_mut(place.index) {
+            if let Some(slot) = ranks.get_mut(place.index) {
                 *slot = rank;
             }
+        }
+        for place in &mut made.ranks {
+            job.spend(1)?;
+            *place = ranks.get(*place).copied().unwrap_or(usize::MAX);
         }
         for line in made.after.chunk_by(|one, next| one.line == next.line) {
             job.spend(data::wide(line.len()))?;
@@ -421,7 +438,7 @@ type Note = (usize, bool, Option<usize>);
 struct Place {
     /// Its box: left, top, right and bottom, its line being level and its sides upright.
     edges: [Fixed; 4],
-    /// Its place in [`Moves::ranks`].
+    /// The glyph it is of or, past the page's, the [`Placed::turn`] of the code.
     index: usize,
     /// The line it is on.
     line: Line,
