@@ -128,7 +128,7 @@ pub(super) fn check(objects: Objects<'_>, data: &[u8], kind: u16) -> Result<(), 
 ///
 /// # Errors
 ///
-/// As [`Walk::selects`].
+/// As [`Walk::carries`] and [`Walk::selects`].
 fn joined(
     walk: &mut Walk<'_, '_>,
     (lookup, set): (&Lookup<'_>, &[u8]),
@@ -152,7 +152,7 @@ fn joined(
             spend(walk.objects, 1)?;
             end = walk.past(end);
         }
-        if whole && walk.carries(at..end) && walk.selects(ligature)? {
+        if whole && walk.carries(at..end)? && walk.selects(ligature)? {
             walk.put(at..end, &[ligature])?;
             return Ok(Some(end));
         }

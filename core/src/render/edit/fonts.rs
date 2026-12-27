@@ -20,6 +20,9 @@ use crate::store::Held;
 /// Bytes held for each character while it is shaped.
 const ROOM: u64 = 256;
 
+/// The work of each character shaped, beside that of its font.
+const WORK: u64 = 16;
+
 /// Chooses the codes.
 pub(super) struct Fonts<'request> {
     /// The codes of the added fonts, by their index.
@@ -148,7 +151,7 @@ impl<'request> Fonts<'request> {
         held: &Held,
     ) -> Result<(), PdfError> {
         let count = u64::try_from(own.len()).unwrap_or(u64::MAX);
-        job.spend(count)?;
+        job.spend(count.saturating_mul(WORK))?;
         let _room = held.hold(count.saturating_mul(ROOM), job.objects.operation())?;
         let text: String = own.iter().map(|shaped| shaped.character).collect();
         let letters: Vec<Letter> = text

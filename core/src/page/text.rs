@@ -12,7 +12,7 @@ use super::append::{Resource, Stamp, append, opacity};
 use super::display::{SCALE, decimal};
 use super::path::{FARTHEST, coloured, is_gradient, measured};
 use crate::drawing::{Align, BlendMode, DrawTextOptions, TextDirection};
-use crate::embedding::{Added, Codes};
+use crate::embedding::{Added, Codes, spend};
 use crate::font_program::Program;
 use crate::font_program::encoding::{Base, ansi_code};
 use crate::font_program::script;
@@ -446,6 +446,7 @@ impl<'fonts> Shapers<'fonts> {
                 .ok()
                 .and_then(|at| self.fonts.get(at));
             let Some(added) = font.and_then(Font::added) else {
+                spend(objects, u64::try_from(run.len()).unwrap_or(u64::MAX))?;
                 for letter in run {
                     let units = font.map_or(0, |own| own.advance(letter.glyph));
                     glyphs.push(Glyph::plain(*letter, taken(&mut rest, 1), units));
@@ -484,6 +485,16 @@ impl<'fonts> Shapers<'fonts> {
             fonts,
             made: BTreeMap::new(),
         }
+    }
+
+    /// Whether a font of `letters` was added, so that a line may measure otherwise alone.
+    fn shapes(&self, letters: &[Letter]) -> bool {
+        letters.iter().any(|letter| {
+            let index = usize::try_from(letter.font).ok();
+            index
+                .and_then(|at| self.fonts.get(at))
+                .is_some_and(Font::is_added)
+        })
     }
 }
 
@@ -942,44 +953,62 @@ fn wrap<'text>(
         });
         return Ok(());
     }
+    let added = shapers.shapes(letters);
     let ends = breaks(&whole);
     let mut rest = &*ends;
     let mut from = Break::default();
-    while let Some((first, more)) = rest.split_first() {
-        // As shaped in the paragraph; a glyph over a break counts for no line.
-        let fitting = more
-            .iter()
-            .take_while(|end| end.before.saturating_sub(from.after) <= limit)
-            .count();
-        let mut kept = rest.get(..=fitting).unwrap_or_default();
-        loop {
-            let end = kept.last().unwrap_or(first);
+    while let Some((_, more)) = rest.split_first() {
+        let mut alone = |others: usize| {
+            let end = rest.get(others).copied().unwrap_or(from);
             let glyphs = shapers.line(
                 objects,
                 text.get(from.byte..end.byte).unwrap_or_default(),
                 letters.get(from.letter..end.letter).unwrap_or_default(),
             )?;
             let own = advance(&glyphs);
-            if own > limit && kept.len() > 1 {
-                kept = kept.split_last().map_or(kept, |(_, others)| others);
-                continue;
-            }
             let space = text.get(end.byte..end.byte.saturating_add(1));
-            lines.push(Line {
+            let line = Line {
                 glyphs,
                 space: space
                     .zip(letters.get(end.letter))
                     .map(|(blank, letter)| Glyph::plain(*letter, blank, 0)),
                 units: own,
-            });
-            from = Break {
-                byte: end.byte.saturating_add(1),
-                letter: end.letter.saturating_add(1),
-                ..*end
             };
-            break;
+            Ok((end, line))
+        };
+        // The words past the first, as shaped in the paragraph; a glyph over a break counts for no line.
+        let mut others = more
+            .iter()
+            .take_while(|end| end.before.saturating_sub(from.after) <= limit)
+            .count();
+        // Shaped alone, it may hold more or fewer.
+        let mut found = None;
+        while added && others < more.len() {
+            let longer = alone(others.saturating_add(1))?;
+            if longer.1.units > limit {
+                break;
+            }
+            found = Some(longer);
+            others = others.saturating_add(1);
         }
-        rest = rest.get(kept.len()..).unwrap_or_default();
+        let (end, line) = if let Some(longest) = found {
+            longest
+        } else {
+            loop {
+                let own = alone(others)?;
+                if own.1.units <= limit || others == 0 {
+                    break own;
+                }
+                others = others.saturating_sub(1);
+            }
+        };
+        lines.push(line);
+        from = Break {
+            byte: end.byte.saturating_add(1),
+            letter: end.letter.saturating_add(1),
+            ..end
+        };
+        rest = more.get(others..).unwrap_or_default();
     }
     Ok(())
 }

@@ -11,6 +11,7 @@ from shape import ACUTE, CIRCUMFLEX, DOT
 
 # The line of the text of each font, which its lookups shape, and that line's options.
 TEXTS = {
+    "apart": ("0.5 Start", " ".join(["x" + "\u0436" * 200 + "x"] * 90)),
     "cut": ("20 Start", "A AB"),
     "damaged-gdef": ("20 Start", f"EFE{ACUTE}F EF AV"),
     "damaged-glyph": ("15 End", "fix fix"),
@@ -34,7 +35,9 @@ TEXTS = {
     "liga": ("24.5 Justify", r"x y x y x y fi\nfif fi"),
     "liga-cid": ("12 End", "fi fif x y"),
     "mark": ("20 Center", f"e{ACUTE}{CIRCUMFLEX}e e{DOT}{ACUTE} fi{ACUTE}"),
+    "missing": ("20 Start", "a\u0436" * 1000),
     "nested-fan": ("20 Start", "a a"),
+    "nested-long": ("20 Start", "a" * 256),
     "nested-self": ("20 Start", "a a"),
     "nested-self-position": ("20 Start", "a a"),
     "position": (
@@ -43,6 +46,7 @@ TEXTS = {
     ),
     "scripts": ("40 End", "!\u03b1!a! \u3042\u0e81 \u0561 \u0416 !"),
     "scripts-latin": ("15 Start", "a\u03b1 a"),
+    "spaced": ("35 Start", "AV AV A AV"),
     "substitute": (
         "60 Justify",
         "abc fi j d gghgg mnn opor stu vzwxw ABCB DEFGF H IIJ",

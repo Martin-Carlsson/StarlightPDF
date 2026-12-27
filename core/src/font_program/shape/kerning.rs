@@ -3,7 +3,7 @@
 use crate::PdfError;
 use crate::embedding::spend;
 use crate::font_program::shape::tables::sought;
-use crate::font_program::shape::{Flaw, Walk};
+use crate::font_program::shape::{Flaw, SEARCH_WORK, Walk};
 use crate::font_program::{field, short};
 use crate::store::Objects;
 
@@ -35,7 +35,7 @@ pub(super) fn apply(walk: &mut Walk<'_, '_>, tables: &[Pairs<'_>]) -> Result<(),
         let wanted = u32::from(first).wrapping_shl(16) | u32::from(second);
         let mut moved = 0_i16;
         for &(pairs, replaces) in tables {
-            spend(walk.objects, 1)?;
+            spend(walk.objects, SEARCH_WORK)?;
             let count = pairs.len().checked_div(PAIR).unwrap_or(0);
             let found = sought(count, wanted, &|place| {
                 field(pairs, place.checked_mul(PAIR)?, 4)

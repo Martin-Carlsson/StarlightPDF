@@ -164,7 +164,28 @@ impl<'page> Frame<'page> {
         self.cut(job, tokens, from)?;
         let place = (from, number, kept);
         let (mut row, mut next, mut wrapped) = self.filled(job, tokens, place, true)?;
-        // Shaped alone, it gives up its last word until it fits.
+        // Shaped alone, it may hold more words.
+        while wrapped && fonts.shapes() {
+            let (to, word, more) = ended(job, tokens, next)?;
+            let own = tokens.get(..to).unwrap_or_default();
+            let line = own.get(from..).unwrap_or_default();
+            if !line
+                .iter()
+                .any(|token| matches!(token.what, What::Shaped(_)))
+            {
+                break;
+            }
+            self.shape(job, (&mut *fonts, held), (line, false))?;
+            let (longer, _, _) = self.filled(job, own, place, false)?;
+            if self
+                .most(longer.start)
+                .is_some_and(|limit| longer.end > limit)
+            {
+                break;
+            }
+            (row, next, wrapped) = (longer, word, more);
+        }
+        // Or it gives up its last until it fits.
         while fonts.shapes() {
             let own = tokens.get(..row.to).unwrap_or_default();
             let line = own.get(from..).unwrap_or_default();
@@ -704,6 +725,30 @@ fn before(tokens: &[Token], from: usize, text: usize) -> Option<(usize, usize)> 
     let last = line.get(..space)?.iter().rposition(|token| !token.space)?;
     let past = |at: usize| from.saturating_add(at).saturating_add(1);
     Some((past(last), past(space)))
+}
+
+/// Where a line of `tokens` ends that takes the word at `word`, where the next begins and whether a
+/// word does.
+///
+/// # Errors
+///
+/// As [`Job::spend`].
+fn ended(job: &Job<'_>, tokens: &[Token], word: usize) -> Result<(usize, usize, bool), PdfError> {
+    let mut past = word;
+    for (at, token) in tokens.iter().enumerate().skip(word) {
+        job.spend(1)?;
+        if matches!(token.what, What::Break) {
+            return Ok((at, at.saturating_add(1), false));
+        }
+        if token.space {
+            continue;
+        }
+        if at > past {
+            return Ok((past, at, true));
+        }
+        past = at.saturating_add(1);
+    }
+    Ok((tokens.len(), tokens.len(), false))
 }
 
 /// The middle of `edge`.

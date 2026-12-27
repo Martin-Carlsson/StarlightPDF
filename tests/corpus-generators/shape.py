@@ -434,6 +434,24 @@ def outlined() -> bytes:
     return cut(face, "itself", GSUB=gsub)
 
 
+def wrapping() -> dict[str, bytes]:
+    """Return fonts that kern letters with the space after them."""
+    spaced = Face("SLSpaced", {" ": 250, "A": 600, "V": 500})
+    after = pair(spaced["V"], spaced[" "], 1000)
+    # Of two scripts, one without lookups; the pairs undo each other.
+    apart = Face("SLApart", {" ": 10, "x": 10, "\u0436": 1})
+    x, space = apart.of("x ")
+    away, back = pair(x, space, -30000), pair(space, x, 30000)
+    return {
+        "spaced.ttf": spaced.file(
+            GPOS=layout.layout(latin(kern=[0]), [lookup(2, after)])
+        ),
+        "apart.ttf": apart.file(
+            GPOS=layout.layout(latin(kern=[0, 1]), [lookup(2, away), lookup(2, back)])
+        ),
+    }
+
+
 def nested() -> dict[str, bytes]:
     """Return fonts of lookups for a that nest past the work limit."""
     face = Face("SLNested", ALTERNATES | letters("a"))
@@ -444,6 +462,14 @@ def nested() -> dict[str, bytes]:
         lookup(1, single({face["a"]: face["a"]})),
     ]
     itself = cover_context(a, [(0, 0)])
+    # The most characters a glyph shows, then substituted 2,000 x 2,000 times.
+    joined = [face["alt"]]
+    long = [
+        lookup(4, ligature((a * 256, face["alt"]))),
+        lookup(5, cover_context(joined, [(0, 2)] * 2000)),
+        lookup(5, cover_context(joined, [(0, 3)] * 2000)),
+        lookup(1, single({face["alt"]: face["alt"]})),
+    ]
     return {
         "nested-fan.ttf": face.file(GSUB=layout.layout(latin(calt=[0]), fan)),
         "nested-self.ttf": face.file(
@@ -452,7 +478,14 @@ def nested() -> dict[str, bytes]:
         "nested-self-position.ttf": face.file(
             GPOS=layout.layout(latin(kern=[0]), [lookup(7, itself)])
         ),
+        "nested-long.ttf": face.file(GSUB=layout.layout(latin(liga=[0, 1]), long)),
     }
+
+
+def missing() -> bytes:
+    """Return a font of a feature that lists 65,535 lookups, none of which it has."""
+    face = Face("SLMissing", letters("a\u0436"))
+    return face.file(GSUB=layout.layout(latin(liga=range(0xFFFF)), []))
 
 
 def files() -> dict[str, bytes]:
@@ -469,5 +502,7 @@ def files() -> dict[str, bytes]:
         "cut.ttf": cut(Face("SLCut", letters("AB"))),
         **damaged(),
         **nested(),
+        **wrapping(),
+        "missing.ttf": missing(),
     }
     return {f"shape/{at}": data for at, data in found.items()}

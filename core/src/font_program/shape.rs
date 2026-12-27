@@ -33,8 +33,17 @@ const FEATURES: [&[u8]; 9] = [
 /// The script here of characters written from right to left, whose text is not shaped.
 const LEFTWARD: [u8; 4] = [0; 4];
 
+/// The work of each character of a run.
+const LETTER_WORK: u64 = 8;
+
 /// The most UTF-16 units of a glyph's text, as a `ToUnicode` `CMap` read back takes no more.
 const LONGEST: usize = 256;
+
+/// The work of finding a lookup.
+const LOOKUP_WORK: u64 = 8;
+
+/// The work of a run beside that of its characters.
+const RUN_WORK: u64 = 16;
 
 /// The work of looking a glyph up in a table.
 const SEARCH_WORK: u64 = 2;
@@ -313,7 +322,7 @@ impl<'font> Shaper<'font> {
             }));
             return Ok(());
         }
-        spend(objects, u64::try_from(letters.len()).unwrap_or(u64::MAX))?;
+        begin(objects, letters)?;
         let classes = self.classes;
         let [ref mut substituting, ref mut placing] = self.tables;
         let mut walk = Walk {
@@ -357,6 +366,7 @@ impl<'font> Shaper<'font> {
         objects: Objects<'_>,
         letters: &[(char, u16)],
     ) -> Result<Vec<Shaped>, PdfError> {
+        begin(objects, letters)?;
         let of = |letter: &(char, u16)| {
             if bidi_r_or_al(letter.0) {
                 Some(LEFTWARD)
@@ -549,11 +559,18 @@ impl<'font> Walk<'_, 'font> {
     }
 
     /// Whether one glyph can show the characters at `places`.
-    fn carries(&self, places: Range<usize>) -> bool {
-        places.len() <= LONGEST
-            && self.letters.get(places).is_some_and(|own| {
-                own.iter().map(|letter| letter.0.len_utf16()).sum::<usize>() <= LONGEST
-            })
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) out of work.
+    fn carries(&self, places: Range<usize>) -> Result<bool, PdfError> {
+        if places.len() > LONGEST {
+            return Ok(false);
+        }
+        spend(self.objects, count(places.len()))?;
+        Ok(self.letters.get(places).is_some_and(|own| {
+            own.iter().map(|letter| letter.0.len_utf16()).sum::<usize>() <= LONGEST
+        }))
     }
 
     /// Applies the lookup at `index` to the run.
@@ -601,6 +618,7 @@ impl<'font> Walk<'_, 'font> {
     ///
     /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) out of work.
     fn lookup(&mut self, index: u16) -> Result<Option<Lookup<'font>>, PdfError> {
+        spend(self.objects, LOOKUP_WORK)?;
         if let Some(known) = self.table.known.get(&index) {
             return Ok(*known);
         }
@@ -641,6 +659,7 @@ impl<'font> Walk<'_, 'font> {
     ///
     /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) out of work.
     fn put(&mut self, places: Range<usize>, glyphs: &[u16]) -> Result<(), PdfError> {
+        spend(self.objects, count(places.len()))?;
         let last = glyphs.len().saturating_sub(1);
         let kept = places.start..places.start.saturating_add(glyphs.len());
         let rest = places.len().saturating_sub(last);
@@ -661,7 +680,7 @@ impl<'font> Walk<'_, 'font> {
             let [from, to] =
                 [places.start, places.end].map(|end| frame.partition_point(|own| *own < end));
             if from < to && to.saturating_sub(from) != glyphs.len() {
-                spend(self.objects, u64::try_from(frame.len()).unwrap_or(u64::MAX))?;
+                spend(self.objects, count(frame.len()))?;
                 drop(frame.splice(from..to, kept.clone()));
             }
         }
@@ -805,14 +824,29 @@ fn applied(objects: Objects<'_>, data: &[u8], script: [u8; 4]) -> Result<BTreeSe
         let feature = below(named, record.saturating_add(4)).ok_or(Flaw::Damaged)?;
         holds(feature, 2, 2)?;
         for position in 0..short(feature, 2).unwrap_or(0) {
-            spend(objects, 1)?;
+            spend(objects, LOOKUP_WORK)?;
             found.extend(short(feature, entry(4, position, 2)));
         }
     }
     Ok(found)
 }
 
+/// Takes the work of a run of `letters`.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) out of work.
+fn begin(objects: Objects<'_>, letters: &[(char, u16)]) -> Result<(), PdfError> {
+    let each = count(letters.len()).saturating_mul(LETTER_WORK);
+    spend(objects, each.saturating_add(RUN_WORK))
+}
+
 /// `value` as an adjustment.
 fn clamped(value: i64) -> i32 {
     i32::try_from(value).unwrap_or(if value < 0 { i32::MIN } else { i32::MAX })
+}
+
+/// `length` in 64 bits.
+fn count(length: usize) -> u64 {
+    u64::try_from(length).unwrap_or(u64::MAX)
 }
