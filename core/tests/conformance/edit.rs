@@ -277,17 +277,37 @@ pub(crate) struct Request {
 }
 
 impl Request {
-    /// The request of a case of another operation, which gives `draws`, any, and of its keys these `keys`; `None` when
-    /// an argument is bad.
-    pub(crate) fn around(operation: &str, draws: &[&str], keys: &[&str]) -> Option<Self> {
+    /// The request of a case of another operation, which gives `before`, any draws and annotations, and of its keys these
+    /// `keys`; `None` when an argument is bad.
+    pub(crate) fn around(operation: &str, before: &[&str], keys: &[&str]) -> Option<Self> {
         let mut request = Self::default();
         let mut opening = Vec::new();
-        if !draws.is_empty() {
-            request.draws = request.parts(draws, &mut opening, Draw::text, Draw::set)?;
-        }
+        request.begin(before, &mut opening)?;
         let parts = request.parts(keys, &mut opening, || (), |_part, _key, _value| None)?;
         request.opening = parse(operation, &OPEN, &opening).ok()?;
         (parts.len() == 1).then_some(request)
+    }
+
+    /// Takes the draws and, after `annotate`, the annotations of `args`; `None` when an argument is bad.
+    fn begin<'args>(&mut self, args: &[&'args str], opening: &mut Vec<&'args str>) -> Option<()> {
+        let marked = args.iter().position(|&arg| arg == "annotate");
+        let (draws, adds) = args.split_at(marked.unwrap_or(args.len()));
+        if !draws.is_empty() {
+            self.draws = self.parts(draws, opening, Draw::text, Draw::set)?;
+        }
+        if let Some(given) = adds.get(1..) {
+            given
+                .split(|&arg| arg == "then")
+                .all(|part| part.iter().any(|arg| arg.starts_with("add=")))
+                .then_some(())?;
+            self.annotations = self.parts(
+                given,
+                opening,
+                AddAnnotationOptions::default,
+                annotation::set_adding,
+            )?;
+        }
+        Some(())
     }
 
     /// The request of `args`; `None` when an argument is bad.
@@ -298,23 +318,7 @@ impl Request {
             Some(at) => {
                 let (before, after) = args.split_at(at);
                 (!before.is_empty()).then_some(())?;
-                let marked = before.iter().position(|&arg| arg == "annotate");
-                let (draws, adds) = before.split_at(marked.unwrap_or(before.len()));
-                if !draws.is_empty() {
-                    request.draws = request.parts(draws, &mut opening, Draw::text, Draw::set)?;
-                }
-                if let Some(given) = adds.get(1..) {
-                    given
-                        .split(|&arg| arg == "then")
-                        .all(|part| part.iter().any(|arg| arg.starts_with("add=")))
-                        .then_some(())?;
-                    request.annotations = request.parts(
-                        given,
-                        &mut opening,
-                        AddAnnotationOptions::default,
-                        annotation::set_adding,
-                    )?;
-                }
+                request.begin(before, &mut opening)?;
                 after.get(1..)?
             }
             None => args,
