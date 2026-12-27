@@ -16,6 +16,12 @@ draw_text	-	add=tests/corpus/shape/damaged-lookup.ttf	text=fixAVEF	font=SLDamage
 draw_text	-	add=tests/corpus/shape/damaged-half.ttf	text=fix	font=SLDamaged-Regular	font_size=10	x=10	y=50	read=blocks	U+0066 10 50 3 10;U+0069 13 50 2 10;U+0078 15 50 6 10
 # A ligature that is a glyph the font lacks
 draw_text	-	add=tests/corpus/shape/damaged-glyph.ttf	text=fix	font=SLDamaged-Regular	font_size=10	x=10	y=50	read=blocks	U+0066 10 50 3 10;U+0069 13 50 2 10;U+0078 15 50 6 10
+# A ligature, and what a and b, 5 wide, become alone, that is a glyph of SLOutline-Regular whose outline ends early (glyf): none is
+#   made; f, i and x are as above
+draw_text	-	add=tests/corpus/shape/damaged-outline.ttf	text=fixab	font=SLOutline-Regular	font_size=10	x=10	y=50	read=blocks	U+0066 10 50 3 10;U+0069 13 50 2 10;U+0078 15 50 6 10;U+0061 21 50 5 10;U+0062 26 50 5 10
+edit_text	-	add=tests/corpus/fonts/sans.ttf	text=A	font=SLSans-Regular	font_size=10	x=10	y=50	edit	x=10	y=50	width=6	height=10	add=tests/corpus/shape/damaged-outline.ttf	text=fixab	font=SLOutline-Regular	read=blocks	unit=Character	U+0066 10 50 3 10;U+0069 13 50 2 10;U+0078 15 50 6 10;U+0061 21 50 5 10;U+0062 26 50 5 10
+# What y becomes is made of itself, past any limit
+draw_text	-	add=tests/corpus/shape/damaged-outline.ttf	text=y	font=SLOutline-Regular	font_size=10	x=10	y=50	LimitExceeded
 # SequenceContext lookups that apply themselves, and five deep that each apply the next 200 times
 draw_text	-	add=tests/corpus/shape/nested-self.ttf	text=a	font=SLNested-Regular	font_size=10	x=10	y=50	LimitExceeded
 draw_text	-	add=tests/corpus/shape/nested-self-position.ttf	text=a	font=SLNested-Regular	font_size=10	x=10	y=50	LimitExceeded

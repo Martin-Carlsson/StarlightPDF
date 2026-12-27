@@ -184,6 +184,9 @@ impl<'font> Lookup<'font> {
     }
 }
 
+/// Tells whether a glyph can be drawn, its outline sound.
+type Selects<'font> = dyn Fn(Objects<'_>, u16) -> Result<bool, PdfError> + 'font;
+
 /// A glyph of shaped text.
 #[derive(Clone, Copy)]
 pub(crate) struct Shaped {
@@ -209,8 +212,10 @@ pub(crate) struct Shaper<'font> {
     plans: BTreeMap<[u8; 4], Rc<[Vec<u16>; 2]>>,
     /// The font.
     program: &'font Program,
-    /// Whether a glyph can be drawn.
-    selects: Box<dyn Fn(u16) -> bool + 'font>,
+    /// What tells `sound`.
+    selects: Box<Selects<'font>>,
+    /// Whether each glyph a substitution gave can be drawn.
+    sound: BTreeMap<u16, bool>,
     /// GSUB and GPOS.
     tables: [Table<'font>; 2],
 }
@@ -224,7 +229,7 @@ impl<'font> Shaper<'font> {
     pub(crate) fn new(
         objects: Objects<'_>,
         program: &'font Program,
-        selects: Box<dyn Fn(u16) -> bool + 'font>,
+        selects: Box<Selects<'font>>,
     ) -> Result<Self, PdfError> {
         let layout = match program.kind {
             Kind::Sfnt(ref font, _) => font.layout(),
@@ -251,6 +256,7 @@ impl<'font> Shaper<'font> {
             plans: BTreeMap::new(),
             program,
             selects,
+            sound: BTreeMap::new(),
             tables: [(substituted, false), (placed, true)].map(|(data, places)| Table {
                 data: data.unwrap_or_default(),
                 known: BTreeMap::new(),
@@ -317,11 +323,12 @@ impl<'font> Shaper<'font> {
             letters,
             objects,
             program: self.program,
-            selected: &*self.selects,
+            selects: &*self.selects,
             slots: letters
                 .iter()
                 .map(|&(_, glyph)| Slot::new(glyph, 1, classes))
                 .collect(),
+            sound: &mut self.sound,
             table: substituting,
         };
         for index in substitutions {
@@ -344,7 +351,7 @@ impl<'font> Shaper<'font> {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) out of work or past the most lookups inside each other.
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) out of work, for an outline past a limit or past the most lookups inside each other.
     pub(crate) fn shape(
         &mut self,
         objects: Objects<'_>,
@@ -438,10 +445,12 @@ struct Walk<'walk, 'font> {
     objects: Objects<'walk>,
     /// The font.
     program: &'walk Program,
-    /// Whether a glyph can be drawn.
-    selected: &'walk dyn Fn(u16) -> bool,
+    /// As [`Shaper::selects`].
+    selects: &'walk Selects<'font>,
     /// The glyphs, one slot a character.
     slots: Vec<Slot>,
+    /// As [`Shaper::sound`].
+    sound: &'walk mut BTreeMap<u16, bool>,
     /// The table that applies.
     table: &'walk mut Table<'font>,
 }
@@ -660,8 +669,17 @@ impl<'font> Walk<'_, 'font> {
     }
 
     /// Whether the font has `glyph` and it can be drawn.
-    fn selects(&self, glyph: u16) -> bool {
-        (self.selected)(glyph)
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) out of work or for an outline past a limit.
+    fn selects(&mut self, glyph: u16) -> Result<bool, PdfError> {
+        if let Some(known) = self.sound.get(&glyph) {
+            return Ok(*known);
+        }
+        let found = (self.selects)(self.objects, glyph)?;
+        let _none = self.sound.insert(glyph, found);
+        Ok(found)
     }
 
     /// Appends the glyphs to `out`, each placed from where it would be by the advances alone.

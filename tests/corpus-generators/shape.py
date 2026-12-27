@@ -397,15 +397,41 @@ def damaged() -> dict[str, bytes]:
             GPOS=position(table(2, 0, 1, PAST), skips),
             GSUB=substitution(table(4, 0, 1, PAST), swaps),
         ),
+        "damaged-outline.ttf": outlined(),
     }
 
 
-def cut() -> bytes:
-    """Return a font of A and of B, whose outline ends early."""
-    face = Face("SLCut", letters("AB"))
+def cut(face: Face, itself: str = "", **tables: bytes) -> bytes:
+    """Return the file of `face` with `tables`, its last glyph's outline ending early.
+
+    The glyph `itself` is made of itself.
+    """
     own = truetype(face.font())
     glyf, loca = own[b"glyf"][:-8], own[b"loca"]
-    return face.file(glyf=glyf, loca=loca[:-4] + len(glyf).to_bytes(4))
+    if itself:
+        start = int.from_bytes(loca[4 * face[itself] :][:4])
+        # Of no contours but one component, ARGS_ARE_XY_VALUES.
+        composite = table(-1, 0, 0, 400, 700, 2, face[itself], 0)
+        glyf = glyf[:start] + composite + glyf[start + len(composite) :]
+    return face.file(glyf=glyf, loca=loca[:-4] + len(glyf).to_bytes(4), **tables)
+
+
+def outlined() -> bytes:
+    """Return a font of lookups that give a glyph cut short, for x a sound one.
+
+    For y they give one made of itself.
+    """
+    advances = {"f": 300, "i": 200, "itself": 500, "fi": 450}
+    face = Face("SLOutline", ALTERNATES | letters("abxy") | advances)
+    damage = face["fi"]
+    lookups = [
+        lookup(4, ligature((face.of("fi"), damage))),
+        lookup(1, single({face["a"]: damage})),
+        lookup(2, several(face["b"], damage)),
+        lookup(1, single({face["x"]: face["alt"], face["y"]: face["itself"]})),
+    ]
+    gsub = layout.layout(latin(liga=range(len(lookups))), lookups)
+    return cut(face, "itself", GSUB=gsub)
 
 
 def nested() -> dict[str, bytes]:
@@ -440,7 +466,7 @@ def files() -> dict[str, bytes]:
         "substitute.ttf": substituting(),
         "position.ttf": positioning(),
         "flags.ttf": flagged(),
-        "cut.ttf": cut(),
+        "cut.ttf": cut(Face("SLCut", letters("AB"))),
         **damaged(),
         **nested(),
     }

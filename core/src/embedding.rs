@@ -547,9 +547,15 @@ impl File {
     ///
     /// [`ErrorCode::LimitExceeded`] out of work.
     pub(crate) fn shaper(&self, objects: Objects<'_>) -> Result<Shaper<'_>, PdfError> {
-        let selects = |glyph: u16| {
+        let selects = |asking: Objects<'_>, glyph: u16| {
             let number = u32::from(glyph);
-            number < self.program.glyphs() && self.cid(number).is_some()
+            if number >= self.program.glyphs() || self.cid(number).is_none() {
+                return Ok(false);
+            }
+            match self.check(asking, number) {
+                Err(error) if error.code() == ErrorCode::Malformed => Ok(false),
+                checked => checked.map(|()| true),
+            }
         };
         Shaper::new(objects, &self.program, Box::new(selects))
     }

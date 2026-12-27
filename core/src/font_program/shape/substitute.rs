@@ -75,9 +75,12 @@ pub(super) fn apply<'font>(
             };
         }
     };
-    let Some(found) = to.filter(|found| walk.selects(*found)) else {
+    let Some(found) = to else {
         return Ok(None);
     };
+    if !walk.selects(found)? {
+        return Ok(None);
+    }
     let past = walk.past(at);
     walk.put(at..past, &[found])?;
     Ok(Some(past))
@@ -125,7 +128,7 @@ pub(super) fn check(objects: Objects<'_>, data: &[u8], kind: u16) -> Result<(), 
 ///
 /// # Errors
 ///
-/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) out of work.
+/// As [`Walk::selects`].
 fn joined(
     walk: &mut Walk<'_, '_>,
     (lookup, set): (&Lookup<'_>, &[u8]),
@@ -140,16 +143,16 @@ fn joined(
             continue;
         };
         let mut end = walk.past(at);
-        let mut whole = walk.selects(ligature);
+        let mut whole = true;
         for component in components.as_chunks::<2>().0 {
-            whole = whole && walk.shows(lookup, end) && walk.glyph(end) == short(component, 0);
+            whole = walk.shows(lookup, end) && walk.glyph(end) == short(component, 0);
             if !whole {
                 break;
             }
             spend(walk.objects, 1)?;
             end = walk.past(end);
         }
-        if whole && walk.carries(at..end) {
+        if whole && walk.carries(at..end) && walk.selects(ligature)? {
             walk.put(at..end, &[ligature])?;
             return Ok(Some(end));
         }
@@ -186,7 +189,7 @@ fn reversed(
 ///
 /// # Errors
 ///
-/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) out of work.
+/// As [`Walk::selects`].
 fn several(walk: &mut Walk<'_, '_>, sequence: &[u8], at: usize) -> Result<Option<usize>, PdfError> {
     let past = walk.past(at);
     let Some((listed, _)) = list(sequence, 0, 0) else {
@@ -198,8 +201,13 @@ fn several(walk: &mut Walk<'_, '_>, sequence: &[u8], at: usize) -> Result<Option
     }
     spend(walk.objects, u64::from(short(sequence, 0).unwrap_or(0)))?;
     let glyphs: Vec<u16> = parts.iter().filter_map(|part| short(part, 0)).collect();
-    if glyphs.is_empty() || !glyphs.iter().all(|glyph| walk.selects(*glyph)) {
+    if glyphs.is_empty() {
         return Ok(None);
+    }
+    for glyph in &glyphs {
+        if !walk.selects(*glyph)? {
+            return Ok(None);
+        }
     }
     walk.put(at..past, &glyphs)?;
     Ok(Some(past))

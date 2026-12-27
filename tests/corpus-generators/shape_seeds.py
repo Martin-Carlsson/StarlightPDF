@@ -19,6 +19,7 @@ TEXTS = {
     "damaged-half": ("15 Start", "fix fix"),
     "damaged-kern": ("15 End", "AV AV"),
     "damaged-lookup": ("40 Center", "fixAVEF xEF"),
+    "damaged-outline": ("20 End", "fix abx fi"),
     "features": ("40 Justify", r"abcdegh jklmj no\np st"),
     "flags": (
         "50 Start",

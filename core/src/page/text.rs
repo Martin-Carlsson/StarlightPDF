@@ -93,11 +93,11 @@ impl Font {
     /// The code to draw `glyph` by as `text`, in the font at `index`, put in `codes` where the font was
     /// added.
     ///
-    /// [`Self::letter`] gave it what it has for each character of `text`.
+    /// [`Self::letter`] or [`Shapers::line`] gave it `glyph`, so its outline is checked.
     ///
     /// # Errors
     ///
-    /// As [`File::check`](crate::embedding::File::check) and [`Added::code`].
+    /// As [`Added::code`].
     pub(crate) fn code(
         &self,
         objects: Objects<'_>,
@@ -109,10 +109,6 @@ impl Font {
             return Ok(glyph);
         };
         let number = u32::from(glyph);
-        // That of a character is checked.
-        if only(text).and_then(|character| added.file().glyph(character)) != Some(glyph) {
-            added.file().check(objects, number)?;
-        }
         let own = codes.entry(index).or_default();
         let code = added.code(objects, (text, number), own)?;
         let _same = own.insert(code, (text.into(), number));
@@ -435,7 +431,7 @@ impl<'fonts> Shapers<'fonts> {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::LimitExceeded`] out of work or past the most lookups inside each other.
+    /// [`ErrorCode::LimitExceeded`] out of work, for an outline past a limit or past the most lookups inside each other.
     pub(crate) fn line<'text>(
         &mut self,
         objects: Objects<'_>,
