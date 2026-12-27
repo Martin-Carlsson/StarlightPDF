@@ -105,9 +105,10 @@ async function charactersOf(page: Page): Promise<Block[]> {
   return await Array.fromAsync(page.blocks({ unit: "Character" }));
 }
 
-/** The texts of those of `characters` in `box`. */
-function textIn(characters: readonly Block[], box: ResizeBox): string {
-  return JSON.stringify(characters.filter((character) => isIn(character, box)).map(({ text }) => text));
+/** What tells those of `blocks` whose centres are in `box` from all other. */
+function keyIn(blocks: readonly Block[], box: ResizeBox): string {
+  const found = blocks.filter((block) => isIn(block, box));
+  return JSON.stringify(found.map(({ height, text, width, x, y }) => [text, x, y, width, height]));
 }
 
 /**
@@ -127,7 +128,7 @@ async function retypeOn(
     x: Math.max(box.x, 0),
     y: Math.max(box.y, 0),
   };
-  if (textIn(characters, area) !== textIn(characters, box)) {
+  if (keyIn(characters, area) !== keyIn(characters, box)) {
     throw new Error("Part of it is off the page");
   }
   if (font?.file) {
@@ -160,20 +161,27 @@ interface Retyped {
   readonly refused: ReadonlyMap<number, unknown>;
 }
 
-/** As `retypeOn`, for all `retypes`, from the page's last paragraph up; one that another has grown over is refused. */
+/**
+ * As `retypeOn`, for all `retypes`, from the page's last paragraph up; refuses one that another has grown over, or into one
+ * paragraph with, as the library then edits both.
+ */
 export async function retypeAll(pdf: Document, index: number, retypes: readonly Retype[]): Promise<Retyped> {
   const page = await pdf.page({ index });
-  const before = await charactersOf(page);
+  const characters = await charactersOf(page);
+  const paragraphs = retypes.length > 1 ? await Array.fromAsync(page.blocks()) : [];
   const fallen = new Set<number>();
   const refused = new Map<number, unknown>();
   for (const [turn, retype] of retypes.toSorted((one, other) => other.at - one.at).entries()) {
     const { at, box } = retype;
     try {
-      const now = turn === 0 ? before : await charactersOf(page);
-      if (textIn(now, box) !== textIn(before, box)) {
+      if (
+        turn > 0 &&
+        (keyIn(await Array.fromAsync(page.blocks()), box) !== keyIn(paragraphs, box) ||
+          keyIn(await charactersOf(page), box) !== keyIn(characters, box))
+      ) {
         throw new Error(COVERED);
       }
-      if (await retypeOn(pdf, index, retype, now)) {
+      if (await retypeOn(pdf, index, retype, characters)) {
         fallen.add(at);
       }
     } catch (error) {

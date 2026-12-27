@@ -662,6 +662,21 @@ await first.drawText(null, { font: "Helvetica", fontSize: 14, text: "Sale", x: 2
     await apply(page);
     const texts = ((await page.read("letter.pdf", READ)) as unknown[][]).map(([text]) => text);
     assert.deepEqual(texts, ["Dear everyone", "Sale"]);
+    // Of one size they are one paragraph, though neither is over the other.
+    const other = `const pdf = await Document.create();
+const first = await pdf.insertBlankPage({ height: 400, width: 300 });
+await first.drawText(null, { font: "Helvetica", fontSize: 20, text: "Dear all", x: 50, y: 300 });
+await first.drawText(null, { font: "Helvetica", fontSize: 10, text: "Sale ends soon", x: 50, y: 333 });`;
+    await page.click("Close");
+    await page.give("other.pdf", other);
+    await edit(page, "other.pdf");
+    await retype(page, 0, "Dear all", "Hi");
+    await pick(page, 1);
+    assert.deepEqual(await page.settled(TYPED, ["Sale ends soon"]), ["Sale ends soon"]);
+    await page.fill("Size, points", "20");
+    await pick(page, 0);
+    assert.equal(await page.settled(`(${WHY}).includes("covers this paragraph")`, true), true);
+    assert.equal(await page.settled(BLOCKED, true), true);
   });
 });
 
