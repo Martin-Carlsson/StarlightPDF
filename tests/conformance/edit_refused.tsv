@@ -2,10 +2,10 @@
 # edit_text as edit_text.tsv says. NotImplemented: vertical fonts (ISO 32000-2:2020, 9.7.5); Unsupported: characters that need
 #   shaping, but Arabic. Right-to-left ones are not refused
 # failures-scripts.pdf, 200 by 200, shows in 10 points The and U+0915, U+05D0 or U+0627 from 20, 170, 40 apart, 23 wide: tops 22,
-#   62 and 102. UAX #9, 3.2: of class R, then AL, removed; then kept beside the box, which ends at The: fox and a space are 16
+#   62 and 102. UAX #9, 3.2: of class R, then AL, removed; then kept beside the box, which ends at The: moon and a space are 26
 edit_text	tests/corpus/edit/failures-scripts.pdf	x=20	y=62	width=23	height=10	text=The	read=blocks	unit=Line	U+0054+U+0068+U+0065+U+0020+U+0915 20 22 23 10;U+0054+U+0068+U+0065 20 62 15 10;U+0054+U+0068+U+0065+U+0020+U+0627 20 102 23 10
 edit_text	tests/corpus/edit/failures-scripts.pdf	x=20	y=102	width=23	height=10	text=The	read=blocks	unit=Line	U+0054+U+0068+U+0065+U+0020+U+0915 20 22 23 10;U+0054+U+0068+U+0065+U+0020+U+05D0 20 62 23 10;U+0054+U+0068+U+0065 20 102 15 10
-edit_text	tests/corpus/edit/failures-scripts.pdf	x=20	y=62	width=15	height=10	text=fox	read=blocks	unit=Line	U+0054+U+0068+U+0065+U+0020+U+0915 20 22 23 10;U+0066+U+006F+U+0078+U+0020+U+05D0 20 62 21 10;U+0054+U+0068+U+0065+U+0020+U+0627 20 102 23 10
+edit_text	tests/corpus/edit/failures-scripts.pdf	x=20	y=62	width=15	height=10	text=moon	read=blocks	unit=Line	U+0054+U+0068+U+0065+U+0020+U+0915 20 22 23 10;U+006D+U+006F+U+006F+U+006E+U+0020+U+05D0 20 62 31 10;U+0054+U+0068+U+0065+U+0020+U+0627 20 102 23 10
 # In text, 2 and 8 wide in the fallback font, after fox jumps and a space, 43
 edit_text	tests/corpus/edit/fox.pdf	add=tests/corpus/fonts/scripts.ttf	x=20	y=22	width=67	height=22	text=The brown quick fox jumps \u05d0	fallback=SLScripts-Regular	read=search	find=\u05d0	0 U+05D0 63 34 2 10
 edit_text	tests/corpus/edit/fox.pdf	add=tests/corpus/fonts/scripts.ttf	x=20	y=22	width=67	height=22	text=The brown quick fox jumps \u0627	fallback=SLScripts-Regular	read=search	find=\u0627	0 U+0627 63 34 8 10

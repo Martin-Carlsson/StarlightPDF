@@ -311,8 +311,8 @@ impl Maker<'_, '_> {
         found.map_or(Ok(What::Gap), |mark| tokens.made(run.job, mark, held))
     }
 
-    /// Orders `tokens`, the paragraph at `index`, where it has or had a character read from the right, as one
-    /// paragraph of a direction of its own (UAX #9, P2, P3): a control shows nothing, and what is there is new
+    /// Orders `tokens`, the paragraph at `index`, where it has or had a character read from the right, each
+    /// part that a break ends in a direction of its own (UAX #9, P1 to P3): a control shows nothing, and what is there is new
     /// where its mirror image takes its place or gives it back (L4).
     ///
     /// # Errors
@@ -337,11 +337,17 @@ impl Maker<'_, '_> {
         let mut text = Vec::new();
         scratch.reserve(&mut text, tokens.list.len(), operation)?;
         text.extend(tokens.list.iter().map(|token| token.character));
-        let made = Paragraph::all(job.objects, &mut scratch, &text, None)?;
-        tokens.level = made.level;
-        for (token, level) in tokens.list.iter_mut().zip(made.levels) {
+        // That of the frame, which aligns all of them alike.
+        tokens.level = Paragraph::new(job.objects, &mut scratch, &text, None)?.level;
+        let mut read = Vec::new();
+        scratch.reserve(&mut read, text.len(), operation)?;
+        for part in text.split_inclusive(|character| *character == '\n') {
+            let made = Paragraph::all(job.objects, &mut scratch, part, None)?;
+            read.extend(made.levels.into_iter().map(|level| (made.level, level)));
+        }
+        for (token, (base, level)) in tokens.list.iter_mut().zip(read) {
             job.spend(1)?;
-            token.level = level;
+            (token.base, token.level) = (base, level);
             match token.what {
                 What::New(_) if hidden(token.character) => token.what = What::Nothing,
                 What::Old(item) => {
@@ -571,6 +577,7 @@ impl Maker<'_, '_> {
             };
             let text = view.text(view.groups.items.get(at));
             let token = Token {
+                base: 0,
                 character: head(text),
                 factor: larger,
                 level: None,
@@ -615,6 +622,7 @@ impl Maker<'_, '_> {
                 What::New(whole)
             };
             let token = Token {
+                base: 0,
                 character,
                 factor: larger,
                 level: None,
@@ -644,6 +652,8 @@ pub(super) enum Source {
 /// A part of a paragraph's text.
 #[derive(Clone, Copy)]
 pub(super) struct Token {
+    /// The level of the part of the text it is in (UAX #9, P3).
+    pub base: u8,
     /// What orders it; new, it.
     pub character: char,
     /// How much larger it gets.
@@ -669,7 +679,7 @@ pub(super) struct Tokens {
     pub anew: bool,
     /// How many of the first are the spaces before its first line.
     pub lead: usize,
-    /// Its level, where `mixed`.
+    /// The level of its frame, where `mixed`.
     pub level: u8,
     /// Its parts.
     pub list: Vec<Token>,
