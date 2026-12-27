@@ -1,19 +1,19 @@
 # operation	arguments	expected
-# edit_text as edit_text.tsv says. NotImplemented: right-to-left characters and vertical fonts (ISO 32000-2:2020, 9.7.5);
-#   Unsupported: characters that need shaping
+# edit_text as edit_text.tsv says. NotImplemented: vertical fonts (ISO 32000-2:2020, 9.7.5); Unsupported: characters that need
+#   shaping, but Arabic. Right-to-left ones are not refused
 # failures-scripts.pdf, 200 by 200, shows in 10 points The and U+0915, U+05D0 or U+0627 from 20, 170, 40 apart, 23 wide: tops 22,
-#   62 and 102. UAX #9, 3.2: of class R, then AL, in the box, and in its paragraph beside the box, which ends at The
-edit_text	tests/corpus/edit/failures-scripts.pdf	x=20	y=62	width=23	height=10	text=The	NotImplemented
-edit_text	tests/corpus/edit/failures-scripts.pdf	x=20	y=102	width=23	height=10	text=The	NotImplemented
-edit_text	tests/corpus/edit/failures-scripts.pdf	x=20	y=62	width=15	height=10	text=fox	NotImplemented
-# In text, though the fallback font has it
-edit_text	tests/corpus/edit/fox.pdf	add=tests/corpus/fonts/scripts.ttf	x=20	y=22	width=67	height=22	text=The brown quick fox jumps \u05d0	fallback=SLScripts-Regular	NotImplemented
-edit_text	tests/corpus/edit/fox.pdf	add=tests/corpus/fonts/scripts.ttf	x=20	y=22	width=67	height=22	text=The brown quick fox jumps \u0627	fallback=SLScripts-Regular	NotImplemented
+#   62 and 102. UAX #9, 3.2: of class R, then AL, removed; then kept beside the box, which ends at The: fox and a space are 16
+edit_text	tests/corpus/edit/failures-scripts.pdf	x=20	y=62	width=23	height=10	text=The	read=blocks	unit=Line	U+0054+U+0068+U+0065+U+0020+U+0915 20 22 23 10;U+0054+U+0068+U+0065 20 62 15 10;U+0054+U+0068+U+0065+U+0020+U+0627 20 102 23 10
+edit_text	tests/corpus/edit/failures-scripts.pdf	x=20	y=102	width=23	height=10	text=The	read=blocks	unit=Line	U+0054+U+0068+U+0065+U+0020+U+0915 20 22 23 10;U+0054+U+0068+U+0065+U+0020+U+05D0 20 62 23 10;U+0054+U+0068+U+0065 20 102 15 10
+edit_text	tests/corpus/edit/failures-scripts.pdf	x=20	y=62	width=15	height=10	text=fox	read=blocks	unit=Line	U+0054+U+0068+U+0065+U+0020+U+0915 20 22 23 10;U+0066+U+006F+U+0078+U+0020+U+05D0 20 62 21 10;U+0054+U+0068+U+0065+U+0020+U+0627 20 102 23 10
+# In text, 2 and 8 wide in the fallback font, after fox jumps and a space, 43
+edit_text	tests/corpus/edit/fox.pdf	add=tests/corpus/fonts/scripts.ttf	x=20	y=22	width=67	height=22	text=The brown quick fox jumps \u05d0	fallback=SLScripts-Regular	read=search	find=\u05d0	0 U+05D0 63 34 2 10
+edit_text	tests/corpus/edit/fox.pdf	add=tests/corpus/fonts/scripts.ttf	x=20	y=22	width=67	height=22	text=The brown quick fox jumps \u0627	fallback=SLScripts-Regular	read=search	find=\u0627	0 U+0627 63 34 8 10
 # U+0915, Devanagari, new, though the fallback font, the font set or the text's own font has it
 edit_text	tests/corpus/edit/fox.pdf	add=tests/corpus/fonts/scripts.ttf	x=20	y=22	width=67	height=22	text=The brown quick fox jumps \u0915	fallback=SLScripts-Regular	Unsupported
 edit_text	tests/corpus/edit/fox.pdf	add=tests/corpus/fonts/scripts.ttf	x=20	y=22	width=67	height=22	text=\u0915	font=SLScripts-Regular	Unsupported
 edit_text	tests/corpus/edit/failures-scripts.pdf	x=20	y=22	width=23	height=10	text=The \u0915\u0915	Unsupported
-# Kept, it is not refused, nor are the characters right to left of other paragraphs
+# Kept, it is not refused
 edit_text	tests/corpus/edit/failures-scripts.pdf	x=20	y=22	width=23	height=10	text=moon \u0915	ok
 # failures-vertical.pdf shows fox jumps from 20, 170 and, from 150, 100, a glyph in a font of Identity-V, which runs down (9.7.5.2):
 #   its box, then that of fox jumps, as no text of such a page is read

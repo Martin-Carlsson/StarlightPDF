@@ -77,6 +77,8 @@ suites!(
     edit_annotation_rect_tsv,
     edit_annotation_redact_tsv,
     edit_annotation_unchanged_tsv,
+    edit_bidi_fonts_tsv,
+    edit_bidi_tsv,
     edit_codes_tsv,
     edit_empty_tsv,
     edit_failed_tsv,
