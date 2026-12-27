@@ -460,7 +460,7 @@ it("a text edit in a signed file counts as a change", { timeout: LIMIT }, async 
   const told = '[...document.querySelectorAll("[role=dialog] .signature-note")].map((note) => note.textContent.trim())';
   const breaks = [`Breaks the signatures of ${name}.`];
   await onTool(async (page) => {
-    await page.choose(corpus("signatures", name));
+    await page.choose(corpus("signatures", "approval-twice.pdf"));
     await edit(page, name);
     await pick(page, 0);
     assert.deepEqual(await page.settled(TYPED, ["Two parties"]), ["Two parties"]);
@@ -470,7 +470,10 @@ it("a text edit in a signed file counts as a change", { timeout: LIMIT }, async 
     await apply(page);
     assert.equal(await page.run(`return ${SAID}.includes("The signatures of ${name} are broken.");`), true);
     // Not added after what was signed, where the old words would stay.
-    const [before, after] = [await readFile(corpus("signatures", name)), await page.download(`Download ${name}`)];
+    const [before, after] = [
+      await readFile(corpus("signatures", "approval-twice.pdf")),
+      await page.download(`Download ${name}`),
+    ];
     assert.equal(
       before.every((byte, at) => byte === after[at]),
       false,
