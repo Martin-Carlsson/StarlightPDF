@@ -244,16 +244,17 @@ impl<'page> Moves<'page> {
     ///
     /// Where `clear`, for a mark that takes all it meets, it is [`Self::cleared`].
     fn around(&self, run: &[(usize, &Place, bool)], clear: bool) -> Option<[i128; 8]> {
-        let moving = run.iter().filter(|entry| entry.2).map(|entry| entry.1);
-        let (first, last) = (moving.clone().next()?, moving.clone().next_back()?);
-        let boxes = moving.map(|place| {
+        let moving = run.iter().filter(|entry| entry.2);
+        let ends = [moving.clone().next()?, moving.clone().next_back()?];
+        let [first, last] = ends.map(|entry| entry.1);
+        let boxes = moving.map(|&(_, place, _)| {
             let [_, top, _, bottom] = place.edges;
             let ([left, _], [_, right]) = (place.sides(first.slant), place.sides(last.slant));
             [left[0], top, right[1], bottom]
         });
         let mut found = boxes.reduce(union)?;
         if clear {
-            found = self.cleared(run, (first, last), found);
+            found = self.cleared(ends, found);
         }
         let [start, upper, end, lower] = found;
         let [aa, bb, cc, dd, ee, ff] = turned(self.view, first.line.0).terms;
@@ -279,13 +280,12 @@ impl<'page> Moves<'page> {
         Some(made)
     }
 
-    /// The box `found` around `run`, its sides leaning as `first` and `last` do, drawn in by a quarter
-    /// at most to clear the lines above and below and the characters beside it: one that may paint
-    /// past its box by that quarter.
+    /// The box `found` from the first to the last of `ends`, its sides leaning as they do, drawn in by a
+    /// quarter at most to clear the lines above and below and the characters beside it: one that may
+    /// paint past its box by that quarter.
     fn cleared(
         &self,
-        run: &[(usize, &Place, bool)],
-        (first, last): (&Place, &Place),
+        [&(start, first, _), &(end, last, _)]: [&(usize, &Place, bool); 2],
         found: [Fixed; 4],
     ) -> [Fixed; 4] {
         let [mut left, mut top, mut right, mut bottom] = found;
@@ -297,14 +297,12 @@ impl<'page> Moves<'page> {
         let apart = |place: &Place, most: Fixed| {
             if place.space { NEAR } else { most }
         };
-        let before = run.first().and_then(|entry| entry.0.checked_sub(1));
-        if let Some(place) = beside(before) {
+        if let Some(place) = beside(start.checked_sub(1)) {
             let most = quarter(first.edges[0], first.edges[2]);
             let clear = place.sides(first.slant)[1][1].plus(apart(place, most));
             left = left.max(clear.min(left.plus(most)));
         }
-        let after = run.last().and_then(|entry| entry.0.checked_add(1));
-        if let Some(place) = beside(after) {
+        if let Some(place) = beside(end.checked_add(1)) {
             let most = quarter(last.edges[0], last.edges[2]);
             let clear = place.sides(last.slant)[0][0].minus(apart(place, most));
             right = right.min(clear.max(right.minus(most)));

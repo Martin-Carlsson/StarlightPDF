@@ -15,3 +15,6 @@ edit_text	-	page_width=200	page_height=200	text=your balance,\nDear Mike,\nbalan
 # In Helvetica at size 11 again: Dear and a space, 26.895, then J., 0.778 em, so Smith, 2.556, is from 55.453 to 83.569, marked 0.5 inside that. Mary-, 2.555,
 #   for J. moves it to 75, where the hyphen ends: typed, so not marked, it stays
 edit_text	-	page_width=200	page_height=200	text=Dear J.Smith	font_size=11	x=20	y=20	annotate	add=Redact	quads=55.953,20.5,83.069,20.5,55.953,32.37,83.069,32.37	edit	x=46.895	y=20	width=8.558	height=12.87	text=Mary-	redacted	read=blocks	unit=Word	U+0044+U+0065+U+0061+U+0072 20 20 23.837 12.87;U+004D+U+0061+U+0072+U+0079+U+002D 46.895 20 28.105 12.87
+# In Helvetica at size 11 again: John, 2.168 em, is from 20 to 43.848, a hyphen, 0.333, to 47.511 and Smith to 75.627, both marked 0.5 inside that. /X/, 1.223, for
+#   the hyphen leaves John where it is and moves Smith to 57.301, where the second slash ends: typed and between two areas, one of them left as it was, it stays
+edit_text	-	page_width=200	page_height=200	text=John-Smith	font_size=11	x=20	y=20	annotate	add=Redact	quads=20.5,20.5,43.348,20.5,20.5,32.37,43.348,32.37,48.011,20.5,75.127,20.5,48.011,32.37,75.127,32.37	edit	x=43.848	y=20	width=3.663	height=12.87	text=/X/	redacted	read=blocks	unit=Word	U+002F+U+0058+U+002F 43.848 20 13.453 12.87
