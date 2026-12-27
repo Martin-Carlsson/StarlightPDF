@@ -167,14 +167,14 @@ fn replaced(
     })
 }
 
-/// The replacement and the rest of the request of `args`: any draws, then after `replace` both; `None` when an argument
-/// is bad.
+/// The replacement and the rest of the request of `args`: any draws and annotations, then after `replace` both; `None`
+/// when an argument is bad.
 fn requested(args: &[&str]) -> Option<(Replacement, edit::Request)> {
-    let (draws, after) = match args.iter().position(|&arg| arg == "replace") {
+    let (before, after) = match args.iter().position(|&arg| arg == "replace") {
         Some(at) => (args.get(..at)?, args.get(at.saturating_add(1)..)?),
         None => (&[][..], args),
     };
-    (draws.is_empty() == (after.len() == args.len())).then_some(())?;
+    (before.is_empty() == (after.len() == args.len())).then_some(())?;
     let mut replacement = Replacement::default();
     let (mut seen, mut others) = (Vec::new(), Vec::new());
     for &arg in after {
@@ -189,7 +189,7 @@ fn requested(args: &[&str]) -> Option<(Replacement, edit::Request)> {
             others.push(arg);
         }
     }
-    let request = edit::Request::around("replace_text", draws, &others)?;
+    let request = edit::Request::around("replace_text", before, &others)?;
     (seen.contains(&"query") && (!replacement.whole || !replacement.fonts.is_empty()))
         .then_some((replacement, request))
 }

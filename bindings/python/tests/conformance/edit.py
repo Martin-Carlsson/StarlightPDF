@@ -38,6 +38,7 @@ from conformance import (
     string_bytes,
     text,
 )
+from conformance.annotation import ADD_VALUES, GRAMMAR, add, infos
 from conformance.draw import (
     ADDS,
     SIZE,
@@ -73,6 +74,7 @@ if TYPE_CHECKING:
 # Each read= and the keys that only it takes; those it needs.
 READS = {
     "blocks": {"unit"},
+    "info": set(),
     "marked": set(),
     "object": {"at"},
     "pixels": {"except"},
@@ -84,7 +86,7 @@ NEEDS = {"at", "find", "unit"}
 # Of a new document.
 BLANK = SIZE | {"page_count"}
 # Of a case; its other keys are a draw's or an edit's.
-CASE = OPEN | BLANK | {"index", "read"} | set[str]().union(*READS.values())
+CASE = OPEN | BLANK | {"index", "read", "redacted"} | set[str]().union(*READS.values())
 # The entries of a property list that `read=marked` gives.
 PROPERTIES = ("MCID", "ActualText", "E")
 # A subset tag but the corpus files' own (ISO 32000-2:2020, 9.9.2).
@@ -116,10 +118,11 @@ EDIT_VALUES: dict[str, Callable[[str], object]] = {
 
 
 class Request(NamedTuple):
-    """The keys of a case, and those of each of its draws and edits."""
+    """The keys of a case, and those of each of its draws, annotations and edits."""
 
     given: dict[str, str]
     draws: list[dict[str, str]]
+    annotations: list[dict[str, str]]
     edits: list[dict[str, str]]
 
 
@@ -155,18 +158,23 @@ def outside(way: str) -> Iterator[None]:
         raise ValueError(msg) from error
 
 
-def parts(
-    args: list[str], options: dict[str, Callable[[str], object]]
-) -> list[dict[str, str]]:
-    """Return the keys of each part of `args`, split at each `then`, but the case's."""
+def split(args: list[str]) -> list[list[str]]:
+    """Return each part of `args`, split at each `then`, without the case's keys."""
     found: list[list[str]] = [[]]
     for arg in args:
         if arg == "then":
             found.append([])
         elif arg.partition("=")[0] not in CASE:
             found[-1].append(arg)
+    return found
+
+
+def parts(
+    args: list[str], options: dict[str, Callable[[str], object]]
+) -> list[dict[str, str]]:
+    """Return the keys of each draw or edit of `args`."""
     grammar = options | {"page": functools.partial(integer, most=U32)}
-    given = [parse(each, options.keys() | ADDS, set(), grammar) for each in found]
+    given = [parse(each, options.keys() | ADDS, set(), grammar) for each in split(args)]
     if any("whole" in each and "add" not in each for each in given):
         msg = "whole needs add="
         raise ValueError(msg)
@@ -174,7 +182,7 @@ def parts(
 
 
 def requested(args: list[str]) -> Request:
-    """Return the request of `args`: any draws, before `edit`, and the edits."""
+    """Return the request of `args`: any draws and annotations, `edit`, the edits."""
     path, *options = args
     shared = [arg for arg in options if arg.partition("=")[0] in CASE]
     grammar: dict[str, Callable[[str], object]] = {
@@ -190,20 +198,32 @@ def requested(args: list[str]) -> Request:
         others |= BLANK
     elif "page_count" not in given:
         others |= {"index"}
+    if not way:
+        others |= {"redacted"}
     at = options.index("edit") if "edit" in options else None
     if others & given.keys() or not own & NEEDS <= given.keys() or at == 0:
         msg = "keys that do not go together"
         raise ValueError(msg)
     if at is None:
-        return Request(given, [], parts(options, EDIT_VALUES))
-    draws = parts(options[:at], TEXT_VALUES)
-    return Request(given, draws, parts(options[at + 1 :], EDIT_VALUES))
+        return Request(given, [], [], parts(options, EDIT_VALUES))
+    before, edits = options[:at], parts(options[at + 1 :], EDIT_VALUES)
+    if "annotate" not in before:
+        return Request(given, parts(before, TEXT_VALUES), [], edits)
+    marked = before.index("annotate")
+    draws = parts(before[:marked], TEXT_VALUES) if marked else []
+    takes = ADD_VALUES.keys() | {"add"}
+    annotations = [
+        parse(each, takes, {"add"}, GRAMMAR) for each in split(before[marked + 1 :])
+    ]
+    return Request(given, draws, annotations, edits)
 
 
 def begun(path: str, request: Request) -> starlightpdf.Document:
-    """Open the PDF at `path`, or make a new one of `page_count=` pages for `-`; draw.
+    """Open the PDF at `path`, or make a new one of `page_count=` pages for `-`.
 
-    A new document, or one drawn on, is saved and opened again.
+    Then draw and annotate.
+
+    A new document, or one drawn on or annotated, is saved and opened again.
     """
     given = request.given
     if path == "-":
@@ -217,7 +237,9 @@ def begun(path: str, request: Request) -> starlightpdf.Document:
         own = document.page(index=integer(each["page"])) if "page" in each else page
         added(document, each)
         own.draw_text(**cast("TextOptions", chosen(each, TEXT_VALUES)))
-    if path != "-" and not request.draws:
+    for each in request.annotations:
+        add(page, each)
+    if path != "-" and not request.draws and not request.annotations:
         return document
     return reopen(snapshot(document, {}), given)
 
@@ -279,8 +301,13 @@ def shown(
     before: decode.Image | None,
     expected: str,
 ) -> str:
-    """Read `read=` of `saved`, whose page rendered as `before` before the edits."""
+    """Read `read=` of `saved`, whose page rendered as `before` before the edits.
+
+    With `redacted`, once its redaction marks are applied.
+    """
     index = integer(given.get("index", "0"))
+    if "redacted" in given:
+        saved.apply_redactions()
     at = {"index": str(index)}
 
     def reached() -> str:
@@ -296,6 +323,7 @@ def shown(
     reads: dict[str, Callable[[], str]] = {
         "": lambda: "ok",
         "blocks": lambda: blocks(saved, given | at, lambda: None),
+        "info": lambda: infos(saved, index),
         "marked": lambda: marked(saved, index),
         "object": reached,
         "pixels": pixels,

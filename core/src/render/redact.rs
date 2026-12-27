@@ -4,7 +4,7 @@ mod cut;
 mod gap;
 mod glyph;
 mod image;
-mod marks;
+pub(super) mod marks;
 mod mesh;
 pub(crate) mod page;
 mod shared;

@@ -31,6 +31,7 @@ import { onlyAdds } from "./adds.ts";
 import Board from "./Board.svelte";
 import { createBoardController, ZOOM_STEP, type Zoom } from "./board.ts";
 import EditList from "./EditList.svelte";
+import { isOnText } from "./edits.ts";
 import Filmstrip from "./Filmstrip.svelte";
 import { boundsOf, type Point } from "./geometry.ts";
 import Leave from "./Leave.svelte";
@@ -79,6 +80,7 @@ const HINTS: Partial<Readonly<Record<Session["mode"], string>>> = {
   link: "Drag a box where the link goes",
   note: "Press the page to place a note",
   redact: "Drag over what is to be removed",
+  retype: "Press a paragraph to edit it",
   text: "Press the page to place text",
 };
 const PUT: Partial<Readonly<Record<Session["mode"], Edit["kind"]>>> = PUTS;
@@ -112,13 +114,14 @@ const commented = $derived(session.notes.some(({ file, note }) => file === sessi
 const listing = $derived(session.mode !== "hand" || session.count > 0 || commented || session.unnoted);
 /** What to do with the tool in hand, until that was done once. */
 const guide = $derived.by(() => {
-  const { mode, placed, wordsHere } = session;
+  const { mode, placed, textHere, wordsHere } = session;
   const [next, kind] = [HINTS[mode], PUT[mode]];
   if (wide || next === undefined || kind === undefined || placed.has(kind)) {
     return null;
   }
-  if (mode === "highlight" && wordsHere?.why) {
-    return wordsHere.why;
+  const why = mode === "highlight" ? wordsHere?.why : mode === "retype" ? textHere?.why : null;
+  if (why) {
+    return why;
   }
   return coarse.current ? next.replace("Press", "Tap") : next;
 });
@@ -365,6 +368,11 @@ function removeShown(id: string): void {
     session.remove(id);
     return;
   }
+  if (session.paragraphs.some((paragraph) => paragraph.id === id)) {
+    // It stays, as it was.
+    session.remove(id);
+    return;
+  }
   const held = [...session.notesHere, ...(session.fieldsHere ?? [])].find((one) => one.id === id);
   const ids = Object.keys(session.boxes);
   const next = ids[ids.indexOf(id) - 1] ?? ids[ids.indexOf(id) + 1];
@@ -446,7 +454,7 @@ function command(event: KeyboardEvent): boolean {
     }
   } else if (matchesShortcut(event, "mod+d")) {
     const { applying, chosen } = session;
-    if (chosen && chosen.kind !== "crop" && chosen.kind !== "marking" && !applying) {
+    if (chosen && chosen.kind !== "crop" && !isOnText(chosen) && !applying) {
       session.duplicate(chosen);
     }
   } else {

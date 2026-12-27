@@ -4,6 +4,7 @@ import { type PageRef, QUARTER, sizeOf } from "../desk/file.ts";
 import { placeImage } from "../desk/place.ts";
 import type { Size } from "../library.ts";
 import { type Outcome, previews } from "../previews.ts";
+import type { Retype } from "./retype.ts";
 
 interface Props {
   /** Is told whether the page shows larger than it is ever drawn. */
@@ -13,6 +14,8 @@ interface Props {
   page: PageRef;
   /** The longer side in pixels it shows at; 0 until that is known. */
   pixels: number;
+  /** What is typed in place of its paragraphs. */
+  retypes: readonly Retype[];
   /** Its size without its crop, in points before it is turned, to show it so; null to show it as it is. */
   whole: Size | null;
 }
@@ -22,7 +25,7 @@ const SIDES = [850, 1200, 1700, 2400, 3400, 4800, 6700];
 /** How long a zoom rests before the page is made sharper, in milliseconds. */
 const REST = 200;
 
-const { onBlurred, onOutcome, page, pixels, whole }: Props = $props();
+const { onBlurred, onOutcome, page, pixels, retypes, whole }: Props = $props();
 const { index, paper, source, turns } = $derived(page);
 const size = $derived(whole ?? source.sizes[index] ?? { height: 1, width: 1 });
 /** In points, before it is turned. */
@@ -36,6 +39,8 @@ const shown = $derived(
 let failing = $state(Number.POSITIVE_INFINITY);
 const sides = $derived(SIDES.filter((one) => one < failing));
 const side = $derived(pixels === 0 ? 0 : (sides.find((least) => least >= pixels) ?? sides.at(-1) ?? 0));
+/** What tells `retypes` apart. */
+const typed = $derived(JSON.stringify(retypes));
 /** The last that could be made. */
 let large: string | undefined = $state.raw();
 /** Shown meanwhile. */
@@ -60,13 +65,14 @@ $effect(() => {
 
 $effect(() => {
   const [wanted, at, fit, uncropped] = [source, index, side, whole !== null];
+  const its = typed === "[]" ? [] : untrack(() => retypes);
   if (wanted.kind === "blank" || fit === 0) {
     return;
   }
   let stop: (() => void) | undefined;
   const timer = setTimeout(
     () => {
-      stop = previews.watch(wanted, at, { fit, whole: uncropped }, (made) => take(made, fit));
+      stop = previews.watch(wanted, at, { fit, retypes: its, whole: uncropped }, (made) => take(made, fit));
     },
     untrack(() => large) ? REST : 0,
   );

@@ -1,13 +1,16 @@
 //! The `edit_text` cases, and what a page gives after an edit, saved both ways and reopened strict.
 
+use starlightpdf::annotations::AddAnnotationOptions;
 use starlightpdf::arrange::InsertBlankPageOptions;
 use starlightpdf::document::{CreateOptions, Document, SaveMode, SaveOptions};
 use starlightpdf::drawing::EditTextOptions;
+use starlightpdf::edit::ApplyRedactionsOptions;
 use starlightpdf::extract::{BlockUnit, BlocksOptions, TextOptions};
 use starlightpdf::input::Source;
 use starlightpdf::limits::ResourcePolicy;
 use starlightpdf::page::Page;
 
+use crate::annotation;
 use crate::draw::{self, Draw, number, paged, resaved, unescaped};
 use crate::redact::{self, Area, DEPTH, content_tokens, contents, is_operator, is_string, named};
 use crate::render::{self, is_code};
@@ -239,9 +242,11 @@ impl Marks<'_> {
 /// What a case asks.
 #[derive(Default)]
 pub(crate) struct Request {
+    /// The annotations after `annotate`, in order.
+    annotations: Vec<AddAnnotationOptions>,
     /// `at=`.
     at: String,
-    /// The draws before `edit`, in order.
+    /// The draws before `annotate` or `edit`, in order.
     draws: Vec<Draw>,
     /// The edits, in order.
     edits: Vec<Edit>,
@@ -263,6 +268,8 @@ pub(crate) struct Request {
     read: String,
     /// `reading_order`.
     reading_order: bool,
+    /// `redacted`.
+    redacted: bool,
     /// The keys of the case given so far.
     seen: Vec<String>,
     /// `unit=`.
@@ -270,17 +277,37 @@ pub(crate) struct Request {
 }
 
 impl Request {
-    /// The request of a case of another operation, which gives `draws`, any, and of its keys these `keys`; `None` when
-    /// an argument is bad.
-    pub(crate) fn around(operation: &str, draws: &[&str], keys: &[&str]) -> Option<Self> {
+    /// The request of a case of another operation, which gives `before`, any draws and annotations, and of its keys these
+    /// `keys`; `None` when an argument is bad.
+    pub(crate) fn around(operation: &str, before: &[&str], keys: &[&str]) -> Option<Self> {
         let mut request = Self::default();
         let mut opening = Vec::new();
-        if !draws.is_empty() {
-            request.draws = request.parts(draws, &mut opening, Draw::text, Draw::set)?;
-        }
+        request.begin(before, &mut opening)?;
         let parts = request.parts(keys, &mut opening, || (), |_part, _key, _value| None)?;
         request.opening = parse(operation, &OPEN, &opening).ok()?;
         (parts.len() == 1).then_some(request)
+    }
+
+    /// Takes the draws and, after `annotate`, the annotations of `args`; `None` when an argument is bad.
+    fn begin<'args>(&mut self, args: &[&'args str], opening: &mut Vec<&'args str>) -> Option<()> {
+        let marked = args.iter().position(|&arg| arg == "annotate");
+        let (draws, adds) = args.split_at(marked.unwrap_or(args.len()));
+        if !draws.is_empty() {
+            self.draws = self.parts(draws, opening, Draw::text, Draw::set)?;
+        }
+        if let Some(given) = adds.get(1..) {
+            given
+                .split(|&arg| arg == "then")
+                .all(|part| part.iter().any(|arg| arg.starts_with("add=")))
+                .then_some(())?;
+            self.annotations = self.parts(
+                given,
+                opening,
+                AddAnnotationOptions::default,
+                annotation::set_adding,
+            )?;
+        }
+        Some(())
     }
 
     /// The request of `args`; `None` when an argument is bad.
@@ -291,7 +318,7 @@ impl Request {
             Some(at) => {
                 let (before, after) = args.split_at(at);
                 (!before.is_empty()).then_some(())?;
-                request.draws = request.parts(before, &mut opening, Draw::text, Draw::set)?;
+                request.begin(before, &mut opening)?;
                 after.get(1..)?
             }
             None => args,
@@ -334,13 +361,16 @@ impl Request {
         Some(parts)
     }
 
-    /// Whether `key` is one of the case rather than of a draw or edit, then taken with its `value`; `None` when that is
+    /// Whether `key` is one of the case rather than of a draw, annotation or edit, then taken with its `value`; `None` when that is
     /// bad.
     fn set(&mut self, key: &str, given: Option<&str>) -> Option<bool> {
         let Some(value) = given else {
-            let ordered = key == "reading_order";
-            self.reading_order |= ordered;
-            return Some(ordered);
+            match key {
+                "reading_order" => self.reading_order = true,
+                "redacted" => self.redacted = true,
+                _ => return Some(false),
+            }
+            return Some(true);
         };
         match key {
             "at" => self.at = String::from(value),
@@ -360,7 +390,14 @@ impl Request {
             "read" => {
                 matches!(
                     value,
-                    "blocks" | "marked" | "object" | "pixels" | "render" | "search" | "text"
+                    "blocks"
+                        | "info"
+                        | "marked"
+                        | "object"
+                        | "pixels"
+                        | "render"
+                        | "search"
+                        | "text"
                 )
                 .then_some(())?;
                 self.read = String::from(value);
@@ -382,6 +419,7 @@ impl Request {
             && (!has("except") || read == "pixels")
             && (!has("fit") || read == "render")
             && (!has("reading_order") || read == "text")
+            && (!has("redacted") || has("read"))
             && (blank
                 || !["page_count", "page_height", "page_width"]
                     .into_iter()
@@ -410,10 +448,11 @@ struct Sequence {
     tag: String,
 }
 
-/// Opens the PDF at `relative`, or makes a new document of `page_count=` pages for `-`, draws `request`'s draws on its
-/// page and, for a new document or after a draw, saves and opens it again.
+/// Opens the PDF at `relative`, or makes a new document of `page_count=` pages for `-`, with `request`'s draws and
+/// annotations on its page.
 ///
-/// Without rendering a draw must fail `CapabilityMissing` and leaves the page as it was.
+/// A new document, or one drawn on or annotated, is saved and opened again. Without rendering a draw must fail
+/// `CapabilityMissing` and leaves the page as it was.
 ///
 /// # Errors
 ///
@@ -449,7 +488,10 @@ pub(crate) fn begun(relative: &str, request: &Request) -> Result<Document, Failu
         };
         drop(render::without_rendering("the draw", error, "").map_err(Failure::Case)?);
     }
-    if !blank && request.draws.is_empty() {
+    for options in &request.annotations {
+        drop(page.add_annotation(None, options)?);
+    }
+    if !blank && request.draws.is_empty() && request.annotations.is_empty() {
         return Ok(document);
     }
     let bytes = save_bytes(&document, &SaveOptions::default(), None)?;
@@ -595,7 +637,8 @@ pub(crate) fn read_saved(
     }
 }
 
-/// What `read=` of `request` gives of `saved`, whose page rendered as `before` before the edits.
+/// What `read=` of `request` gives of `saved`, whose page rendered as `before` before the edits, its redactions applied
+/// first if `redacted`.
 ///
 /// # Errors
 ///
@@ -607,12 +650,16 @@ fn shown(
     expected: &str,
 ) -> Result<String, Failure> {
     let index = request.index.unwrap_or(0);
+    if request.redacted {
+        saved.apply_redactions(None, &ApplyRedactionsOptions::default())?;
+    }
     match request.read.as_str() {
         "blocks" => {
             let mut options = BlocksOptions::default();
             options.unit = request.unit.unwrap_or_default();
             Ok(blocks::blocks(saved, index, options)?)
         }
+        "info" => Ok(annotation::infos(saved, index)?),
         "marked" => marked(saved, index),
         "object" => {
             let catalog = object_at(saved, saved.catalog()?)?;

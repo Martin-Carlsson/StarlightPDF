@@ -1,0 +1,8 @@
+# operation	arguments	expected
+# edit_text as edit_text.tsv says. A link's QuadPoints, if it has them, and its Rect (ISO 32000-2:2020, 12.5.6.5) follow the words they cover
+# annotations-links.pdf, made by tests/corpus-generators/edit_annotations.py, has the text and edit of edit_annotation_lines.tsv: quick brown under a link with
+#   QuadPoints and one without, whose Rect goes around the words on both lines
+edit_text	tests/corpus/edit/annotations-links.pdf	x=20	y=20	width=15	height=10	text=fox The	read=info	Link 20,20,55,22|author=|color=|contents=|icon=|line_ending=Plain|modified=|name=|opacity=1|path=|popup=false|quads=54,20,75,20,54,30,75,30,20,32,45,32,20,42,45,42|target=https://example.invalid/a;Link 20,20,55,22|author=|color=|contents=|icon=|line_ending=Plain|modified=|name=|opacity=1|path=|popup=false|quads=|target=https://example.invalid/b
+# 12.5.6.5: QuadPoints with a point outside Rect are ignored. annotations-outside.pdf, by the same generator, has a link whose Rect is over brown, from 62, and
+#   its QuadPoints over quick, which fox, 8 less wide, replaces: it follows brown to 54, its QuadPoints written anew
+edit_text	tests/corpus/edit/annotations-outside.pdf	x=38	y=20	width=21	height=10	text=fox	read=info	Link 54,20,25,10|author=|color=|contents=|icon=|line_ending=Plain|modified=|name=|opacity=1|path=|popup=false|quads=54,20,79,20,54,30,79,30|target=https://example.invalid/a

@@ -1,6 +1,7 @@
 // Images of the pages of sources, made only while something shows them.
 import type { Document, Page } from "starlightpdf";
 import { type ImageSource, openSource, type PdfSource } from "./desk/source.ts";
+import { type Retype, retypeAll } from "./editor/retype.ts";
 import { outcomeOf, renderPage } from "./library.ts";
 
 /** The longer side of a thumbnail in CSS pixels, as large as any is shown. */
@@ -16,6 +17,8 @@ export type Outcome = { readonly url: string } | { readonly why: string };
 interface Look {
   /** The longer side in pixels. */
   readonly fit: number;
+  /** What is typed in place of paragraphs of the page; one that the library refuses stays as it is. */
+  readonly retypes?: readonly Retype[];
   /** Whether it is without the page's crop. */
   readonly whole?: boolean;
 }
@@ -64,8 +67,8 @@ function pixelsOf({ file: { sizes }, fit, page }: Shot): number {
   return (fit * fit * Math.min(height, width)) / Math.max(height, width);
 }
 
-function keyOf(file: Viewable, page: number, fit: number, whole = false): string {
-  return `${file.id} ${page} ${fit}${whole ? " whole" : ""}`;
+function keyOf(file: Viewable, page: number, { fit, retypes = [], whole = false }: Look): string {
+  return `${file.id} ${page} ${fit}${whole ? " whole" : ""}${retypes.length > 0 ? JSON.stringify(retypes) : ""}`;
 }
 
 /** The `fit` of a thumbnail on this screen. */
@@ -81,9 +84,19 @@ class Previews {
   #making: Promise<void> | null = null;
 
   /** Tells `show` once there is an image of `page` of `file`, as `look` says, until the function given is called. */
-  watch(file: Viewable, page: number, { fit, whole = false }: Look, show: (outcome: Outcome) => void): () => void {
-    const key = keyOf(file, page, fit, whole);
-    const shot = this.#shots.get(key) ?? { file, fit, outcome: null, page, stopped: false, watchers: new Set(), whole };
+  watch(file: Viewable, page: number, look: Look, show: (outcome: Outcome) => void): () => void {
+    const { fit, retypes = [], whole = false } = look;
+    const key = keyOf(file, page, look);
+    const shot = this.#shots.get(key) ?? {
+      file,
+      fit,
+      outcome: null,
+      page,
+      retypes,
+      stopped: false,
+      watchers: new Set(),
+      whole,
+    };
     this.#shots.delete(key);
     this.#shots.set(key, shot);
     shot.watchers.add(show);
@@ -99,7 +112,7 @@ class Previews {
 
   /** The blob URL of the thumbnail of `page`, if there is one now. */
   made(file: Viewable, page: number): string | undefined {
-    const outcome = this.#shots.get(keyOf(file, page, thumbnail()))?.outcome;
+    const outcome = this.#shots.get(keyOf(file, page, { fit: thumbnail() }))?.outcome;
     return outcome && "url" in outcome ? outcome.url : undefined;
   }
 
@@ -144,21 +157,33 @@ class Previews {
   async #makeOf(file: Viewable): Promise<void> {
     const opened: Document[] = [];
     async function make(shot: Shot): Promise<Blob> {
-      const { fit, page, watchers, whole } = shot;
+      const { fit, page, retypes, watchers, whole } = shot;
       shot.stopped = false;
       if (file.kind === "image") {
         return await shrink(file.blob, fit);
       }
-      const pdf = opened[0] ?? (await openSource(file));
-      opened[0] = pdf;
       // A large one ends once nothing shows it, as the next waits for it.
       function report(): boolean {
         shot.stopped ||= watchers.size === 0;
         return !shot.stopped;
       }
       const job = fit > thumbnail() ? { report } : null;
-      const from = await pdf.page({ index: page });
-      return await (whole ? uncropped(from, fit, job) : renderPage(from, { fit }, job));
+      async function render(pdf: Document): Promise<Blob> {
+        const from = await pdf.page({ index: page });
+        return await (whole ? uncropped(from, fit, job) : renderPage(from, { fit }, job));
+      }
+      if (retypes.length > 0) {
+        // In a copy of its own, as the others show the page as it is.
+        const copy = await openSource(file);
+        try {
+          await retypeAll(copy, page, retypes);
+          return await render(copy);
+        } finally {
+          await copy.close();
+        }
+      }
+      opened[0] ??= await openSource(file);
+      return await render(opened[0]);
     }
     try {
       for (let shot = this.#next(file); shot?.file === file; shot = this.#next(file)) {

@@ -13,3 +13,5 @@ edit_text	-	add=tests/corpus/fonts/sans.ttf	text=A	font=SLSans-Regular	font_size
 replace_text	-	add=tests/corpus/fonts/sans.ttf	text=A	font=SLSans-Regular	font_size=10	x=10	y=50	replace	add=tests/corpus/shape/liga.ttf	query=A	replacement=fif	fallback=SLLiga-Regular	read=blocks	unit=Character	1 U+0066+U+0069 10 50 4.5 10;U+0066 14.5 50 3 10
 # Text kept and set in the font: f and i of SLFox-Regular are 3 and 2 wide
 edit_text	-	add=tests/corpus/edit/fox.ttf	text=fi	font=SLFox-Regular	font_size=10	x=10	y=50	edit	x=10	y=50	width=5	height=10	add=tests/corpus/shape/liga.ttf	font=SLLiga-Regular	read=blocks	unit=Character	U+0066+U+0069 10 50 4.5 10
+# A redaction mark on such text follows the glyph that shows it (ISO 32000-2:2020, 12.5.6.23): i, from 13 to 15, is then in that from 10 to 14.5, which goes whole
+edit_text	-	add=tests/corpus/edit/fox.ttf	text=fif	font=SLFox-Regular	font_size=10	x=10	y=50	annotate	add=Redact	x=13	y=50	width=2	height=10	edit	x=10	y=50	width=8	height=10	add=tests/corpus/shape/liga.ttf	font=SLLiga-Regular	redacted	read=blocks	unit=Character	U+0066 14.5 50 3 10

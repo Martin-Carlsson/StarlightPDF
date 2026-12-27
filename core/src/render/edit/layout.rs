@@ -7,7 +7,7 @@ use crate::render::edit::frame::{Frame, NONE, Row};
 use crate::render::edit::host::passed;
 use crate::render::edit::plan::{Placed, Plan};
 use crate::render::edit::request::Request;
-use crate::render::edit::tokens::{ONE, Token, Tokens, WHOLE, What};
+use crate::render::edit::tokens::{ONE, Source, Token, Tokens, WHOLE, What};
 use crate::render::edit::view::{Mark, View};
 use crate::render::fixed::Fixed;
 use crate::render::geometry::{Matrix, Point};
@@ -94,11 +94,19 @@ impl Placer<'_, '_, '_> {
             }
             What::Old(index) => index,
             What::Shaped(index) => {
-                let made = self.frame.shaped.get(index);
-                let shown = made.filter(|shaped| shaped.moves.is_some());
-                return shown.map_or(Ok(()), |shaped| {
-                    self.show(token, (token.style, shaped.mark), Some((along, number)))
-                });
+                let Some(shaped) = self.frame.shaped.get(index) else {
+                    return Ok(());
+                };
+                if shaped.moves.is_some() {
+                    return self.show(token, (token.style, shaped.mark), Some((along, number)));
+                }
+                return match self.plan.placed.last() {
+                    Some(before) if token.source == Source::Kept => {
+                        let entry = (token.style.glyph, before.turn);
+                        push(self.job, self.held, &mut self.plan.joined, entry)
+                    }
+                    Some(_) | None => Ok(()),
+                };
             }
         };
         if stays && !token.recolored {
@@ -169,11 +177,15 @@ impl Placer<'_, '_, '_> {
         }
         let placed = Placed {
             factor: token.factor,
+            glyph: style.glyph,
+            line: place.map_or(style.line, |(_, number)| number),
             mark,
             next: style.glyph.saturating_add(usize::from(!style.ahead)),
             place: found,
             recolored: token.recolored,
             show: origin.show,
+            source: token.source,
+            space: token.space,
             turn: self.plan.placed.len(),
         };
         push(self.job, self.held, &mut self.plan.placed, placed)

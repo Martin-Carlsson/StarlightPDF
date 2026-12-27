@@ -13,6 +13,9 @@ use starlightpdf::limits::{ResourcePolicy, ResourcePolicyOptions};
 use starlightpdf_memory::pdf::{file, stream};
 use starlightpdf_memory::{Made, allocated, peak};
 
+/// Annotations sharing the [`POINTS`] of [`annotations_are_charged`].
+const ANNOTATIONS: usize = 100;
+
 /// The box of [`alternating`]'s characters that change: the first of every three.
 const EVERY: [u32; 4] = [20, 0, 1, 1600];
 
@@ -39,6 +42,9 @@ const MUCH: usize = 200_000;
 
 /// The box of [`paragraph`]'s page.
 const PAGE: [u32; 4] = [0, 0, 800, 1600];
+
+/// Numbers of a `QuadPoints`.
+const POINTS: usize = 8000;
 
 /// `ToUnicode` ranges of a font, of a code each.
 const RANGES: u16 = 0x4000;
@@ -83,6 +89,39 @@ fn alternating(operators: usize) -> Vec<u8> {
     let content = format!("/{label} cs 0 0 0 sc BT /G 1 Tf 20 700 Td {written}ET");
     let resources = format!("/ColorSpace << /{label} /DeviceRGB >>");
     page(&content, &resources, "", "", &[])
+}
+
+/// Each number of the `QuadPoints` an annotation has is charged as work each time it is read: 1024 units at least, so
+/// that the default work limit is reached within a second.
+///
+/// [`ANNOTATIONS`] highlights share one array of [`POINTS`] (ISO 32000-2:2020, 7.3.10, 12.5.6.10).
+///
+/// # Errors
+///
+/// If an edit charges less or ends otherwise.
+#[test]
+fn annotations_are_charged() -> Made<()> {
+    let mark = b"<< /Type /Annot /Subtype /Highlight /Rect [0 0 800 1600] /QuadPoints 6 0 R >>";
+    let mut objects = vec![format!("[{}]", "1 ".repeat(POINTS)).into_bytes()];
+    objects.extend(vec![mark.to_vec(); ANNOTATIONS]);
+    let listed: Vec<_> = (0..ANNOTATIONS)
+        .map(|index| format!("{} 0 R", index.saturating_add(7)))
+        .collect();
+    let bytes = page(
+        "BT /G 1 Tf 20 700 Td (a) Tj ET",
+        "",
+        &format!("/Annots [{}]", listed.join(" ")),
+        "",
+        &objects,
+    );
+    let limit = u64::try_from(ANNOTATIONS.saturating_mul(POINTS).saturating_mul(1024))?;
+    let mut limits = ResourcePolicyOptions::default();
+    limits.work_limit = Some(limit);
+    let failed = edit(&bytes, &limits, PAGE, "")?.failed;
+    if failed != Some(ErrorCode::LimitExceeded) {
+        return Err(format!("{failed:?} at {limit} units").into());
+    }
+    Ok(())
 }
 
 /// The work units an edit without limits of its own charges.

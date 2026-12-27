@@ -170,6 +170,19 @@ def described(info: starlightpdf.AnnotationInfo) -> str:
     )
 
 
+def infos(document: starlightpdf.Document, index: int) -> str:
+    """Return each annotation of page `index` as `described`, or `none`."""
+    page = document.page(index=index)
+    return ";".join(described(found.info) for found in page.annotations) or "none"
+
+
+def add(page: starlightpdf.Page, given: dict[str, str]) -> starlightpdf.Annotation:
+    """Add the annotation `given` describes to `page`."""
+    options = cast("AddOptions", chosen(given, ADD_VALUES))
+    kind = cast("AnnotationKind", given["add"])
+    return page.add_annotation(None, kind=kind, **options)
+
+
 def nth(page: starlightpdf.Page, at: int) -> starlightpdf.Annotation:
     """Return the annotation `page` lists `at`."""
     present = list(page.annotations)
@@ -244,10 +257,7 @@ def targeted(
     """Add, pick and set as `given` says; the target and its area before a set."""
     target = None
     if "add" in given:
-        adding = cast("AddOptions", chosen(given, ADD_VALUES))
-        kind = cast("AnnotationKind", given["add"])
-        add = functools.partial(page.add_annotation, None, kind=kind, **adding)
-        target = kept(document, add)
+        target = kept(document, functools.partial(add, page, given))
     if "at" in given:
         target = nth(page, integer(given["at"]))
     setting = {
