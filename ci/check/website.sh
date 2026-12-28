@@ -46,7 +46,8 @@ set --
 for file in website/tests/*.test.mts; do
   case ${file} in
     */dev.test.mts) continue ;;
-    */tool-crop.test.mts | */tool-details.test.mts | */tool-marks.test.mts | */tool-panels.test.mts) of=1/3 ;;
+    */tool-compress.test.mts | */tool-crop.test.mts | */tool-details.test.mts | */tool-marks.test.mts | \
+      */tool-panels.test.mts | */tool-sheets.test.mts | */tool-split.test.mts) of=1/3 ;;
     */tool-console.test.mts | */tool-desk.test.mts | */tool-files.test.mts | */tool-keep.test.mts | \
       */tool-redact.test.mts | */tool-signed.test.mts) of=2/3 ;;
     */tool-*.test.mts) of=3/3 ;;
