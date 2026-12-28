@@ -6,7 +6,10 @@ case_sensitive, w whole_words, r regex, s a progress callback that cancels at it
 second call, f fallback fonts, then `=` and a comma list of pages if any.
 """
 
+from blocks import CATALOG, sans
 from edit_seeds import LINE, PARAGRAPH, sealed, tagged, vertical
+from pdf import stream, write
+from redact import SANS
 from search import ligature
 
 # 64 lines of 64 A in 2 points, each line a word.
@@ -41,11 +44,40 @@ def patterns() -> dict[str, bytes]:
     }
 
 
+def shared_annotations() -> bytes:
+    """Return 50 pages listing the same 1,000 highlights over their text."""
+    kids = " ".join(f"{number} 0 R" for number in range(7, 57))
+    listed = " ".join(f"{number} 0 R" for number in range(57, 1057))
+    page = (
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] "
+        "/Resources << /Font << /F 4 0 R >> >> /Contents 3 0 R /Annots 6 0 R >>"
+    )
+    highlight = (
+        "<< /Type /Annot /Subtype /Highlight /Rect [20 158 115 168] "
+        "/QuadPoints [20 168 115 168 20 158 115 158] >>"
+    )
+    return write(
+        [
+            CATALOG,
+            f"<< /Type /Pages /Kids [{kids}] /Count 50 >>",
+            stream("<< ", b"BT /F 10 Tf 20 160 Td (The quick brown fox) Tj ET"),
+            sans(32, 126, "/Encoding /WinAnsiEncoding ", descriptor=5),
+            SANS,
+            f"[{listed}]",
+            *[page] * 50,
+            *[highlight] * 1000,
+        ]
+    )
+
+
 def costly() -> dict[str, bytes]:
     """Return seeds of much to match or write."""
     return {
         "costly-size": seed("r .{2000}Z", "A", MANY),
         "costly-words": seed("rw (?:A| )+Z|A", "A", MANY),
+        "costly-shared-annotations": seed(
+            "- quick", "very quick", shared_annotations()
+        ),
         "costly-groups": seed("r (A)", "$1" * 2000, MANY),
         "costly-whole": seed("r .+", "$0" * 2000, MANY),
         "many": seed("r A+", "AA", MANY),
