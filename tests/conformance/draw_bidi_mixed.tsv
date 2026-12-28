@@ -1,0 +1,8 @@
+# operation	arguments	expected
+# draw_text as draw_font_glyphs.tsv says; the font is made by tests/corpus-generators/shape.py. Its advances at size 10 are those
+#   draw_bidi_direction.tsv gives.
+# UAX #9 (Unicode 16.0), N1, I1, L2: in a left-to-right paragraph the number after the Hebrew word, and the space between them, are
+#   of its run, the number at level 2: abc, 123 and the word are shown from left to right
+draw_text	-	add=tests/corpus/shape/bidi.ttf	text=abc \u05e9\u05dc\u05d5\u05dd 123	font=SLBidi-Regular	font_size=10	x=10	y=50	read=blocks	U+0061 10 50 3 10;U+0062 13 50 4 10;U+0063 17 50 5 10;U+0020 22 50 2.5 10;U+0031 24.5 50 3.5 10;U+0032 28 50 4.5 10;U+0033 32.5 50 5.5 10;U+0020 38 50 2.5 10;U+05DD 40.5 50 10 10;U+05D5 50.5 50 2 10;U+05DC 52.5 50 9 10;U+05E9 61.5 50 8 10
+# In a right-to-left one: 123, the word, abc
+draw_text	-	add=tests/corpus/shape/bidi.ttf	text=abc \u05e9\u05dc\u05d5\u05dd 123	font=SLBidi-Regular	font_size=10	x=10	y=50	direction=RightToLeft	read=blocks	U+0031 10 50 3.5 10;U+0032 13.5 50 4.5 10;U+0033 18 50 5.5 10;U+0020 23.5 50 2.5 10;U+05DD 26 50 10 10;U+05D5 36 50 2 10;U+05DC 38 50 9 10;U+05E9 47 50 8 10;U+0020 55 50 2.5 10;U+0061 57.5 50 3 10;U+0062 60.5 50 4 10;U+0063 64.5 50 5 10

@@ -1,0 +1,31 @@
+# operation	arguments	expected
+# draw_text as draw_font_glyphs.tsv says; the font is made by tests/corpus-generators/shape.py. Its advances at size 10 are those
+#   draw_bidi_direction.tsv gives.
+# In a right-to-left paragraph Start, the default, is the right edge and End the left: U+05E9 U+05DC, 17, in 60 from 10; Center is
+#   21.5 in
+draw_text	-	add=tests/corpus/shape/bidi.ttf	text=\u05e9\u05dc	font=SLBidi-Regular	font_size=10	x=10	y=50	width=60	read=blocks	U+05DC 53 50 9 10;U+05E9 62 50 8 10
+draw_text	-	add=tests/corpus/shape/bidi.ttf	text=\u05e9\u05dc	font=SLBidi-Regular	font_size=10	x=10	y=50	width=60	align=End	read=blocks	U+05DC 10 50 9 10;U+05E9 19 50 8 10
+draw_text	-	add=tests/corpus/shape/bidi.ttf	text=\u05e9\u05dc	font=SLBidi-Regular	font_size=10	x=10	y=50	width=60	align=Center	read=blocks	U+05DC 31.5 50 9 10;U+05E9 40.5 50 8 10
+# Without width, in the 29 of the widest line
+draw_text	-	add=tests/corpus/shape/bidi.ttf	text=\u05e9\u05dc\u05d5\u05dd\n\u05dc\u05d5	font=SLBidi-Regular	font_size=10	x=10	y=50	read=blocks	U+05DD 10 50 10 10;U+05D5 20 50 2 10;U+05DC 22 50 9 10;U+05E9 31 50 8 10;U+05D5 28 62 2 10;U+05DC 30 62 9 10
+draw_text	-	add=tests/corpus/shape/bidi.ttf	text=\u05e9\u05dc\u05d5\u05dd\n\u05dc\u05d5	font=SLBidi-Regular	font_size=10	x=10	y=50	align=End	read=blocks	U+05DD 10 50 10 10;U+05D5 20 50 2 10;U+05DC 22 50 9 10;U+05E9 31 50 8 10;U+05D5 10 62 2 10;U+05DC 12 62 9 10
+# UAX #9, HL1: set by direction alone, and the other way
+draw_text	-	add=tests/corpus/shape/bidi.ttf	text=ab	font=SLBidi-Regular	font_size=10	x=10	y=50	width=60	direction=RightToLeft	read=blocks	U+0061 63 50 3 10;U+0062 66 50 4 10
+draw_text	-	add=tests/corpus/shape/bidi.ttf	text=\u05e9	font=SLBidi-Regular	font_size=10	x=10	y=50	width=60	direction=LeftToRight	read=blocks	U+05E9 10 50 8 10
+# P1: of each paragraph by its own direction
+draw_text	-	add=tests/corpus/shape/bidi.ttf	text=a\n\u05e9	font=SLBidi-Regular	font_size=10	x=10	y=50	width=60	read=blocks	U+0061 10 50 3 10;U+05E9 62 62 8 10
+draw_text	-	add=tests/corpus/shape/bidi.ttf	text=a\n\u05e9	font=SLBidi-Regular	font_size=10	x=10	y=50	width=60	align=End	read=blocks	U+0061 67 50 3 10;U+05E9 10 62 8 10
+# A line wider than width keeps its right edge at that of the box, 30, whatever align is, the mirror image of a left-to-right one
+draw_text	-	add=tests/corpus/shape/bidi.ttf	text=\u05e9\u05dc\u05d5\u05dd	font=SLBidi-Regular	font_size=10	x=10	y=50	width=20	read=blocks	U+05DD 1 50 10 10;U+05D5 11 50 2 10;U+05DC 13 50 9 10;U+05E9 22 50 8 10
+draw_text	-	add=tests/corpus/shape/bidi.ttf	text=\u05e9\u05dc\u05d5\u05dd	font=SLBidi-Regular	font_size=10	x=10	y=50	width=20	align=End	read=blocks	U+05DD 1 50 10 10;U+05D5 11 50 2 10;U+05DC 13 50 9 10;U+05E9 22 50 8 10
+draw_text	-	add=tests/corpus/shape/bidi.ttf	text=\u05e9\u05dc\u05d5\u05dd	font=SLBidi-Regular	font_size=10	x=10	y=50	width=20	align=Center	read=blocks	U+05DD 1 50 10 10;U+05D5 11 50 2 10;U+05DC 13 50 9 10;U+05E9 22 50 8 10
+# 3.4: lines break in reading order: the first word and U+05DC U+05D5, 42.5, fit 45, not with U+05E9, which the next line shows
+draw_text	-	add=tests/corpus/shape/bidi.ttf	text=\u05e9\u05dc\u05d5\u05dd \u05dc\u05d5 \u05e9	font=SLBidi-Regular	font_size=10	x=10	y=50	width=45	read=blocks	U+05D5 12.5 50 2 10;U+05DC 14.5 50 9 10;U+0020 23.5 50 2.5 10;U+05DD 26 50 10 10;U+05D5 36 50 2 10;U+05DC 38 50 9 10;U+05E9 47 50 8 10;U+05E9 47 62 8 10
+# Each line is ordered on its own: abc 123 is one left-to-right run, but U+05E9 abc, 22.5, fits 30 and with 123 is 38.5
+draw_text	-	add=tests/corpus/shape/bidi.ttf	text=\u05e9 abc 123 \u05dc	font=SLBidi-Regular	font_size=10	x=10	y=50	width=30	read=blocks	U+0061 17.5 50 3 10;U+0062 20.5 50 4 10;U+0063 24.5 50 5 10;U+0020 29.5 50 2.5 10;U+05E9 32 50 8 10;U+05DC 15 62 9 10;U+0020 24 62 2.5 10;U+0031 26.5 62 3.5 10;U+0032 30 62 4.5 10;U+0033 34.5 62 5.5 10
+# By the levels of its paragraph: 1 2, after U+05E9 of level 1 though the next line, are of level 2 and the space between them of 1
+draw_text	-	add=tests/corpus/shape/bidi.ttf	text=ab \u05e9 1 2	font=SLBidi-Regular	font_size=10	x=10	y=50	width=20	read=blocks	U+0061 10 50 3 10;U+0062 13 50 4 10;U+0020 17 50 2.5 10;U+05E9 19.5 50 8 10;U+0032 10 62 4.5 10;U+0020 14.5 62 2.5 10;U+0031 17 62 3.5 10
+# L1: the first of two spaces, which ends a line, is of the paragraph's level, 0
+draw_text	-	add=tests/corpus/shape/bidi.ttf	text=\u05e9  \u05dc	font=SLBidi-Regular	font_size=10	x=10	y=50	width=12	direction=LeftToRight	read=blocks	U+05E9 10 50 8 10;U+0020 18 50 2.5 10;U+05DC 10 62 9 10
+# Justify widens the 2 spaces of U+05E9 U+05DC U+05D5, 24, by 3 each to fill 30; the last line is at the right edge
+draw_text	-	add=tests/corpus/shape/bidi.ttf	text=\u05e9 \u05dc \u05d5 abc	font=SLBidi-Regular	font_size=10	x=10	y=50	width=30	align=Justify	read=blocks	unit=Word	U+05E9 32 50 8 10;U+05DC 17.5 50 9 10;U+05D5 10 50 2 10;U+0061+U+0062+U+0063 28 62 12 10

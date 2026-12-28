@@ -1,0 +1,13 @@
+# operation	arguments	expected
+# draw_text as draw_font_glyphs.tsv says; the font is made by tests/corpus-generators/shape.py. Its advances at size 10 are those
+#   draw_bidi_direction.tsv gives.
+# UAX #9 (Unicode 16.0), L4: ( in a right-to-left run shows the glyph of ), 7 wide, and ) that of (, 6; each reads back as typed
+draw_text	-	add=tests/corpus/shape/bidi.ttf	text=\u05e9(\u05dc	font=SLBidi-Regular	font_size=10	x=10	y=50	read=blocks	U+05DC 10 50 9 10;U+0028 19 50 7 10;U+05E9 26 50 8 10
+draw_text	-	add=tests/corpus/shape/bidi.ttf	text=\u05e9(\u05dc)	font=SLBidi-Regular	font_size=10	x=10	y=50	read=blocks	U+0029 10 50 6 10;U+05DC 16 50 9 10;U+0028 25 50 7 10;U+05E9 32 50 8 10
+# Not in a left-to-right run
+draw_text	-	add=tests/corpus/shape/bidi.ttf	text=a(b)	font=SLBidi-Regular	font_size=10	x=10	y=50	read=blocks	U+0061 10 50 3 10;U+0028 13 50 6 10;U+0062 19 50 4 10;U+0029 23 50 7 10
+# N0: nor around a Hebrew letter in a left-to-right paragraph after a, nor in a left-to-right run of a right-to-left paragraph
+draw_text	-	add=tests/corpus/shape/bidi.ttf	text=a (\u05e9)	font=SLBidi-Regular	font_size=10	x=10	y=50	read=blocks	U+0061 10 50 3 10;U+0020 13 50 2.5 10;U+0028 15.5 50 6 10;U+05E9 21.5 50 8 10;U+0029 29.5 50 7 10
+draw_text	-	add=tests/corpus/shape/bidi.ttf	text=\u05e9 a(b)	font=SLBidi-Regular	font_size=10	x=10	y=50	read=blocks	U+0061 10 50 3 10;U+0028 13 50 6 10;U+0062 19 50 4 10;U+0029 23 50 7 10;U+0020 30 50 2.5 10;U+05E9 32.5 50 8 10
+# A standard font has one code a glyph, which reads back as that and not as typed (ISO 32000-2:2020, 9.10.2)
+draw_text	-	text=\u202e(a	Unsupported

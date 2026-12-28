@@ -4,6 +4,9 @@
 
 use alloc::sync::Arc;
 
+#[cfg(feature = "rendering")]
+use stringprep::tables::bidi_r_or_al;
+
 use super::append::{Shared, Stamp};
 use super::display::{Affine, Display, SCALE, fixed, product, turned};
 use super::image::Picture;
@@ -41,7 +44,7 @@ impl Content {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::InvalidArgument`] for both text and an image or neither, [`ErrorCode::CapabilityMissing`] for text without rendering built in, [`ErrorCode::NotImplemented`] for text in an added font, else as [`Picture::read`] and [`Writer::new`](super::text::Writer::new).
+    /// [`ErrorCode::InvalidArgument`] for both text and an image or neither, [`ErrorCode::CapabilityMissing`] for text without rendering built in, [`ErrorCode::NotImplemented`] for text in an added font or from right to left, else as [`Picture::read`] and [`Writer::new`](super::text::Writer::new).
     fn new(
         (objects, overlay): (Objects<'_>, &Overlay),
         image: Option<&Source>,
@@ -63,6 +66,9 @@ impl Content {
                 #[cfg(feature = "rendering")]
                 {
                     if fonts::find(overlay, named(&options.font)).is_some() {
+                        return Err(PdfError::new(ErrorCode::NotImplemented, STAMP));
+                    }
+                    if options.text.contains(bidi_r_or_al) {
                         return Err(PdfError::new(ErrorCode::NotImplemented, STAMP));
                     }
                     let drawn = DrawTextOptions {
@@ -144,7 +150,7 @@ type Start<'placing> = dyn Fn(i128, i128) -> Option<i128> + 'placing;
 ///
 /// # Errors
 ///
-/// [`ErrorCode::InvalidArgument`] for a page past the last or a margin or angle not finite or too large, [`ErrorCode::Cancelled`] when `progress` cancels, [`ErrorCode::StaleHandle`] once the document changed; as [`Content::new`], [`Picture::append`], [`Writer::lines`](super::text::Writer::lines), [`Writer::append`](super::text::Writer::append), [`Leaves::next`] and [`find`].
+/// [`ErrorCode::InvalidArgument`] for a page past the last or a margin or angle not finite or too large, [`ErrorCode::Cancelled`] when `progress` cancels, [`ErrorCode::StaleHandle`] once the document changed; as [`Content::new`], [`Picture::append`], [`Writer::typed`](super::text::Writer::typed), [`Writer::append`](super::text::Writer::append), [`Leaves::next`] and [`find`].
 pub(crate) fn stamp(
     (store, overlay): (&Arc<Store>, &Arc<Overlay>),
     image: Option<&Source>,
@@ -219,7 +225,7 @@ pub(crate) fn stamp(
                     .replace("{page}", &index.saturating_add(1).to_string())
                     .replace("{pages}", &count.to_string())
                     .replace("{bates}", &first.saturating_add(before.into()).to_string());
-                let lines = writer.lines(objects, &text)?;
+                let lines = writer.typed(objects, &text)?;
                 writer.append(
                     objects,
                     &stamped,

@@ -312,7 +312,7 @@ pub(super) fn replacing<'text>(
 ///
 /// # Errors
 ///
-/// [`ErrorCode::InvalidArgument`] for a box without a character, [`ErrorCode::NotImplemented`] for a paragraph with a character read from the right, [`ErrorCode::LimitExceeded`] out of work, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
+/// [`ErrorCode::InvalidArgument`] for a box without a character, [`ErrorCode::LimitExceeded`] out of work, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 pub(super) fn selected(
     job: &Job<'_>,
     view: &View<'_>,
@@ -364,16 +364,14 @@ pub(super) fn selected(
             if elements
                 .last()
                 .is_none_or(|last| last.paragraph != paragraph)
+                && !elements.is_empty()
             {
-                unread(job, view, paragraph)?;
-                if !elements.is_empty() {
-                    let apart = Element {
-                        item: None,
-                        paragraph,
-                        replaced: false,
-                    };
-                    push(job, held, &mut elements, apart)?;
-                }
+                let apart = Element {
+                    item: None,
+                    paragraph,
+                    replaced: false,
+                };
+                push(job, held, &mut elements, apart)?;
             }
             let element = Element {
                 item,

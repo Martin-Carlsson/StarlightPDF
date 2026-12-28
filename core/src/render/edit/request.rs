@@ -17,6 +17,8 @@ pub(super) struct Request {
     pub area: [Fixed; 4],
     /// The operators that set the new color, to fill and to stroke.
     pub color: Option<[String; 2]>,
+    /// Whether text of Arabic script or read from the right may be written.
+    pub directed: bool,
     /// The fonts new characters are drawn in, each for those the ones before lack.
     pub fonts: Vec<Font>,
     /// Whether an operand strict reading may refuse is refused.
@@ -34,13 +36,10 @@ impl Request {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::NotImplemented`] for text read from the right, a gradient or a font neither added nor standard, [`ErrorCode::InvalidArgument`] for a number negative, too large or not finite, a control character but U+000A or a color that does not parse.
+    /// [`ErrorCode::NotImplemented`] for a gradient or a font neither added nor standard, [`ErrorCode::InvalidArgument`] for a number negative, too large or not finite, a control character but U+000A or a color that does not parse.
     pub(super) fn new(overlay: &Overlay, options: &EditTextOptions) -> Result<Self, PdfError> {
         let invalid = || PdfError::new(ErrorCode::InvalidArgument, OPERATION);
-        let backward = |given: &String| given.chars().any(is_backward);
-        if options.text.as_ref().is_some_and(backward)
-            || options.color.as_deref().is_some_and(is_gradient)
-        {
+        if options.color.as_deref().is_some_and(is_gradient) {
             return Err(PdfError::new(ErrorCode::NotImplemented, OPERATION));
         }
         let names = options.font.iter().chain(&options.fallback);
@@ -63,6 +62,7 @@ impl Request {
         Ok(Self {
             area: [left, top, left.plus(width), top.plus(height)],
             color,
+            directed: true,
             fonts,
             readable: false,
             restyled: options.font.is_some(),
@@ -86,6 +86,7 @@ impl Request {
         Ok(Self {
             area: [Fixed::default(); 4],
             color: None,
+            directed: false,
             fonts,
             readable: true,
             restyled: false,

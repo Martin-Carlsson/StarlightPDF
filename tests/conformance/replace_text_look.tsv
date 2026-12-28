@@ -23,3 +23,5 @@ replace_text	-	page_count=2	page_width=200	page_height=200	page=0	add=tests/corp
 # ISO 32000-2:2020, 12.5.6.10: a highlight follows its word, by the smallest box around its characters' (edit_annotation_markup.tsv). Courier
 #   is 6 wide a character, its box 10.52 high (replace_text.tsv): A for The moves brown, 30 wide, from 20 + 4 * 6 = 44 to 20 + 2 * 6 = 32
 replace_text	-	text=The brown fox	font=Courier	font_size=10	x=20	y=20	annotate	add=Highlight	x=44	y=20	width=30	height=10.52	replace	query=The	replacement=A	read=info	1 Highlight 32,20,30,10.52|author=|color=#ffff00|contents=|icon=|line_ending=Plain|modified=|name=|opacity=1|path=|popup=false|quads=32,20,62,20,32,30.52,62,30.52|target=
+# Unlike edit_text (edit_bidi_fonts.tsv), it takes a code that reads as ( but shows ), 7 wide: a(b is 14
+replace_text	-	add=tests/corpus/shape/bidi.ttf	text=\u05e9(\u05dc	font=SLBidi-Regular	font_size=10	x=10	y=50	then	text=ab	font=SLBidi-Regular	font_size=10	x=10	y=100	replace	query=b	replacement=(b	read=search	find=a(b	1 0 U+0061+U+0028+U+0062 10 100 14 10

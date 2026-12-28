@@ -1,6 +1,7 @@
 //! Changing text where it stands: the page is read, the text laid out, then the content
 //! written with what changes, staged and set at once (ISO 32000-2:2020, 9.4).
 
+mod arabic;
 mod change;
 mod follow;
 mod fonts;
@@ -10,6 +11,7 @@ mod layout;
 mod paint;
 mod plan;
 mod request;
+mod shown;
 mod structure;
 mod tokens;
 mod view;
@@ -61,7 +63,7 @@ const OPERATION: &str = "Page::edit_text";
 ///
 /// # Errors
 ///
-/// As [`Request::new`]; [`ErrorCode::InvalidArgument`] for a box without a character, [`ErrorCode::NotImplemented`] for text read from the right or downwards, [`ErrorCode::Unsupported`] for a character no font has, text or a color it cannot set again or lines to lay out anew two of which share a baseline, [`ErrorCode::Malformed`] for a damaged object or, under strict, a deviation, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::StaleHandle`] once the document changed.
+/// As [`Request::new`]; [`ErrorCode::InvalidArgument`] for a box without a character, [`ErrorCode::NotImplemented`] for text read downwards, [`ErrorCode::Unsupported`] for a character no font has, text or a color it cannot set again or lines to lay out anew two of which share a baseline, [`ErrorCode::Malformed`] for a damaged object or, under strict, a deviation, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::StaleHandle`] once the document changed.
 pub(crate) fn apply(
     target: &Subject<'_>,
     options: &EditTextOptions,

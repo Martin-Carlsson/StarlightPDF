@@ -1,9 +1,11 @@
 //! Lays a paragraph's text out in the frame its lines had.
 
+use core::mem;
+
 use crate::PdfError;
 use crate::render::edit::change::{Style, is_below, line_of};
 use crate::render::edit::fonts::Fonts;
-use crate::render::edit::frame::{Frame, NONE, Row};
+use crate::render::edit::frame::{Frame, NONE, Row, placed};
 use crate::render::edit::host::passed;
 use crate::render::edit::plan::{Placed, Plan};
 use crate::render::edit::request::Request;
@@ -73,7 +75,8 @@ impl Placer<'_, '_, '_> {
         self.again(token, style, place)
     }
 
-    /// Puts `token` `along` the line of the number `number`; one that `stays` is where it was.
+    /// Puts `token` `along` the direction of the line of the number `number`; one that `stays` is where it
+    /// was.
     ///
     /// # Errors
     ///
@@ -85,7 +88,7 @@ impl Placer<'_, '_, '_> {
         stays: bool,
     ) -> Result<(), PdfError> {
         let index = match token.what {
-            What::Break | What::Gap => return Ok(()),
+            What::Break | What::Gap | What::New(_) | What::Nothing => return Ok(()),
             What::Made(index) => {
                 let made = self.frame.marks.get(index);
                 return made.map_or(Ok(()), |&mark| {
@@ -97,16 +100,10 @@ impl Placer<'_, '_, '_> {
                 let Some(shaped) = self.frame.shaped.get(index) else {
                     return Ok(());
                 };
-                if shaped.moves.is_some() {
-                    return self.show(token, (token.style, shaped.mark), Some((along, number)));
+                if shaped.moves.is_none() {
+                    return Ok(());
                 }
-                return match self.plan.placed.last() {
-                    Some(before) if token.source == Source::Kept => {
-                        let entry = (token.style.glyph, before.turn);
-                        push(self.job, self.held, &mut self.plan.joined, entry)
-                    }
-                    Some(_) | None => Ok(()),
-                };
+                return self.show(token, (token.style, shaped.mark), Some((along, number)));
             }
         };
         if stays && !token.recolored {
@@ -118,6 +115,76 @@ impl Placer<'_, '_, '_> {
             Some(Item::Space(Some(at))) => self.blank(token, (index, at), place),
             Some(Item::Space(None)) | None => Ok(()),
         }
+    }
+
+    /// Puts `row` of `tokens`, the line of the number `number`; `shower` is the turn of the last code before.
+    ///
+    /// # Errors
+    ///
+    /// As [`Frame::arranged`] and [`Self::put`].
+    fn row(
+        &mut self,
+        (tokens, row, number): (&[Token], &Row, usize),
+        shower: &mut Option<usize>,
+    ) -> Result<(), PdfError> {
+        let (frame, job) = (self.frame, self.job);
+        let operation = job.objects.operation();
+        let mut scratch = self.held.hold(0, operation)?;
+        let order = frame.arranged(job, &mut scratch, (tokens, row, number))?;
+        let count = row.to.saturating_sub(row.from);
+        let line = frame.lines.get(number);
+        let level = line.is_some_and(|own| own.baseline == frame.baseline(number));
+        // Each part, where it goes and whether it stays; then the turn of each, by its place in the line.
+        let mut spots: Vec<(usize, Fixed, bool)> = Vec::new();
+        scratch.reserve(&mut spots, count, operation)?;
+        let mut turns: Vec<Option<usize>> = Vec::new();
+        scratch.reserve(&mut turns, count, operation)?;
+        turns.resize(count, None);
+        let (mut reached, mut wider) = (row.start, row.moved);
+        for rank in 0..count {
+            job.spend(1)?;
+            let Some(place) = placed(&order, rank) else {
+                break;
+            };
+            let at = row.from.saturating_add(place);
+            let Some(token) = tokens.get(at) else {
+                continue;
+            };
+            let kept = rank < row.kept;
+            let ends = frame.step(token, (kept, false), &mut reached);
+            let along = frame.physical(ends.map(|end| end.plus(wider)));
+            spots.push((place, along, kept && level && row.moved == NONE));
+            if !kept && at < row.text && frame.widens(tokens, at) {
+                wider = wider.plus(row.spread);
+            }
+        }
+        // Written from left to right, so that few moves are.
+        if frame.is_leftward() {
+            spots.reverse();
+        }
+        let own = tokens.get(row.from..row.to).unwrap_or_default();
+        for (place, along, stays) in spots {
+            let Some(token) = own.get(place) else {
+                continue;
+            };
+            let turn = self.plan.placed.len();
+            self.put(token, (along, number), stays)?;
+            if let Some(slot) = turns.get_mut(place) {
+                *slot = (self.plan.placed.len() > turn).then_some(turn);
+            }
+        }
+        for (token, turn) in own.iter().zip(turns) {
+            job.spend(1)?;
+            *shower = turn.or(*shower);
+            if frame.follows(token)
+                && token.source == Source::Kept
+                && let Some(before) = *shower
+            {
+                let entry = (token.style.glyph, before);
+                push(job, self.held, &mut self.plan.joined, entry)?;
+            }
+        }
+        Ok(())
     }
 
     /// Shows `mark` as `style` is and `token` says, `along` the line of a number; where none is given,
@@ -146,7 +213,7 @@ impl Placer<'_, '_, '_> {
                 let own = frame.across(style.glyph).plus(frame.risen(style.glyph));
                 down = down.plus(own.minus(base).times(token.factor.ratio().minus(ONE)));
             }
-            let right = along.minus(frame.along(style.glyph));
+            let right = along.minus(frame.origin(style.glyph));
             let [forward, lower] = frame.axes;
             let vector = Point {
                 across: forward.across.times(right).plus(lower.across.times(down)),
@@ -201,12 +268,12 @@ impl Placer<'_, '_, '_> {
 pub(super) fn laid(
     job: &Job<'_>,
     view: &View<'_>,
-    (index, tokens, request): (usize, Tokens, &Request),
+    (index, mut tokens, request): (usize, Tokens, &Request),
     (fonts, plan, held): (&mut Fonts<'_>, &mut Plan, &mut Held),
 ) -> Result<(), PdfError> {
     let lines = view.lines(index);
-    let new = (&*tokens.marks, tokens.shaped);
-    let Some(mut frame) = Frame::new(job, view, (lines, new), request)? else {
+    let shaped = mem::take(&mut tokens.shaped);
+    let Some(mut frame) = Frame::new(job, view, (lines, &tokens, shaped), request)? else {
         return Ok(());
     };
     let list = tokens.list.as_slice();
@@ -231,7 +298,7 @@ pub(super) fn laid(
         push(job, held, &mut rows, row)?;
     }
     let mut from = if tokens.anew { tokens.lead } else { list.len() };
-    if frame.right.is_some() {
+    if frame.wraps {
         let rest = list.get(from..).unwrap_or_default();
         frame.shape(job, (fonts, held), (rest, true))?;
     }
@@ -264,24 +331,14 @@ pub(super) fn laid(
     let mut pen = start.minus(leading.iter().map(wide).fold(NONE, Fixed::plus));
     for token in leading {
         job.spend(1)?;
-        placer.put(token, (pen, 0), still && token.factor == WHOLE)?;
+        let begins = pen;
         pen = pen.plus(wide(token));
+        let along = frame.physical([begins, pen]);
+        placer.put(token, (along, 0), still && token.factor == WHOLE)?;
     }
+    let mut shower = None;
     for (number, row) in rows.iter().enumerate() {
-        let (mut reached, mut wider) = (row.start, row.moved);
-        for at in row.from..row.to {
-            job.spend(1)?;
-            let Some(token) = list.get(at) else {
-                continue;
-            };
-            let kept = at.saturating_sub(row.from) < row.kept;
-            let [begins, _] = frame.step(token, (kept, false), &mut reached);
-            let stays = kept && level(number) && row.moved == NONE;
-            placer.put(token, (begins.plus(wider), number), stays)?;
-            if !kept && at < row.text && frame.widens(list, at) {
-                wider = wider.plus(row.spread);
-            }
-        }
+        placer.row((list, row, number), &mut shower)?;
     }
     outside(&mut placer, (list, &rows), tokens.lead)
 }

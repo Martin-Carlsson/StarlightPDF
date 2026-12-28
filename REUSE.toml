@@ -47,6 +47,6 @@ SPDX-FileCopyrightText = "Copyright 1991-2024 Unicode, Inc."
 SPDX-License-Identifier = "Unicode-3.0"
 
 [[annotations]]
-path = "core/data/unicode/**"
+path = ["core/data/unicode/**", "tests/unicode/**"]
 SPDX-FileCopyrightText = "Copyright 1991-2026 Unicode, Inc."
 SPDX-License-Identifier = "Unicode-3.0"

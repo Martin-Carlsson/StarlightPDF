@@ -445,8 +445,8 @@ impl Reading {
         self.classes.clear();
     }
 
-    /// Sets `next` to [`u8::MAX`] in each part whose levels do not settle, else to `levels`: strong
-    /// units of the line's direction part it, and no rule looks past them.
+    /// Sets `levels` to [`u8::MAX`] in each part that does not settle: strong units of the line's
+    /// direction part it, and no rule looks past them.
     fn free(&mut self, leftward: bool) {
         let parts = |class: &Class| strong(*class) && backward(*class) == leftward;
         let mut start = 0_usize;
@@ -455,10 +455,10 @@ impl Reading {
             .chunk_by(|one, other| parts(one) == parts(other))
         {
             let past = start.saturating_add(part.len());
-            let levels = self.levels.get(start..past).unwrap_or_default();
-            let next = self.next.get_mut(start..past).unwrap_or_default();
+            let levels = self.levels.get_mut(start..past).unwrap_or_default();
+            let next = self.next.get(start..past).unwrap_or_default();
             if levels != next {
-                next.fill(u8::MAX);
+                levels.fill(u8::MAX);
             }
             start = past;
         }
@@ -472,7 +472,9 @@ impl Reading {
                 .iter()
                 .filter_map(|&unit| self.classes.get(unit).copied()),
         );
-        resolve(&mut self.resolved, leftward);
+        let edge = direction(leftward);
+        weak(&mut self.resolved, edge);
+        neutral(&mut self.resolved, [edge; 2], edge);
         let base = u8::from(leftward);
         // L1, from the line's end.
         let mut trailing = true;
@@ -503,7 +505,8 @@ impl Reading {
     }
 
     /// The units in the order whose display is the order shown, in a line read from the right
-    /// where `leftward`; the last guess where there is none, or finding it takes too many states.
+    /// where `leftward`, and the level of each as shown, which give that display (L2); the last guess
+    /// where there is none, or finding it takes too many states.
     ///
     /// # Errors
     ///
@@ -513,7 +516,7 @@ impl Reading {
         job: &Job<'_>,
         scratch: &mut Held,
         leftward: bool,
-    ) -> Result<&[usize], PdfError> {
+    ) -> Result<(&[usize], &[u8]), PdfError> {
         let count = self.classes.len();
         let operation = job.objects.operation();
         self.levels.clear();
@@ -530,7 +533,7 @@ impl Reading {
         if !self.settle(job, leftward)? {
             self.solve(job, scratch, leftward)?;
         }
-        Ok(&self.order)
+        Ok((&self.order, &self.next))
     }
 
     /// Whether the levels settle: `order` has the levels it is arranged by.
@@ -580,7 +583,7 @@ impl Reading {
         let base = u8::from(leftward);
         let units = (0..count).filter_map(|index| {
             let unit = shown(index);
-            Some((*self.classes.get(unit)?, *self.next.get(unit)?))
+            Some((*self.classes.get(unit)?, *self.levels.get(unit)?))
         });
         // The end is read as B, then as the start.
         let end = [
@@ -606,6 +609,7 @@ impl Reading {
             }
         }
         self.arrange();
+        mem::swap(&mut self.next, &mut self.levels);
         Ok(())
     }
 }
@@ -882,7 +886,7 @@ pub(crate) fn class(character: char) -> Class {
 }
 
 /// The strong class of text read from the right where `leftward`, else from the left.
-const fn direction(leftward: bool) -> Class {
+pub(crate) const fn direction(leftward: bool) -> Class {
     if leftward {
         Class::RightToLeft
     } else {
@@ -892,7 +896,7 @@ const fn direction(leftward: bool) -> Class {
 
 /// The level of `class`, resolved to L, R, EN or AN, in a line read from the right where
 /// `leftward` (I1, I2).
-fn level(class: Class, leftward: bool) -> u8 {
+pub(crate) fn level(class: Class, leftward: bool) -> u8 {
     if class == Class::LeftToRight {
         u8::from(leftward).saturating_mul(2)
     } else if backward(class) {
@@ -902,19 +906,40 @@ fn level(class: Class, leftward: bool) -> u8 {
     }
 }
 
+/// Resolves the neutrals of `classes`, as [`weak`] leaves them, between those of `edges` in text of direction
+/// `base` (N1, N2).
+pub(crate) fn neutral(classes: &mut [Class], edges: [Class; 2], base: Class) {
+    replace(
+        classes,
+        edges,
+        |class| !(strong(class) || number(class)),
+        |_, around| {
+            let [before, after] = around.map(|class| {
+                if number(class) {
+                    Class::RightToLeft
+                } else {
+                    class
+                }
+            });
+            if before == after { before } else { base }
+        },
+    );
+}
+
 /// Whether `class` is of numbers.
-const fn number(class: Class) -> bool {
+pub(crate) const fn number(class: Class) -> bool {
     matches!(class, Class::ArabicNumber | Class::EuropeanNumber)
 }
 
 /// Sets each longest run of classes `within` to what `resolve` gives for it and the classes before
-/// and after it, `edge` at an end.
-fn replace<W, R>(classes: &mut [Class], edge: Class, within: W, resolve: R)
+/// and after it, those of `edges` at the ends.
+fn replace<W, R>(classes: &mut [Class], edges: [Class; 2], within: W, resolve: R)
 where
     W: Fn(Class) -> bool,
     R: Fn(&[Class], [Class; 2]) -> Class,
 {
-    let mut before = edge;
+    let [start, end] = edges;
+    let mut before = start;
     let mut runs = classes
         .chunk_by_mut(|&one, &other| within(one) == within(other))
         .peekable();
@@ -924,18 +949,34 @@ where
                 .peek()
                 .and_then(|next| next.first())
                 .copied()
-                .unwrap_or(edge);
+                .unwrap_or(end);
             run.fill(resolve(run, [before, after]));
         }
-        before = run.last().copied().unwrap_or(edge);
+        before = run.last().copied().unwrap_or(start);
     }
 }
 
-/// Resolves `classes`, as read, to L, R, EN and AN, in a line read from the right where `leftward`:
-/// W1 to W7, N1 and N2; explicit formatting is neutral.
-fn resolve(classes: &mut [Class], leftward: bool) {
-    let base = direction(leftward);
-    let (mut last, mut head) = (base, base);
+/// Whether `class` is S or B.
+pub(crate) const fn separates(class: Class) -> bool {
+    matches!(class, Class::ParagraphSeparator | Class::SegmentSeparator)
+}
+
+/// The work of `count` states.
+fn state_work(count: usize) -> u64 {
+    u64::try_from(count)
+        .unwrap_or(u64::MAX)
+        .saturating_mul(STATE_WORK)
+}
+
+/// Whether `class` is strong.
+pub(crate) const fn strong(class: Class) -> bool {
+    backward(class) || matches!(class, Class::LeftToRight)
+}
+
+/// Resolves `classes`, as read after `start`, to L, R, EN, AN and neutrals (W1 to W7); explicit formatting is
+/// neutral.
+pub(crate) fn weak(classes: &mut [Class], start: Class) {
+    let (mut last, mut head) = (start, start);
     for class in &mut *classes {
         // W1.
         if *class != Class::NonspacingMark {
@@ -956,7 +997,7 @@ fn resolve(classes: &mut [Class], leftward: bool) {
     // W4, W6.
     replace(
         classes,
-        base,
+        [start; 2],
         |class| matches!(class, Class::CommonSeparator | Class::EuropeanSeparator),
         |run, [before, after]| {
             let joined = before == after
@@ -972,7 +1013,7 @@ fn resolve(classes: &mut [Class], leftward: bool) {
     // W5, W6.
     replace(
         classes,
-        base,
+        [start; 2],
         |class| class == Class::EuropeanTerminator,
         |_, around| {
             if around.contains(&Class::EuropeanNumber) {
@@ -983,7 +1024,7 @@ fn resolve(classes: &mut [Class], leftward: bool) {
         },
     );
     // W7.
-    head = base;
+    head = start;
     for class in &mut *classes {
         if *class == Class::EuropeanNumber && head == Class::LeftToRight {
             *class = head;
@@ -992,37 +1033,4 @@ fn resolve(classes: &mut [Class], leftward: bool) {
             head = *class;
         }
     }
-    // N1, N2.
-    replace(
-        classes,
-        base,
-        |class| !(strong(class) || number(class)),
-        |_, around| {
-            let [before, after] = around.map(|class| {
-                if number(class) {
-                    Class::RightToLeft
-                } else {
-                    class
-                }
-            });
-            if before == after { before } else { base }
-        },
-    );
-}
-
-/// Whether `class` is S or B.
-const fn separates(class: Class) -> bool {
-    matches!(class, Class::ParagraphSeparator | Class::SegmentSeparator)
-}
-
-/// The work of `count` states.
-fn state_work(count: usize) -> u64 {
-    u64::try_from(count)
-        .unwrap_or(u64::MAX)
-        .saturating_mul(STATE_WORK)
-}
-
-/// Whether `class` is strong.
-pub(crate) const fn strong(class: Class) -> bool {
-    backward(class) || matches!(class, Class::LeftToRight)
 }

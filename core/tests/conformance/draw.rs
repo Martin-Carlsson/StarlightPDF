@@ -110,6 +110,8 @@ struct Request {
     page: InsertBlankPageOptions,
     /// `read=`; empty: `ok`.
     read: String,
+    /// `unit=`.
+    unit: Option<BlockUnit>,
 }
 
 impl Request {
@@ -160,6 +162,7 @@ impl Request {
                 .then_some(())?;
                 self.read = String::from(value);
             }
+            "unit" => self.unit = Some(value.parse().ok()?),
             _ => return Some(false),
         }
         Some(true)
@@ -229,6 +232,7 @@ pub(crate) fn call(
         .filter(|request| {
             let sized = request.page.width.is_some() || request.page.height.is_some();
             (request.fit.is_none() || request.read == "render")
+                && (request.unit.is_none() || request.read == "blocks")
                 && request.draws.iter().all(Draw::sound)
                 && request.at.is_empty() == (request.read != "font")
                 && match (request.read.as_str(), request.find.as_deref()) {
@@ -295,7 +299,10 @@ fn drawn(relative: &str, request: &Request, expected: &str) -> Result<String, Fa
         "fonts" => fonts::held(saved),
         "program" => fonts::program(saved, index, &fonts::finds(find).unwrap_or_default()),
         "search" => Ok(search::listed(saved, &unescaped(find).unwrap_or_default())?),
-        way => shown(saved, index, way, request.fit, expected),
+        way => {
+            let unit = request.unit.unwrap_or(BlockUnit::Character);
+            shown(saved, index, (way, unit), request.fit, expected)
+        }
     };
     let mut save = SaveOptions::default();
     let rewritten = resaved(&document, &save, &strict(), seen)?;
@@ -345,7 +352,7 @@ pub(crate) fn read(
     expected: &str,
 ) -> Result<String, Failure> {
     resaved(document, &SaveOptions::default(), &strict(), |saved| {
-        shown(saved, index, way, fit, expected)
+        shown(saved, index, (way, BlockUnit::Character), fit, expected)
     })
 }
 
@@ -413,7 +420,7 @@ fn set_text(options: &mut DrawTextOptions, key: &str, value: &str) -> Option<()>
 
 /// `way` of page `index` of `saved`.
 ///
-/// `render`, its pixels as [`render::shown_at`] gives them; `blocks`, its characters as a `blocks` case gives them;
+/// `render`, its pixels as [`render::shown_at`] gives them; `blocks`, its blocks in `unit` as a `blocks` case gives them;
 /// `matrix`, as [`image_read`] gives it; `artifact`, as [`stamp::artifact`] does; empty, `ok`.
 ///
 /// # Errors
@@ -423,7 +430,7 @@ fn set_text(options: &mut DrawTextOptions, key: &str, value: &str) -> Option<()>
 fn shown(
     saved: &Document,
     index: u32,
-    way: &str,
+    (way, unit): (&str, BlockUnit),
     fit: Option<u32>,
     expected: &str,
 ) -> Result<String, Failure> {
@@ -431,7 +438,7 @@ fn shown(
         "render" => render::shown_at(saved, index, fit, expected),
         "blocks" => {
             let mut options = BlocksOptions::default();
-            options.unit = BlockUnit::Character;
+            options.unit = unit;
             Ok(blocks::blocks(saved, index, options)?)
         }
         "matrix" => image_read(saved, index, way),
