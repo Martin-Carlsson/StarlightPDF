@@ -4,6 +4,12 @@
 2. **Strictest settings, always.** Enable every compiler and linter check at its strictest level. Warnings are errors. Never disable, suppress or weaken a check to make code pass.
 3. **Shortest text, always.** Answer the user with as little text as possible. The same goes for code comments and documentation.
 
+## Shipped Rust core
+
+Keep the direct and transitive dependencies that ship with `core/` as few as reasonably practical. Prefer the Rust standard library for straightforward tasks. Keep established Rust ecosystem crates when they are the standard choice for the job. Avoid rewriting complex or risky code just to reduce the crate count. Enable only the features needed and keep external calls localized.
+
+This minimization goal excludes the website, language bindings, CI and tools for development, building, testing, packaging or deployment in any language. Rule 1 still applies to them.
+
 # Documentation
 
 ## GLOSSARY.md
