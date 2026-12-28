@@ -46,6 +46,7 @@ import redact
 import reduce
 import repair
 import replace_seeds
+import rfc3454
 import salvage
 import save
 import search
@@ -108,6 +109,7 @@ def main() -> None:
         reduce.files(),
         repair.files(),
         replace_seeds.files(),
+        rfc3454.files(),
         salvage.files(),
         save.files(),
         search.files(),

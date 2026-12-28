@@ -946,4 +946,8 @@ def files() -> dict[str, bytes]:
         "encryption/r6-prohibited-unassigned-password.pdf": aes_256(
             "a\u2ff0b\U0001f600", prepare=str.encode
         ),
+        # As saslprep gives U+05D0 U+00A0 U+2065 U+05D0; U+2065 is unassigned.
+        "encryption/r6-right-to-left-unassigned-password.pdf": aes_256(
+            "\u05d0 \u2065\u05d0", prepare=str.encode
+        ),
     }

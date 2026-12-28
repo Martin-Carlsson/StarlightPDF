@@ -14,6 +14,8 @@ import unittest
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 NOTICE = "The dep fixture, notice line 4d."
 DATA = "The data fixture's bundled data: BSD-3-Clause"
+FONTS = "Fixture fonts, 1.0: BSD-3-Clause"
+RULE = f"\n{'=' * 72}\n"
 COPYRIGHT = "Copyright the pkg fixture, under the MIT License."
 
 
@@ -100,7 +102,7 @@ def notices(
 def featured(tmp: pathlib.Path) -> None:
     """Write `app`, whose default feature turns on member `data`'s feature `fonts`.
 
-    `fonts` bundles `data`'s data and adds `opt`, an optional dependency.
+    `fonts` bundles FONTS beside DATA and adds `opt`, an optional dependency.
     """
     app = tmp / "app"
     write(
@@ -121,11 +123,14 @@ def featured(tmp: pathlib.Path) -> None:
             "BSD-3-Clause",
             '\n[features]\ndefault = ["fonts"]\nfonts = ["dep:opt"]\n'
             '\n[dependencies]\nopt = { path = "../../opt", optional = true }\n'
-            '\n[package.metadata.notices]\nfeature = "fonts"\n',
+            '\n[package.metadata.notices]\nfonts = ["Fixture fonts"]\n',
         ),
     )
     write(app / "data/src/lib.rs", "")
-    write(app / "data/THIRD-PARTY-NOTICES.txt", f"{DATA}\n")
+    write(
+        app / "data/THIRD-PARTY-NOTICES.txt",
+        f"Head.\n{RULE}{FONTS}\n{RULE}{DATA}\n",
+    )
     write(tmp / "opt/Cargo.toml", manifest("opt", "MIT", ""))
     write(tmp / "opt/src/lib.rs", "")
 
@@ -153,7 +158,7 @@ class Notices(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
 
     def test_data_and_dependency_of_a_feature_follow_it(self) -> None:
-        """A member's data notices and an optional dependency follow the feature."""
+        """A feature's data notices and optional dependency follow it; others stay."""
         opt = re.compile(r"^opt 0\.1\.0: ", re.MULTILINE)
         for options, present in (((), True), (("--no-default-features",), False)):
             with self.subTest(options), tempfile.TemporaryDirectory() as tmp:
@@ -162,7 +167,8 @@ class Notices(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 text = out.read_text(encoding="utf-8")
                 self.assertEqual(bool(opt.search(text)), present, text)
-                self.assertEqual(f"\n{DATA}\n" in text, present, text)
+                self.assertEqual(f"\n{FONTS}\n" in text, present, text)
+                self.assertIn(f"\n{DATA}\n", text)
 
     def test_npm_license_file_the_license_used_lacks_is_passed_on(self) -> None:
         """An npm package's MIT file, its copyright, follows though Apache is used."""

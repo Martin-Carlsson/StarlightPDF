@@ -58,13 +58,18 @@ def second_fails() -> bytes:
 
 
 def ligature() -> bytes:
-    """Return a page showing o, B, c, e, ToUnicode mapping B to U+FB01."""
+    """Return `mapped` of U+FB01."""
+    return mapped("FB01")
+
+
+def mapped(value: str) -> bytes:
+    """Return a page showing o, B, c, e, ToUnicode mapping B to U+`value`."""
     return single(
         "/MediaBox [0 0 200 200] /Resources << /Font << /F 5 0 R >> >>",
         b"BT /F 10 Tf 20 100 Td (oBce) Tj ET",
         sans(66, 111, "/ToUnicode 7 0 R "),
         SANS,
-        stream("<< ", to_unicode("<42> <FB01>", last="FF")),
+        stream("<< ", to_unicode(f"<42> <{value}>", last="FF")),
     )
 
 
@@ -112,6 +117,8 @@ def files() -> dict[str, bytes]:
             SANS,
         ),
         "search/ligature.pdf": found,
+        # Unicode 16.0 leaves U+209D unassigned.
+        "search/unassigned.pdf": mapped("209D"),
         "search/pages.pdf": pages(),
         "search/second-page-fails.pdf": second_fails(),
         # AB over CD, 15 lower.

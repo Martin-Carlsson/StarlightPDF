@@ -4,15 +4,14 @@
 
 use alloc::sync::Arc;
 
-#[cfg(feature = "rendering")]
-use stringprep::tables::bidi_r_or_al;
-
 use super::append::{Shared, Stamp};
 use super::display::{Affine, Display, SCALE, fixed, product, turned};
 use super::image::Picture;
 #[cfg(feature = "rendering")]
 use super::text::{Writer, named};
 use super::{Page, find, tree};
+#[cfg(feature = "rendering")]
+use crate::bidi_class::{backward, class};
 use crate::drawing::DrawImageOptions;
 #[cfg(feature = "rendering")]
 use crate::drawing::DrawTextOptions;
@@ -68,7 +67,7 @@ impl Content {
                     if fonts::find(overlay, named(&options.font)).is_some() {
                         return Err(PdfError::new(ErrorCode::NotImplemented, STAMP));
                     }
-                    if options.text.contains(bidi_r_or_al) {
+                    if options.text.chars().map(class).any(backward) {
                         return Err(PdfError::new(ErrorCode::NotImplemented, STAMP));
                     }
                     let drawn = DrawTextOptions {

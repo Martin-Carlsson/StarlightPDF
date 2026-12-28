@@ -3,7 +3,8 @@
 Per crate or `--npm` package: version, license used (Apache-2.0 where an OR offers it),
 any NOTICE file (Apache License 2.0, 4(d)); an npm package's own license files too.
 Each license text follows once, then the THIRD-PARTY-NOTICES.txt of each workspace
-crate built in with its `[package.metadata.notices] feature`, for the data it bundles.
+crate built in, for the data it bundles, but the sections whose starts its
+`[package.metadata.notices]` lists under a feature that is off.
 """
 
 import argparse
@@ -15,6 +16,7 @@ import sys
 from typing import TypedDict, cast
 
 LICENSES = pathlib.Path(__file__).resolve().parents[1] / "LICENSES"
+RULE = f"{'=' * 72}\n"
 STD = "Apache-2.0 AND Unicode-3.0 AND Apache-2.0 WITH LLVM-exception"
 # A license identifier and its exception, if any.
 Term = tuple[str, str | None]
@@ -28,7 +30,7 @@ class Package(TypedDict):
     version: str
     license: str | None
     manifest_path: str
-    metadata: dict[str, dict[str, str]] | None
+    metadata: dict[str, dict[str, list[str]]] | None
 
 
 class Metadata(TypedDict):
@@ -131,22 +133,26 @@ def text_file(package: Package, files: list[pathlib.Path], term: str) -> pathlib
 def bundled(
     metadata: Metadata, members: set[str], built: dict[str, set[str]], terms: set[Term]
 ) -> list[str]:
-    """Return each `built` member's notices file if its data's feature is on.
+    """Return each `built` member's notices file, less the sections of features off.
 
     Add its license to `terms`.
     """
     data = []
     for p in metadata["packages"]:
         path = pathlib.Path(p["manifest_path"]).parent / "THIRD-PARTY-NOTICES.txt"
-        feature = (p["metadata"] or {}).get("notices", {}).get("feature")
-        if (
-            p["id"] in members
-            and p["name"] in built
-            and (feature is None or feature in built[p["name"]])
-            and path.is_file()
-        ):
+        if p["id"] in members and p["name"] in built and path.is_file():
             terms.update(resolve(p["license"] or ""))
-            data.append(f"{'=' * 72}\n{path.read_text(encoding='utf-8')}")
+            features = (p["metadata"] or {}).get("notices", {})
+            off = tuple(
+                start
+                for feature, starts in features.items()
+                if feature not in built[p["name"]]
+                for start in starts
+            )
+            between = f"\n\n{RULE}"
+            text = path.read_text(encoding="utf-8").removesuffix("\n")
+            kept = (s for s in text.split(between) if not s.startswith(off))
+            data.append(f"{RULE}{between.join(kept)}\n")
     return data
 
 
@@ -317,8 +323,7 @@ def main() -> None:
         + "\n"
     )
     license_texts = (
-        f"{'=' * 72}\n[{number}] {term}\n\n{text}\n"
-        for text, (number, term) in texts.items()
+        f"{RULE}[{number}] {term}\n\n{text}\n" for text, (number, term) in texts.items()
     )
     lacks(metadata, members, name, terms)
     pathlib.Path(output).write_text(

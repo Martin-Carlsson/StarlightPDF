@@ -1,6 +1,7 @@
 //! The standard security handler: authenticating a password, decrypting strings and streams and
 //! encrypting them again as saved (ISO 32000-2:2020, 7.6.2 to 7.6.4).
 
+mod prepare;
 mod protection;
 #[cfg(test)]
 mod tests;
@@ -11,13 +12,7 @@ use alloc::collections::BTreeSet;
 use core::cell::RefCell;
 use core::fmt::{self, Debug, Formatter};
 
-use stringprep::tables::{
-    ascii_control_character, bidi_l, bidi_r_or_al, change_display_properties_or_deprecated,
-    commonly_mapped_to_nothing, inappropriate_for_canonical_representation,
-    inappropriate_for_plain_text, non_ascii_control_character, non_ascii_space_character,
-    non_character_code_point, private_use, surrogate_code, tagging_character,
-};
-use unicode_normalization::UnicodeNormalization as _;
+use prepare::query;
 
 use crate::crypto::aes::Aes;
 use crate::crypto::md5::Md5;
@@ -1338,40 +1333,6 @@ fn permitted(
         objects.deviation("7.6.4.3.3", "Perms does not match P", number, None)?;
     }
     Ok(found.unwrap_or(declared))
-}
-
-/// `password` prepared by `SASLprep` as a query, its unassigned code points kept (RFC 4013, 2;
-/// RFC 3454, 6 and 7); none where the output is prohibited or its bidirectional text is.
-fn query(password: &str) -> Option<String> {
-    let prepared: String = password
-        .chars()
-        .map(|character| {
-            if non_ascii_space_character(character) {
-                ' '
-            } else {
-                character
-            }
-        })
-        .filter(|&character| !commonly_mapped_to_nothing(character))
-        .nfkc()
-        .collect();
-    let prohibited = |character: char| {
-        non_ascii_space_character(character)
-            || ascii_control_character(character)
-            || non_ascii_control_character(character)
-            || private_use(character)
-            || non_character_code_point(character)
-            || surrogate_code(character)
-            || inappropriate_for_plain_text(character)
-            || inappropriate_for_canonical_representation(character)
-            || change_display_properties_or_deprecated(character)
-            || tagging_character(character)
-    };
-    let right_to_left = prepared.contains(bidi_r_or_al)
-        && (prepared.contains(bidi_l)
-            || !prepared.starts_with(bidi_r_or_al)
-            || !prepared.ends_with(bidi_r_or_al));
-    (!prepared.contains(prohibited) && !right_to_left).then_some(prepared)
 }
 
 /// An AES initialization vector, the last 16 bytes of `ivs`, refilled with [`CHUNK`] random bytes

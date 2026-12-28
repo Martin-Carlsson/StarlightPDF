@@ -109,3 +109,6 @@ encryption_bytes	tests/corpus/encryption/r5-unassigned-mapped-password.pdf	passw
 encryption_file	tests/corpus/encryption/r5-unassigned-mapped-password.pdf	password=pass word😀	Aes256 false Annotate,Assemble,Copy,FillForms,PrintHighQuality
 encryption_bytes	tests/corpus/encryption/r5-unassigned-mapped-password.pdf	password=Ⅸ	Aes256 false Annotate,Assemble,Copy,FillForms,PrintHighQuality
 encryption_file	tests/corpus/encryption/r5-unassigned-mapped-password.pdf	password=Ⅸ	Aes256 false Annotate,Assemble,Copy,FillForms,PrintHighQuality
+# RFC 3454, 6 and 7: password U+05D0 U+00A0 U+2065 U+05D0, hashed as U+05D0 U+0020 U+2065 U+05D0; U+2065, unassigned, is no LCat character
+encryption_bytes	tests/corpus/encryption/r6-right-to-left-unassigned-password.pdf	password=א ⁥א	Aes256 false Annotate,Assemble,Copy,FillForms,PrintHighQuality
+encryption_file	tests/corpus/encryption/r6-right-to-left-unassigned-password.pdf	password=א ⁥א	Aes256 false Annotate,Assemble,Copy,FillForms,PrintHighQuality

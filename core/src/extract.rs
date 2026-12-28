@@ -5,10 +5,10 @@ use alloc::sync::Arc;
 use std::sync::{Mutex, PoisonError};
 
 use regex::{Regex, RegexBuilder};
-use unicode_normalization::UnicodeNormalization as _;
 
 use crate::layers::Layer;
 use crate::names::names;
+use crate::normalize::nfkc;
 use crate::overlay::Overlay;
 #[cfg(feature = "rendering")]
 use crate::render;
@@ -518,7 +518,7 @@ fn compiled(options: &SearchOptions, operation: &'static str) -> Result<(Regex, 
     let pattern = if options.regex {
         query.clone()
     } else {
-        regex::escape(&query.nfkc().collect::<String>())
+        regex::escape(&nfkc(query))
     };
     let mut found = None;
     for size in SIZES {
