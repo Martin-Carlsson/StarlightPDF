@@ -1,14 +1,28 @@
 # Rules
 
-1. **Dependencies only for a strong reason.** Any crate, the core included, and build, test and CI tooling may use a dependency when writing it here would be large or risky to get wrong, or it is the standard tool for the job. It must have a permissive license (except shellcheck, GPL-3.0, and mypy's dependencies, which checks only run, never ship) and pass the checks: license allow list in `deny.toml`, a reason comment in the manifest, a source audit in `supply-chain/`, no advisories. Bundled data (`core/data/`) needs instead a `REUSE.toml` annotation, a README row with a reason and its notices in `core/THIRD-PARTY-NOTICES.txt`. The website (`website/`, npm) has its own rule: exact versions, a lockfile, `deny.toml`'s license list, an advisory check and a README row with a reason per direct dependency, but no source audit per version. Exceptions by package name: `lightningcss` and its platform packages (MPL-2.0), `@img/sharp-*` (LGPL-3.0-or-later), `graceful-fs` (BlueOak-1.0.0), `@speed-highlight/core` (CC0-1.0). Nothing from Adobe (file, data, font, code or text), whatever its license. Otherwise write it or ask.
+1. **Ship as few dependencies as reasonably possible.** When changing the Rust core (`core/`), prefer a solution that adds no dependencies. Remove avoidable dependencies as you work. Count both direct and transitive crates.
 2. **Strictest settings, always.** Enable every compiler and linter check at its strictest level. Warnings are errors. Never disable, suppress or weaken a check to make code pass.
 3. **Shortest text, always.** Answer the user with as little text as possible. The same goes for code comments and documentation.
 
-## Shipped Rust core
+## Dependencies
 
-Keep the direct and transitive dependencies that ship with `core/` as few as reasonably practical. Prefer the Rust standard library for straightforward tasks. Keep established Rust ecosystem crates when they are the standard choice for the job. Avoid rewriting complex or risky code just to reduce the crate count. Enable only the features needed and keep external calls localized.
+### Rust core
 
-This minimization goal excludes the website, language bindings, CI and tools for development, building, testing, packaging or deployment in any language. Rule 1 still applies to them.
+- Start with the Rust standard library and existing project code. Write small, straightforward functionality here. Avoid adding a crate for convenience.
+- Use established Rust ecosystem crates when they are the standard choice for the job. Otherwise, add or keep a crate only when implementing and maintaining the functionality here would be disproportionately costly or risky.
+- Review the dependency tree when adding a crate or enabling a feature. Among equally suitable solutions, choose the one that ships fewer crates.
+- Enable only the features needed. Keep external calls localized and use them only for the work that justifies the dependency. Remove unused features and crates.
+
+### Other code and tooling
+
+The minimization rule excludes the website, language bindings, CI and development, build, test, packaging and deployment tools in every language. Use standard tools for their intended purposes. Other dependencies need a strong reason, such as substantial implementation effort or risk.
+
+### Dependency checks
+
+- Require a permissive license allowed by `deny.toml`, a reason in the manifest, a source audit in `supply-chain/` and no advisories. The license exceptions are shellcheck (GPL-3.0) and mypy's dependencies, which run only in checks and never ship.
+- For bundled data in `core/data/`, require instead a `REUSE.toml` annotation, a README row with a reason and notices in `core/THIRD-PARTY-NOTICES.txt`.
+- For the website (`website/`, npm), require exact versions, a lockfile, the `deny.toml` license list, an advisory check and a README row with a reason per direct dependency. No source audit per version is required. License exceptions are `lightningcss` and its platform packages (MPL-2.0), `@img/sharp-*` (LGPL-3.0-or-later), `graceful-fs` (BlueOak-1.0) and `@speed-highlight/core` (CC0-1.0).
+- Nothing from Adobe (file, data, font, code or text), whatever its license. Otherwise write it or ask.
 
 # Documentation
 
@@ -47,7 +61,7 @@ _Avoid_: {rejected synonyms}
 - **Never weaken a test.** Don't skip, loosen or delete a test to make it pass; fix the code.
 - **Changed code only.** CI runs a test or check only when the pull request changes code it covers or depends on.
 - **Fast CI.** Every CI job, on every OS, finishes within 10 minutes.
-- **Rules 1 and 2 apply.** Test code follows the same dependency rule and passes the same checks.
+- **Test dependencies.** Follow the tooling policy and dependency checks above. Rule 2 applies to test code.
 
 # Releases
 
