@@ -159,7 +159,14 @@ test("the package holds a module with rendering and one without", async () => {
   ok(less < whole, `${less} bytes without rendering, ${whole} with it`);
 });
 
-test("only the module with rendering holds the bundled data, of at most 2,000,000 bytes", async () => {
+/** The bundled data preparing a password reads (RFC 4013), which needs no rendering. */
+const PASSWORDS = new Set(
+  ["bidi-class", "combining-class", "composites", "decomposition-mappings", "decompositions"].map((name) =>
+    join("unicode", `${name}.bin`),
+  ),
+);
+
+test("only the module with rendering holds the bundled data but passwords', of at most 2,000,000 bytes", async () => {
   const { pkg } = await installed();
   const wasm = async (...dir: string[]): Promise<Uint8Array> =>
     readFile(join(pkg, ...dir, "wasm", "starlightpdf_javascript_bg.wasm"));
@@ -181,7 +188,7 @@ test("only the module with rendering holds the bundled data, of at most 2,000,00
     size += bytes.length;
     // Each file is in the module whole: 32 of its bytes stand for it.
     const sample = bytes.subarray(64, 96);
-    ok(sample.length === 32 && holds(whole, sample) && !holds(less, sample), name);
+    ok(sample.length === 32 && holds(whole, sample) && holds(less, sample) === PASSWORDS.has(name), name);
   }
   ok(size > 0 && size <= 2_000_000, `${size} bytes`);
 });
