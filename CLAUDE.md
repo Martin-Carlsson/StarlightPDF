@@ -1,6 +1,6 @@
 # Rules
 
-1. **Dependencies only for a strong reason.** Any crate, the core included, and build, test and CI tooling may use a dependency when writing it here would be large or risky to get wrong, or it is the standard tool for the job. It must have a permissive license (except shellcheck, GPL-3.0, and mypy's dependencies, which checks only run, never ship) and pass the checks: license allow list in `deny.toml`, a reason comment in the manifest, a source audit in `supply-chain/`, no advisories. Bundled data (`core/data/`) needs instead a `REUSE.toml` annotation, a README row with a reason and its notices in `core/THIRD-PARTY-NOTICES.txt`. The website (`website/`, npm) has its own rule: exact versions, a lockfile, `deny.toml`'s license list, an advisory check and a README row with a reason per direct dependency, but no source audit per version. Exceptions by package name: `lightningcss` and its platform packages (MPL-2.0), `@img/sharp-*` (LGPL-3.0-or-later), `graceful-fs` (BlueOak-1.0.0), `@speed-highlight/core` (CC0-1.0). Nothing from Adobe (file, data, font, code or text), whatever its license. Otherwise write it or ask.
+1. **Dependencies only for a strong reason.** Code that ships, whatever is built into a released package, bundled data included, is written here or uses the Rust standard library; it takes a dependency only when writing it here would be large or risky to get wrong, or it is the established standard for the job. Code that never ships (tests, fuzzing, CI, linting, packaging, release) may use the standard tool for its job with no further reason. Every dependency must have a permissive license (except shellcheck, GPL-3.0, and mypy's dependencies, which checks only run, never ship) and pass the checks: license allow list in `deny.toml`, a reason comment in the manifest, a source audit in `supply-chain/`, no advisories. Bundled data (`core/data/`) needs instead a `REUSE.toml` annotation, a README row with a reason and its notices in `core/THIRD-PARTY-NOTICES.txt`. The website (`website/`, npm) has its own rule: exact versions, a lockfile, `deny.toml`'s license list, an advisory check and a README row with a reason per direct dependency, but no source audit per version. Exceptions by package name: `lightningcss` and its platform packages (MPL-2.0), `@img/sharp-*` (LGPL-3.0-or-later), `graceful-fs` (BlueOak-1.0.0), `@speed-highlight/core` (CC0-1.0). Nothing from Adobe (file, data, font, code or text), whatever its license. Otherwise write it or ask.
 2. **Strictest settings, always.** Enable every compiler and linter check at its strictest level. Warnings are errors. Never disable, suppress or weaken a check to make code pass.
 3. **Shortest text, always.** Answer the user with as little text as possible. The same goes for code comments and documentation.
 
@@ -41,7 +41,7 @@ _Avoid_: {rejected synonyms}
 - **Never weaken a test.** Don't skip, loosen or delete a test to make it pass; fix the code.
 - **Changed code only.** CI runs a test or check only when the pull request changes code it covers or depends on.
 - **Fast CI.** Every CI job, on every OS, finishes within 10 minutes.
-- **Rules 1 and 2 apply.** Test code follows the same dependency rule and passes the same checks.
+- **Rules 1 and 2 apply.** Test code never ships, so Rule 1 lets it use the standard tool; it passes the same checks.
 
 # Releases
 
