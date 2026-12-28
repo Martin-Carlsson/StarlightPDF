@@ -118,9 +118,14 @@ IMAGE = SIZE | {
     "y",
 }
 # Of a row; its other keys are a draw's.
-CASE = SIZE | {"at", "find", "fit", "index", "read"}
-# What only a `read=` of the fonts of `draw_text` takes.
-NEEDS = {"at": {"font"}, "find": {"program", "search"}, "fit": {"render"}}
+CASE = SIZE | {"at", "find", "fit", "index", "read", "unit"}
+# What only some `read=` take.
+NEEDS = {
+    "at": {"font"},
+    "find": {"program", "search"},
+    "fit": {"render"},
+    "unit": {"blocks"},
+}
 # The keys of a text draw besides its options.
 ADDS = {"add", "page", "whole"}
 # Text with no other escape, nor one of a surrogate; and an escape.
@@ -311,15 +316,15 @@ def read(
     """Save in any `mode`, reopen strict and read page `index`; a warning is a fault.
 
     By `read=` of `given`, `render`: the pixels `expected` names, rendered with
-    `given`; `blocks`: its characters; `matrix`: as `image_read`; `artifact`: as
-    `artifact`; `font`, `fonts` and `program`: as `entries`, `held` and `program`;
-    `search`: the hits of `find=`; else `ok`.
+    `given`; `blocks`: its blocks in `unit=`, by default characters; `matrix`: as
+    `image_read`; `artifact`: as `artifact`; `font`, `fonts` and `program`: as
+    `entries`, `held` and `program`; `search`: the hits of `find=`; else `ok`.
     """
-    characters = {"index": str(index), "unit": "Character"}
+    units = {"index": str(index), "unit": given.get("unit", "Character")}
     reads: dict[str, Callable[[starlightpdf.Document], str]] = {
         "ok": lambda _: "ok",
         "render": lambda kept: shown_at(kept, index, render_options(given), expected),
-        "blocks": lambda kept: blocks(kept, characters, lambda: None),
+        "blocks": lambda kept: blocks(kept, units, lambda: None),
         "matrix": lambda kept: image_read(kept, index, "matrix"),
         "artifact": lambda kept: artifact(kept, index),
         "font": lambda kept: entries(kept, index, given["at"]),

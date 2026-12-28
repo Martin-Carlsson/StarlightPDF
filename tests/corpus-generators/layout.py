@@ -271,8 +271,22 @@ def adjust(
     return table(1, coverage(glyphs), kind, *values[glyphs[0]])
 
 
-def pair(first: int, second: int, value: int, other: int | None = None) -> bytes:
-    """Return a PairPos of format 1: the x advance of `first`, `other` of `second`."""
+def pair(
+    first: int,
+    second: int,
+    value: int,
+    other: int | None = None,
+    *,
+    leftward: bool = False,
+) -> bytes:
+    """Return a PairPos of format 1: the x advance of `first`, `other` of `second`.
+
+    `leftward`: the x placement of `first` too, as right-to-left text needs.
+    """
+    if leftward:
+        placed = table(1, second, value, value)
+        formats = (X_PLACEMENT | X_ADVANCE, 0)
+        return table(1, coverage([first]), *formats, 1, placed)
     formats = (X_ADVANCE, 0 if other is None else X_ADVANCE)
     values = (value,) if other is None else (value, other)
     return table(1, coverage([first]), *formats, 1, table(1, second, *values))

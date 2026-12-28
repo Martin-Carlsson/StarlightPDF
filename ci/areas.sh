@@ -225,7 +225,7 @@ while IFS= read -r path || [ -n "${path}" ]; do
       select_core
       select_memory
       ;;
-    core/tests/*) select_core ;;
+    core/tests/* | tests/unicode/*) select_core ;;
     tests/memory/*) select_memory ;;
     core/*)
       select_areas python website

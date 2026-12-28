@@ -4,8 +4,10 @@ use alloc::collections::{BTreeMap, BTreeSet};
 
 use crate::PdfError;
 use crate::embedding::Codes;
+use crate::font_program::joining::Form;
 use crate::font_program::script;
 use crate::objects::ObjectId;
+use crate::page::bidi::mirror;
 use crate::page::text::{Font, Glyph, Letter, Shapers, only};
 use crate::render::edit::view::Mark;
 use crate::render::fixed::Fixed;
@@ -29,8 +31,8 @@ pub(super) struct Fonts<'request> {
     pub codes: BTreeMap<usize, Codes>,
     /// Their objects, once used, by their index.
     pub ids: Vec<Option<ObjectId>>,
-    /// What `list` has for each character, and its code.
-    pub known: BTreeMap<char, (Letter, Mark)>,
+    /// What `list` has for each character, and for the mirror image of one where told, and its code.
+    pub known: BTreeMap<(char, bool), (Letter, Mark)>,
     /// The fonts to draw in, each for those characters the ones before lack.
     pub list: &'request [Font],
     /// The codes of glyphs shaping gave, by their font's index, number and text.
@@ -66,23 +68,33 @@ impl<'request> Fonts<'request> {
         })
     }
 
-    /// `character` in the first of the fonts that has it.
+    /// `character` in the first of the fonts that has it; where `mirrored`, shown as its mirror image in the
+    /// first added one that has that: a standard one's code reads back as what it shows.
     ///
     /// # Errors
     ///
     /// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) where none has it, else as [`Font::letter`] and [`Font::code`].
-    fn drawn(&mut self, run: &Run<'_, '_>, character: char) -> Result<Mark, PdfError> {
-        if let Some(found) = self.known.get(&character) {
+    fn drawn(
+        &mut self,
+        run: &Run<'_, '_>,
+        (character, mirrored): (char, bool),
+    ) -> Result<Mark, PdfError> {
+        if let Some(found) = self.known.get(&(character, mirrored)) {
             return Ok(found.1);
         }
+        let image = mirror(character).filter(|_image| mirrored);
         for (index, listed) in self.list.iter().enumerate() {
-            let Some(letter) = listed.letter(run.job.objects, character, index)? else {
+            if image.is_some() && !listed.is_added() {
+                continue;
+            }
+            let found = listed.letter(run.job.objects, image.unwrap_or(character), index)?;
+            let Some(letter) = found else {
                 continue;
             };
             let mut room = [0; 4];
             let shown = (&*character.encode_utf8(&mut room), letter.glyph);
             let mark = self.coded(run.job, (listed, index), shown)?;
-            let _none = self.known.insert(character, (letter, mark));
+            let _none = self.known.insert((character, mirrored), (letter, mark));
             return Ok(mark);
         }
         Err(run.job.unsupported())
@@ -104,7 +116,8 @@ impl<'request> Fonts<'request> {
     }
 
     /// The code of the new `character`: of `own`, where given, the font of what it stands beside,
-    /// where that has it, else of the fonts to draw in.
+    /// where that has it, and where `exact` as in [`coded`], else of the fonts to draw in; of those alone
+    /// where `mirrored` (UAX #9, L4).
     ///
     /// # Errors
     ///
@@ -112,17 +125,17 @@ impl<'request> Fonts<'request> {
     pub(super) fn mark(
         &mut self,
         run: &mut Run<'_, '_>,
-        own: Option<&font::Font>,
-        character: char,
+        (own, exact): (Option<&font::Font>, bool),
+        (character, mirrored): (char, bool),
     ) -> Result<Mark, PdfError> {
         if script::refused(character) {
             return Err(run.job.unsupported());
         }
-        let kept = match own {
-            Some(shown) => beside(run, shown, character)?,
+        let kept = match own.filter(|_font| !mirrored) {
+            Some(shown) => beside(run, shown, (character, exact))?,
             None => None,
         };
-        kept.map_or_else(|| self.drawn(run, character), Ok)
+        kept.map_or_else(|| self.drawn(run, (character, mirrored)), Ok)
     }
 
     /// Those that draw in `list`.
@@ -154,12 +167,17 @@ impl<'request> Fonts<'request> {
         job.spend(count.saturating_mul(WORK))?;
         let _room = held.hold(count.saturating_mul(ROOM), job.objects.operation())?;
         let text: String = own.iter().map(|shaped| shaped.character).collect();
-        let letters: Vec<Letter> = text
-            .chars()
-            .filter_map(|character| Some(self.known.get(&character)?.0))
+        let letters: Vec<Option<Letter>> = own
+            .iter()
+            .map(|shaped| {
+                let (letter, _) = *self.known.get(&(shaped.character, shaped.mirrored))?;
+                let form = shaped.form;
+                Some(Letter { form, ..letter })
+            })
             .collect();
+        let levels: Vec<Option<u8>> = own.iter().map(|shaped| Some(shaped.level)).collect();
         let mut rest = own;
-        for glyph in self.shapers.line(job.objects, &text, &letters)? {
+        for glyph in self.shapers.line(job.objects, &text, (&letters, &levels))? {
             let shown = glyph.text.chars().count();
             let Some((now, later)) = rest.split_at_mut_checked(shown) else {
                 break;
@@ -179,7 +197,13 @@ impl<'request> Fonts<'request> {
                 shaped.moves = None;
             }
             if let Some(first) = now.first_mut() {
-                first.behind = i64::try_from(glyph.behind).unwrap_or(i64::MAX);
+                let behind = i64::try_from(glyph.behind).unwrap_or(i64::MAX);
+                // Read from the right, those it is behind are right of it.
+                first.behind = if first.level & 1 == 0 {
+                    behind
+                } else {
+                    behind.saturating_neg()
+                };
                 first.mark = self.shown(job, &glyph)?;
                 first.moves = Some(units(glyph.units));
                 first.shift = glyph.shift.map(units);
@@ -199,11 +223,14 @@ impl<'request> Fonts<'request> {
     ///
     /// As [`Font::code`].
     fn shown(&mut self, job: &Job<'_>, glyph: &Glyph<'_>) -> Result<Mark, PdfError> {
-        if let Some(&(letter, mark)) =
-            only(glyph.text).and_then(|character| self.known.get(&character))
-            && letter.glyph == glyph.number
-        {
-            return Ok(mark);
+        let whole = only(glyph.text).into_iter();
+        let known = whole
+            .flat_map(|character| [false, true].map(|mirrored| (character, mirrored)))
+            .filter_map(|key| self.known.get(&key));
+        for &(letter, mark) in known {
+            if (letter.font, letter.glyph) == (glyph.font, glyph.number) {
+                return Ok(mark);
+            }
         }
         let key = (glyph.font, glyph.number, glyph.text.into());
         if let Some(mark) = self.made.get(&key) {
@@ -220,14 +247,20 @@ impl<'request> Fonts<'request> {
 /// A new character in an added font.
 #[derive(Clone, Copy)]
 pub(super) struct Shaped {
-    /// As [`Glyph::behind`].
+    /// As [`Glyph::behind`], negative where read from the right.
     pub behind: i64,
     /// It.
     pub character: char,
+    /// The form it takes.
+    pub form: Option<Form>,
+    /// Its level (UAX #9).
+    pub level: u8,
     /// As `moves`, as shaped in its paragraph; there the glyph of several is that of the last.
     pub loose: Option<Fixed>,
     /// The code of its glyph.
     pub mark: Mark,
+    /// Whether its glyph is that of its mirror image.
+    pub mirrored: bool,
     /// How far its glyph moves on, as [`Mark::advance`]; none where that of one before shows it.
     pub moves: Option<Fixed>,
     /// How far right and up its glyph is drawn, in the same units.
@@ -235,13 +268,21 @@ pub(super) struct Shaped {
 }
 
 impl Shaped {
-    /// That of `character`, whose code is `mark`, until it is shaped.
-    pub(super) fn new(character: char, mark: Mark) -> Self {
+    /// That of `character`, `mirrored` or not, at `level` and in `form`, whose code is `mark`, until it is
+    /// shaped.
+    pub(super) fn new(
+        (character, mirrored): (char, bool),
+        (level, form): (u8, Option<Form>),
+        mark: Mark,
+    ) -> Self {
         Self {
             behind: 0,
             character,
+            form,
+            level,
             loose: Some(mark.advance),
             mark,
+            mirrored,
             moves: Some(mark.advance),
             shift: [Fixed::default(); 2],
         }
@@ -261,7 +302,7 @@ impl Shaped {
     }
 }
 
-/// The code of `own` for `character`, where it has one.
+/// The code of `own` for `character`, where it has one, `exact` or not as in [`coded`].
 ///
 /// # Errors
 ///
@@ -269,9 +310,9 @@ impl Shaped {
 pub(super) fn beside(
     run: &mut Run<'_, '_>,
     own: &font::Font,
-    character: char,
+    (character, exact): (char, bool),
 ) -> Result<Option<Mark>, PdfError> {
-    Ok(coded(run, own, character)?.map(|found| Mark {
+    Ok(coded(run, own, (character, exact))?.map(|found| Mark {
         advance: found.code.advance,
         divisor: own.divisor(),
         font: None,

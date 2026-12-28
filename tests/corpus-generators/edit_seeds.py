@@ -7,6 +7,7 @@ Helvetica; G, Type 0; H, Type 3; form X; and layer L, form feeds between its str
 
 from blocks import CATALOG, sans
 from edit_annotations import annotated, link
+from edit_bidi import FORMS, JUSTIFIED, RIGHT, arabic, hebrew
 from pdf import stream, write
 from redact import PAIR, SANS, type0
 from security import AESV2, IV, cbc, encrypted, object_key
@@ -302,7 +303,30 @@ def boxes() -> dict[str, bytes]:
     }
 
 
+def backward() -> dict[str, bytes]:
+    """Return seeds of right-to-left paragraphs."""
+    return {
+        # A number, brackets, an embedding and an isolate (UAX #9), over four lines.
+        "right-to-left-wrap": seed(
+            ALL,
+            "\u05e9\u05dc\u05d5\u05dd (abc 12) \u202b\u05e2\u05d5\u05dc\u05dd\u202c "
+            "\u2067\u05d8\u05d5\u05d1 3\u2069 "
+            "\u05d9\u05d5\u05dd \u05e9\u05dc\u05d5\u05dd",
+            hebrew(RIGHT),
+        ),
+        "right-to-left-restyle": seed(
+            f"{ALL} font_size=14 color=#f00", None, hebrew(JUSTIFIED)
+        ),
+        # Joined letters after the text, then lam-alef and a word in the added font.
+        "right-to-left-forms": seed(
+            f"{ALL} fallback=SLFox-Regular",
+            "\ufea9\ufe8d\ufead \u0628\u0628\u0628 \u0644\u0627 fox",
+            arabic({form: form for form in FORMS}),
+        ),
+    }
+
+
 def files() -> dict[str, bytes]:
     """Return each file by its path under tests/corpus."""
-    seeds = layouts() | contents() | copies() | boxes()
+    seeds = layouts() | contents() | copies() | boxes() | backward()
     return {f"edit-seeds/{name}.bin": data for name, data in seeds.items()}

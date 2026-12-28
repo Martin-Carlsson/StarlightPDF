@@ -1,0 +1,19 @@
+# operation	arguments	expected
+# draw_text as draw_font_glyphs.tsv says. The fonts, made by tests/corpus-generators/fonts.py and shape.py, have each character.
+# Not implemented yet: vertical text
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u05d0	font=SLScripts-Regular	direction=Vertical	NotImplemented
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u0627	font=SLScripts-Regular	direction=Vertical	NotImplemented
+# draw_font_scripts.tsv: the scripts that need a shaping engine are refused in every direction: Syriac, Mongolian and N'Ko
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u0710	font=SLScripts-Regular	direction=Auto	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u0710	font=SLScripts-Regular	direction=RightToLeft	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u0710	font=SLScripts-Regular	direction=LeftToRight	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u1820	font=SLScripts-Regular	direction=Auto	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u1820	font=SLScripts-Regular	direction=RightToLeft	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u1820	font=SLScripts-Regular	direction=LeftToRight	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u07ca	font=SLScripts-Regular	direction=Auto	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u07ca	font=SLScripts-Regular	direction=RightToLeft	Unsupported
+draw_text	-	add=tests/corpus/fonts/scripts.ttf	text=\u07ca	font=SLScripts-Regular	direction=LeftToRight	Unsupported
+# UAX #9, 5.2: a character of class BN may be kept, and U+0001 is, so it needs a glyph, which no standard font has
+draw_text	-	text=A\u0001B	Unsupported
+# Arguments are checked before scripts
+draw_text	-	text=\u0915	color=black	InvalidArgument

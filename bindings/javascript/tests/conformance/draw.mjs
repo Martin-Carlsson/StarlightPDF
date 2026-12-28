@@ -1,5 +1,5 @@
 // Runs `draw_path`, `draw_text` and `stamp` cases, and reads what a page gives after a draw, saved and reopened strict.
-import { listed } from "./blocks.mjs";
+import { UNITS, listed } from "./blocks.mjs";
 import { entries, finds, held, program } from "./fonts.mjs";
 import { missing, shownAt } from "./render.mjs";
 import { listed as hitsOf } from "./search.mjs";
@@ -25,7 +25,7 @@ import {
 
 /**
  * @import { Environment } from "../runner.mjs"
- * @import { Api, Document, DrawPathOptions, DrawTextOptions, InsertBlankPageOptions, Page, Source, StampOptions } from "../api.mts"
+ * @import { Api, BlockUnit, Document, DrawPathOptions, DrawTextOptions, InsertBlankPageOptions, Page, Source, StampOptions } from "../api.mts"
  * @typedef {Map<string, (text: string) => unknown>} Grammar The value each key takes.
  */
 
@@ -39,6 +39,7 @@ const CASE = new Map(
     ["page_height", real],
     ["page_width", real],
     ["read", oneOf(["blocks", "font", "fonts", "program", "render", "search"])],
+    ["unit", oneOf(UNITS)],
   ]),
 );
 /** The options of each operation's draw. @type {Map<string, Grammar>} */
@@ -140,6 +141,7 @@ const NEEDS = /** @type {[string, string[], boolean][]} */ ([
   ["at", ["font"], true],
   ["find", ["program", "search"], true],
   ["fit", ["render"], false],
+  ["unit", ["blocks"], false],
 ]);
 
 /** `real`, or `NaN`, `Infinity` or `-Infinity`. @type {(text: string) => number} */
@@ -445,9 +447,9 @@ export async function resaved(api, document, saving, strict, seen) {
 
 /**
  * Page `index` of `document`, `resaved` strict with the save options `saving`, read as `read=` of `asked` says: `render`,
- * its pixels as `shownAt` gives them, with `fit=`; `blocks`, its characters; `matrix`, the CTM at each `Do`; `artifact`,
- * as `artifact` gives; `font` with `at=`, `fonts` and `program` with `find=`, as `entries`, `held` and `program` do;
- * `search`, the hits of `find=`; none, `ok`.
+ * its pixels as `shownAt` gives them, with `fit=`; `blocks`, its blocks in `unit=`, by default characters; `matrix`, the
+ * CTM at each `Do`; `artifact`, as `artifact` gives; `font` with `at=`, `fonts` and `program` with `find=`, as
+ * `entries`, `held` and `program` do; `search`, the hits of `find=`; none, `ok`.
  * @type {(api: Api, document: Document, index: number, asked: Map<string, unknown>, expected: string, saving?: Map<string, string>) => Promise<string>}
  */
 export async function read(api, document, index, asked, expected, saving = new Map()) {
@@ -456,7 +458,7 @@ export async function read(api, document, index, asked, expected, saving = new M
       case "render":
         return shownAt(api, saved, index, /** @type {number | undefined} */ (asked.get("fit")), expected);
       case "blocks":
-        return listed(await saved.page({ index }), "Character");
+        return listed(await saved.page({ index }), /** @type {BlockUnit} */ (asked.get("unit") ?? "Character"));
       case "matrix":
         return imageRead(api, saved, index, "matrix");
       case "artifact":

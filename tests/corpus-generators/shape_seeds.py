@@ -11,7 +11,22 @@ from shape import ACUTE, CIRCUMFLEX, DOT
 
 # The line of the text of each font, which its lookups shape, and that line's options.
 TEXTS = {
+    "arabic": (
+        "30 Justify",
+        (
+            "\u0628\u0628\u0628 \u0644\u0627 \u0627\u0621 \u0631\u0631 \u0632\u0632\\n"
+            "\u0628\u0651\u064e \u0628\u064e\u0628 \u0648\u062f\u062f "
+            "\u0628\u200c\u0628\u200d"
+        ),
+    ),
     "apart": ("200 Start", " ".join(["\u0436" * 120 + "x"] * 120)),
+    "bidi": (
+        "40 Justify",
+        (
+            "\u05e9\u05dc\u05d5\u05dd abc (123) \u05dc\u05d5!\\n"
+            "abc (\u05e9\u05dc) 12 \u05d5\u2067a (\u05e9)\u2069 !"
+        ),
+    ),
     "cut": ("20 Start", "A AB"),
     "damaged-gdef": ("20 Start", f"EFE{ACUTE}F EF AV"),
     "damaged-glyph": ("15 End", "fix fix"),
@@ -53,6 +68,17 @@ TEXTS = {
     ),
 }
 
+# Texts of deeply nested controls and brackets, and of many of them, in the font bidi.
+NESTED = {
+    "brackets": ("40 End", "\u05e9(" * 2000 + "a" + ") " * 2000),
+    "embeddings": (
+        "30 Start",
+        "\u05e9 " + "\u202b1! a\u202a\u05dc(" * 1000 + "\u202c) " * 2000,
+    ),
+    "isolates": ("40 Center", "\u2067a\u2068(\u05e9 " * 1000 + "\u2069)" * 2000),
+    "overrides": ("30 Justify", "\u202eab (\u05e9) \u202c\u20661!\u2069 " * 1000),
+}
+
 
 def files() -> dict[str, bytes]:
     """Return each file by its path under tests/corpus."""
@@ -61,4 +87,7 @@ def files() -> dict[str, bytes]:
         name = pathlib.PurePath(path).stem
         options, text = TEXTS[name]
         found[f"shape-seeds/{name}.bin"] = f"{options}\n{text}\n".encode() + font
+    font = shape.bidirectional()
+    for name, (options, text) in NESTED.items():
+        found[f"shape-seeds/bidi-{name}.bin"] = f"{options}\n{text}\n".encode() + font
     return found

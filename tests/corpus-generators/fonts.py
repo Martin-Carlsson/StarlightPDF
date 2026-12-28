@@ -36,7 +36,8 @@ WORLD: Glyphs = [
     ("\u0416", 600, 700, 900),
     ("\u4e2d", 900, 800, 1000),
 ]
-# Of scripts drawn: Hebrew, Thai, Lao, Thaana, Hangul and, of Script Common, danda.
+# Of scripts not refused: Hebrew, Thai, Lao, Thaana, Hangul, of Script Common danda, and
+# Arabic.
 DRAWN: Glyphs = [
     ("\u05d0", 100, 500, 200),
     ("\u0e01", 200, 500, 300),
@@ -44,10 +45,11 @@ DRAWN: Glyphs = [
     ("\u0780", 400, 500, 500),
     ("\uac00", 500, 500, 600),
     ("\u0964", 600, 500, 700),
+    ("\u0627", 700, 500, 800),
 ]
 # A letter of each script draw_font_scripts.tsv refuses, in its order.
 REFUSED = (
-    "\u0627\u0710\u0995\u0915\u0a95\u0a15\u0c95\u0d15\u0b15\u0b95\u0c15\u1780\u1000"
+    "\u0710\u0995\u0915\u0a95\u0a15\u0c95\u0d15\u0b15\u0b95\u0c15\u1780\u1000"
     "\U0001e900\U00011700\u1b05\u1bc0\U00011c00\U00011005\u1a00\u1740\U00011107\uaa00"
     "\U00010fb0\U00012f90\U00011900\U00011800\U0001bc00\U00013000\U00010fe0\U00010d50"
     "\U00011305\U00011d60\U00016100\U00010d00\u1720\ua984\U00011083\U00011f04\ua90a"

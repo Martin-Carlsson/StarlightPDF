@@ -1,0 +1,58 @@
+# operation	arguments	expected
+# edit_text as edit_text.tsv says. A new Hebrew letter is written in its text's font as any character (edit_codes.tsv,
+#   edit_fallback.tsv); a new Arabic letter only by a code that reads back (ISO 32000-2:2020, 9.10.3) as the presentation form,
+#   U+FB50 to U+FDFF or U+FE70 to U+FEFF, that Unicode 16.0, 9.2, gives it in its place; else in a fallback font, with none
+#   Unsupported
+# bidi-hebrew.pdf's shalom olam, 44 wide to 120 (edit_bidi.tsv): U+05DC U+05D5, 5 and 3 wide, in its own font, though the
+#   fallback font has them
+edit_text	tests/corpus/edit/bidi-hebrew.pdf	x=76	y=22	width=44	height=10	add=tests/corpus/shape/bidi.ttf	text=\u05e9\u05dc\u05d5\u05dd \u05e2\u05d5\u05dc\u05dd \u05dc\u05d5	fallback=SLBidi-Regular	read=text	reading_order	U+05E9+U+05DC+U+05D5+U+05DD+U+0020+U+05E2+U+05D5+U+05DC+U+05DD+U+0020+U+05DC+U+05D5 [ABCDEF+SLHebrew-Regular] 10 [#000000] 1 65 22 55 10
+# Its codes of U+05D0 show no glyph, or read as U+FB21, or as U+05D0 U+05B7: not exactly that letter. SLBidi-Regular lacks it;
+#   in SLScripts-Regular it is 2 wide
+edit_text	tests/corpus/edit/bidi-hebrew.pdf	x=76	y=22	width=44	height=10	add=tests/corpus/shape/bidi.ttf,tests/corpus/fonts/scripts.ttf	text=\u05e9\u05dc\u05d5\u05dd \u05e2\u05d5\u05dc\u05dd \u05d0	fallback=SLBidi-Regular,SLScripts-Regular	read=text	reading_order	U+05E9+U+05DC+U+05D5+U+05DD+U+0020+U+05E2+U+05D5+U+05DC+U+05DD+U+0020 [ABCDEF+SLHebrew-Regular] 10 [#000000] 1 76 22 44 10;U+05D0 [TAG+SLScripts-Regular] 10 [#000000] 1 71 22 2 10
+edit_text	tests/corpus/edit/bidi-hebrew.pdf	x=76	y=22	width=44	height=10	add=tests/corpus/shape/bidi.ttf	text=\u05e9\u05dc\u05d5\u05dd \u05e2\u05d5\u05dc\u05dd \u05d0	fallback=SLBidi-Regular	Unsupported
+edit_text	tests/corpus/edit/bidi-hebrew.pdf	x=76	y=22	width=44	height=10	text=\u05e9\u05dc\u05d5\u05dd \u05e2\u05d5\u05dc\u05dd \u05d0	Unsupported
+# So is a letter of another script: U+0780, of Thaana, 5 wide
+edit_text	tests/corpus/edit/bidi-hebrew.pdf	x=76	y=22	width=44	height=10	add=tests/corpus/fonts/scripts.ttf	text=\u05e9\u05dc\u05d5\u05dd \u05e2\u05d5\u05dc\u05dd \u0780	fallback=SLScripts-Regular	read=text	reading_order	U+05E9+U+05DC+U+05D5+U+05DD+U+0020+U+05E2+U+05D5+U+05DC+U+05DD+U+0020 [ABCDEF+SLHebrew-Regular] 10 [#000000] 1 76 22 44 10;U+0780 [TAG+SLScripts-Regular] 10 [#000000] 1 68 22 5 10
+# UAX #9, L4: ( after shalom and a space, 24, at level 1, shows the glyph of ), 7 wide in the fallback font, whose ( is 6. The text's
+#   font has both, 2.5 and 3.5, but no code that shows ) and reads as (
+edit_text	tests/corpus/edit/bidi-hebrew.pdf	x=76	y=22	width=44	height=10	add=tests/corpus/shape/bidi.ttf	text=\u05e9\u05dc\u05d5\u05dd (\u05e2\u05d5\u05dc\u05dd	fallback=SLBidi-Regular	read=search	find=(	0 U+0028 89 22 7 10
+edit_text	tests/corpus/edit/bidi-hebrew.pdf	x=76	y=22	width=44	height=10	text=\u05e9\u05dc\u05d5\u05dd (\u05e2\u05d5\u05dc\u05dd	Unsupported
+# bidi-arabic.pdf, made by tests/corpus-generators/edit_bidi.py, shows isolated U+FEA9, U+FE8D and U+FEAD in 10 points, 5, 2 and
+#   4 wide, to its right edge, 120, a space 3. Its codes read as them, as U+FE8F, U+FE91, U+FE92 and U+FE90, isolated, initial,
+#   medial and final U+0628, 6.5, 3.5, 4.5 and 5.5, U+FE8E, final U+0627, 2.5, U+FEFB and U+FEFC, isolated and final lam-alef, 7.5
+#   and 8.5, and U+FEDF, initial U+0644, 3
+# Three of U+0628: initial from 106, medial, then final leftmost, in its own font, though the fallback font has them. Page 3 has
+#   an initial and a final one, to 120
+edit_text	tests/corpus/edit/bidi-arabic.pdf	x=109	y=22	width=11	height=10	add=tests/corpus/shape/arabic.ttf	text=\ufea9\ufe8d\ufead \u0628\u0628\u0628	fallback=SLArabic-Regular	read=search	find=\u0628	0 U+FE91 102.5 22 3.5 10;0 U+FE92 98 22 4.5 10;0 U+FE90 92.5 22 5.5 10;3 U+FE91 116.5 22 3.5 10;3 U+FE90 111 22 5.5 10
+edit_text	tests/corpus/edit/bidi-arabic.pdf	x=109	y=22	width=11	height=10	add=tests/corpus/shape/arabic.ttf	text=\ufea9\ufe8d\ufead \u0628\u0628\u0628	fallback=SLArabic-Regular	read=text	reading_order	U+FEA9+U+FE8D+U+FEAD+U+0020+U+FE91+U+FE92+U+FE90 [ABCDEF+SLForms-Regular] 10 [#000000] 1 92.5 22 27.5 10
+# U+0627, right-joining, is final and does not join the next, so isolated, U+0628
+edit_text	tests/corpus/edit/bidi-arabic.pdf	x=109	y=22	width=11	height=10	text=\ufea9\ufe8d\ufead \u0628\u0627\u0628	read=text	reading_order	U+FEA9+U+FE8D+U+FEAD+U+0020+U+FE91+U+FE8E+U+FE8F [ABCDEF+SLForms-Regular] 10 [#000000] 1 93.5 22 26.5 10
+# Lam-alef is one code, isolated or, after U+0628, final
+edit_text	tests/corpus/edit/bidi-arabic.pdf	x=109	y=22	width=11	height=10	text=\ufea9\ufe8d\ufead \u0644\u0627	read=text	reading_order	U+FEA9+U+FE8D+U+FEAD+U+0020+U+FEFB [ABCDEF+SLForms-Regular] 10 [#000000] 1 98.5 22 21.5 10
+edit_text	tests/corpus/edit/bidi-arabic.pdf	x=109	y=22	width=11	height=10	text=\ufea9\ufe8d\ufead \u0628\u0644\u0627	read=text	reading_order	U+FEA9+U+FE8D+U+FEAD+U+0020+U+FE91+U+FEFC [ABCDEF+SLForms-Regular] 10 [#000000] 1 94 22 26 10
+# Page 1's codes lack U+FE92, U+FEFB and U+FEFC: the letters are in the fallback font, 7, 8 and 9 wide by its init, medi and fina,
+#   and its lam-alef, 10 (shape_arabic.tsv)
+edit_text	tests/corpus/edit/bidi-arabic.pdf	index=1	x=109	y=22	width=11	height=10	add=tests/corpus/shape/arabic.ttf	text=\ufea9\ufe8d\ufead \u0628\u0628\u0628	fallback=SLArabic-Regular	read=search	find=\u0628	1 U+0628 99 22 7 10;1 U+0628 91 22 8 10;1 U+0628 82 22 9 10;3 U+FE91 116.5 22 3.5 10;3 U+FE90 111 22 5.5 10
+edit_text	tests/corpus/edit/bidi-arabic.pdf	index=1	x=109	y=22	width=11	height=10	add=tests/corpus/shape/arabic.ttf	text=\ufea9\ufe8d\ufead \u0628\u0628\u0628	fallback=SLArabic-Regular	read=text	reading_order	U+FEA9+U+FE8D+U+FEAD+U+0020 [ABCDEF+SLForms-Regular] 10 [#000000] 1 109 22 11 10;U+0628+U+0628+U+0628 [TAG+SLArabic-Regular] 10 [#000000] 1 82 22 24 10
+edit_text	tests/corpus/edit/bidi-arabic.pdf	index=1	x=109	y=22	width=11	height=10	add=tests/corpus/shape/arabic.ttf	text=\ufea9\ufe8d\ufead \u0644\u0627	fallback=SLArabic-Regular	read=text	reading_order	U+FEA9+U+FE8D+U+FEAD+U+0020 [ABCDEF+SLForms-Regular] 10 [#000000] 1 109 22 11 10;U+0644+U+0627 [TAG+SLArabic-Regular] 10 [#000000] 1 96 22 10 10
+edit_text	tests/corpus/edit/bidi-arabic.pdf	index=1	x=109	y=22	width=11	height=10	text=\ufea9\ufe8d\ufead \u0628\u0628\u0628	Unsupported
+edit_text	tests/corpus/edit/bidi-arabic.pdf	index=1	x=109	y=22	width=11	height=10	text=\ufea9\ufe8d\ufead \u0644\u0627	Unsupported
+# Page 2's codes of the same glyphs read as the letters alone, U+0628 as U+0628 and lam-alef as U+0644 U+0627: no form, though
+#   isolated is what one letter needs, so the fallback font has it, 6 wide
+edit_text	tests/corpus/edit/bidi-arabic.pdf	index=2	x=109	y=22	width=11	height=10	add=tests/corpus/shape/arabic.ttf	text=\u062f\u0627\u0631 \u0628	fallback=SLArabic-Regular	read=text	reading_order	U+062F+U+0627+U+0631+U+0020 [ABCDEF+SLForms-Regular] 10 [#000000] 1 109 22 11 10;U+0628 [TAG+SLArabic-Regular] 10 [#000000] 1 100 22 6 10
+edit_text	tests/corpus/edit/bidi-arabic.pdf	index=2	x=109	y=22	width=11	height=10	text=\u062f\u0627\u0631 \u0628	Unsupported
+edit_text	tests/corpus/edit/bidi-arabic.pdf	index=2	x=109	y=22	width=11	height=10	text=\u062f\u0627\u0631 \u0644\u0627	Unsupported
+# Nor has SLScripts-Regular, whose one Arabic letter is U+0627
+edit_text	tests/corpus/edit/bidi-arabic.pdf	index=2	x=109	y=22	width=11	height=10	add=tests/corpus/fonts/scripts.ttf	text=\u062f\u0627\u0631 \u0628	fallback=SLScripts-Regular	Unsupported
+# All set in font=, joined
+edit_text	tests/corpus/edit/bidi-arabic.pdf	index=2	x=109	y=22	width=11	height=10	add=tests/corpus/shape/arabic.ttf	text=\u0628\u0628\u0628	font=SLArabic-Regular	read=text	reading_order	U+0628+U+0628+U+0628 [TAG+SLArabic-Regular] 10 [#000000] 1 96 22 24 10
+# Page 3 shows U+FE91 U+FE90, 9 wide to 120. U+0628 after them: the second, kept, is now medial, so written anew
+edit_text	tests/corpus/edit/bidi-arabic.pdf	index=3	x=111	y=22	width=9	height=10	text=\ufe91\ufe90\u0628	read=search	find=\u0628	3 U+FE91 116.5 22 3.5 10;3 U+FE92 112 22 4.5 10;3 U+FE90 106.5 22 5.5 10
+# L4 mirrors at an odd level alone. bidi.ttf (draw_bidi_direction.tsv) draws a ( after U+05E9 by a code that shows ), 7 wide, and reads
+#   as (: no code for the ( of a(b, 6 wide, 13 in all
+edit_text	-	add=tests/corpus/shape/bidi.ttf	text=\u05e9(\u05dc	font=SLBidi-Regular	font_size=10	x=10	y=50	then	text=ab	font=SLBidi-Regular	font_size=10	x=10	y=100	edit	x=10	y=100	width=7	height=10	add=tests/corpus/shape/bidi.ttf	text=a(b	fallback=SLBidi-Regular	read=search	find=a(b	0 U+0061+U+0028+U+0062 10 100 13 10
+edit_text	-	add=tests/corpus/shape/bidi.ttf	text=\u05e9(\u05dc	font=SLBidi-Regular	font_size=10	x=10	y=50	then	text=ab	font=SLBidi-Regular	font_size=10	x=10	y=100	edit	x=10	y=100	width=7	height=10	text=a(b	Unsupported
+# Of two codes that read as ), the first shows (: the other is 7 wide, a)b 14
+edit_text	-	add=tests/corpus/shape/bidi.ttf	text=\u05e9)\u05dc	font=SLBidi-Regular	font_size=10	x=10	y=50	then	text=b) ab	font=SLBidi-Regular	font_size=10	x=10	y=100	edit	x=10	y=100	width=20.5	height=10	text=b) a)b	read=search	find=a)b	0 U+0061+U+0029+U+0062 23.5 100 14 10
+# P2, N0: with a for U+05E9 the brackets kept are at level 0, so ( is 6 wide again; the line, 25 wide, ends at 40 as before, so ( is at 18
+edit_text	-	add=tests/corpus/shape/bidi.ttf	text=\u05e9(\u05dc)	font=SLBidi-Regular	font_size=10	x=10	y=50	edit	x=10	y=50	width=30	height=10	add=tests/corpus/shape/bidi.ttf	text=a(\u05dc)	fallback=SLBidi-Regular	read=search	find=(	0 U+0028 18 50 6 10

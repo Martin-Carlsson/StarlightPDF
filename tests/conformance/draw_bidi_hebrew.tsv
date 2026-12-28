@@ -1,0 +1,13 @@
+# operation	arguments	expected
+# draw_text as draw_font_glyphs.tsv says; the font is made by tests/corpus-generators/shape.py. Its advances at size 10 are those
+#   draw_bidi_direction.tsv gives.
+# UAX #9 (Unicode 16.0), L2: U+05E9 U+05DC U+05D5 U+05DD shows its first letter rightmost, also in a left-to-right paragraph
+draw_text	-	add=tests/corpus/shape/bidi.ttf	text=\u05e9\u05dc\u05d5\u05dd	font=SLBidi-Regular	font_size=10	x=10	y=50	read=blocks	U+05DD 10 50 10 10;U+05D5 20 50 2 10;U+05DC 22 50 9 10;U+05E9 31 50 8 10
+draw_text	-	add=tests/corpus/shape/bidi.ttf	text=\u05e9\u05dc\u05d5\u05dd	font=SLBidi-Regular	font_size=10	x=10	y=50	direction=LeftToRight	read=blocks	U+05DD 10 50 10 10;U+05D5 20 50 2 10;U+05DC 22 50 9 10;U+05E9 31 50 8 10
+# It reads back as typed in blocks and in search, also a part of it: U+05E9 U+05DC, 17 wide, the right end
+draw_text	-	add=tests/corpus/shape/bidi.ttf	text=\u05e9\u05dc\u05d5\u05dd	font=SLBidi-Regular	font_size=10	x=10	y=50	read=blocks	unit=Line	U+05E9+U+05DC+U+05D5+U+05DD 10 50 29 10
+draw_text	-	add=tests/corpus/shape/bidi.ttf	text=\u05e9\u05dc\u05d5\u05dd	font=SLBidi-Regular	font_size=10	x=10	y=50	read=search	find=\u05e9\u05dc\u05d5\u05dd	0 U+05E9+U+05DC+U+05D5+U+05DD 10 50 29 10
+draw_text	-	add=tests/corpus/shape/bidi.ttf	text=\u05e9\u05dc\u05d5\u05dd	font=SLBidi-Regular	font_size=10	x=10	y=50	read=search	find=\u05e9\u05dc	0 U+05E9+U+05DC 22 50 17 10
+# With a second word, over the space
+draw_text	-	add=tests/corpus/shape/bidi.ttf	text=\u05e9\u05dc\u05d5\u05dd \u05dc\u05d5	font=SLBidi-Regular	font_size=10	x=10	y=50	read=blocks	unit=Line	U+05E9+U+05DC+U+05D5+U+05DD+U+0020+U+05DC+U+05D5 10 50 42.5 10
+draw_text	-	add=tests/corpus/shape/bidi.ttf	text=\u05e9\u05dc\u05d5\u05dd \u05dc\u05d5	font=SLBidi-Regular	font_size=10	x=10	y=50	read=search	find=\u05e9\u05dc\u05d5\u05dd \u05dc\u05d5	0 U+05E9+U+05DC+U+05D5+U+05DD+U+0020+U+05DC+U+05D5 10 50 42.5 10

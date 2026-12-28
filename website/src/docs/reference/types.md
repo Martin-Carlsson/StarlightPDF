@@ -60,7 +60,7 @@ Field names are snake_case in Rust and Python, camelCase in JavaScript. Enums an
 
 ## Align
 
-How [`Page.draw_text`](/docs/features/drawing) aligns lines: `Center`, `End`, `Justify`, `Start` (default). All work.
+How [`Page.draw_text`](/docs/features/drawing) aligns lines: `Center`, `End`, `Justify`, `Start` (default). All work; in a right-to-left paragraph `Start` is the right edge.
 
 ## Anchor
 
@@ -410,9 +410,9 @@ the [displayed page](/docs/concepts/coordinates), origin top-left.
 
 ## TextDirection
 
-The writing direction of [`Page.draw_text`](/docs/features/drawing): `Auto` (default), `LeftToRight`, `RightToLeft`, `Vertical`.
+The direction of each paragraph [`Page.draw_text`](/docs/features/drawing) draws: `Auto` (default), `LeftToRight`, `RightToLeft`, `Vertical`.
 
-`Auto` and `LeftToRight` work; `RightToLeft`, `Vertical` and a right-to-left character under `Auto` fail `NotImplemented`.
+`Auto` is that of the paragraph's first strong character, else left to right. `Vertical` fails `NotImplemented`.
 
 ## Verification
 
