@@ -18,9 +18,9 @@ Text in a font a PDF does not embed renders from PDFium's Foxit fonts in `core/d
 
 Decrypting PDFs, and encrypting them when saved, with the source's key or new passwords, needs AES, SHA-2, MD5 and RC4; verifying signatures needs DER, X.509 and CMS reading, SHA-1, RSA and ECDSA; signing needs DER and CMS writing, as the caller signs and the core holds no private key. They are written in the core crate, not taken from RustCrypto. They are fully specified with published test vectors. Constant time matters as little for encrypting as for decrypting, as a save runs on the caller's machine with the caller's password, and not at all for verifying, which uses public keys only. RustCrypto would add 47 crates, most to audit by hand, some only as release candidates. Randomness (initialization vectors, file key, salts) comes from getrandom.
 
-## Passwords are prepared by stringprep
+## Password preparation and normalization are written here
 
-Revision 5 and 6 passwords need SASLprep's tables and NFKC, large to write, so stringprep is a dependency, and unicode-normalization directly for the query form stringprep lacks. Their NFKC and bidirectional classes are a newer Unicode's, not RFC 3454's 3.2: 5 CJK compatibility ideographs and the code points a query keeps unassigned that later versions decompose normalize differently, and 278 code points classify differently.
+Revision 5 and 6 passwords need SASLprep (RFC 4013), and they and searched text NFKC. The crates for them, stringprep and unicode-normalization, brought five to trust, audit and license, with a newer Unicode than the core's own tables. So both are written here: RFC 3454's tables in source, as they never change, and normalization and bidirectional classes on the bundled Unicode 16.0 tables, one version across the crate. The price is upkeep, and passwords prepared by 16.0 instead of RFC 3454's 3.2: 5 CJK compatibility ideographs and the code points a query keeps unassigned that 16.0 decomposes normalize differently, and 278 code points classify differently.
 
 ## Search matches regular expressions with regex
 

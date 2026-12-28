@@ -5,10 +5,9 @@ use alloc::sync::Arc;
 use core::str;
 
 use regex::{Captures, Match};
-use unicode_normalization::UnicodeNormalization as _;
-use unicode_normalization::char::{canonical_combining_class, compose, decompose_compatible};
 
 use crate::extract::{Hit, Matcher, SEARCH};
+use crate::normalize::{combining_class, compose, composition, decomposition};
 use crate::overlay::Overlay;
 use crate::page;
 use crate::render::Subject;
@@ -77,14 +76,8 @@ impl Text {
         character: Character,
     ) -> Result<(), PdfError> {
         job.spend(CHARACTER_WORK)?;
-        let mut first = None;
-        decompose_compatible(character.value, |part| {
-            if first.is_none() {
-                first = Some(part);
-            }
-        });
-        if let Some(head) = first
-            && canonical_combining_class(head) == 0
+        if let Some(head) = decomposition(character.value).next()
+            && combining_class(head) == 0
             && self.open < self.characters.len()
         {
             let start = self.normalize(job, held)?;
@@ -137,7 +130,7 @@ impl Text {
         let start = self.normalized.len();
         let part = self.characters.get(self.open..).unwrap_or_default();
         spend(job, part.len())?;
-        for value in part.iter().map(|character| character.value).nfkc() {
+        for value in composition(part.iter().map(|character| character.value)) {
             job.spend(CHARACTER_WORK)?;
             let mut bytes = [0; 4];
             let encoded = value.encode_utf8(&mut bytes).as_bytes();

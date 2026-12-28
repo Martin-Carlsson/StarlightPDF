@@ -57,3 +57,10 @@ save_bytes	tests/corpus/page-count/one-page.pdf	cipher=Unencrypted	restrictions=
 save_bytes	tests/corpus/page-count/one-page.pdf	cipher=Aes256	user_password=	owner_password=	InvalidArgument
 save_bytes	tests/corpus/page-count/one-page.pdf	cipher=Aes128	user_password=	owner_password=	InvalidArgument
 save_bytes	tests/corpus/page-count/one-page.pdf	cipher=Rc4	user_password=	owner_password=	InvalidArgument
+# RFC 3454, 6: right-to-left text is prepared, U+00A0 to a space (saved with U+05D0 U+00A0 U+0627, opened with U+05D0 U+0020 U+0627); refused with an LCat character (U+05D0 a U+05D0) or where it does not start with a RandALCat one (1 U+05D0)
+encryption_bytes	tests/corpus/page-count/one-page.pdf	saved	cipher=Aes256	user_password=א ا	saved_password=א ا	Aes256 false none
+save_bytes	tests/corpus/page-count/one-page.pdf	cipher=Aes256	user_password=אaא	InvalidArgument
+save_bytes	tests/corpus/page-count/one-page.pdf	cipher=Aes256	user_password=1א	InvalidArgument
+# UAX #15, Unicode 16.0: U+1DFF3 is unassigned, so NFKC keeps it: it does not open what U+03C8 does
+encryption_bytes	tests/corpus/page-count/one-page.pdf	saved	cipher=Aes256	user_password=ψ	saved_password=ψ	Aes256 false none
+encryption_bytes	tests/corpus/page-count/one-page.pdf	saved	cipher=Aes256	user_password=ψ	saved_password=𝿳	InvalidPassword

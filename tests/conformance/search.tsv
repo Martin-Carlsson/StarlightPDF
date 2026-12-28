@@ -87,3 +87,8 @@ search_file	tests/corpus/blocks/rtl-costly.pdf	query=b	none
 # rtl-forms.pdf: Arabic presentation forms, which NFKC (UAX #15) maps to the letters.
 search_bytes	tests/corpus/blocks/rtl-forms.pdf	query=\u0639\u0631\u0628\u064a	0 U+FECB+U+FEAE+U+FE91+U+FEF2 20 92 20 10
 search_file	tests/corpus/blocks/rtl-forms.pdf	query=\u0639\u0631\u0628\u064a	0 U+FECB+U+FEAE+U+FE91+U+FEF2 20 92 20 10
+# unassigned.pdf: as ligature.pdf, B mapped to U+209D, unassigned in Unicode 16.0; UAX #15: NFKC keeps it, not w
+search_bytes	tests/corpus/search/unassigned.pdf	query=w	none
+search_file	tests/corpus/search/unassigned.pdf	query=w	none
+search_bytes	tests/corpus/search/unassigned.pdf	query=\u209d	0 U+209D 25 92 5 10
+search_file	tests/corpus/search/unassigned.pdf	query=\u209d	0 U+209D 25 92 5 10

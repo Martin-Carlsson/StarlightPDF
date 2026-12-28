@@ -5,7 +5,8 @@ Usage: python3 ci/bundled_data.py fonts FOXIT
        python3 ci/bundled_data.py joining UCD
        python3 ci/bundled_data.py --unicode
 
---unicode: unicode/bidi-class.bin and unicode/presentation-forms.bin, from Python's
+--unicode: unicode/'s bidi-class.bin, combining-class.bin, composites.bin,
+decomposition-mappings.bin, decompositions.bin and presentation-forms.bin, from Python's
 unicodedata.
 
 FOXIT: fonts/, from PDFium
@@ -221,12 +222,11 @@ TAGS = {
     "Yi": "yi  ",
 }
 HEAD = (
-    "Third-party data built into the starlightpdf crate's rendering feature: each"
-    " source, its version, the license it is used under, its notices and that"
-    " license's text."
+    "Third-party data built into the starlightpdf crate: each source, its version, the"
+    " license it is used under, its notices and that license's text."
 )
 UNICODE = "16.0.0"
-# In the order of `CLASSES` in core/src/render/bidi.rs.
+# In the order of `CLASSES` in core/src/bidi_class.rs.
 CLASSES = [
     "AL",
     "AN",
@@ -440,7 +440,8 @@ def write_unicode(tables: dict[str, bytes]) -> None:
         (folder / name).write_bytes(table)
     text = (ROOT / "LICENSES/Unicode-3.0.txt").read_text(encoding="utf-8")
     write_notice(
-        f"Unicode Character Database, {UNICODE}, Bidi_Class, Decomposition_Mapping,"
+        f"Unicode Character Database, {UNICODE}, Bidi_Class,"
+        " Canonical_Combining_Class, Decomposition_Mapping, Full_Composition_Exclusion,"
         " ArabicShaping.txt, BidiMirroring.txt and BidiBrackets.txt in"
         f" core/data/unicode: Unicode-3.0\n\n{text.strip()}"
     )
@@ -461,13 +462,62 @@ def forms() -> Iterator[bytes]:
             yield code.to_bytes(3, "big") + bytes([tags.index(tag)]) + known
 
 
+def hangul(code: int) -> bool:
+    """Return whether code point `code` is a Hangul syllable, which arithmetic maps."""
+    return code in range(0xAC00, 0xD7A4)
+
+
+def decomposed(code: int) -> str:
+    """Return the full compatibility decomposition of code point `code`, if any."""
+    full = unicodedata.normalize("NFKD", chr(code))
+    return "" if hangul(code) or full == chr(code) else full
+
+
+def decompositions() -> tuple[bytes, bytes]:
+    """Return the runs of code points whose decompositions are as long, and those.
+
+    The layouts: `DECOMPOSITIONS` and `MAPPINGS` in core/src/normalize.rs.
+    """
+    runs, mappings = bytearray(), bytearray()
+    first = 0
+    every = map(decomposed, range(sys.maxunicode + 1))
+    for length, run in itertools.groupby(every, len):
+        texts = list(run)
+        start = len(mappings) // 3
+        runs += first.to_bytes(3, "big") + start.to_bytes(2, "big") + bytes([length])
+        mappings += b"".join(ord(c).to_bytes(3, "big") for c in "".join(texts))
+        first += len(texts)
+    return bytes(runs), bytes(mappings)
+
+
+def composites() -> Iterator[bytes]:
+    """Yield a record of each primary composite: its two characters, and it."""
+    for code in range(sys.maxunicode + 1):
+        if hangul(code) or unicodedata.normalize("NFC", chr(code)) != chr(code):
+            continue
+        match unicodedata.decomposition(chr(code)).split():
+            case [first, second] if not first.startswith("<"):
+                yield point(first) + point(second) + code.to_bytes(3, "big")
+            case _:
+                pass
+
+
 def write_properties() -> None:
-    """Write the tables of the Bidi_Class and of the presentation forms."""
-    # The layout: `TABLE` in core/src/render/bidi.rs.
+    """Write the tables made from unicodedata."""
+    # The layout: `TABLE` in core/src/bidi_class.rs.
     table = (at + bytes([CLASSES.index(name)]) for at, name in starts(bidi_class))
+    # The layout: `CLASSES` in core/src/normalize.rs.
+    combining = starts(lambda code: str(unicodedata.combining(chr(code))))
+    runs, mappings = decompositions()
     write_unicode(
         {
             "bidi-class.bin": b"".join(table),
+            "combining-class.bin": b"".join(
+                at + bytes([int(c)]) for at, c in combining
+            ),
+            "composites.bin": b"".join(sorted(composites())),
+            "decomposition-mappings.bin": mappings,
+            "decompositions.bin": runs,
             "presentation-forms.bin": b"".join(forms()),
         }
     )

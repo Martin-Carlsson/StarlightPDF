@@ -2,9 +2,8 @@
 
 use core::cell::RefCell;
 
-use stringprep::tables::unassigned_code_point;
-
-use super::{Entries, Handler, Method, cut, denied, low_first, padded, query, random, wrap_key};
+use super::prepare::{a_1, query};
+use super::{Entries, Handler, Method, cut, denied, low_first, padded, random, wrap_key};
 use crate::document::SaveOptions;
 use crate::metadata::pdf_doc;
 use crate::overlay::{Dictionary, Object};
@@ -213,7 +212,7 @@ fn permissions(restrictions: &[Permission]) -> u32 {
 /// does unassigned code points (RFC 4013, 2.5; RFC 3454, 7; ISO 32000-2:2020, 7.6.4.3.3).
 fn stored_password(password: &str) -> Option<Vec<u8>> {
     // Before normalizing, which newer Unicode data does to some.
-    if password.contains(unassigned_code_point) {
+    if password.contains(a_1) {
         return None;
     }
     query(password).map(|prepared| cut(&prepared))
