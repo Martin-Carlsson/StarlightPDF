@@ -169,7 +169,7 @@ def run(step: Step, fetches: str) -> Run:
             (stub / name).touch()
         work = base / "work"
         work.mkdir()
-        (base / "step.sh").write_text(step.script)
+        (base / "step.py").write_text(step.script)
         env = {
             "PATH": f"{stub}{os.pathsep}{os.environ['PATH']}",
             "HOME": tmp,
@@ -182,7 +182,7 @@ def run(step: Step, fetches: str) -> Run:
         }
         start = time.monotonic()
         with subprocess.Popen(
-            ["bash", "--noprofile", "--norc", "-e", "-o", "pipefail", "../step.sh"],
+            [sys.executable, "../step.py"],
             cwd=work,
             env=env,
             stdin=subprocess.DEVNULL,

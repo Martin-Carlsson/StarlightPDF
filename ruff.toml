@@ -10,5 +10,5 @@ ignore = [
   "INP001", # scripts and unittest directories, not packages
   "PT009", # tests use unittest, not pytest
   "PT027", # tests use unittest, not pytest
-  "S607", # tools come from PATH, as in the shell scripts
+  "S607", # tools come from PATH
 ]

@@ -1,7 +1,9 @@
-"""Runs `ci/workflows.sh` on workflow files."""
+"""Runs `ci/workflows.py` on workflow files, and its area with its tools stubs."""
 
 import pathlib
+import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -12,6 +14,9 @@ on:
   pull_request:
 permissions:
   contents: read
+defaults:
+  run:
+    shell: python
 env:
   name: Decoy
 jobs:
@@ -25,10 +30,33 @@ jobs:
         uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4
       - name: Set up CodeQL
         uses: "github/codeql-action/init@4e94bd11f71e507f7f87df81788dff88d1dacbfb"
-      - run: echo hi
+      - run: |
+          print("hi")
         name: Say hi
 """
+DEFAULTS = "defaults:\n  run:\n    shell: python\n"
+RUNS_ON = "    runs-on: ubuntu-latest\n"
+RUN = '      - run: |\n          print("hi")\n'
+NAMED = "        name: Say hi\n"
+# Two steps of one name, and a second job like the first.
+SCRIPTS = (
+    VALID
+    + VALID[VALID.index(RUN) :]
+    + VALID[VALID.index("  build:\n") :].replace("  build:\n", "  again:\n")
+)
 SHA = "08eba0b27e820071cde6df949e0beb9ba4906955"
+# The first two differ only in punctuation.
+FILES = ("a-b.yml", "a_b.yml", "other.yaml")
+TOOL = """#!/bin/sh
+for f; do grep -qs "bad NAME" -- "${f}" && exit 1; done
+exit 0
+"""
+MYPY = """\
+import pathlib
+import sys
+
+sys.exit(any("bad mypy" in pathlib.Path(name).read_text() for name in sys.argv[2:]))
+"""
 USES = {
     "tag": "actions/checkout@v4",
     "branch": "actions/checkout@main",
@@ -49,19 +77,86 @@ def mutated(old: str, new: str) -> str:
     return VALID.replace(old, new, 1)
 
 
+def shelled(workflow: str, job: str, step: str) -> str:
+    """Return VALID with the shell of each level, none where empty."""
+    text = mutated(DEFAULTS, DEFAULTS.replace("python", workflow) if workflow else "")
+    if job:
+        own = f"    defaults:\n      run:\n        shell: {job}\n"
+        text = text.replace(RUNS_ON, RUNS_ON + own)
+    return text.replace(NAMED, f"{NAMED}        shell: {step}\n") if step else text
+
+
+def disguised() -> dict[str, str]:
+    """Return VALID with a bash step, a key on the way to it in another YAML form."""
+    step = shelled("python", "", "bash")
+    texts = {
+        "run": mutated(RUN, "      - run: echo hi\n        shell: bash\n"),
+        "shell": step,
+        "defaults": shelled("python", "bash", ""),
+        "steps": step,
+        "jobs": step,
+    }
+    cases: dict[str, str] = {}
+    for key, text in texts.items():
+        before, _, after = text.rpartition(f"{key}:")
+        margin = " " * len(before.rpartition("\n")[2])
+        cases |= {
+            f"{key} escaped": f'{before}"\\x{ord(key[0]):x}{key[1:]}":{after}',
+            f"{key} tagged": f"{before}!!str {key}:{after}",
+            f"{key} explicit": f"{before}? {key}\n{margin}:{after}",
+        }
+    return cases
+
+
 def check(text: str) -> int:
     """Return the exit code with `text` as `ci.yml` next to a valid file."""
     with tempfile.TemporaryDirectory() as tmp:
         root = pathlib.Path(tmp)
         (root / "other.yml").write_text(VALID)
         (root / "ci.yml").write_text(text)
-        (root / "workflows.sh").write_bytes((ROOT / "ci" / "workflows.sh").read_bytes())
+        (root / "scripts").mkdir()
+        shutil.copy(ROOT / "ci" / "workflows.py", root)
         return subprocess.run(
-            ["sh", "workflows.sh", "ci.yml", "other.yml"],
+            [sys.executable, "workflows.py", "scripts", "ci.yml", "other.yml"],
             cwd=root,
             capture_output=True,
             check=False,
         ).returncode
+
+
+def area(bad: str = "hi", at: int = 0) -> int:
+    """Return the exit code of area `workflows`, its script number `at` printing `bad`.
+
+    A tool's stub fails on a file that holds "bad " and the tool's name.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        shutil.copytree(ROOT / "ci", root / "ci")
+        (root / "ci/mypy.py").write_text(MYPY)
+        (root / "target/bin").mkdir(parents=True)
+        for tool, name in (("actionlint", "actionlint"), ("ruff", "$1")):
+            (root / "target/bin" / tool).write_text(TOOL.replace("NAME", name))
+            (root / "target/bin" / tool).chmod(0o755)
+        (root / ".github/workflows").mkdir(parents=True)
+        first, *others = "\0".join([SCRIPTS] * len(FILES)).split('"hi"')
+        texts = first + "".join(
+            f'"{bad if number == at else "hi"}"{text}'
+            for number, text in enumerate(others)
+        )
+        for name, text in zip(FILES, texts.split("\0"), strict=True):
+            (root / ".github/workflows" / name).write_text(text)
+        return subprocess.run(
+            [sys.executable, "ci/check.py", "workflows"],
+            cwd=root,
+            capture_output=True,
+            check=False,
+        ).returncode
+
+
+def missed(tool: str) -> list[int]:
+    """Return the numbers of the scripts with which `tool` finds nothing bad."""
+    numbers = range(len(FILES) * SCRIPTS.count('"hi"'))
+    return [at for at in numbers if not area(f"bad {tool}", at)]
 
 
 class Workflows(unittest.TestCase):
@@ -124,9 +219,7 @@ class Workflows(unittest.TestCase):
                     "    runs-on: ubuntu-latest\n",
                     "    uses: o/r/.github/workflows/w.yml@v1\n",
                 ),
-                "tag as a step's first key": mutated(
-                    "      - run: echo hi\n", "      - uses: o/r@v1\n"
-                ),
+                "tag as a step's first key": mutated(RUN, "      - uses: o/r@v1\n"),
             }
         )
 
@@ -179,6 +272,67 @@ class Workflows(unittest.TestCase):
                 + reads,
             }
         )
+
+    def test_run_not_python(self) -> None:
+        """Workflow syntax, `defaults.run.shell` and `steps[*].shell`."""
+        for shells in (
+            ("bash", "python", ""),
+            ("bash", "", "python"),
+            ("bash", "bash", "python"),
+            ("", "python", ""),
+            ("", "", "python"),
+        ):
+            with self.subTest(shells):
+                self.assertEqual(check(shelled(*shells)), 0)
+        inline = f"{RUNS_ON}    defaults: {{run: {{shell: bash}}}}\n"
+        step = shelled("python", "", "bash")
+        shell_line = "        shell: bash\n"
+        cases = {
+            "none": shelled("", "", ""),
+            "empty in the job": shelled("python", "''", ""),
+            "inline": mutated(RUNS_ON, inline),
+            "quoted key": mutated(NAMED, f'{NAMED}        "shell": bash\n'),
+            # YAML 1.2.2: 7.3.3 and 7.3.1, a scalar over lines; 9.2, documents; 3.2.1.1,
+            # unique keys. YAML 1.1, 5.4: U+2028 breaks a line.
+            "shell continued": step.replace("bash", "python\n          -c x {0}"),
+            "shell in another value": step
+            + '        env:\n          X: "\n        shell: python\n          "\n',
+            "shell twice": f"{step}        shell: python\n",
+            "shell after U+2028": mutated(RUN, f"{RUN[:-1]} # \u2028{shell_line}"),
+            "second document": f"{step}---\n{VALID}",
+        }
+        cases |= disguised()
+        for shell in ("bash", "sh", "python3 {0}"):
+            cases |= {
+                f"{shell} in the workflow": shelled(shell, "", ""),
+                f"{shell} in the job": shelled("python", shell, ""),
+                f"{shell} in the step": shelled("python", "", shell),
+                f"{shell} in the step of a Python job": shelled("", "python", shell),
+            }
+        self.assert_fails(cases)
+
+    def test_run_ruff_finding(self) -> None:
+        """`ruff check` and `ruff format` get every script, each under `run: |`."""
+        self.assertEqual(area(), 0)
+        for tool in ("check", "format"):
+            with self.subTest(tool):
+                self.assertFalse(missed(tool))
+        self.assert_fails(
+            {
+                "one line": mutated(RUN, '      - run: print("hi")\n'),
+                "folded": mutated("run: |", "run: >"),
+            }
+        )
+
+    def test_run_mypy_finding(self) -> None:
+        """Mypy gets every script."""
+        self.assertEqual(area(), 0)
+        self.assertFalse(missed("mypy"))
+
+    def test_actionlint_finding(self) -> None:
+        """Actionlint gets every workflow."""
+        self.assertEqual(area(), 0)
+        self.assertFalse(missed("actionlint"))
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-"""Runs `sh ci/fuzz.sh AREA` in a git repository whose `main` holds a corpus.
+"""Runs `python3 ci/fuzz.py AREA` in a git repository whose `main` holds a corpus.
 
 A `cargo` stub runs each seed as libFuzzer does, taking the milliseconds the
 seed's content names, or panicking on one that reads `crash`, and prints the
@@ -12,6 +12,7 @@ import os
 import pathlib
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -103,7 +104,7 @@ MAIN = {
     "tests/corpus/alpha/kept": "37",
     "tests/corpus/beta/edited": "412",
 }
-TABLE = "# os: linux\narea * target 10\n"
+TABLE = "# Runs on: linux\narea * target 10\n"
 BINS = '[package]\nname = "fuzzing"\n\n[[bin]]\nname = "target"\npath = "t.rs"\n'
 
 
@@ -121,21 +122,10 @@ def run_area(
     env: dict[str, str] | None = None,
     area: str = "area",
 ) -> subprocess.CompletedProcess[str]:
-    """Run ci/fuzz.sh `area` on a branch adding `branch` to `main`'s corpus.
+    """Run ci/fuzz.py `area` on a branch adding `branch` to `main`'s corpus.
 
     `branch` may also replace ci/fuzz-areas.txt and fuzz/Cargo.toml.
     """
-    ci = (
-        subprocess.run(
-            ["git", "ls-files", "-z", "ci"],
-            cwd=ROOT,
-            env=ENV,
-            check=True,
-            capture_output=True,
-        )
-        .stdout.decode()
-        .split("\0")
-    )
     with tempfile.TemporaryDirectory() as tmp:
         bin_dir = pathlib.Path(tmp) / "bin"
         bin_dir.mkdir()
@@ -143,9 +133,7 @@ def run_area(
         (bin_dir / "cargo").chmod(0o755)
         write(pathlib.Path(tmp), {"main.sh": MAIN_SH, "work.sh": WORK_SH})
         root = pathlib.Path(tmp) / "repo"
-        for name in filter(None, ci):
-            (root / name).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(ROOT / name, root / name, follow_symlinks=False)
+        shutil.copytree(ROOT / "ci", root / "ci")
         write(root, {**main, "ci/fuzz-areas.txt": TABLE, "fuzz/Cargo.toml": BINS})
         subprocess.run(
             ["sh", "../main.sh"], cwd=root, env=ENV, check=True, capture_output=True
@@ -154,13 +142,12 @@ def run_area(
         subprocess.run(
             ["sh", "../work.sh"], cwd=root, env=ENV, check=True, capture_output=True
         )
-        return subprocess.run(
-            ["sh", "-c", 'exec sh ci/fuzz.sh "${AREA}"'],
+        return subprocess.run(  # noqa: S603 arguments are this test's
+            [sys.executable, "ci/fuzz.py", area],
             cwd=root,
             env={
                 **ENV,
                 **(env or {}),
-                "AREA": area,
                 "PATH": f"{bin_dir}{os.pathsep}{ENV['PATH']}",
             },
             capture_output=True,
@@ -205,7 +192,7 @@ class Fuzz(unittest.TestCase):
         libFuzzer truncates to whole ms, so 1000 ms is 1 s or more.
         """
         table = {
-            "ci/fuzz-areas.txt": "# os: linux\narea * pages 10\n",
+            "ci/fuzz-areas.txt": "# Runs on: linux\narea * pages 10\n",
             "fuzz/Cargo.toml": BINS.replace('"target"', '"pages"'),
         }
         cases = {
@@ -291,7 +278,7 @@ class Fuzz(unittest.TestCase):
         self.assertNotEqual(code, 0, out)
         # Three files: shard 4, every fourth by size from the fourth, has none.
         rows = "".join(f"other *:{k}/4 target 10\n" for k in (1, 2, 3))
-        shard = {"ci/fuzz-areas.txt": f"# os: linux\n{rows}area *:4/4 target 10\n"}
+        shard = {"ci/fuzz-areas.txt": f"# Runs on: linux\n{rows}area *:4/4 target 10\n"}
         code, out, _ = fuzz(shard)
         self.assertNotEqual(code, 0, out)
         self.assertIn("no seeds", out)
@@ -306,7 +293,7 @@ class Fuzz(unittest.TestCase):
         for seeds, names in rows.items():
             with self.subTest(seeds):
                 first = "other *:1/2 target 10\n" if seeds == "*:2/2" else ""
-                text = f"# os: linux\n{first}area {seeds} target 10\n"
+                text = f"# Runs on: linux\n{first}area {seeds} target 10\n"
                 table = {"ci/fuzz-areas.txt": text}
                 code, out, _ = fuzz(table)
                 self.assertEqual(code, 0, out)
@@ -324,10 +311,10 @@ class Fuzz(unittest.TestCase):
         for case, (first, second, passes) in cases.items():
             with self.subTest(case):
                 rows = f"area */*:{first} target 10\nother */*:{second} target 10\n"
-                table = {"ci/fuzz-areas.txt": f"# os: linux\n{rows}"}
+                table = {"ci/fuzz-areas.txt": f"# Runs on: linux\n{rows}"}
                 code, out, _ = fuzz(table)
                 self.assertEqual(passes, code == 0, out)
-        missing = {"ci/fuzz-areas.txt": "# os: linux\narea *:1/2 target 10\n"}
+        missing = {"ci/fuzz-areas.txt": "# Runs on: linux\narea *:1/2 target 10\n"}
         code, out, _ = fuzz(missing)
         self.assertNotEqual(code, 0, out)
 

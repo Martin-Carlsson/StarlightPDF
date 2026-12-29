@@ -10,7 +10,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import IO
 
-from hook_lints import lints
+from hook_lints import commands, lints
 from hook_process import DROPPED, Stream, limited, nice, signals
 from hook_run import ask, attempt, extract, fetched, output, passes, tree
 from hook_state import (
@@ -35,7 +35,7 @@ from hook_state import (
     write,
 )
 
-AREA = "sh ci/check.sh "
+AREA = "python3 ci/check.py "
 MODS = ".claude/mods"
 PLAIN = re.compile("[A-Za-z0-9 ._/=:,+-]*")
 INPUTS = "# inputs: "
@@ -118,7 +118,7 @@ class Run:
         self.keep: set[str] = set()
         self.since: dict[str, list[str]] = {}
         self.ended: set[str] = set()
-        self.selects = everything and Path("ci/areas.sh").is_file()
+        self.selects = everything and Path("ci/areas.py").is_file()
         if self.selects:
             self.select()
         self.suites = [shared(command) for command in self.checks]
@@ -139,11 +139,11 @@ class Run:
         )
 
     def select(self) -> None:
-        """Add the areas ci/areas.sh selects for the build's diff, as CI does.
+        """Add the areas ci/areas.py selects for the build's diff, as CI does.
 
         All but those kept are set up first.
         """
-        self.areas = split(output("sh", "ci/areas.sh", data=f"{self.changed}\n"))
+        self.areas = split(output("python3", "ci/areas.py", data=f"{self.changed}\n"))
         for area in self.areas:
             passed = next(
                 (
@@ -157,17 +157,16 @@ class Run:
             if since is None or area in since:
                 continue
             self.kept[area] = passed
-            script = f"ci/check/{area}.sh"
-            held = {f"sh {script}", *lines(script)}
+            held = set(commands(script(area)))
             self.keep |= {f"{AREA}{area}", *held.intersection(self.lints)}
         if run := [area for area in self.areas if area not in self.kept]:
-            self.checks.append(f"sh ci/setup.sh {' '.join(run)}")
+            self.checks.append(f"python3 ci/setup.py {' '.join(run)}")
         self.checks += [f"{AREA}{area}" for area in self.areas]
 
     def selected_since(self, old: str) -> list[str] | None:
         """Return the areas selected for the paths changed since the tree OLD.
 
-        None if git or ci/areas.sh fails.
+        None if git or ci/areas.py fails.
         """
         if old in self.since:
             return self.since[old]
@@ -179,7 +178,7 @@ class Run:
         areas = ""
         # No line would select all.
         if not status and changed:
-            status, areas = attempt("sh", "ci/areas.sh", data=f"{changed}\n")
+            status, areas = attempt("python3", "ci/areas.py", data=f"{changed}\n")
         if status:
             return None
         self.since[old] = split(areas)
@@ -272,19 +271,9 @@ class Run:
         return status
 
     def area(self, command: str, where: str, stdin: Stream, output: str) -> int:
-        """Run the area check COMMAND in WHERE, BASE set, printing to the file OUTPUT.
-
-        Its ci/check/AREA.sh, if any, runs instead, traced ("+STATUS LINE: ").
-        """
-        script = f"ci/check/{command.removeprefix(AREA)}.sh"
-        run = command
-        if Path(where, script).is_file():
-            # Debian's dash has no LINENO.
-            plain = passes("sh", "-c", '[ -z "${LINENO-}" ]') and shutil.which("bash")
-            shell = "bash --posix" if plain else "sh"
-            run = f"PS4='+$? ${{LINENO-}}: ' {shell} -x '{script}'"
+        """Run the area check COMMAND in WHERE, BASE set, printing to file OUTPUT."""
         # $0 there, the last argument, names a run ended at the limit.
-        args = ["sh", "-c", f"exec 2>&1; {run}", command]
+        args = ["sh", "-c", f"exec 2>&1; {command}", command]
         env = {"BASE": self.merge_base or "origin/main"}
         with Path(output).open("wb") as file:
             return self.limited(args, where, env, stdin, file)
@@ -292,16 +281,16 @@ class Run:
     def on_main(self, command: str) -> tuple[str, str]:
         """Return the verdict on the failing area check COMMAND and the names after it.
 
-        Its output is in tmp/run. It runs on the merge base if the ci/check.sh there
+        Its output is in tmp/run. It runs on the merge base if the ci/check.py there
         lists it.
         """
-        area = command.removeprefix(AREA)
+        area = command.removeprefix(AREA).split(" ")[0]
         here = f"{self.tmp}/run"
         failing = tests(here)
-        at = step(area, here, self.root)
+        at = step(here)
         there: list[str] = []
         also = False
-        if self.merge_base and self.listed(area.split(" ")[0]):
+        if self.merge_base and self.listed(area):
             output = f"{here}.base"
             base = self.main()
             if self.area(command, base, DROPPED, output) == FAILED:
@@ -309,17 +298,20 @@ class Run:
                 also = (
                     set(failing) <= set(there)
                     if failing
-                    else not there and step(area, output, base) == at
+                    else not there
+                    and step(output) == at
+                    # A script that names no step may fail otherwise there.
+                    and (at != "" or not Path(script(area)).is_file())
                 )
         if also:
             return MAIN, ", ".join(failing) or at
         return "fail", ", ".join(name for name in failing if name not in there)
 
     def listed(self, area: str) -> bool:
-        """Whether the merge base's ci/check.sh lists AREA."""
+        """Whether the merge base's ci/check.py lists AREA."""
         path = f"{self.tmp}/list"
         with Path(path).open("wb") as file:
-            args = ["sh", "-c", "sh ci/check.sh --list"]
+            args = ["sh", "-c", "python3 ci/check.py --list"]
             status = self.limited(args, self.main(), {}, stdout=file)
         return not status and any(line.split()[:1] == [area] for line in lines(path))
 
@@ -373,6 +365,11 @@ class Run:
         return not both
 
 
+def script(area: str) -> str:
+    """Return the path of AREA's script, which not every area has."""
+    return f"ci/check/{area}.py"
+
+
 def fields(path: str) -> list[tuple[str, str]]:
     """Return the first word and the rest of each line of the file PATH."""
     parts = [line.partition(" ") for line in lines(path)]
@@ -400,22 +397,10 @@ def tests(path: str) -> list[str]:
     return unique(found)
 
 
-def step(area: str, path: str, where: str) -> str:
-    """Return "line N: TEXT", the last line of ci/check/AREA.sh in WHERE to run.
+def step(path: str) -> str:
+    """Return the last line in the file PATH that lib.run of ci/lib.py wrote.
 
-    TEXT holds the lines it continues in. It is the last traced in the file PATH after a
-    command that did not fail ("+0 LINE: "); an EXIT trap's first command follows one
-    that did. Nothing if there is no such script.
+    It names the script's line, the status and the command that failed; nothing if none.
     """
-    script = Path(where, f"ci/check/{area}.sh")
-    if not script.is_file():
-        return ""
-    traced = [re.match(r"\++0 ([0-9]+): ", line) for line in lines(path)]
-    last = next((match[1] for match in reversed(traced) if match), "")
-    text = ""
-    if last:
-        rest = iter(["", *lines(str(script))][int(last) :])
-        text = next(rest, "")
-        while text.endswith("\\"):
-            text = text[:-1] + next(rest, "")
-    return re.sub(r"[ \t\n\v\f\r]+", " ", f"line {last}: {text}")
+    failed = re.compile(r"ci/\S+\.py:[0-9]+: exit [0-9]+: .*")
+    return next(filter(failed.fullmatch, reversed(lines(path))), "")

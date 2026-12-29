@@ -199,6 +199,11 @@ def command(args: tuple[str, ...], preamble: str) -> list[str]:
     return [sys.executable, str(HOOK), *args]
 
 
+def python(body: str) -> str:
+    """Return a Python script that becomes `sh` running `body` with its arguments."""
+    return f'import os, sys\nos.execvp("sh", ["sh", "-c", {body!r}, *sys.argv])\n'
+
+
 def read(path: pathlib.Path) -> str:
     """Return the text of `path`; any byte survives."""
     return path.read_bytes().decode("utf-8", "surrogateescape")

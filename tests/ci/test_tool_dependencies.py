@@ -1,7 +1,7 @@
-"""Runs `sh ci/check/tool-dependencies.sh` on a copy of its files.
+"""Runs `ci/check.py tool-dependencies` on a copy of its files.
 
 A `cargo` stub logs each `cargo deny` run and the config it is given, and fails
-one whose manifest path holds `FAIL`; each crate ci/setup.sh installs is set up
+one whose manifest path holds `FAIL`; each crate ci/setup.py installs is set up
 as a crate archive.
 """
 
@@ -11,6 +11,7 @@ import pathlib
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -32,10 +33,10 @@ case "${all}" in
   *) exit 0 ;;
 esac
 """
-# "fetch" or "build", name and version of each crate ci/setup.sh installs.
+# "fetch" or "build", name and version of each crate ci/setup.py installs.
 CRATES: list[tuple[str, str, str]] = re.findall(
-    r"^ *(fetch|build) ([^ @]+)@([^ \n]+)",
-    (ROOT / "ci" / "setup.sh").read_text(),
+    r'^ *(fetch|build)\(\s*"([^ "@]+)@([^ "\n]+)"',
+    (ROOT / "ci" / "setup.py").read_text(),
     re.MULTILINE,
 )
 FETCHED = next(name for how, name, _ in CRATES if how == "fetch")
@@ -52,7 +53,7 @@ def archive(path: pathlib.Path, top: str, lock: bytes) -> None:
 
 
 def setup(root: pathlib.Path) -> None:
-    """Unpack each crate as ci/setup.sh does; a built one ships another lockfile."""
+    """Unpack each crate as ci/setup.py does; a built one ships another lockfile."""
     for how, name, version in CRATES:
         top = f"{name}-{version}"
         lock = (root / "ci" / "tools" / name / "Cargo.lock").read_bytes()
@@ -72,9 +73,11 @@ def run(
     with tempfile.TemporaryDirectory() as tmp:
         root = pathlib.Path(tmp) / "repo"
         for name in (
-            "ci/check/tool-dependencies.sh",
-            "ci/lib.sh",
-            "ci/setup.sh",
+            "ci/check.py",
+            "ci/check/tool-dependencies.py",
+            "ci/fuzz-areas.txt",
+            "ci/lib.py",
+            "ci/setup.py",
             "deny.toml",
         ):
             (root / name).parent.mkdir(parents=True, exist_ok=True)
@@ -101,7 +104,7 @@ def run(
         if (root / "FAIL").exists():
             env["FAIL"] = (root / "FAIL").read_text()
         code = subprocess.run(
-            ["sh", "ci/check/tool-dependencies.sh"],
+            [sys.executable, "ci/check.py", "tool-dependencies"],
             cwd=root,
             env=env,
             capture_output=True,

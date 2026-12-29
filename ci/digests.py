@@ -1,4 +1,4 @@
-"""Fails unless every save digest list in DIR agrees; see ci/save-digests.sh.
+"""Fails unless every save digest list in DIR agrees; see ci/save-digests.py.
 
 Usage: digests.py DIR NAME... DIR holds one directory per CI artifact, each with
 one `*.txt` list of lines: case, tab, file and options, tab, SHA-256. Each NAME

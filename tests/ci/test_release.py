@@ -10,6 +10,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -36,6 +37,15 @@ case $2 in
   *) exit 1 ;;
 esac
 """
+# As ci/pypi.py: records its arguments.
+PYPI = """\
+import pathlib
+import sys
+
+pathlib.Path("ran").write_text("\\n".join(sys.argv[1:]))
+"""
+VERSION = "1.2.0"
+WHEELS = ("a.whl", "b.whl")
 # Main: 1.1.0 released, then 1.2.0 nightly; a side branch nightly; a lower release.
 REPO = """set -eu
 git init -q -b main .
@@ -164,6 +174,51 @@ def needs(text: str) -> list[str]:
     return [need.strip() for need in listed.split(",") if need.strip()]
 
 
+def downloaded() -> dict[str, str]:
+    """Return what job `pypi` gives its download of artifacts."""
+    download = re.search(
+        r"uses: actions/download-artifact@[0-9a-f]{40} # v\S+\n"
+        r" +with:\n((?: {10}\S.*\n)+)",
+        job("pypi"),
+    )
+    if not download:
+        msg = "job pypi downloads no artifact"
+        raise AssertionError(msg)
+    pairs: list[tuple[str, str]] = re.findall(
+        r"^ +([\w-]+): (.*)$", download[1], re.MULTILINE
+    )
+    return {key: value.strip("'\"") for key, value in pairs}
+
+
+def uploaded() -> list[str]:
+    """Return what job `pypi` gives ci/pypi.py after a download of WHEELS and a file."""
+    step = re.search(
+        r"^      - name: Upload the wheels\n(?: {8}.*\n)*?"
+        r"        run: \|\n((?: {10}.*\n|\n)+)",
+        job("pypi"),
+        re.MULTILINE,
+    )
+    if not step:
+        msg = "job pypi has no `run: |` step to upload the wheels"
+        raise AssertionError(msg)
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        (root / "ci").mkdir()
+        (root / "ci/pypi.py").write_text(PYPI)
+        wheels = root / downloaded().get("path", ".")
+        wheels.mkdir(parents=True, exist_ok=True)
+        for name in (*WHEELS, "c.txt"):
+            (wheels / name).touch()
+        (root / "step.py").write_text(textwrap.dedent(step[1]))
+        subprocess.run(  # noqa: S603 arguments are this test's
+            [sys.executable, str(root / "step.py")],
+            cwd=root,
+            env={**ENV, "VERSION": VERSION},
+            check=True,
+        )
+        return (root / "ran").read_text().splitlines()
+
+
 class Release(unittest.TestCase):
     """A green nightly on main with its manifest's new version passes."""
 
@@ -272,10 +327,12 @@ class Release(unittest.TestCase):
         ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
         release = (ROOT / ".github" / "workflows" / "release.yml").read_text()
         self.assertIn(f"    name: {GATE}\n", ci)
-        pairs: list[tuple[str, str]] = re.findall(r'runner\["(\w+)"\] = "(\S+)"', ci)
+        pairs: list[tuple[str, str]] = re.findall(
+            r'^ +"(linux|macos|windows)": "(\S+)",$', ci, re.MULTILINE
+        )
         runners = dict(pairs)
         listed = subprocess.run(
-            ["sh", "ci/check.sh", "--list"],
+            [sys.executable, "ci/check.py", "--list"],
             cwd=ROOT,
             capture_output=True,
             text=True,
@@ -302,7 +359,7 @@ class Release(unittest.TestCase):
         pypi = job("pypi")
         self.assertRegex(pypi, r"(?m)^    environment: (?:pypi|\n      name: pypi)$")
         self.assertRegex(pypi, r"(?m)^ +VERSION: \$\{\{ inputs\.version \}\}$")
-        self.assertRegex(pypi, r'ci/pypi\.py "\$\{VERSION\}" ')
+        self.assertEqual(uploaded()[0], VERSION)
         self.assertNotIn("secrets", (WORKFLOWS / "release.yml").read_text())
         for workflow in WORKFLOWS.iterdir():
             with self.subTest(workflow.name):
@@ -311,26 +368,14 @@ class Release(unittest.TestCase):
 
     def test_every_wheel(self) -> None:
         """Job `pypi` gets every system's wheel; the GitHub release waits for it."""
-        pypi = job("pypi")
-        self.assertIn("wheel", needs(pypi))
+        self.assertIn("wheel", needs(job("pypi")))
         self.assertIn("pypi", needs(job("release")))
-        download = re.search(
-            r"uses: actions/download-artifact@[0-9a-f]{40} # v\S+\n"
-            r" +with:\n((?: {10}\S.*\n)+)",
-            pypi,
-        )
-        if not download:
-            self.fail("job pypi downloads no artifact")
-        pairs: list[tuple[str, str]] = re.findall(
-            r"^ +([\w-]+): (.*)$", download[1], re.MULTILINE
-        )
-        given = {key: value.strip("'\"") for key, value in pairs}
+        given = downloaded()
         self.assertEqual(given.get("pattern"), "wheel-*")
         self.assertEqual(given.get("merge-multiple"), "true")
-        wheels = re.escape(given.get("path", ".").rstrip("/"))
-        self.assertRegex(
-            pypi, rf'(?m)ci/pypi\.py "\$\{{VERSION\}}" "?{wheels}"?/\*\.whl$'
-        )
+        wheels = pathlib.Path(given.get("path", "."))
+        want = [VERSION, *(str(wheels / name) for name in WHEELS)]
+        self.assertEqual(uploaded(), want)
 
     def test_identity_token(self) -> None:
         """Only job `pypi` of release.yml may request an OIDC identity token."""

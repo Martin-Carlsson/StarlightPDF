@@ -181,7 +181,7 @@ def main() -> int:
         if not licenses[name, version]:
             errors.append(
                 f"{name}@{version}: no license from the registry: "
-                "sh ci/setup.sh website-dependencies fetches it"
+                "python3 ci/setup.py website-dependencies fetches it"
             )
     for (name, version), found in licenses.items():
         extra = {lic for pattern, lic in EXCEPTIONS if re.fullmatch(pattern, name)}

@@ -1,6 +1,6 @@
 """Runs ci.yml's area step with a `git` stub, then its job conditions, per trigger.
 
-Also the scripts its deploy runs: ci/check/website.sh with stubs, ci/newest.sh.
+Also the scripts its deploy runs: ci/check/website.py with stubs, ci/newest.py.
 
 No network: the conditions are evaluated here, in the expression forms ci.yml uses.
 """
@@ -11,6 +11,7 @@ import pathlib
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import textwrap
 import unittest
@@ -73,12 +74,31 @@ echo "${n}" >"${CALLS}"
 [ "${n}" -gt "${FAILS}" ] || exit 1
 printf '%s\\n' "${REPLY}"
 """
-# Sleeps a second as the step polls; records any longer pause in file ${PAUSES}.
-SLEEP = """#!/bin/sh
-case $1 in
-  1) exec /bin/sleep 1 ;;
-  *) echo "$1" >>"${PAUSES}" ;;
-esac
+# As sitecustomize.py: sleeps under a second, as subprocess polls; records any longer
+# pause in file ${PAUSES}.
+SLEEP = """\
+import os
+import time
+
+sleep = time.sleep
+
+
+def pause(seconds):
+    if seconds < 1:
+        sleep(seconds)
+        return
+    with open(os.environ["PAUSES"], "a") as file:
+        file.write(f"{seconds}\\n")
+
+
+time.sleep = pause
+"""
+# As ci/check.py: records its arguments.
+CHECK = """\
+import pathlib
+import sys
+
+pathlib.Path("ran").write_text(" ".join(sys.argv[1:]))
 """
 WORD = re.compile(
     r"\s*(contains\(needs\.\*\.result, '\w+'\)"
@@ -142,7 +162,7 @@ def areas(event: str, changed: str, before: str = PARENT) -> dict[str, str]:
         base = pathlib.Path(tmp)
         (base / "git").write_text(GIT)
         (base / "git").chmod(0o755)
-        (base / "step.sh").write_text(
+        (base / "step.py").write_text(
             script("changes", "List the areas of the changed files and their systems")
         )
         output = base / "output"
@@ -156,10 +176,9 @@ def areas(event: str, changed: str, before: str = PARENT) -> dict[str, str]:
             "FILES": FILES,
             "RUNNER_TEMP": tmp,
             "GITHUB_OUTPUT": str(output),
-            "STEP": str(base / "step.sh"),
         }
-        done = subprocess.run(
-            ["sh", "-c", 'exec bash --noprofile --norc -e -o pipefail "${STEP}"'],
+        done = subprocess.run(  # noqa: S603 arguments are this test's
+            [sys.executable, str(base / "step.py")],
             cwd=ROOT,
             env=env,
             capture_output=True,
@@ -173,7 +192,7 @@ def areas(event: str, changed: str, before: str = PARENT) -> dict[str, str]:
 
 
 def tested(*part: str) -> list[str]:
-    """Return the test files ci/check/website.sh runs for `part`, its tools stubs."""
+    """Return the test files ci/check/website.py runs for `part`, its tools stubs."""
     with tempfile.TemporaryDirectory() as tmp:
         root = pathlib.Path(tmp)
         tools = root / "website/node_modules/.bin"
@@ -185,9 +204,14 @@ def tested(*part: str) -> list[str]:
         ):
             (root / path).mkdir(parents=True)
         tools.mkdir(parents=True)
-        shutil.copy(ROOT / "ci/lib.sh", root / "ci")
-        shutil.copy(ROOT / "ci/check/website.sh", root / "ci/check")
-        for path in ("ci/wasm-package.sh", "ci/notices.py"):
+        for path in (
+            "ci/lib.py",
+            "ci/check.py",
+            "ci/fuzz-areas.txt",
+            "ci/check/website.py",
+        ):
+            shutil.copy(ROOT / path, root / path)
+        for path in ("ci/wasm-package.py", "ci/notices.py"):
             (root / path).touch()
         (root / "target/website/package/LICENSE").touch()
         for name in TESTS:
@@ -201,7 +225,7 @@ def tested(*part: str) -> list[str]:
         log = root / "ran"
         log.touch()
         subprocess.run(  # noqa: S603 arguments are this test's
-            ["sh", "ci/check/website.sh", *part],
+            [sys.executable, "ci/check.py", "website", *part],
             cwd=root,
             env={"PATH": f"{tools}{os.pathsep}{os.environ['PATH']}", "RAN": str(log)},
             check=True,
@@ -218,9 +242,9 @@ def git(root: pathlib.Path, *args: str) -> None:
 
 
 def is_newest(root: pathlib.Path) -> str:
-    """Return what ci/newest.sh prints in `root`, whose main is the one fetched."""
+    """Return what ci/newest.py prints in `root`, whose main is the one fetched."""
     return subprocess.run(
-        ["sh", "ci/newest.sh"],
+        [sys.executable, "ci/newest.py"],
         cwd=root,
         env={**os.environ, "URL": root.as_uri(), "FETCH_LIMIT": "30"},
         capture_output=True,
@@ -229,20 +253,15 @@ def is_newest(root: pathlib.Path) -> str:
     ).stdout.strip()
 
 
-def bash(text: str, root: pathlib.Path, **env: str) -> int:
-    """Run step script `text` in `root`, its stubs first on PATH; return its status."""
-    (root / "step.sh").write_text(text)
+def execute(text: str, root: pathlib.Path, cwd: str = ".", **env: str) -> int:
+    """Run step script `text` in `cwd` of `root`, whose stubs are first on PATH.
+
+    Return its status.
+    """
+    (root / "step.py").write_text(text)
     return subprocess.run(  # noqa: S603 arguments are this test's
-        [
-            "bash",
-            "--noprofile",
-            "--norc",
-            "-e",
-            "-o",
-            "pipefail",
-            str(root / "step.sh"),
-        ],
-        cwd=root,
+        [sys.executable, str(root / "step.py")],
+        cwd=root / cwd,
         env={"PATH": f"{root}{os.pathsep}{os.environ['PATH']}", **env},
         capture_output=True,
         check=False,
@@ -257,7 +276,7 @@ def stub(path: pathlib.Path, text: str) -> None:
 
 
 def checked(system: str, area: str, part: str) -> str:
-    """Return what the check job on `system` gives ci/check.sh for `area` and `part`."""
+    """Return what the check job on `system` gives ci/check.py for `area` and `part`."""
     context = {
         "github.event_name": "push",
         "matrix.area": area,
@@ -270,20 +289,29 @@ def checked(system: str, area: str, part: str) -> str:
     }
     with tempfile.TemporaryDirectory() as tmp:
         root = pathlib.Path(tmp)
-        stub(root / "ci/check.sh", 'printf "%s\\n" "$@" >ran\n')
+        stub(root / "ci/check.py", CHECK)
         for name in ("ip", "sudo"):
             stub(root / name, "#!/bin/sh\n")
         stub(root / "unshare", UNSHARE)
         stub(root / "sandbox-exec", SANDBOX)
         name = "Run the checks without network, on Linux and macOS"
-        bash(script("check", name), root, RUNNER_OS=system, OS=system, **env)
-        return " ".join((root / "ran").read_text().split())
+        execute(script("check", name), root, RUNNER_OS=system, OS=system, **env)
+        return (root / "ran").read_text()
+
+
+def built() -> str:
+    """Return what the deploy job's build gives ci/check.py."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        stub(root / "ci/check.py", CHECK)
+        execute(script("deploy", "Build the website"), root, PUBLIC_STARS="1234")
+        return (root / "ran").read_text()
 
 
 def deployed(answer: str) -> bool:
     """Return whether the deploy's steps after its build run wrangler.
 
-    ci/newest.sh prints `answer`, or fails without one.
+    ci/newest.py prints `answer`, or fails without one.
     """
     names = [
         line.removeprefix("      - name: ")
@@ -293,7 +321,8 @@ def deployed(answer: str) -> bool:
     context: dict[str, str] = {}
     with tempfile.TemporaryDirectory() as tmp:
         root = pathlib.Path(tmp)
-        stub(root / "ci/newest.sh", f"echo {answer}\n" if answer else "exit 1\n")
+        newest = f'print("{answer}")\n' if answer else "raise SystemExit(1)\n"
+        stub(root / "ci/newest.py", newest)
         wrangler = root / "website/node_modules/.bin/wrangler"
         stub(wrangler, '#!/bin/sh\necho "$1" >>"${RAN}"\n')
         ran, output = root / "ran", root / "output"
@@ -305,10 +334,14 @@ def deployed(answer: str) -> bool:
             )
             if not Expression(own.get("if", "'true'"), context, {}).value():
                 continue
-            text = script("deploy", name) if own["run"] == "|" else own["run"]
             output.write_text("")
-            text = f"cd {own.get('working-directory', '.')}\n{text}"
-            if bash(text, root, RAN=str(ran), GITHUB_OUTPUT=str(output)):
+            if execute(
+                script("deploy", name),
+                root,
+                own.get("working-directory", "."),
+                RAN=str(ran),
+                GITHUB_OUTPUT=str(output),
+            ):
                 break
             for line in output.read_text().splitlines():
                 key, value = line.split("=", 1)
@@ -324,7 +357,7 @@ def reported(cancelled: str, notes: str) -> bool:
         name = (
             "Open an issue unless one of its kind is open or someone cancelled the run"
         )
-        status = bash(
+        status = execute(
             script("issue", name),
             root,
             CANCELLED=cancelled,
@@ -352,15 +385,16 @@ def star_step(reply: str, fails: int = 0) -> tuple[int, str, int, str]:
         base = pathlib.Path(tmp)
         (base / "gh").write_text(GH)
         (base / "gh").chmod(0o755)
-        (base / "sleep").write_text(SLEEP)
-        (base / "sleep").chmod(0o755)
+        (base / "site").mkdir()
+        (base / "site/sitecustomize.py").write_text(SLEEP)
         (base / "calls").write_text("0")
         (base / "pauses").touch()
-        (base / "step.sh").write_text(script("deploy", STARS))
+        (base / "step.py").write_text(script("deploy", STARS))
         output = base / "output"
         output.touch()
         env = {
             "PATH": f"{base}{os.pathsep}{os.environ['PATH']}",
+            "PYTHONPATH": str(base / "site"),
             "CALLS": str(base / "calls"),
             "PAUSES": str(base / "pauses"),
             "FAILS": str(fails),
@@ -369,10 +403,9 @@ def star_step(reply: str, fails: int = 0) -> tuple[int, str, int, str]:
             "GITHUB_REPOSITORY": "o/r",
             "RUNNER_TEMP": tmp,
             "GITHUB_OUTPUT": str(output),
-            "STEP": str(base / "step.sh"),
         }
-        done = subprocess.run(
-            ["sh", "-c", 'exec bash --noprofile --norc -e -o pipefail "${STEP}"'],
+        done = subprocess.run(  # noqa: S603 arguments are this test's
+            [sys.executable, str(base / "step.py")],
             cwd=ROOT,
             env=env,
             capture_output=True,
@@ -712,10 +745,7 @@ class Stars(unittest.TestCase):
             "          PUBLIC_STARS: ${{ steps.stars.outputs.stars }}",
             step("deploy", "Build the website"),
         )
-        self.assertIn(
-            "        run: sh ci/check.sh website deploy",
-            step("deploy", "Build the website"),
-        )
+        self.assertEqual(built(), "website deploy")
 
     def test_no_count_fails(self) -> None:
         """Four failed calls, or a reply not a non-negative integer, fail the step."""

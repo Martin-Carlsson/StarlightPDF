@@ -23,22 +23,22 @@ tool: refuse tool calls while paused, Agent or SendMessage calls holding a
 prompt: on a user prompt (UserPromptSubmit JSON on stdin; a task notification is not
   one), restart the clock and end a pause.
 check [all]: refuse while another check runs; else fetch origin main, mark new files git
-  does not ignore intent-to-add, run every check (with all, also each area ci/areas.sh
+  does not ignore intent-to-add, run every check (with all, also each area ci/areas.py
   selects), the mods type-check if mods changed and the changed files' lints as their
-  areas run them (a .rs file's: its crate's cargo fmt and clippy lines); fail each file
-  main also changed since the merge base; record the results. Only this mode runs the
-  state file's commands, all at nice 10 at least. Without all, a check whose files after
-  "# inputs: " (all if none) are unchanged since its last pass keeps it, unless another
-  in its group reruns. With all, an area keeps its pass in an earlier check all, unrun
-  and not set up, while ci/areas.sh selects it for no file changed since; so do lints
-  that are its ci/check/AREA.sh or a line of it. A command still running after
+  areas run them (a .rs file's: its crate's cargo fmt and clippy commands); fail each
+  file main also changed since the merge base; record the results. Only this mode runs
+  the state file's commands, all at nice 10 at least. Without all, a check whose files
+  after "# inputs: " (all if none) are unchanged since its last pass keeps it, unless
+  another in its group reruns. With all, an area keeps its pass in an earlier check all,
+  unrun and not set up, while ci/areas.py selects it for no file changed since; so do
+  lints that are a command of its ci/check/AREA.py. A command still running after
   $CHECK_LIMIT seconds (default 600) is ended with its processes and fails, never also
   fails on main; a signal ending check ends them too. A copy a command makes is gone
-  once check exits. With all, an area runs its ci/check/AREA.sh, if any, traced. One
-  failing, not ended, runs on the merge base's files too and reads also fails on main if
-  it fails there, not ended, every test it fails (named in cargo, TAP, unittest or
-  FAIL NAME lines) failing there too or, none failing on either side, at the same
-  script line; the line names them, a fail line its tests failing only here.
+  once check exits. With all, an area failing, not ended, runs on the merge base's files
+  too and reads also fails on main if it fails there, not ended, every test it fails
+  (named in cargo, TAP, unittest or FAIL NAME lines) failing there too or, none failing
+  on either side, at the same step (the last failure line lib.run of ci/lib.py wrote);
+  the line names them, a fail line its tests failing only here.
 reviewed: record a clean review of the current files.
 tree: print the current files' hash; git diff HASH shows what changed since.
 ci: wait at most $CI_LIMIT seconds (default 510) for the PR's CI; print green (exit 0),
@@ -54,7 +54,7 @@ start N: exit 1 naming N's open blockers; else 3 if N is building and the state 
   N's local or origin branches N-*, or at origin/main's commit if the build skill
   differs from its; else switch to new branch N-<title slug>, at most 60 characters,
   there. Exiting 0, they print main's latest CI result on stderr unless it is success,
-  and run ci/setup.sh, printing only a failure's log path and last 20 lines.
+  and run ci/setup.py, printing only a failure's log path and last 20 lines.
 merge: label and squash-merge the PR if every condition holds; else name each failed one
   and exit 1. paths fails on the gate, a dependency file or a tool's config, leaving the
   rest of ci/, LICENSES/ and .toml files to the verdict; tests fails on a test line main
@@ -71,9 +71,9 @@ copy: print the path of a new directory outside the working tree holding its fil
 unneeded CMD [PATH...]: in copies, one a CPU, print each code line the branch adds,
   untracked files included (in PATHs if given), outside tests, Markdown, JSON, .pyi,
   Cargo.lock, core/data/, supply-chain/, LICENSES/ and Python docstrings and not moved
-  unchanged, that sh -c CMD and its file's lints (Rust: ci/check/'s cargo clippy lines
-  for its package) pass without, and, for each other, each && or || operand or |
-  alternative they pass without; exit 1 if any, if it left a line untried or if CMD
+  unchanged, that sh -c CMD and its file's lints (Rust: ci/check/'s cargo clippy
+  commands for its package) pass without, and, for each other, each && or || operand
+  or | alternative they pass without; exit 1 if any, if it left a line untried or if CMD
   fails on the unchanged files (run first, unlimited; not at all with no line to try). A
   run over $UNNEEDED_LIMIT seconds (default 300) is needed. Records its PID in
   unneeded.pid (TERM it to stop; it counts the lines left untried) and each verdict in

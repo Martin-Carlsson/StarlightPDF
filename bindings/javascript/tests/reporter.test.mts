@@ -38,7 +38,7 @@ test("the reporter prints one line per test", async () => {
     const fixture = join(dir, "fixture.test.mjs");
     await writeFile(fixture, FIXTURE);
     await writeFile(join(dir, "helper.mjs"), HELPER);
-    // As ci/check/javascript.sh runs it; outside this test runner, which marks its children with NODE_TEST_CONTEXT.
+    // As ci/check/javascript.py runs it; outside this test runner, which marks its children with NODE_TEST_CONTEXT.
     const child = spawn(
       process.execPath,
       [

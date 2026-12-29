@@ -14,7 +14,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 defaults:
   run:
-    shell: bash
+    shell: python
 env:
   URL: ${{ github.server_url }}/${{ github.repository }}
   FETCH_LIMIT: 30
@@ -31,56 +31,101 @@ jobs:
       - name: Find the nightly date
         id: date
         run: |
-          date=$(date -u -d '22 hours ago' +%F)
-          echo "date=${date}" >>"${GITHUB_OUTPUT}"
+          """Outputs the date 22 hours ago."""
+
+          import os
+          from datetime import UTC, datetime, timedelta
+          from pathlib import Path
+
+          nightly = datetime.now(UTC) - timedelta(hours=22)
+          with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
+              output.write(f"date={nightly.date()}\n")
       - name: Check out
         run: |
-          git init -q .
-          git config core.autocrlf false
-          for n in 1 2 3 4; do
-            rm -f .git/*.lock
-            git fetch -q --depth=2 "${URL}" "${GITHUB_SHA}" &
-            for ((s = 0; s < FETCH_LIMIT; s++)); do kill -0 "$!" 2>/dev/null || break; sleep 1; done
-            kill "$!" 2>/dev/null || true
-            wait "$!" && break
-            ((n < 4)) || exit 1
-          done
-          git checkout -q --detach FETCH_HEAD
+          """Checks out the commit, each fetch within the time limit."""
+
+          import os
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          url, sha = os.environ["URL"], os.environ["GITHUB_SHA"]
+          subprocess.run(["git", "init", "-q", "."], check=True)
+          subprocess.run(["git", "config", "core.autocrlf", "false"], check=True)
+          for _ in range(4):
+              for lock in Path(".git").glob("*.lock"):
+                  lock.unlink()
+              git = subprocess.Popen(["git", "fetch", "-q", "--depth=2", url, sha])  # noqa: S603 the workflow's
+              try:
+                  git.wait(int(os.environ["FETCH_LIMIT"]))
+              except subprocess.TimeoutExpired:
+                  # Not killed, so that it ends its own processes.
+                  git.terminate()
+              if git.wait() == 0:
+                  break
+          else:
+              sys.exit(1)
+          subprocess.run(["git", "checkout", "-q", "--detach", "FETCH_HEAD"], check=True)
       - name: List the areas of the changed files and their systems
         id: areas
         env:
           BEFORE: ${{ github.event.before }}
         run: |
-          parent=$(git rev-parse HEAD^)
+          """Outputs the job matrix, and whether a push changes the website."""
+
+          import json
+          import os
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          # Pinned, bumped deliberately.
+          RUNNERS = {
+              "linux": "ubuntu-26.04",
+              "macos": "macos-26",
+              "windows": "windows-2025-vs2026",
+          }
+          # An area of parts has a job of each, to keep within the time.
+          PARTS = {"website": ["1/3", "2/3", "3/3"]}
+
+
+          def read(*command: str, given: bytes = b"") -> bytes:
+              """Return what `command` prints when given `given`."""
+              return subprocess.run(  # noqa: S603 arguments are this script's
+                  command, input=given, stdout=subprocess.PIPE, check=True
+              ).stdout
+
+
+          event = os.environ["GITHUB_EVENT_NAME"]
+          parent = read("git", "rev-parse", "HEAD^").decode().strip()
+          git = ("git", "-c", "core.quotePath=false")
           # A pull request's changes or a push's of one commit; else every file.
-          if [[ "${GITHUB_EVENT_NAME}" == pull_request ]] || [[ "${GITHUB_EVENT_NAME}" == push && "${BEFORE}" == "${parent}" ]]; then
-            git -c core.quotePath=false diff --no-renames --name-only HEAD^ HEAD >"${RUNNER_TEMP}/changed"
-          else
-            git -c core.quotePath=false ls-files >"${RUNNER_TEMP}/changed"
-          fi
-          sh ci/areas.sh "${GITHUB_EVENT_NAME}" <"${RUNNER_TEMP}/changed" >"${RUNNER_TEMP}/areas"
-          # A push to main checks and deploys the website if its area is selected, and nothing else.
-          if [[ "${GITHUB_EVENT_NAME}" == push ]]; then
-            grep -qx website "${RUNNER_TEMP}/areas" || exit 0
-            echo website >"${RUNNER_TEMP}/areas"
-            echo website=true >>"${GITHUB_OUTPUT}"
-          fi
-          sh ci/check.sh --list >"${RUNNER_TEMP}/systems"
-          # {"include":[{"area":AREA,"os":RUNNER},...]}, empty for no areas; runner images pinned, bumped deliberately.
-          # An area of parts has a job of each, with "part":"K/N", to keep within the time.
-          matrix=$(awk '
-            BEGIN { runner["linux"] = "ubuntu-26.04"; runner["macos"] = "macos-26"; runner["windows"] = "windows-2025-vs2026"; parts["website"] = 3 }
-            FILENAME == ARGV[1] { systems[$1] = $0; next }
-            !($1 in systems) { print "no area " $1 > "/dev/stderr"; bad = 1; exit }
-            {
-              n = split(systems[$1], s, " ")
-              p = parts[$1]
-              for (i = 2; i <= n; i++) for (k = 1; k == 1 || k <= p; k++)
-                jobs = jobs (jobs == "" ? "" : ",") "{\"area\":\"" $1 "\",\"os\":\"" runner[s[i]] "\"" (p ? ",\"part\":\"" k "/" p "\"" : "") "}"
-            }
-            END { if (bad) exit 1; if (jobs != "") print "{\"include\":[" jobs "]}" }
-          ' "${RUNNER_TEMP}/systems" "${RUNNER_TEMP}/areas")
-          echo "matrix=${matrix}" >>"${GITHUB_OUTPUT}"
+          if event == "pull_request" or (event == "push" and os.environ["BEFORE"] == parent):
+              changed = read(*git, "diff", "--no-renames", "--name-only", "HEAD^", "HEAD")
+          else:
+              changed = read(*git, "ls-files")
+          areas = read(sys.executable, "ci/areas.py", event, given=changed).decode().split()
+          outputs = ""
+          # A push to main checks and deploys the website if selected, and nothing else.
+          if event == "push":
+              if "website" not in areas:
+                  sys.exit()
+              areas = ["website"]
+              outputs = "website=true\n"
+          listed = read(sys.executable, "ci/check.py", "--list").decode().splitlines()
+          systems = {area: on for area, *on in map(str.split, listed)}
+          if unknown := [area for area in areas if area not in systems]:
+              sys.exit(f"no area {unknown[0]}")
+          jobs: list[dict[str, str]] = []
+          for area in areas:
+              for system in systems[area]:
+                  job = {"area": area, "os": RUNNERS[system]}
+                  jobs += [{**job, "part": part} for part in PARTS.get(area, [])] or [job]
+          include = {"include": jobs}
+          # Empty for no jobs.
+          matrix = json.dumps(include, separators=(",", ":")) if jobs else ""
+          with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
+              output.write(f"{outputs}matrix={matrix}\n")
   check:
     name: Check ${{ matrix.area }}${{ matrix.part && format(' {0}', matrix.part) }} on ${{ matrix.os }}
     needs: changes
@@ -98,38 +143,87 @@ jobs:
     steps:
       - name: Check out
         run: |
-          git init -q .
-          git config core.autocrlf false
-          for n in 1 2 3 4; do
-            rm -f .git/*.lock
-            git fetch -q --depth=2 "${URL}" "${GITHUB_SHA}" &
-            for ((s = 0; s < FETCH_LIMIT; s++)); do kill -0 "$!" 2>/dev/null || break; sleep 1; done
-            kill "$!" 2>/dev/null || true
-            wait "$!" && break
-            ((n < 4)) || exit 1
-          done
-          git checkout -q --detach FETCH_HEAD
+          """Checks out the commit, each fetch within the time limit."""
+
+          import os
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          url, sha = os.environ["URL"], os.environ["GITHUB_SHA"]
+          subprocess.run(["git", "init", "-q", "."], check=True)
+          subprocess.run(["git", "config", "core.autocrlf", "false"], check=True)
+          for _ in range(4):
+              for lock in Path(".git").glob("*.lock"):
+                  lock.unlink()
+              git = subprocess.Popen(["git", "fetch", "-q", "--depth=2", url, sha])  # noqa: S603 the workflow's
+              try:
+                  git.wait(int(os.environ["FETCH_LIMIT"]))
+              except subprocess.TimeoutExpired:
+                  # Not killed, so that it ends its own processes.
+                  git.terminate()
+              if git.wait() == 0:
+                  break
+          else:
+              sys.exit(1)
+          subprocess.run(["git", "checkout", "-q", "--detach", "FETCH_HEAD"], check=True)
       - name: Install the area's tools
-        run: sh ci/setup.sh "${AREA}"
+        run: |
+          """Installs the area's tools."""
+
+          import os
+          import subprocess
+          import sys
+
+          command = [sys.executable, "ci/setup.py", os.environ["AREA"]]
+          sys.exit(subprocess.call(command))  # noqa: S603 arguments are the workflow's
       - name: Run the checks without network, on Linux and macOS
         env:
           OS: ${{ matrix.os }}
         run: |
-          trap 'echo "::notice::${AREA}${PART:+ ${PART}} on ${OS}: ${SECONDS} s"' EXIT
-          case ${RUNNER_OS} in
-            Linux)
-              # Ubuntu restricts user namespaces. Loopback up for local servers, then as this user again.
-              sudo sysctl -qw kernel.apparmor_restrict_unprivileged_userns=0
-              uid=$(id -u)
-              gid=$(id -g)
-              unshare -rn sh -c "ip link set lo up && exec unshare --map-user=${uid} --map-group=${gid} sh ci/check.sh ${AREA} ${PART}"
-              ;;
-            macOS)
-              sandbox-exec -p '(version 1)(allow default)(deny network-outbound (remote ip "*:*"))(allow network-outbound (remote ip "localhost:*"))' \
-                sh ci/check.sh "${AREA}" ${PART:+"${PART}"}
-              ;;
-            *) sh ci/check.sh "${AREA}" ${PART:+"${PART}"} ;;
-          esac
+          """Runs the area's checks; on Linux, runs itself again without network."""
+
+          import atexit
+          import os
+          import subprocess
+          import sys
+          import time
+
+          PROFILE = (
+              '(version 1)(allow default)(deny network-outbound (remote ip "*:*"))'
+              '(allow network-outbound (remote ip "localhost:*"))'
+          )
+
+          if len(sys.argv) > 1:
+              # Loopback up for local servers, then as the runner's user again.
+              subprocess.run(["ip", "link", "set", "lo", "up"], check=True)
+              os.execvp("unshare", ["unshare", *sys.argv[1:]])  # noqa: S606 it needs no shell
+
+          start = time.monotonic()
+          name = [os.environ["AREA"], *os.environ["PART"].split()]
+
+
+          def notice() -> None:
+              """Print how long the checks took."""
+              seconds = int(time.monotonic() - start)
+              on = f"{' '.join(name)} on {os.environ['OS']}"
+              sys.stdout.write(f"::notice::{on}: {seconds} s\n")
+
+
+          atexit.register(notice)
+          command = [sys.executable, "ci/check.py", *name]
+          system = os.environ["RUNNER_OS"]
+          if system == "Linux" and sys.platform != "win32":
+              # Ubuntu restricts user namespaces.
+              subprocess.run(
+                  ["sudo", "sysctl", "-qw", "kernel.apparmor_restrict_unprivileged_userns=0"],
+                  check=True,
+              )
+              user = [f"--map-user={os.getuid()}", f"--map-group={os.getgid()}"]
+              command = ["unshare", "-rn", sys.executable, __file__, *user, *command]
+          elif system == "macOS":
+              command = ["sandbox-exec", "-p", PROFILE, *command]
+          sys.exit(subprocess.call(command))  # noqa: S603 arguments are the workflow's
       # actions/upload-artifact (MIT): the standard way to hand files to a later job.
       - name: Keep the save digests for the comparison
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -152,23 +246,42 @@ jobs:
     steps:
       - name: Fail unless every check passed or was skipped
         run: |
-          case "${CHANGES} ${CHECK}" in
-            'success success' | 'success skipped') ;;
-            *) exit 1 ;;
-          esac
+          """Fails unless every check passed or was skipped."""
+
+          import os
+          import sys
+
+          if (os.environ["CHANGES"], os.environ["CHECK"]) not in {
+              ("success", "success"),
+              ("success", "skipped"),
+          }:
+              sys.exit(1)
       - name: Check out
         run: |
-          git init -q .
-          git config core.autocrlf false
-          for n in 1 2 3 4; do
-            rm -f .git/*.lock
-            git fetch -q --depth=1 "${URL}" "${GITHUB_SHA}" &
-            for ((s = 0; s < FETCH_LIMIT; s++)); do kill -0 "$!" 2>/dev/null || break; sleep 1; done
-            kill "$!" 2>/dev/null || true
-            wait "$!" && break
-            ((n < 4)) || exit 1
-          done
-          git checkout -q --detach FETCH_HEAD
+          """Checks out the commit, each fetch within the time limit."""
+
+          import os
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          url, sha = os.environ["URL"], os.environ["GITHUB_SHA"]
+          subprocess.run(["git", "init", "-q", "."], check=True)
+          subprocess.run(["git", "config", "core.autocrlf", "false"], check=True)
+          for _ in range(4):
+              for lock in Path(".git").glob("*.lock"):
+                  lock.unlink()
+              git = subprocess.Popen(["git", "fetch", "-q", "--depth=1", url, sha])  # noqa: S603 the workflow's
+              try:
+                  git.wait(int(os.environ["FETCH_LIMIT"]))
+              except subprocess.TimeoutExpired:
+                  # Not killed, so that it ends its own processes.
+                  git.terminate()
+              if git.wait() == 0:
+                  break
+          else:
+              sys.exit(1)
+          subprocess.run(["git", "checkout", "-q", "--detach", "FETCH_HEAD"], check=True)
       # actions/download-artifact (MIT): the standard way to take files from earlier jobs.
       # Each artifact in a directory of its name when more than one matches; none matching passes.
       - name: Fetch the save digests
@@ -180,11 +293,24 @@ jobs:
         env:
           MATRIX: ${{ needs.changes.outputs.matrix }}
         run: |
-          . ci/lib.sh
-          py=$(set -e; python_311)
-          # One list per matrix entry of an area that saves; xargs runs the script even with none.
-          jq -r '.include[] | select(.area == "core" or .area == "javascript-node") | "digests-\(.area)-\(.os)"' <<<"${MATRIX}" |
-            xargs "${py}" -I ci/digests.py "${RUNNER_TEMP}/digests"
+          """Compares the digests of each matrix entry of an area that saves."""
+
+          import json
+          import os
+          import subprocess
+          import sys
+
+          # Empty for no jobs.
+          given = os.environ["MATRIX"] or '{"include": []}'
+          matrix: dict[str, list[dict[str, str]]] = json.loads(given)
+          digests = [
+              f"digests-{job['area']}-{job['os']}"
+              for job in matrix["include"]
+              if job["area"] in {"core", "javascript-node"}
+          ]
+          directory = f"{os.environ['RUNNER_TEMP']}/digests"
+          command = [sys.executable, "-I", "ci/digests.py", directory, *digests]
+          sys.exit(subprocess.call(command))  # noqa: S603 arguments are the workflow's
   tag:
     name: Tag the nightly
     needs: [changes, check]
@@ -202,17 +328,28 @@ jobs:
       - name: Tag this commit unless it or the date is tagged
         id: tag
         run: |
-          tags=$(git ls-remote --tags "${URL}" 'refs/tags/nightly-*')
-          case ${tags} in
-            *"${GITHUB_SHA}"*)
-              echo tagged=true >>"${GITHUB_OUTPUT}"
-              exit 0
-              ;;
-            *"refs/tags/nightly-${DATE}"*) exit 0 ;;
-            *) ;;
-          esac
-          gh api "repos/${GITHUB_REPOSITORY}/git/refs" -f ref="refs/tags/nightly-${DATE}" -f sha="${GITHUB_SHA}"
-          echo tagged=true >>"${GITHUB_OUTPUT}"
+          """Tags this commit unless it or the date is tagged; outputs whether it is."""
+
+          import os
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          sha, ref = os.environ["GITHUB_SHA"], f"refs/tags/nightly-{os.environ['DATE']}"
+          tags = subprocess.run(  # noqa: S603 arguments are the workflow's
+              ["git", "ls-remote", "--tags", os.environ["URL"], "refs/tags/nightly-*"],
+              stdout=subprocess.PIPE,
+              check=True,
+              text=True,
+          ).stdout
+          if sha not in tags:
+              if ref in tags:
+                  sys.exit()
+              refs = f"repos/{os.environ['GITHUB_REPOSITORY']}/git/refs"
+              command = ["gh", "api", refs, "-f", f"ref={ref}", "-f", f"sha={sha}"]
+              subprocess.run(command, check=True)  # noqa: S603 arguments are the workflow's
+          with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
+              output.write("tagged=true\n")
   deploy:
     name: Deploy the website
     needs: [changes, check, tag]
@@ -227,49 +364,109 @@ jobs:
     steps:
       - name: Check out
         run: |
-          git init -q .
-          git config core.autocrlf false
-          for n in 1 2 3 4; do
-            rm -f .git/*.lock
-            git fetch -q --depth=2 "${URL}" "${GITHUB_SHA}" &
-            for ((s = 0; s < FETCH_LIMIT; s++)); do kill -0 "$!" 2>/dev/null || break; sleep 1; done
-            kill "$!" 2>/dev/null || true
-            wait "$!" && break
-            ((n < 4)) || exit 1
-          done
-          git checkout -q --detach FETCH_HEAD
+          """Checks out the commit, each fetch within the time limit."""
+
+          import os
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          url, sha = os.environ["URL"], os.environ["GITHUB_SHA"]
+          subprocess.run(["git", "init", "-q", "."], check=True)
+          subprocess.run(["git", "config", "core.autocrlf", "false"], check=True)
+          for _ in range(4):
+              for lock in Path(".git").glob("*.lock"):
+                  lock.unlink()
+              git = subprocess.Popen(["git", "fetch", "-q", "--depth=2", url, sha])  # noqa: S603 the workflow's
+              try:
+                  git.wait(int(os.environ["FETCH_LIMIT"]))
+              except subprocess.TimeoutExpired:
+                  # Not killed, so that it ends its own processes.
+                  git.terminate()
+              if git.wait() == 0:
+                  break
+          else:
+              sys.exit(1)
+          subprocess.run(["git", "checkout", "-q", "--detach", "FETCH_HEAD"], check=True)
       - name: Install the website's tools
-        run: sh ci/setup.sh website
+        run: |
+          """Installs the website's tools."""
+
+          import subprocess
+          import sys
+
+          command = [sys.executable, "ci/setup.py", "website"]
+          sys.exit(subprocess.call(command))  # noqa: S603 arguments are the workflow's
       - name: Read the repository's star count
         id: stars
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          for n in 1 2 3 4; do
-            gh api "repos/${GITHUB_REPOSITORY}" --jq .stargazers_count >"${RUNNER_TEMP}/stars" &
-            for ((s = 0; s < FETCH_LIMIT; s++)); do kill -0 "$!" 2>/dev/null || break; sleep 1; done
-            kill "$!" 2>/dev/null || true
-            wait "$!" && break
-            ((n < 4)) || exit 1
-            # A longer pause each time, for a rate limit to lift.
-            sleep $((n * 10))
-          done
-          stars=$(<"${RUNNER_TEMP}/stars")
-          if [[ ! "${stars}" =~ ^(0|[1-9][0-9]*)$ ]]; then
-            echo "not a star count: ${stars}" >&2
-            exit 1
-          fi
-          echo "stars=${stars}" >>"${GITHUB_OUTPUT}"
+          """Outputs the star count, each try within the time limit."""
+
+          import os
+          import re
+          import subprocess
+          import sys
+          import time
+          from pathlib import Path
+
+          ATTEMPTS = 4
+
+
+          def read() -> str | None:
+              """Return GitHub's reply, if any."""
+              repo = f"repos/{os.environ['GITHUB_REPOSITORY']}"
+              try:
+                  return subprocess.run(  # noqa: S603 arguments are the workflow's
+                      ["gh", "api", repo, "--jq", ".stargazers_count"],
+                      stdout=subprocess.PIPE,
+                      check=True,
+                      text=True,
+                      timeout=int(os.environ["FETCH_LIMIT"]),
+                  ).stdout.rstrip("\n")
+              except subprocess.SubprocessError:
+                  return None
+
+
+          stars = read()
+          for attempt in range(1, ATTEMPTS):
+              if stars is None:
+                  # A longer pause each time, for a rate limit to lift.
+                  time.sleep(attempt * 10)
+                  stars = read()
+          if stars is None:
+              sys.exit(1)
+          if not re.fullmatch("0|[1-9][0-9]*", stars):
+              sys.exit(f"not a star count: {stars}")
+          with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
+              output.write(f"stars={stars}\n")
       - name: Build the website
         env:
           PUBLIC_STARS: ${{ steps.stars.outputs.stars }}
-        run: sh ci/check.sh website deploy
+        run: |
+          """Builds the website to deploy."""
+
+          import subprocess
+          import sys
+
+          command = [sys.executable, "ci/check.py", "website", "deploy"]
+          sys.exit(subprocess.call(command))  # noqa: S603 arguments are the workflow's
       # An older run may end last.
       - name: Find whether main has a newer website
         id: newest
         run: |
-          newest=$(sh ci/newest.sh)
-          echo "newest=${newest}" >>"${GITHUB_OUTPUT}"
+          """Outputs true if main still has this commit's website, else false."""
+
+          import os
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          command = [sys.executable, "ci/newest.py"]
+          newest = subprocess.check_output(command, text=True)  # noqa: S603 it is this script's
+          with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
+              output.write(f"newest={newest}")
       - name: Deploy the website
         if: steps.newest.outputs.newest == 'true'
         # Less than a newer push's checks take, so that its deploy comes last.
@@ -278,7 +475,13 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: node_modules/.bin/wrangler deploy
+        run: |
+          """Deploys the website."""
+
+          import subprocess
+          import sys
+
+          sys.exit(subprocess.call(["node_modules/.bin/wrangler", "deploy"]))
   issue:
     name: Report a failed nightly or deploy
     needs: [changes, check, tag, deploy]
@@ -297,15 +500,36 @@ jobs:
     steps:
       - name: Open an issue unless one of its kind is open or someone cancelled the run
         run: |
-          repo=repos/${GITHUB_REPOSITORY}
-          jobs=$(gh api --paginate "${repo}/actions/runs/${GITHUB_RUN_ID}/jobs" --jq '.jobs[] | select(.conclusion == "cancelled") | .id') || jobs=
-          for job in ${jobs}; do
-            notes=$(gh api "${repo}/check-runs/${job}/annotations" --jq '.[].message') || notes=
-            if [[ "${notes}" == *'The run was cancel'* ]]; then exit 0; fi
-          done
+          """Opens an issue unless one of its kind is open or someone cancelled the run."""
+
+          import os
+          import subprocess
+          import sys
+
+
+          def gh(*args: str, check: bool = True) -> str:
+              """Return what gh prints; if it fails, exit or, without `check`, return ""."""
+              done = subprocess.run(  # noqa: S603 arguments are this script's
+                  ["gh", *args], stdout=subprocess.PIPE, check=check, text=True
+              )
+              return "" if done.returncode else done.stdout
+
+
+          repo, run = f"repos/{os.environ['GITHUB_REPOSITORY']}", os.environ["GITHUB_RUN_ID"]
+          cancelled = '.jobs[] | select(.conclusion == "cancelled") | .id'
+          jobs = f"{repo}/actions/runs/{run}/jobs"
+          for job in gh("api", "--paginate", jobs, "--jq", cancelled, check=False).split():
+              notes = f"{repo}/check-runs/{job}/annotations"
+              if "The run was cancel" in gh("api", notes, "--jq", ".[].message", check=False):
+                  sys.exit()
           # A push runs only the website's checks and deploy.
-          if [[ "${GITHUB_EVENT_NAME}" == push ]]; then kind=Deploy what=${GITHUB_SHA::12}; else kind=Nightly what=${DATE}; fi
-          open=$(gh issue list --label bug --limit 1000 --json title --jq ".[] | select(.title | startswith(\"${kind} \")) | .title")
-          if [[ -z "${open}" ]]; then
-            gh issue create --label bug --title "${kind} ${what} failed" --body "${URL}/actions/runs/${GITHUB_RUN_ID}"
-          fi
+          if os.environ["GITHUB_EVENT_NAME"] == "push":
+              kind, what = "Deploy", os.environ["GITHUB_SHA"][:12]
+          else:
+              kind, what = "Nightly", os.environ["DATE"]
+          same = f'.[] | select(.title | startswith("{kind} ")) | .title'
+          bugs = ("--label", "bug", "--limit", "1000", "--json", "title", "--jq", same)
+          if not gh("issue", "list", *bugs).strip():
+              title, body = f"{kind} {what} failed", f"{os.environ['URL']}/actions/runs/{run}"
+              issue = gh("issue", "create", "--label", "bug", "--title", title, "--body", body)
+              sys.stdout.write(issue)

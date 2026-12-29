@@ -1,4 +1,4 @@
-"""Commands the hook runs: git on the working tree, copies of it, and ci/setup.sh."""
+"""Commands the hook runs: git on the working tree, copies of it, and ci/setup.py."""
 
 import os
 import shutil
@@ -161,20 +161,23 @@ def drop_copies() -> None:
 
 
 def setup() -> None:
-    """Run ci/setup.sh, if any, for every area, its output to setup.log.
+    """Run ci/setup.py, if any, for every area, its output to setup.log.
 
     On failure print the log's path and last 20 lines.
     """
-    if not Path("ci/setup.sh").is_file():
+    if not Path("ci/setup.py").is_file():
         return
     Path(DIR).mkdir(parents=True, exist_ok=True)
     log = f"{os.environ['PWD']}/{DIR}/setup.log"
     with Path(log).open("wb") as file:
         done = subprocess.run(
-            ["sh", "ci/setup.sh"], check=False, stdout=file, stderr=subprocess.STDOUT
+            ["python3", "ci/setup.py"],
+            check=False,
+            stdout=file,
+            stderr=subprocess.STDOUT,
         )
     if done.returncode:
-        say(f"build: ci/setup.sh failed; the last 20 lines of {log}:")
+        say(f"build: ci/setup.py failed; the last 20 lines of {log}:")
         for line in lines(log)[-20:]:
             say(line)
 

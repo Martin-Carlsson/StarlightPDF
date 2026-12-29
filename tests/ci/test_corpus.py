@@ -1,4 +1,4 @@
-"""Runs `sh ci/check/corpus.sh` in a git repository with a fake generator.
+"""Runs `python3 ci/check.py corpus` in a git repository with a fake generator.
 
 The generator writes GENERATED; the corpus holds it, HAND_MADE and
 .gitattributes; tests/corpus-generators/hand-made.txt lists HAND_MADE.
@@ -8,6 +8,7 @@ import os
 import pathlib
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -50,7 +51,7 @@ def check(extra: dict[str, str], listed: list[str]) -> tuple[int, str]:
             **extra,
         }
         files = {
-            "ci/mypy.sh": "",
+            "ci/mypy.py": "",
             "tests/corpus-generators/generate.py": GENERATE,
             "tests/corpus-generators/hand-made.txt": "".join(
                 f"{name}\n" for name in sorted(listed)
@@ -64,7 +65,7 @@ def check(extra: dict[str, str], listed: list[str]) -> tuple[int, str]:
             ["git", "init", "-q"], cwd=root, env=ENV, check=True, capture_output=True
         )
         run = subprocess.run(
-            ["sh", "ci/check/corpus.sh"],
+            [sys.executable, "ci/check.py", "corpus"],
             cwd=root,
             env=ENV,
             capture_output=True,

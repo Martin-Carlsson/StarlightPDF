@@ -337,7 +337,7 @@ def each_trial_ends_it(t: Fixture) -> None:
 def ended_at_moments(t: Fixture) -> None:
     """TERM the hook at each of `MOMENTS`; at the last all 3 lines stay untried."""
     t.pr_base()
-    t.write("lib.sh", "a && b\nc\nd\n")
+    t.write("run.sh", "a && b\nc\nd\n")
     t.commit("lib")
     text = ""
     for moment, (first, command) in MOMENTS.items():

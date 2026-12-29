@@ -375,41 +375,43 @@ case "$*" in
   *) exit 1 ;;
 esac
 """
-RUST = """#!/bin/sh
-cargo fmt --check
-cargo clippy --locked -p demo-pkg --broken
-cargo clippy --all-targets --locked -p demo-pkg -- -D warnings
-cargo clippy --all-targets --locked -p other
+RUST = """# Runs on: linux
+import lib
+
+lib.run("cargo fmt --check")
+lib.run("cargo clippy --locked -p demo-pkg --broken")
+lib.run(
+    "cargo clippy --all-targets --locked "
+    "-p demo-pkg -- -D warnings"
+)
+lib.run("cargo clippy --all-targets --locked -p other")
 """
 
 
-# ruff.sh, a formatter, fails without x=1; shell.sh, missing, always.
 @case("unneeded: a line a lint requires is needed")
 def _(t: Fixture) -> None:
     t.pr_base()
     package = '[package]\nname = "demo-pkg"\nversion = "0.1.0"\n'
     t.write("demo/Cargo.toml", package)
-    t.write("ci/check/rust.sh", RUST)
-    t.write("ci/check/ruff.sh", "grep -qx x=1 ci/licenses.sh\n")
+    t.write("ci/check/rust.py", RUST)
     t.commit("crate")
     t.publish()
     t.script(t.bin / "cargo", CARGO)
     text = "#[must_use]\npub fn a() -> u8 { 1 }\npub fn b() -> u8 { 2 }\n"
     t.write("demo/src/lib.rs", text)
-    t.write("ci/licenses.sh", "x=1\n")
     t.write("z.rs", "fn z() {}\n")
     t.commit("lib")
     want = [
-        "ci/licenses.sh:1: x=1",
         "demo/src/lib.rs:3: pub fn b() -> u8 { 2 }",
         "z.rs:1: fn z() {}",
     ]
     prints(t, want, 'grep -q "fn a" demo/src/lib.rs')
-    # A real lint: without export X, shellcheck reports X unused (SC2034).
+    # Real ones: without line 3 or 5 ruff check fails (F821, F401); without line 7 only
+    # ruff format does, for the blank line left at the end.
     lint_base(t)
-    t.write("tools/e.sh", "#!/bin/sh\nX=1\nexport X\necho hi\n")
-    t.commit("shell")
-    prints(t, ["tools/e.sh:4: echo hi"], "grep -qx X=1 tools/e.sh")
+    t.write("tools/e.py", '"""Doc."""\n\nimport os\n\nX = os.name\n\nY = 1\n')
+    t.commit("python")
+    prints(t, ["tools/e.py:7: Y = 1"], "true")
 
 
 # Passes run.sh, m.rs and m.ts as they are or with one line as `allow` gives it; `seen`

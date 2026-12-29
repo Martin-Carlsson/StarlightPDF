@@ -162,7 +162,7 @@ def main() -> int:
         if not found:
             errors.append(
                 f"{name}=={version}: no license from PyPI: "
-                "sh ci/setup.sh dependencies fetches it"
+                "python3 ci/setup.py dependencies fetches it"
             )
         elif not accepted(found, allow | extra):
             errors.append(f"{name}=={version}: license {found!r} is off the allow list")

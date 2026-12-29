@@ -7,7 +7,7 @@ disable-model-invocation: true
 
 Write a GitHub issue for: $ARGUMENTS
 
-No `rm` through a variable, `cd` or glob; temporary files only under the scratchpad, by literal path; no download beyond what `ci/setup.sh` installs.
+No `rm` through a variable, `cd` or glob; temporary files only under the scratchpad, by literal path; no download beyond what `ci/setup.py` installs.
 
 1. **Research.** Read `README.md`, `GLOSSARY.md`, `.architecture-decisions/` and the relevant code, and note the files each task will change. Search existing issues; if one covers this, say so and stop. Find open issues that must merge before this one (`Blocked by`) or after it (`Blocking`). Research the dependencies the task needs.
 2. **Classify.** Bug: existing behaviour is wrong. Feature: new behaviour. A merged issue is a bug only if every task is one.

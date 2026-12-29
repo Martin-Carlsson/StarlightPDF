@@ -1,16 +1,18 @@
 """The lints of changed files, as their areas run them."""
 
+import ast
 import re
 from pathlib import Path
 
 from hook_run import output
-from hook_state import lines, split, unique
+from hook_state import lines, read, split, unique
 
 RUFF = "target/bin/ruff"
 CONFIG = "--no-cache --config ruff.toml"
 # The files an area type-checks as one group, and mypy's arguments there.
 MYPY = {
     r"^(ci/[^/]*\.py|tests/ci/.*\.pyi?)$": "ci/*.py tests/ci",
+    r"^ci/check/[^/]*\.py$": "ci/check/*.py",
     r"^tests/corpus-generators/.*\.pyi?$": "tests/corpus-generators",
     r"^bindings/python/(tests/.*\.pyi?|starlightpdf/__init__\.pyi"
     r"|build_backend\.py)$": (
@@ -23,29 +25,23 @@ MYPY = {
 def lints(files: list[str], *, formatters: bool) -> list[str]:
     """Return the lints of FILES.
 
-    With FORMATTERS also the formatters and ruff.sh, which holds one.
+    With FORMATTERS also the formatters.
     """
     python = matching(r"\.pyi?$", files)
     found = [f"{RUFF} check {CONFIG} {python}"] if python else []
     if python and formatters:
         found.append(f"{RUFF} format {CONFIG} --check {python}")
-    # Shell files and ci/licenses.sh's Python as their areas check them; shellcheck
-    # follows only sources it is given.
-    if matching(r"\.sh$", files):
-        found.append("sh ci/check/shell.sh")
-    if formatters and "ci/licenses.sh" in files:
-        found.append("sh ci/check/ruff.sh")
     pretty = matching(r"^(bindings/javascript|\.claude/mods)/", files)
     if formatters and pretty:
         npx = "npx --offline -y prettier@3.10.3 --check --ignore-unknown"
         found.append(f"{npx} {pretty}")
     found += [
-        f"sh ci/mypy.sh - {paths}"
+        f"python3 ci/mypy.py - {paths}"
         for group, paths in MYPY.items()
         if matching(group, files)
     ]
     if matching(r"^\.claude/.*\.pyi?$", files):
-        found.append(f"sh ci/mypy.sh - {hooks()}")
+        found.append(f"python3 ci/mypy.py - {hooks()}")
     return found + rust(files, formatters=formatters)
 
 
@@ -69,15 +65,15 @@ def hooks() -> str:
 
 
 def rust(files: list[str], *, formatters: bool) -> list[str]:
-    """Return the lines of ci/check/ linting the crates of FILES' .rs files.
+    """Return the commands of ci/check/ linting the crates of FILES' .rs files.
 
     Those running cargo clippy, with FORMATTERS cargo fmt too.
     """
     tools = "(fmt --check|clippy)" if formatters else "clippy"
     scripts = [
-        line
-        for path in sorted(Path("ci/check").glob("*.sh"))
-        for line in lines(str(path))
+        command
+        for path in sorted(Path("ci/check").glob("*.py"))
+        for command in commands(str(path))
     ]
     found: list[str] = []
     for file in files:
@@ -85,6 +81,25 @@ def rust(files: list[str], *, formatters: bool) -> list[str]:
             cargo = re.compile(f"cargo {tools}( .*)? -p {re.escape(name)}( .*)?")
             found += filter(cargo.fullmatch, scripts)
     return unique(found)
+
+
+def commands(path: str) -> list[str]:
+    """Return each command the script PATH gives lib.run as its sole argument."""
+    try:
+        script = ast.parse(read(path))
+    except (SyntaxError, ValueError):
+        # Its ruff lint says why.
+        return []
+    return [
+        value
+        for node in ast.walk(script)
+        if isinstance(node, ast.Call)
+        and ast.unparse(node.func) == "lib.run"
+        and len(node.args) == 1
+        and not node.keywords
+        and isinstance(node.args[0], ast.Constant)
+        and isinstance(value := node.args[0].value, str)
+    ]
 
 
 def crate(file: str) -> str:

@@ -1,4 +1,4 @@
-"""Runs `sh ci/dependencies.sh` on copies of the repository.
+"""Runs `ci/dependencies.py` on copies of the repository.
 
 A `cargo` stub declares each README row's license.
 """
@@ -9,6 +9,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import tomllib
 import unittest
@@ -76,7 +77,7 @@ CASES: dict[str, Callable[[pathlib.Path], object]] = {
     "row license differs from the declared one": lambda r: edit(
         r / "README.md", f"| {NAME} | ", f"| {NAME} | MIT AND "
     ),
-    "tool link version differs from ci/setup.sh": lambda r: edit(
+    "tool link version differs from ci/setup.py": lambda r: edit(
         r / "README.md",
         "crates.io/crates/cargo-deny/",
         "crates.io/crates/cargo-deny/0.",
@@ -98,7 +99,7 @@ def cargo(path: pathlib.Path) -> None:
 
 
 def check(mutate: Callable[[pathlib.Path], object] | None = None) -> int:
-    """Return the exit code of ci/dependencies.sh on a copy changed by `mutate`."""
+    """Return the exit code of ci/dependencies.py on a copy changed by `mutate`."""
     files = (
         subprocess.run(
             ["git", "ls-files", "-z", "-co", "--exclude-standard"],
@@ -120,7 +121,7 @@ def check(mutate: Callable[[pathlib.Path], object] | None = None) -> int:
             mutate(root)
         path = f"{tmp}{os.pathsep}{ENV['PATH']}"
         return subprocess.run(
-            ["sh", "ci/dependencies.sh"],
+            [sys.executable, "ci/dependencies.py"],
             cwd=root,
             env={**ENV, "PATH": path},
             capture_output=True,

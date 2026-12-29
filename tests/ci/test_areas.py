@@ -1,20 +1,21 @@
-"""Checks which areas ci/areas.sh selects for changed paths."""
+"""Checks which areas ci/areas.py selects for changed paths."""
 
 import pathlib
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
-from os import environ
+from os import devnull, environ
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 # Files every area depends on.
 OWN = (
-    "ci/areas.sh",
-    "ci/check.sh",
-    "ci/lib.sh",
-    "ci/setup.sh",
+    "ci/areas.py",
+    "ci/check.py",
+    "ci/lib.py",
+    "ci/setup.py",
     ".github/workflows/ci.yml",
 )
 CORE = {"core", "core-no-default-features"}
@@ -70,32 +71,49 @@ JAVASCRIPT = {
     "javascript-worker-firefox",
     "javascript-worker-safari",
 }
+# Stands in for ci/mypy.py: notes the files given, and fails a run given FAILING.
+MYPY = """import os
+import pathlib
+import sys
+
+files = set()
+for arg in map(pathlib.Path, sys.argv[2:]):
+    for path in arg.rglob("*.py") if arg.is_dir() else [arg]:
+        files.add(os.path.relpath(path.resolve()))
+with open("typed.txt", "a", encoding="utf-8") as typed:
+    typed.writelines(f"{file}\\n" for file in files)
+sys.exit(os.environ["FAILING"] in files)
+"""
 
 
-def areas(*paths: str, event: str = "") -> set[str]:
-    """Return the areas ci/areas.sh selects for `paths` on `event`."""
-    stdin = "".join(f"{path}\n" for path in paths)
-    out = subprocess.run(
-        ["sh", "-c", 'exec sh ci/areas.sh "${EVENT}"'],
-        cwd=ROOT,
-        env={**environ, "EVENT": event},
+def python(
+    *args: str,
+    cwd: pathlib.Path = ROOT,
+    env: dict[str, str] | None = None,
+    stdin: str = "",
+    check: bool = True,
+) -> subprocess.CompletedProcess[str]:
+    """Run Python with `args` in `cwd`, `env` added to the environment."""
+    return subprocess.run(  # noqa: S603 arguments are this test's
+        [sys.executable, *args],
+        cwd=cwd,
+        env={**environ, **(env or {})},
         input=stdin,
         capture_output=True,
         text=True,
-        check=True,
-    ).stdout
-    return set(out.split())
+        check=check,
+    )
+
+
+def areas(*paths: str, event: str = "") -> set[str]:
+    """Return the areas ci/areas.py selects for `paths` on `event`."""
+    stdin = "".join(f"{path}\n" for path in paths)
+    return set(python("ci/areas.py", event, stdin=stdin).stdout.split())
 
 
 def systems(root: pathlib.Path = ROOT) -> dict[str, list[str]]:
-    """Return the systems of each area `sh ci/check.sh --list` prints in `root`."""
-    out = subprocess.run(
-        ["sh", "ci/check.sh", "--list"],
-        cwd=root,
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout
+    """Return the systems of each area `ci/check.py --list` prints in `root`."""
+    out = python("ci/check.py", "--list", cwd=root).stdout
     return {area: os for area, *os in map(str.split, out.splitlines())}
 
 
@@ -103,7 +121,7 @@ class AreasTest(unittest.TestCase):
     """Areas selected for changed paths."""
 
     def accepted(self) -> set[str]:
-        """Return the areas ci/check.sh lists."""
+        """Return the areas ci/check.py lists."""
         return set(systems())
 
     def test_includes(self) -> None:
@@ -164,8 +182,8 @@ class AreasTest(unittest.TestCase):
                 "dependency-licenses",
                 "licenses",
             },
-            "ci/dependencies.sh": {"ci-dependencies", "dependencies", "licenses"},
-            "ci/workflows.sh": {"ci-workflows", "licenses", "workflows"},
+            "ci/dependencies.py": {"ci-dependencies", "dependencies", "licenses"},
+            "ci/workflows.py": {"ci-workflows", "licenses", "workflows"},
             ".claude-plugin/marketplace.json": {"licenses", "mods"},
             "tests/corpus/fonts/new.pdf": {"core", "corpus", *PDF_FUZZ, "licenses"},
             "tests/corpus/header/empty.pdf": {
@@ -204,8 +222,8 @@ class AreasTest(unittest.TestCase):
                 "licenses",
                 "website",
             },
-            "ci/wasm-package.sh": {*JAVASCRIPT, "licenses", "shell", "website"},
-            "ci/licenses.sh": {"licenses", "ruff", "shell"},
+            "ci/wasm-package.py": {*JAVASCRIPT, "licenses", "ruff", "website"},
+            "ci/licenses.py": {"licenses", "ruff"},
             "tests/ci/test_areas.py": {"licenses", "ruff"},
             "bindings/python/starlightpdf/__init__.pyi": {"licenses", "python", "ruff"},
         }
@@ -217,7 +235,7 @@ class AreasTest(unittest.TestCase):
         """Each path selects exactly its areas."""
         cases = {
             "ci/bundled_data.py": {"licenses", "ruff"},
-            "ruff.toml": {"docs-python", "licenses", "ruff"},
+            "ruff.toml": {"docs-python", "licenses", "ruff", "workflows"},
             "bindings/javascript/.prettierrc.json": {
                 "core",
                 "docs-javascript",
@@ -225,7 +243,7 @@ class AreasTest(unittest.TestCase):
                 "licenses",
             },
             "ci/release.py": {"ci-release", "licenses", "ruff"},
-            "ci/newest.sh": {"ci-deploy", "licenses", "shell"},
+            "ci/newest.py": {"ci-deploy", "licenses", "ruff"},
             "ci/pypi.py": {"ci-pypi", "licenses", "ruff"},
             "tests/ci/test_pypi.py": {"ci-areas", "ci-pypi", "licenses", "ruff"},
             ".github/workflows/release.yml": {
@@ -240,19 +258,19 @@ class AreasTest(unittest.TestCase):
             "tests/ci/test_removed.py": {"ci-areas", "licenses", "ruff"},
             "REUSE.toml": {"ci-licenses", "licenses"},
             "ci/fuzz-areas.txt": {*FUZZ, "ci-areas", "ci-deploy", "licenses"},
-            "ci/mypy.sh": {
+            "ci/mypy.py": {
                 "corpus",
                 "docs-python",
                 "licenses",
                 "python",
                 "ruff",
-                "shell",
+                "workflows",
             },
-            "ci/memory-tests.sh": {
+            "ci/memory-tests.py": {
                 "ci-memory-tests",
                 "licenses",
                 *MEMORY,
-                "shell",
+                "ruff",
             },
             "tests/corpus-generators/generate.py": {"corpus", "licenses", "ruff"},
             "tests/corpus-generators/security.py": {
@@ -268,6 +286,7 @@ class AreasTest(unittest.TestCase):
                 "licenses",
                 "python",
                 "ruff",
+                "workflows",
             },
             "core/tests/open.rs": {*CORE, "javascript-node", "licenses"},
             "core/tests/conformance/inflate.rs": {
@@ -320,14 +339,13 @@ class AreasTest(unittest.TestCase):
                 "python",
                 "website",
             },
-            "ci/shellcheck.sh": {"licenses", "shell", "workflows"},
-            "ci/fuzz.sh": {*FUZZ, "ci-fuzz", "licenses", "shell"},
-            "ci/javascript-package.sh": {
+            "ci/fuzz.py": {*FUZZ, "ci-fuzz", "licenses", "ruff"},
+            "ci/javascript-package.py": {
                 *JAVASCRIPT,
                 "core",
                 "docs-javascript",
                 "licenses",
-                "shell",
+                "ruff",
             },
             "ci/notices.py": {
                 *JAVASCRIPT,
@@ -340,7 +358,7 @@ class AreasTest(unittest.TestCase):
                 "ruff",
                 "website",
             },
-            "ci/lints.sh": {
+            "ci/lints.py": {
                 "core",
                 "fuzz",
                 "javascript",
@@ -348,7 +366,7 @@ class AreasTest(unittest.TestCase):
                 "licenses",
                 "memory",
                 "python",
-                "shell",
+                "ruff",
             },
             "clippy.toml": {
                 *CORE,
@@ -360,31 +378,31 @@ class AreasTest(unittest.TestCase):
                 "memory",
                 "python",
             },
-            "ci/new.sh": {
+            "ci/new.py": {
                 *CORE,
                 *MEMORY,
                 *JAVASCRIPT,
                 "licenses",
                 "python",
-                "shell",
+                "ruff",
             },
-            "ci/check/removed.sh": {"ci-areas", "ci-deploy", "licenses", "shell"},
+            "ci/check/removed.py": {"ci-areas", "ci-deploy", "licenses", "ruff"},
             "ci/docs.py": {*DOCS, "ci-docs", "licenses", "ruff"},
             "website/src/docs/features/pages.md": {*DOCS, "licenses", "website"},
             "bindings/python/tests/test_pages.py": {"licenses", "python", "ruff"},
         }
-        for script in (ROOT / "ci" / "check").glob("*.sh"):
+        for script in (ROOT / "ci" / "check").glob("*.py"):
             cases[f"ci/check/{script.name}"] = {
                 script.stem,
                 "ci-areas",
                 "ci-deploy",
                 "licenses",
-                "shell",
+                "ruff",
             }
-        cases["ci/check/corpus.sh"].add("ci-corpus")
-        cases["ci/check/website-dependencies.sh"].add("ci-website-dependencies")
-        cases["ci/check/core.sh"].add("javascript-node")
-        cases["ci/check/javascript-node.sh"].add("core")
+        cases["ci/check/corpus.py"].add("ci-corpus")
+        cases["ci/check/website-dependencies.py"].add("ci-website-dependencies")
+        cases["ci/check/core.py"].add("javascript-node")
+        cases["ci/check/javascript-node.py"].add("core")
         cases["ci/unit.py"] = {"licenses", "python", "ruff"} | {
             f"ci-{test.stem.removeprefix('test_').replace('_', '-')}"
             for test in (ROOT / "tests" / "ci").glob("test_*.py")
@@ -506,7 +524,7 @@ class AreasTest(unittest.TestCase):
 
     def test_native_with_wasm(self) -> None:
         """Core and javascript-node run together, so their save digests meet."""
-        for path in ("bindings/javascript/tests/api.test.mts", "ci/check/core.sh"):
+        for path in ("bindings/javascript/tests/api.test.mts", "ci/check/core.py"):
             with self.subTest(path=path):
                 self.assertLessEqual({"core", "javascript-node"}, areas(path))
 
@@ -533,21 +551,51 @@ class AreasTest(unittest.TestCase):
         }
         for area, os in want.items():
             self.assertEqual(os, listed[area])
-        broken = {"no line": "", "unknown system": "# os: linux beos\n"}
+        broken = {"no line": "", "unknown system": "# Runs on: linux beos\n"}
         for case, line in broken.items():
             with self.subTest(case), tempfile.TemporaryDirectory() as tmp:
                 root = pathlib.Path(tmp)
                 shutil.copytree(ROOT / "ci", root / "ci")
-                script = root / "ci" / "check" / "core.sh"
-                text = script.read_text().replace("# os: linux macos windows\n", line)
-                script.write_text(text)
-                run = subprocess.run(
-                    ["sh", "ci/check.sh", "--list"],
+                script = root / "ci" / "check" / "core.py"
+                text = script.read_text(encoding="utf-8")
+                text = text.replace("# Runs on: linux macos windows\n", line)
+                script.write_text(text, encoding="utf-8")
+                run = python("ci/check.py", "--list", cwd=root, check=False)
+                self.assertNotEqual(0, run.returncode)
+
+    def test_ci_scripts_typed(self) -> None:
+        """The ruff area type checks each script and fails if any run of mypy does."""
+        scripts = {"ci/check/planted.py", "ci/lib.py"}
+        env = {"GIT_CONFIG_GLOBAL": devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+        for failing in ("", *sorted(scripts)):
+            with self.subTest(failing=failing), tempfile.TemporaryDirectory() as tmp:
+                root = pathlib.Path(tmp)
+                shutil.copytree(ROOT / "ci", root / "ci")
+                shutil.copy(ROOT / "ruff.toml", root)
+                planted = '# Runs on: linux\n"""Planted."""\n'
+                (root / "ci/check/planted.py").write_text(planted, encoding="utf-8")
+                (root / "ci/mypy.py").write_text(MYPY, encoding="utf-8")
+                ruff = root / "target/bin/ruff"
+                ruff.parent.mkdir(parents=True)
+                ruff.write_text("#!/bin/sh\n", encoding="utf-8")
+                ruff.chmod(0o755)
+                subprocess.run(
+                    ["git", "init", "-q"],
                     cwd=root,
-                    capture_output=True,
+                    env={**environ, **env},
+                    check=True,
+                )
+                run = python(
+                    "ci/check.py",
+                    "ruff",
+                    cwd=root,
+                    env={**env, "FAILING": failing},
                     check=False,
                 )
-                self.assertNotEqual(0, run.returncode)
+                self.assertEqual(not failing, run.returncode == 0, run.stderr)
+                if not failing:
+                    typed = (root / "typed.txt").read_text(encoding="utf-8")
+                    self.assertLessEqual(scripts, set(typed.splitlines()))
 
     def test_no_paths(self) -> None:
         """No paths select nothing."""
