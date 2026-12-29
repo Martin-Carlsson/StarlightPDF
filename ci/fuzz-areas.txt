@@ -1,7 +1,7 @@
-# Fuzz areas, which ci/fuzz.sh runs: AREA SEEDS then TARGET MUTATIONS pairs, a count of inputs past the seeds, not a
+# Fuzz areas, which ci/fuzz.py runs: AREA SEEDS then TARGET MUTATIONS pairs, a count of inputs past the seeds, not a
 # time; each area within CI's 10 minutes. SEEDS: the corpus files, under tests/corpus, that a comma-separated glob
 # matches, * any text; with :K/N, shard K of N, every Nth by size from the Kth, each K of 1 to N once per target.
-# os: linux
+# Runs on: linux
 fuzz render/cmap*.txt cmap 3000
 fuzz draw/*.txt draw 10000
 fuzz-2 render/content*.txt content 2000
