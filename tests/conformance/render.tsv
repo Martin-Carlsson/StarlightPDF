@@ -744,16 +744,16 @@ render_bytes	tests/corpus/render/text-truetype-loca-past.pdf	read=warnings	ISO 3
 render_bytes	tests/corpus/render/text-truetype-loca-past.pdf	strict	Malformed
 # ISO 32000-2:2020, 9.8.2, 9.9: a simple font whose program cannot be used, a CFF without CharStrings (Adobe TN 5176,
 #   4) or an empty stream, draws as one not embedded, in the sans face Flags 32 picks. At resolution 288 from 200,240 a
-#   unit is 0.08 pixel: Helvetica's A, 667 wide in the box 14 0 654 718, has ink at its apex (331, 694) and legs (206,
-#   406) and (456, 406), none between its legs at (331, 44), left of its apex at (156, 694), right of its box at (806,
+#   unit is 0.08 pixel: Helvetica's A, 667 wide in the box 2 0 665 688, has ink at its apex (331, 656) and legs (206,
+#   406) and (456, 406), none between its legs at (331, 44), left of its apex at (156, 656), right of its box at (806,
 #   406) or above it at (331, 756), all of which the square covers.
-render_bytes	tests/corpus/render/text-cff-real-charstrings.pdf	resolution=288	800x400 226,184=ff0000 216,207=ff0000 236,207=ff0000 226,236=ffffff 212,184=ffffff 264,207=ffffff 226,179=ffffff
+render_bytes	tests/corpus/render/text-cff-real-charstrings.pdf	resolution=288	800x400 226,187=ff0000 216,207=ff0000 236,207=ff0000 226,236=ffffff 212,187=ffffff 264,207=ffffff 226,179=ffffff
 render_bytes	tests/corpus/render/text-cff-real-charstrings.pdf	read=warnings	ISO 32000-2:2020, 9.9
 render_bytes	tests/corpus/render/text-cff-real-charstrings.pdf	strict	Malformed
-render_bytes	tests/corpus/render/text-program-empty.pdf	resolution=288	800x400 226,184=ff0000 216,207=ff0000 236,207=ff0000 226,236=ffffff 212,184=ffffff 264,207=ffffff 226,179=ffffff
+render_bytes	tests/corpus/render/text-program-empty.pdf	resolution=288	800x400 226,187=ff0000 216,207=ff0000 236,207=ff0000 226,236=ffffff 212,187=ffffff 264,207=ffffff 226,179=ffffff
 render_bytes	tests/corpus/render/text-program-empty.pdf	read=warnings	ISO 32000-2:2020, 9.9
 render_bytes	tests/corpus/render/text-program-empty.pdf	strict	Malformed
-render_bytes	tests/corpus/render/text-program-absent.pdf	resolution=288	800x400 226,184=ff0000 216,207=ff0000 236,207=ff0000 226,236=ffffff 212,184=ffffff 264,207=ffffff 226,179=ffffff
+render_bytes	tests/corpus/render/text-program-absent.pdf	resolution=288	800x400 226,187=ff0000 216,207=ff0000 236,207=ff0000 226,236=ffffff 212,187=ffffff 264,207=ffffff 226,179=ffffff
 # ISO 32000-2:2020, 9.7.5.3: a CMap whose UseCMap is itself never ends: it warns, the rest is drawn, invisible text
 #   (9.3.6, mode 3) included; strict fails LimitExceeded.
 render_bytes	tests/corpus/render/text-type0-cmap-use-loop-mode-3.pdf	100x100 80,20=00ff00
@@ -837,15 +837,16 @@ render_bytes	tests/corpus/render/text-mode-6.pdf	100x100 30,50=ff0000 92,50=0000
 render_bytes	tests/corpus/render/text-mode-7.pdf	100x100 30,50=ffffff 92,50=ffffff 7,50=ffffff 70,50=00ff00 98,50=ffffff
 render_bytes	tests/corpus/render/text-mode-7-union.pdf	100x100 20,50=00ff00 60,50=00ff00 40,50=ffffff
 # ISO 32000-2:2020, 9.6.2.2: a standard font not embedded draws in its bundled face, advancing by Widths or, without
-#   them, the face's own widths: at size 40 Helvetica-Bold's at, 1072 there, puts the I after it at 47.88, not 44;
-#   at size 50 Courier's I, fixed pitch, puts the next at 30. ZapfDingbats by its built-in encoding (Annex D.6): code
-#   0x6E is a73, a square.
-render_bytes	tests/corpus/render/standard-face-widths.pdf	100x100 54,25=0000ff 47,25=ffffff 20,75=0000ff 33,75=ffffff 50,75=0000ff
+#   them, the face's own widths: at size 40 Helvetica-Bold's macron, 552 there, puts the I after it at 27.08, not, by
+#   Helvetica's 333, at 18.32; at size 50 Courier's I, fixed pitch, puts the next at 35. ZapfDingbats by its built-in encoding
+#   (Annex D.6): code 0x6E is a73, a square.
+render_bytes	tests/corpus/render/standard-face-widths.pdf	100x100 32,25=0000ff 24,25=ffffff 20,75=0000ff 33,75=ffffff 50,75=0000ff
 render_bytes	tests/corpus/render/standard-widths.pdf	100x100 20,56=0000ff 51,56=ffffff 79,56=0000ff 92,56=ffffff
-# ISO 32000-2:2020, Annex D.5: Symbol's built-in encoding names code 0xA8 diamond, a filled rhombus.
-render_bytes	tests/corpus/render/standard-symbol.pdf	100x100 32,50=0000ff 32,64=0000ff 32,78=0000ff 20,48=ffffff 44,79=ffffff
+# ISO 32000-2:2020, Annex D.5: Symbol's built-in encoding names code 0xA8 diamond, a filled rhombus: at
+#   size 60 from 10,20 its box, 32 -12 478 597, read from the bundled face, spans x 11.9 to 38.7 and rows 44.2 to 80.7.
+render_bytes	tests/corpus/render/standard-symbol.pdf	100x100 25,47=0000ff 25,62=0000ff 25,77=0000ff 14,47=ffffff 36,78=ffffff
 # ISO 32000-2:2020, 7.8.3, 9.6.2.2: so does one given as a direct dictionary in Resources: at size 100 from 10,10,
-#   Helvetica's I is a stem from x 91 to 188 and y 0 to 718 thousandths, so x 19.1 to 28.8 and rows 18.2 to 90.
+#   Helvetica's I is a stem from x 92 to 186 and y 0 to 688 thousandths, so x 19.2 to 28.6 and rows 21.2 to 90.
 render_bytes	tests/corpus/render/standard-direct.pdf	100x100 24,50=0000ff 14,50=ffffff 34,50=ffffff
 # ISO 32000-2:2020, 9.6.2.2: an embedded standard font without Widths advances by its program's own widths, here a
 #   Type 1 program's sbw, scaled by its FontMatrix, 0.001: at size 20 from 10,50 its Gcaron, a square from x 100 to 900
@@ -856,17 +857,20 @@ render_bytes	tests/corpus/render/standard-program-widths.pdf	100x100 20,42=0000f
 #   whose A, glyph 1, is the same square, 1000 wide as hmtx's one advance, which glyphs after it take (ISO/IEC
 #   14496-22, 5.2.4), twice: 12 to 28, then 32 to 48, not 25.34 to 41.34 by Helvetica's 667.
 render_bytes	tests/corpus/render/standard-program-widths-truetype.pdf	100x100 20,42=0000ff 45,42=0000ff 30,42=ffffff
+# Adobe TN 5177, 3.1; TN 5176, 15: so does a CFF one, whose A, the same square, starts 100 hmoveto: one operand, the move,
+#   no width, so defaultWidthX, 1000: 32 to 48 again, where 100 as the width would put the second at 14 to 30.
+render_bytes	tests/corpus/render/standard-program-widths-cff.pdf	100x100 20,42=0000ff 45,42=0000ff 30,42=ffffff
 # ISO 32000-2:2020, 9.8.2: another simple font not embedded draws in the face its Flags pick: FixedPitch, else Serif, else
 #   sans; Italic; ForceBold. An I each: sans (TrueType), serif, fixed pitch, sans italic, sans bold.
-render_bytes	tests/corpus/render/fallback-flags.pdf	600x340 27,182=0000ff 60,260=ffffff 153,260=0000ff 153,182=ffffff 279,260=0000ff 247,260=ffffff 413,200=0000ff 387,200=ffffff 490,200=0000ff 540,200=0000ff
+render_bytes	tests/corpus/render/fallback-flags.pdf	600x340 27,250=0000ff 38,190=ffffff 129,190=0000ff 165,198=ffffff 317,312=0000ff 237,190=ffffff 390,251=0000ff 389,312=ffffff 489,46=0000ff
 # ISO 32000-2:2020, 9.6.2.2: each Latin standard font draws in a face of its own: fixed pitch for Courier, sans serif for
 #   Helvetica, serif for Times, bold, italic, both or neither as the name says. Pixels from those bundled faces' outlines of
 #   I, read apart from the library, tell each from the other 11.
-render_bytes	tests/corpus/render/bundled-faces.pdf	980x530 44,59=ffffff 137,149=0000ff 383,137=0000ff 500,167=ffffff 632,77=0000ff 872,95=0000ff 38,199=ffffff 50,199=0000ff 278,199=0000ff 518,337=ffffff 587,202=0000ff 818,199=0000ff 20,504=ffffff 26,507=0000ff 41,381=0000ff 260,378=0000ff 260,504=0000ff 500,507=0000ff 563,402=ffffff 725,504=0000ff
+render_bytes	tests/corpus/render/bundled-faces.pdf	980x530 130,100=0000ff 48,165=ffffff 390,141=0000ff 642,63=0000ff 504,163=ffffff 882,85=0000ff 65,250=0000ff 87,211=ffffff 279,203=0000ff 551,271=0000ff 546,335=ffffff 747,317=0000ff 27,381=0000ff 99,389=ffffff 267,381=0000ff 339,389=0000ff 492,507=0000ff 534,385=ffffff 729,505=0000ff 774,385=0000ff
 # ISO 32000-2:2020, 9.6.2.2, 9.8.2: so does a font named as Acrobat's aliases of them (PDF Reference 1.7, Appendix H),
 #   or one whose Flags say no style and whose name, FontWeight (600 or more) or ItalicAngle (not 0) says bold or italic:
 #   in bundled-faces.pdf's places, the same pixels.
-render_bytes	tests/corpus/render/bundled-styles.pdf	980x530 44,59=ffffff 137,149=0000ff 383,137=0000ff 500,167=ffffff 632,77=0000ff 872,95=0000ff 38,199=ffffff 50,199=0000ff 278,199=0000ff 518,337=ffffff 587,202=0000ff 818,199=0000ff 20,504=ffffff 26,507=0000ff 41,381=0000ff 260,378=0000ff 260,504=0000ff 500,507=0000ff 563,402=ffffff 725,504=0000ff
+render_bytes	tests/corpus/render/bundled-styles.pdf	980x530 130,100=0000ff 48,165=ffffff 390,141=0000ff 642,63=0000ff 504,163=ffffff 882,85=0000ff 65,250=0000ff 87,211=ffffff 279,203=0000ff 551,271=0000ff 546,335=ffffff 747,317=0000ff 27,381=0000ff 99,389=ffffff 267,381=0000ff 339,389=0000ff 492,507=0000ff 534,385=ffffff 729,505=0000ff 774,385=0000ff
 # ISO 32000-2:2020, 9.6.2.2: a glyph a standard font without Widths lacks, Ccaron, draws nothing and advances 0, with a
 #   warning, in any mode; as a clip (9.3.6) it adds nothing, so the fill after it paints nothing. Strict fails.
 render_bytes	tests/corpus/render/fallback-missing-glyph.pdf	100x100 25,55=ffffff
@@ -884,21 +888,21 @@ render_bytes	tests/corpus/render/standard-borrowed-glyph.pdf	100x100 13,59=fffff
 render_bytes	tests/corpus/render/standard-borrowed-glyph.pdf	read=warnings	ISO 32000-2:2020, 9.6.2.2
 render_bytes	tests/corpus/render/standard-borrowed-glyph.pdf	strict	Unsupported
 #   So does a tab, which WinAnsiEncoding does not name, between A and B at size 20 from 10,50. Outlines read apart from the
-#   library: A, 667 wide, holds 16,36 and 13,43; B, from 23.34, holds 25,45 and 34,45, not 29,45.
-render_bytes	tests/corpus/render/widths-standard-tab.pdf	100x100 16,36=0000ff 13,43=0000ff 25,45=0000ff 34,45=0000ff 29,45=ffffff
+#   library: A, 667 wide, holds 20,45 and 13,43; B, from 23.34, holds 25,45 and 34,45, not 29,45.
+render_bytes	tests/corpus/render/widths-standard-tab.pdf	100x100 20,45=0000ff 13,43=0000ff 25,45=0000ff 34,45=0000ff 29,45=ffffff
 render_bytes	tests/corpus/render/widths-standard-tab.pdf	read=warnings	ISO 32000-2:2020, 9.6.2.2
 render_bytes	tests/corpus/render/widths-standard-tab.pdf	strict	Unsupported
 # ISO 32000-2:2020, 9.6.2.1: a font not standard and not embedded, without Widths, advances by the bundled face's, with a
 #   warning; strict fails. AB in Calibri and ArialMT, without a descriptor: the same A and B, both 667 wide.
-render_bytes	tests/corpus/render/widths-absent-calibri.pdf	100x100 16,36=0000ff 13,43=0000ff 25,45=0000ff 34,45=0000ff 29,45=ffffff
+render_bytes	tests/corpus/render/widths-absent-calibri.pdf	100x100 20,45=0000ff 13,43=0000ff 25,45=0000ff 34,45=0000ff 29,45=ffffff
 render_bytes	tests/corpus/render/widths-absent-calibri.pdf	read=warnings	ISO 32000-2:2020, 9.6.2.1
 render_bytes	tests/corpus/render/widths-absent-calibri.pdf	strict	Unsupported
-render_bytes	tests/corpus/render/widths-absent-arialmt.pdf	100x100 16,36=0000ff 13,43=0000ff 25,45=0000ff 34,45=0000ff 29,45=ffffff
+render_bytes	tests/corpus/render/widths-absent-arialmt.pdf	100x100 20,45=0000ff 13,43=0000ff 25,45=0000ff 34,45=0000ff 29,45=ffffff
 render_bytes	tests/corpus/render/widths-absent-arialmt.pdf	read=warnings	ISO 32000-2:2020, 9.6.2.1
 render_bytes	tests/corpus/render/widths-absent-arialmt.pdf	strict	Unsupported
-#   A glyph another face lends advances by that face's width, one none holds by 0: Symbol's alpha, 631 wide, holds 11,44;
-#   Ccaron; the stem of I, from 22.62, holds 25,45.
-render_bytes	tests/corpus/render/widths-absent-lent.pdf	100x100 11,44=0000ff 25,45=0000ff
+#   A glyph another face lends advances by that face's width, one none holds by 0: Symbol's alpha, 611 wide, holds 12,44;
+#   Ccaron; the stem of I, from 22.22, spans x 24.06 to 25.94, 0.94 of 25,45.
+render_bytes	tests/corpus/render/widths-absent-lent.pdf	100x100 12,44=0000ff 25,45=0000ff~16
 render_bytes	tests/corpus/render/widths-absent-lent.pdf	strict	Unsupported
 #   Invisible A, 667 wide, at size 40 from 10,30, then Helvetica's I from 36.68: its stem holds 42,55; from 10, 15,55.
 render_bytes	tests/corpus/render/fallback-unknown-advance.pdf	100x100 42,55=000000 15,55=ffffff
@@ -909,8 +913,8 @@ render_bytes	tests/corpus/render/fallback-unknown-advance.pdf	strict	Unsupported
 render_bytes	tests/corpus/render/fallback-missing-glyph-mode-3.pdf	100x100 90,10=ff0000 20,80=ffffff
 # ISO 32000-2:2020, 9.8: a glyph no bundled face holds, placed by Widths, draws nothing, with a warning, and the next
 #   is placed by Widths; strict fails. alpha, afii10017 and Ccaron of Widths 250, 400 and 800, then I. No Latin face
-#   holds them; FoxitSymbol holds alpha, which draws from 10,30 at size 40: its left stroke holds 13,59, its outline,
-#   read apart from the library, ends at x 34.9, so 35,55 and 50,55 stay white. FoxitSans's I stem, 91 to 188, starts
+#   holds them; Symbol holds alpha, which draws from 10,30 at size 40: its left stroke holds 13,59, its outline,
+#   read apart from the library, ends at x 33.8, so 35,55 and 50,55 stay white. Sans's I stem, 92 to 186, starts
 #   at 10 + 1450 * .04 = 68 and holds 73,55, but not 76,55, where Widths of 500 each put it, nor 63,55, where they would
 #   without alpha's 250.
 render_bytes	tests/corpus/render/fallback-missing-scripts.pdf	100x100 13,59=0000ff 35,55=ffffff 50,55=ffffff 63,55=ffffff 73,55=0000ff 76,55=ffffff
@@ -918,16 +922,16 @@ render_bytes	tests/corpus/render/fallback-missing-scripts.pdf	read=warnings	ISO 
 render_bytes	tests/corpus/render/fallback-missing-scripts.pdf	strict	Unsupported
 # ISO 32000-2:2020, 9.6.5, 9.8: a glyph the stand-in face lacks draws from the bundled face that holds it, at its own
 #   size, placed by Widths, with no warning; strict draws it too. Outlines read apart from the library: at size 80 from
-#   10,25, twice, Widths 1000 apart. FoxitSymbol's alpha, 631 wide: the first's bowl holds 17,54, the second's 126,53,
-#   and 68,62, where 631 would put the second, stays white.
-render_bytes	tests/corpus/render/fallback-symbol-glyph.pdf	150x100 17,54=0000ff 126,53=0000ff 68,62=ffffff
+#   10,25, twice, Widths 1000 apart. Symbol's alpha, 611 wide: the first's bowl holds 17,54, the second's 126,53,
+#   and 66,54, where 611 would put the second, stays white.
+render_bytes	tests/corpus/render/fallback-symbol-glyph.pdf	150x100 17,54=0000ff 126,53=0000ff 66,54=ffffff
 render_bytes	tests/corpus/render/fallback-symbol-glyph.pdf	read=warnings	none
-render_bytes	tests/corpus/render/fallback-symbol-glyph.pdf	strict	150x100 17,54=0000ff 126,53=0000ff 68,62=ffffff
-#   Gcaron in a sans-serif font, held only by the fixed-pitch faces, from FoxitFixed, 600 wide: the first's caron holds
-#   37,21, the second's G 128,36, and 85,21, the caron where 600 would put the second, stays white.
-render_bytes	tests/corpus/render/fallback-fixed-glyph.pdf	150x100 37,21=0000ff 128,36=0000ff 85,21=ffffff
-render_bytes	tests/corpus/render/fallback-fixed-glyph.pdf	read=warnings	none
-render_bytes	tests/corpus/render/fallback-fixed-glyph.pdf	strict	150x100 37,21=0000ff 128,36=0000ff 85,21=ffffff
+render_bytes	tests/corpus/render/fallback-symbol-glyph.pdf	strict	150x100 17,54=0000ff 126,53=0000ff 66,54=ffffff
+#   So does one Symbol or ZapfDingbats lacks: at size 20 from 10,50, Widths 1000, the sans serif A and a73, the Dingbats
+#   face's square, in Symbol, then that A and Symbol's alpha in ZapfDingbats.
+render_bytes	tests/corpus/render/standard-lent-glyph.pdf	100x100 13,43=0000ff 20,45=0000ff 24,45=ffffff 28,43=ffffff 37,43=0000ff 53,43=0000ff 60,45=0000ff 72,43=0000ff 79,43=0000ff 75,43=ffffff
+render_bytes	tests/corpus/render/standard-lent-glyph.pdf	read=warnings	none
+render_bytes	tests/corpus/render/standard-lent-glyph.pdf	strict	100x100 13,43=0000ff 20,45=0000ff 24,45=ffffff 28,43=ffffff 37,43=0000ff 53,43=0000ff 60,45=0000ff 72,43=0000ff 79,43=0000ff 75,43=ffffff
 # ISO 32000-2:2020, 9.6.5.4, 9.8.2: a symbolic font not embedded, without Encoding, names no glyph, so it draws nothing,
 #   with a warning; strict fails. Its cell, Widths 500 by FontBBox 0 to 1000 at 40 pt from 10,30, holds 15,40 and 25,60.
 render_bytes	tests/corpus/render/bundled-symbolic.pdf	100x100 15,40=ffffff 25,60=ffffff
@@ -983,7 +987,7 @@ render_bytes	tests/corpus/render/predefined-cmap.pdf	cmaps=90ms-RKSJ-H@tests/cor
 # ISO 32000-2:2020, 9.7.4: a composite font not embedded draws nothing, with a warning, and later text is placed by W
 #   and DW; strict fails. A cell of DW 1000 by FontBBox 0 to 1000 at 12 pt from 10,50 holds 16,44; as a clip (9.3.6) it
 #   adds nothing, so the fill after it paints nothing. Codes of W 500 and DW 1000 at 20 pt from 10,50, by Identity-H,
-#   move a73 (Annex D.6), the bundled face's square 35 to 726 by 0 to 692, 30 to x 40: 40.7 to 54.5 by 50 to 63.8 holds
+#   move a73 (Annex D.6), the bundled face's square 76 to 674 by 0 to 598, 30 to x 40: 41.5 to 53.5 by 50 to 62 holds
 #   47,43; DW alone puts it at 57,43, W alone at 37,43, no advance at 15,43.
 render_bytes	tests/corpus/render/text-not-embedded-composite.pdf	100x100 16,44=ffffff
 render_bytes	tests/corpus/render/text-not-embedded-composite.pdf	read=warnings	ISO 32000-2:2020, 9.7.4
@@ -1000,28 +1004,28 @@ render_bytes	tests/corpus/render/composite-not-embedded-cmap.pdf	read=warnings	I
 render_bytes	tests/corpus/render/composite-not-embedded-cmap.pdf	strict	Unsupported
 # ISO 32000-2:2020, 9.7.4, 9.10.3: a composite font not embedded draws the character its ToUnicode gives a code, in the
 #   bundled face its descriptor picks: serif, whose A, read apart from the library, holds 20,45 and 21,48 at size 20 from
-#   10,50, not 14,40, where the sans-serif one is. Twice, W 700, then once from 10,20.
-render_bytes	tests/corpus/render/composite-to-unicode.pdf	100x100 20,45=0000ff 21,48=0000ff 14,40=ffffff 16,47=ffffff 34,45=0000ff 35,48=0000ff 28,40=ffffff 30,47=ffffff 20,75=0000ff 21,78=0000ff 14,70=ffffff
+#   10,50, not 11,47, where the sans-serif one is. Twice, W 700, then once from 10,20.
+render_bytes	tests/corpus/render/composite-to-unicode.pdf	100x100 20,45=0000ff 21,48=0000ff 11,47=ffffff 16,47=ffffff 34,45=0000ff 35,48=0000ff 25,47=ffffff 30,47=ffffff 20,75=0000ff 21,78=0000ff 11,77=ffffff
 render_bytes	tests/corpus/render/composite-to-unicode.pdf	read=warnings	ISO 32000-2:2020, 9.7.4
 render_bytes	tests/corpus/render/composite-to-unicode.pdf	strict	Unsupported
 #   The same pixels in a simple font of that descriptor and width.
-render_bytes	tests/corpus/render/composite-to-unicode-simple.pdf	100x100 20,45=0000ff 21,48=0000ff 14,40=ffffff 16,47=ffffff 34,45=0000ff 35,48=0000ff 28,40=ffffff 30,47=ffffff 20,75=0000ff 21,78=0000ff 14,70=ffffff
+render_bytes	tests/corpus/render/composite-to-unicode-simple.pdf	100x100 20,45=0000ff 21,48=0000ff 11,47=ffffff 16,47=ffffff 34,45=0000ff 35,48=0000ff 25,47=ffffff 30,47=ffffff 20,75=0000ff 21,78=0000ff 11,77=ffffff
 render_bytes	tests/corpus/render/composite-to-unicode-simple.pdf	read=warnings	none
 #   And where the font is embedded, but as a program that cannot be used (9.9).
-render_bytes	tests/corpus/render/composite-to-unicode-unusable.pdf	100x100 20,45=0000ff 21,48=0000ff 14,40=ffffff 16,47=ffffff 34,45=0000ff 35,48=0000ff 28,40=ffffff 30,47=ffffff 20,75=0000ff 21,78=0000ff 14,70=ffffff
+render_bytes	tests/corpus/render/composite-to-unicode-unusable.pdf	100x100 20,45=0000ff 21,48=0000ff 11,47=ffffff 16,47=ffffff 34,45=0000ff 35,48=0000ff 25,47=ffffff 30,47=ffffff 20,75=0000ff 21,78=0000ff 11,77=ffffff
 render_bytes	tests/corpus/render/composite-to-unicode-unusable.pdf	read=warnings	ISO 32000-2:2020, 9.9
 render_bytes	tests/corpus/render/composite-to-unicode-unusable.pdf	strict	Malformed
 #   A code without ToUnicode, W 300, one of two characters, W 400, and one of U+0414, which no bundled face holds, DW 1000,
 #   draw nothing: the A after them is from 44, and none is from 10, 16 or 24.
-render_bytes	tests/corpus/render/composite-to-unicode-undrawn.pdf	100x100 54,45=0000ff 55,48=0000ff 48,40=ffffff 20,45=ffffff 21,48=ffffff 26,45=ffffff 27,48=ffffff 34,45=ffffff 35,48=ffffff
+render_bytes	tests/corpus/render/composite-to-unicode-undrawn.pdf	100x100 54,45=0000ff 55,48=0000ff 45,47=ffffff 20,45=ffffff 21,48=ffffff 26,45=ffffff 27,48=ffffff 34,45=ffffff 35,48=ffffff
 render_bytes	tests/corpus/render/composite-to-unicode-undrawn.pdf	read=warnings	ISO 32000-2:2020, 9.7.4
 render_bytes	tests/corpus/render/composite-to-unicode-undrawn.pdf	strict	Unsupported
-#   The nine glyphs only the fixed-pitch faces hold, by their characters, 1000 wide, in the bold one, read apart from the
-#   library: U+015E, U+015F, U+0130, U+01E6 from 10,50, U+01E7, U+0132, U+0133, U+20A4 from 10,80, U+211E from 10,20.
-render_bytes	tests/corpus/render/composite-to-unicode-fixed.pdf	100x100 15,39=0000ff 15,50=0000ff 15,46=ffffff 35,45=0000ff 35,43=ffffff 56,36=0000ff 56,40=0000ff 78,35=0000ff 71,44=0000ff 14,8=0000ff 11,15=0000ff 31,9=0000ff 36,16=0000ff 52,7=0000ff 60,7=0000ff 73,11=0000ff 75,13=0000ff 14,69=0000ff 18,77=0000ff
-render_bytes	tests/corpus/render/composite-to-unicode-fixed.pdf	strict	Unsupported
+#   Nine glyphs the Latin faces lack, by their characters, 1000 wide, from the Symbol and Dingbats faces, read apart from the
+#   library: U+03B1, U+03A9, U+2135, U+2211 from 10,50, U+25CA, U+2714, U+2605, U+25CF from 10,80, U+25A0 from 10,20.
+render_bytes	tests/corpus/render/composite-to-unicode-lent.pdf	100x100 12,43=0000ff 19,43=0000ff 15,43=ffffff 32,41=0000ff 42,41=0000ff 37,43=ffffff 52,45=0000ff 57,44=0000ff 55,46=ffffff 75,53=0000ff 75,41=0000ff 79,43=ffffff 15,6=0000ff 15,13=ffffff 34,16=0000ff 40,6=ffffff 57,14=0000ff 52,8=ffffff 76,13=0000ff 81,20=ffffff 17,74=0000ff 24,74=ffffff
+render_bytes	tests/corpus/render/composite-to-unicode-lent.pdf	strict	Unsupported
 #   The same pixels in a simple font of that descriptor and width, whose Differences name them.
-render_bytes	tests/corpus/render/composite-to-unicode-fixed-simple.pdf	100x100 15,39=0000ff 15,50=0000ff 15,46=ffffff 35,45=0000ff 35,43=ffffff 56,36=0000ff 56,40=0000ff 78,35=0000ff 71,44=0000ff 14,8=0000ff 11,15=0000ff 31,9=0000ff 36,16=0000ff 52,7=0000ff 60,7=0000ff 73,11=0000ff 75,13=0000ff 14,69=0000ff 18,77=0000ff
+render_bytes	tests/corpus/render/composite-to-unicode-lent-simple.pdf	100x100 12,43=0000ff 19,43=0000ff 15,43=ffffff 32,41=0000ff 42,41=0000ff 37,43=ffffff 52,45=0000ff 57,44=0000ff 55,46=ffffff 75,53=0000ff 75,41=0000ff 79,43=ffffff 15,6=0000ff 15,13=ffffff 34,16=0000ff 40,6=ffffff 57,14=0000ff 52,8=ffffff 76,13=0000ff 81,20=ffffff 17,74=0000ff 24,74=ffffff
 # ISO 32000-2:2020, 9.6.2.1: an embedded simple font without Widths advances by its program's, with a warning; strict
 #   fails. Ten squares, 100 to 900 of 1000, at size 10 from 20.
 render_bytes	tests/corpus/redact/text-widths-absent.pdf	200x200 25,96=000000 30,96=ffffff 35,96=000000 115,96=000000 125,96=ffffff

@@ -10,9 +10,15 @@ Its npm packages cannot be audited by hand, and none is in the library. So `webs
 
 Four exceptions, by package name and license, as shellcheck is one: `lightningcss` and its platform packages (MPL-2.0), `@img/sharp-*` with libvips (LGPL-3.0-or-later), `graceful-fs` (BlueOak-1.0.0) and `@speed-highlight/core` (CC0-1.0). They only run at build or deploy and nothing of them is in the site. By name, so a later package under these licenses fails CI.
 
-## Rendering bundles the Foxit fonts, nothing from Adobe
+## Rendering bundles Apache-2.0 fonts, nothing from Adobe
 
-Text in a font a PDF does not embed renders from PDFium's Foxit fonts in `core/data/` (BSD-3-Clause), so users need no files of their own; the price is their notice in every package. Nothing from Adobe is bundled, even under a permissive license: the owner's rule. Its price is predefined CMaps, whose tables only Adobe publishes, only where the caller supplies them, and no width for a glyph the Foxit fonts lack. The data is no crate, so cargo-deny and cargo-vet do not see it: `REUSE.toml`, the README and `core/THIRD-PARTY-NOTICES.txt`, which `ci/notices.py` appends to the packages' notices, cover it, and `ci/licenses.sh` fails where they or the data name Adobe's copyright or license. `ci/bundled_data.py` writes the fonts and scripts from pinned files; CI does not rerun it.
+Text in a font a PDF does not embed needs a font to draw in, and users should need no files of their own. So `core/data/fonts` holds a face for each of the 14 standard fonts, made from Arimo, Tinos, Cousine, Droid Serif and Noto Sans Symbols. They are taken at old versions, under Apache-2.0, StarlightPDF's own license, so the fonts add none to the packages; Arimo, Tinos, Cousine and Noto Sans Symbols have since moved to OFL-1.1, which `deny.toml` does not allow.
+
+Each face holds only the glyphs of its character set in ISO 32000-2:2020, Annex D. The price is widths: ¯ ± µ · ÷ advance differently than in Helvetica and Times, and Symbol's and ZapfDingbats' glyphs throughout, so text without `Widths` in those can overlap or leave gaps.
+
+Nothing from Adobe is bundled, even under a permissive license: the owner's rule. Its price is predefined CMaps, whose tables only Adobe publishes, only where the caller supplies them, and no width for a glyph the bundled fonts lack.
+
+The data is no crate, so cargo-deny and cargo-vet do not see it: `REUSE.toml`, the README and `core/THIRD-PARTY-NOTICES.txt`, which `ci/notices.py` appends to the packages' notices, cover it, and `ci/licenses.sh` fails where they or the data name Adobe's copyright or license. `ci/bundled_data.py` writes the fonts and scripts from pinned files; CI does not rerun it. It makes the fonts with fontTools, pinned at 4.28.1: newer versions either have a known advisory or name their license only in PyPI's plain license field, which `ci/python-dependencies.py` does not read.
 
 ## Cryptography is written in the core
 

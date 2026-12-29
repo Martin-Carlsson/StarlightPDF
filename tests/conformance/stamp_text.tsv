@@ -14,7 +14,7 @@
 #   when its first stamp with text and no image fails CapabilityMissing.
 # Positions are displayed points from the top left. Text's box is that of its characters, as draw_text.tsv says.
 # ISO 32000-2:2020, 9.6.2.2: Helvetica at 12, both the default: P is 0.667 em, a, g, e, o and digits 0.556, space and f 0.278, so
-#   Page 2 of 3 is 5.115 em, 61.38 wide, from (200 - 61.38) / 2 = 69.31; its box is 1.17 em, 14.04 high, from 100 - 20 - 14.04
-stamp	tests/corpus/stamp/pages.pdf	index=1	text=Page {page} of {pages}	anchor=Bottom	margin=20	read=blocks	U+0050 69.31 65.96 8.004 14.04;U+0061 77.314 65.96 6.672 14.04;U+0067 83.986 65.96 6.672 14.04;U+0065 90.658 65.96 6.672 14.04;U+0020 97.33 65.96 3.336 14.04;U+0032 100.666 65.96 6.672 14.04;U+0020 107.338 65.96 3.336 14.04;U+006F 110.674 65.96 6.672 14.04;U+0066 117.346 65.96 3.336 14.04;U+0020 120.682 65.96 3.336 14.04;U+0033 124.018 65.96 6.672 14.04
+#   Page 2 of 3 is 5.115 em, 61.38 wide, from (200 - 61.38) / 2 = 69.31; its box is 1.09 em, 13.08 high, from 100 - 20 - 13.08
+stamp	tests/corpus/stamp/pages.pdf	index=1	text=Page {page} of {pages}	anchor=Bottom	margin=20	read=blocks	U+0050 69.31 66.92 8.004 13.08;U+0061 77.314 66.92 6.672 13.08;U+0067 83.986 66.92 6.672 13.08;U+0065 90.658 66.92 6.672 13.08;U+0020 97.33 66.92 3.336 13.08;U+0032 100.666 66.92 6.672 13.08;U+0020 107.338 66.92 3.336 13.08;U+006F 110.674 66.92 6.672 13.08;U+0066 117.346 66.92 3.336 13.08;U+0020 120.682 66.92 3.336 13.08;U+0033 124.018 66.92 6.672 13.08
 # Other braces stay; Courier at 10 is 6 a character
-stamp	tests/corpus/stamp/pages.pdf	index=1	text={page}{n}	font=Courier	font_size=10	anchor=TopLeft	read=blocks	U+0032 0 0 6 10.52;U+007B 6 0 6 10.52;U+006E 12 0 6 10.52;U+007D 18 0 6 10.52
+stamp	tests/corpus/stamp/pages.pdf	index=1	text={page}{n}	font=Courier	font_size=10	anchor=TopLeft	read=blocks	U+0032 0 0 6 10.54;U+007B 6 0 6 10.54;U+006E 12 0 6 10.54;U+007D 18 0 6 10.54

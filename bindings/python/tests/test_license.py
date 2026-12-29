@@ -16,9 +16,7 @@ DATA = ROOT / "core" / NOTICES
 # Apache License 2.0, the heading of its terms.
 APACHE = "TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION"
 # Apache-2.0 and each license the notices use (#239).
-EXPRESSION = (
-    "Apache-2.0 AND Apache-2.0 WITH LLVM-exception AND Unicode-3.0 AND BSD-3-Clause"
-)
+EXPRESSION = "Apache-2.0 AND Apache-2.0 WITH LLVM-exception AND Unicode-3.0"
 
 
 def crates() -> set[tuple[str, str]]:

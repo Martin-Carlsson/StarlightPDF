@@ -163,16 +163,14 @@ def line(shown: str, *fonts: str | bytes, named: str = "/F 5 0 R") -> list[str |
     ]
 
 
-def serif(
-    shown: str, *fonts: str | bytes, file: str = "", flags: int = 6
-) -> list[str | bytes]:
-    """Return line()'s of `fonts` and the descriptor of `flags`, serif, object 6."""
+def serif(shown: str, *fonts: str | bytes, file: str = "") -> list[str | bytes]:
+    """Return line()'s of `fonts` and a serif descriptor, object 6."""
     font, *rest = fonts
     return line(
         shown,
         font,
         (
-            f"<< /Type /FontDescriptor /FontName /SLSerif /Flags {flags} /FontBBox [0 "
+            "<< /Type /FontDescriptor /FontName /SLSerif /Flags 6 /FontBBox [0 "
             "0 1000 1000] /ItalicAngle 0 /Ascent 800 /Descent 0 /CapHeight 800 /StemV "
             f"80 {file}>>"
         ),
@@ -180,9 +178,7 @@ def serif(
     )
 
 
-def composite(
-    shown: str, *pairs: str, program: bytes = b"", flags: int = 6
-) -> list[str | bytes]:
+def composite(shown: str, *pairs: str, program: bytes = b"") -> list[str | bytes]:
     """Return serif()'s in a Type 0 font, `pairs` its ToUnicode, of any `program`.
 
     CIDs 1 to 3 are 300, 400 and 700 wide, others 1000.
@@ -201,7 +197,6 @@ def composite(
         stream("<< ", to_unicode(*pairs)),
         *([stream(f"<< /Length1 {len(program)} ", program)] if program else []),
         file="/FontFile2 9 0 R " if program else "",
-        flags=flags,
     )
 
 
@@ -275,20 +270,19 @@ OWN = (
     b"dup 1 /A put\ndup 65 /eacute put\nreadonly"
 )
 THOUSAND = b"\xfa\x7c"
-# The glyphs only the fixed-pitch bundled faces hold, by the character each shows.
-FIXED = {
-    0x15E: "Scedilla",
-    0x15F: "scedilla",
-    0x130: "Idot",
-    0x1E6: "Gcaron",
-    0x1E7: "gcaron",
-    0x132: "IJ",
-    0x133: "ij",
-    0x20A4: "lira",
-    0x211E: "prescription",
+# Glyphs the bundled Latin faces lack, by the character each shows: five of Symbol
+# (D.5), then four of ZapfDingbats (D.6).
+LENT = {
+    0x3B1: "alpha",
+    0x3A9: "Omega",
+    0x2135: "aleph",
+    0x2211: "summation",
+    0x25CA: "lozenge",
+    0x2714: "a20",
+    0x2605: "a35",
+    0x25CF: "a71",
+    0x25A0: "a73",
 }
-# FixedPitch and ForceBold (9.8.2).
-FIXED_BOLD = 0x40001
 
 
 def mapped(
@@ -335,18 +329,23 @@ def integer(value: int) -> bytes:
 
 
 def cff(
-    *, top: bytes = b"", private: bytes = b"", charstrings: bytes | None = None
+    *,
+    top: bytes = b"",
+    private: bytes = b"",
+    charstrings: bytes | None = None,
+    start: bytes = b"\x1c\x03\xe8\xef\x8b\x15",
 ) -> bytes:
     """Return a bare CFF program (Adobe TN 5176) of SLTest: glyph 1, A, the square.
 
     `top` starts its Top DICT, `private` ends its Private DICT and `charstrings`, if
-    given, is its CharStrings operand. Without them it is render/font-cff.cff.
+    given, is its CharStrings operand; `start` starts glyph 1's charstring. Without them
+    it is render/font-cff.cff.
     """
     # 1000 endchar; 1000 100 0 rmoveto 800 hlineto 800 vlineto -800 hlineto endchar.
     glyphs = index(
         [
             b"\x1c\x03\xe8\x0e",
-            b"\x1c\x03\xe8\xef\x8b\x15\x1c\x03\x20\x06\x1c\x03\x20\x07\x1c\xfc\xe0\x06\x0e",
+            start + b"\x1c\x03\x20\x06\x1c\x03\x20\x07\x1c\xfc\xe0\x06\x0e",
         ]
     )
     # defaultWidthX 1000, nominalWidthX 0.
@@ -535,12 +534,12 @@ FILES: dict[str, list[str | bytes]] = {
             "/StemV 80 >>"
         ),
     ],
-    # Helvetica-Bold's at and I, then Courier's I twice, without Widths.
+    # Helvetica-Bold's macron and I, then Courier's I twice, without Widths.
     "render/standard-face-widths.pdf": [
         page("100 100", "/F1 5 0 R /F2 6 0 R"),
         stream(
             "<< ",
-            b"0 0 1 rg BT /F1 40 Tf 5 60 Td (@I) Tj /F2 50 Tf 0 -50 Td (II) Tj ET",
+            b"0 0 1 rg BT /F1 40 Tf 5 60 Td <C549> Tj /F2 50 Tf 0 -50 Td (II) Tj ET",
         ),
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>",
         "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>",
@@ -622,9 +621,18 @@ FILES: dict[str, list[str | bytes]] = {
             "/StemV 80 >>"
         ),
     ],
-    # Glyphs only another bundled face holds: Symbol's alpha, the fixed-pitch Gcaron.
+    # alpha, which only the bundled Symbol face holds.
     "render/fallback-symbol-glyph.pdf": twice("alpha"),
-    "render/fallback-fixed-glyph.pdf": twice("Gcaron"),
+    # A and a73 in Symbol, A and alpha in ZapfDingbats, which lack them, of Widths 1000.
+    "render/standard-lent-glyph.pdf": line(
+        "(AB) Tj /G 20 Tf (AB)",
+        *(
+            f"<< /Type /Font /Subtype /Type1 /BaseFont /{name} /FirstChar 65 /LastChar "
+            f"66 /Widths [1000 1000] /Encoding << /Differences [65 /A /{lent}] >> >>"
+            for name, lent in (("Symbol", "a73"), ("ZapfDingbats", "alpha"))
+        ),
+        named="/F 5 0 R /G 6 0 R",
+    ),
     # Embedded Helvetica without Widths: its program's Gcaron, 1500 wide by sbw, then I.
     "render/standard-program-widths.pdf": [
         page("100 100", "/F 5 0 R"),
@@ -650,6 +658,18 @@ FILES: dict[str, list[str | bytes]] = {
             "/FontFile2 7 0 R >>"
         ),
         stream(f"<< /Length1 {len(truetype(metrics=1))} ", truetype(metrics=1)),
+    ],
+    # As a CFF Helvetica: its program's A, 100 hmoveto first and no width, twice.
+    "render/standard-program-widths-cff.pdf": [
+        page("100 100", "/F 5 0 R"),
+        stream("<< ", b"0 0 1 rg BT /F 20 Tf 10 50 Td (AA) Tj ET"),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /FontDescriptor 6 0 R >>",
+        (
+            "<< /Type /FontDescriptor /FontName /Helvetica /Flags 32 /FontBBox [0 0 "
+            "1000 1000] /ItalicAngle 0 /Ascent 800 /Descent 0 /CapHeight 800 /StemV 80 "
+            "/FontFile3 7 0 R >>"
+        ),
+        stream("<< /Subtype /Type1C ", cff(start=b"\xef\x16")),
     ],
     # Invisible text of no Widths, then Helvetica's I.
     "render/fallback-unknown-advance.pdf": [
@@ -720,19 +740,17 @@ FILES: dict[str, list[str | bytes]] = {
         "<0003> <0041>",
         "<0004> <0414>",
     ),
-    "render/composite-to-unicode-fixed.pdf": composite(
+    "render/composite-to-unicode-lent.pdf": composite(
         nine([f"{cid:04X}" for cid in range(4, 13)]),
-        *(f"<{cid:04X}> <{character:04X}>" for cid, character in enumerate(FIXED, 4)),
-        flags=FIXED_BOLD,
+        *(f"<{cid:04X}> <{character:04X}>" for cid, character in enumerate(LENT, 4)),
     ),
-    "render/composite-to-unicode-fixed-simple.pdf": serif(
+    "render/composite-to-unicode-lent-simple.pdf": serif(
         nine([f"{code:02X}" for code in range(65, 74)]),
         (
             "<< /Type /Font /Subtype /Type1 /BaseFont /SLSerif /FirstChar 65 /LastChar "
             f"73 /Widths [{' '.join(['1000'] * 9)}] /Encoding << /Differences [65 "
-            f"/{' /'.join(FIXED.values())}] >> /FontDescriptor 6 0 R >>"
+            f"/{' /'.join(LENT.values())}] >> /FontDescriptor 6 0 R >>"
         ),
-        flags=FIXED_BOLD,
     ),
     # Squares, G's, on three lines, the first also with one of 90ms-RKSJ-H before it.
     "render/predefined-cmap-lost.pdf": [

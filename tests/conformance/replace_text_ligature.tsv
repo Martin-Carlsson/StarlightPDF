@@ -17,5 +17,5 @@ replace_text	tests/corpus/edit/fonts-type3.pdf	query=f	replacement=B	read=blocks
 # With a match of a whole character, the f of fox, on the page; f is 3 wide in both fonts
 replace_text	tests/corpus/edit/fonts-type3.pdf	add=tests/corpus/edit/fox.ttf	text=fox	font=SLFox-Regular	font_size=10	x=20	y=20	replace	query=f	replacement=f	read=search	find=f	2 0 U+0066 20 20 3 10;0 U+0066 25 92 3 10
 # U+00BD, in Courier 6 wide in 10 points, is 1, U+2044 and 2
-replace_text	-	text=\u00bd	font=Courier	font_size=10	replace	query=1\u20442	replacement=5	read=blocks	unit=Character	1 U+0035 0 0 6 10.52
-replace_text	-	text=\u00bd	font=Courier	font_size=10	replace	query=1	replacement=5	read=blocks	unit=Character	1 U+0035 0 0 6 10.52
+replace_text	-	text=\u00bd	font=Courier	font_size=10	replace	query=1\u20442	replacement=5	read=blocks	unit=Character	1 U+0035 0 0 6 10.54
+replace_text	-	text=\u00bd	font=Courier	font_size=10	replace	query=1	replacement=5	read=blocks	unit=Character	1 U+0035 0 0 6 10.54

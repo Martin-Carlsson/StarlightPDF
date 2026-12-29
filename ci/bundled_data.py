@@ -1,6 +1,6 @@
 """Writes part of core/data/ and its section of core/THIRD-PARTY-NOTICES.txt.
 
-Usage: python3 ci/bundled_data.py fonts FOXIT
+Usage: python3 ci/bundled_data.py fonts SOURCES
        python3 ci/bundled_data.py scripts SCRIPTS
        python3 ci/bundled_data.py joining UCD
        python3 ci/bundled_data.py --unicode
@@ -9,9 +9,16 @@ Usage: python3 ci/bundled_data.py fonts FOXIT
 decomposition-mappings.bin, decompositions.bin and presentation-forms.bin, from Python's
 unicodedata.
 
-FOXIT: fonts/, from PDFium
-chromium/8212 (commit 7febbd6a8148712538cee229965ec27e39a405ec),
-core/fxge/fontdata/chromefontdata/Foxit*.cpp and the root LICENSE as PDFIUM_LICENSE.
+SOURCES: fonts/, with the fontTools of bindings/python/requirements-dev.txt, from a
+folder of these files, by their own names:
+- Arimo-*.ttf and LICENSE.txt of https://github.com/google/fonts, apache/arimo, commit
+  5e49edbd1875f214e0decae1e24b200066780fa8;
+- Tinos-*.ttf and Cousine-*.ttf of the same, apache/tinos and apache/cousine, commit
+  46d8a043641ec6f446cddf39749c0b8d0dc71467;
+- DroidSerif-Regular.ttf and NOTICE of https://android.googlesource.com,
+  platform/frameworks/base, tag android-4.4_r1, data/fonts;
+- NotoSansSymbols-Regular.ttf of the same, platform/external/noto-fonts, tag
+  android-6.0.0_r1, other.
 SCRIPTS: src/unicode_tables/script.rs of regex-syntax 0.8.12, in cargo's registry: the
 Unicode Character Database 16.0's Scripts.txt as ucd-generate wrote it.
 UCD: unicode/'s other files, from ArabicShaping.txt, BidiMirroring.txt and
@@ -21,26 +28,33 @@ The pins hold the sha256 of these files, concatenated in the order read.
 """
 
 import hashlib
+import importlib
+import io
 import itertools
 import pathlib
 import re
 import shutil
 import sys
 import unicodedata
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
+from typing import Protocol, cast
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 DATA = ROOT / "core/data"
+ENCODINGS = ROOT / "core/src/font_program/encoding.rs"
 NOTICES = ROOT / "core/THIRD-PARTY-NOTICES.txt"
 RULE = f"\n\n{'=' * 72}\n"
-FONTS_PIN = "cce6bb3cc8a5c13fc16833326357d3aa5d7b67dcb12378d34f0234f06cc7be38"
+FONTS_PIN = "d52ddf65a5db5f3b7be8bae72ad4d55b076763da9f634325e44c56c1181038c3"
 SCRIPTS_PIN = "41bd424f1e3a03290cf4995ced678dcf24c94b38c905c62f6819bf67e098a2ec"
 UCD_PIN = "f6d7b070959361e470f784165adf2737ed48035ff558ed12b7662a131ef4cd1d"
-FACES = [
-    f"Foxit{family}{style}"
-    for family in ("Fixed", "Sans", "Serif")
-    for style in ("", "Bold", "BoldItalic", "Italic")
-] + ["FoxitSymbol", "FoxitDingbats"]
+STYLES = ["Regular", "Bold", "BoldItalic", "Italic"]
+# Each Latin face and its source.
+LATIN = {
+    f"{face}{style.removeprefix('Regular')}": f"{source}-{style}"
+    for face, source in (("Fixed", "Cousine"), ("Sans", "Arimo"), ("Serif", "Tinos"))
+    for style in STYLES
+}
+SYMBOLS = ["DroidSerif-Regular", "NotoSansSymbols-Regular"]
 # Scripts that need a shaping engine beyond the default one and Arabic's, by Script
 # property value (Microsoft Typography, script development specifications).
 REFUSED = [
@@ -294,26 +308,6 @@ def pinned(files: list[pathlib.Path], pin: str) -> list[bytes]:
     return contents
 
 
-def groups(pattern: bytes, data: bytes) -> list[bytes]:
-    """Return what `pattern`'s one group matches in `data`, in order."""
-    found: list[bytes] = re.findall(pattern, data)
-    return found
-
-
-def face(cpp: bytes) -> bytes:
-    """Return the font bytes of a chromefontdata .cpp file."""
-    array = rb"std::array<uint8_t, (\d+)> \w+ = \{\{(.*?)\}\};"
-    match = re.search(array, cpp, re.DOTALL)
-    if match is None:
-        sys.exit("no font array")
-    body: bytes = match[2]
-    length: bytes = match[1]
-    font = bytes(int(b, 16) for b in groups(rb"0x([0-9a-fA-F]+)", body))
-    if len(font) != int(length) or not font.startswith(b"\x01\x00\x04"):
-        sys.exit("not a bare CFF font of the declared length")
-    return font
-
-
 def write_notice(section: str) -> None:
     """Put `section` in NOTICES, replacing the one with its text up to a comma."""
     _, *sections = NOTICES.read_text(encoding="utf-8").removesuffix("\n").split(RULE)
@@ -326,26 +320,206 @@ def write_notice(section: str) -> None:
     )
 
 
-def write_fonts(foxit: pathlib.Path) -> None:
-    """Write the Foxit fonts in `foxit` and their notice."""
-    *cpps, pdfium = pinned(
-        [foxit / f"{f}.cpp" for f in FACES] + [foxit / "PDFIUM_LICENSE"], FONTS_PIN
-    )
+class Glyph(Protocol):
+    """A glyph of fontTools."""
 
-    fonts = DATA / "fonts"
-    if fonts.exists():
-        shutil.rmtree(fonts)
-    fonts.mkdir(parents=True)
-    for name, cpp in zip(FACES, cpps, strict=True):
-        (fonts / f"{name}.cff").write_bytes(face(cpp))
+    width: int
 
-    # PDFium's LICENSE: the BSD-3-Clause text as // comments, then Apache-2.0's.
-    bsd = pdfium.decode().split("\n\n\n", 1)[0]
+    def draw(self, pen: object) -> None:
+        """Draw it with `pen`."""
+
+
+class Font(Protocol):
+    """A TTFont of fontTools."""
+
+    def __getitem__(self, tag: str) -> object:
+        """Return a table."""
+
+    def getBestCmap(self) -> dict[int, str]:  # noqa: N802 fontTools's name
+        """Return the glyph of each character."""
+
+    def getGlyphSet(self) -> Mapping[str, Glyph]:  # noqa: N802 fontTools's name
+        """Return the glyphs by name."""
+
+
+class Record(Protocol):
+    """A name record of fontTools."""
+
+    string: bytes
+
+
+class Names(Protocol):
+    """A name table of fontTools."""
+
+    names: list[Record]
+
+    def getDebugName(self, name: int) -> str | None:  # noqa: N802 fontTools's name
+        """Return the text of `name`."""
+
+
+class Pen(Protocol):
+    """A T2CharStringPen of fontTools, which makes quadratic curves cubic."""
+
+    def getCharString(self) -> object:  # noqa: N802 fontTools's name
+        """Return the charstring drawn."""
+
+
+class Table(Protocol):
+    """A table of fontTools."""
+
+    def compile(self, font: object) -> bytes:
+        """Return its bytes."""
+
+
+class Builder(Protocol):
+    """A FontBuilder of fontTools."""
+
+    font: Font
+
+    def setupGlyphOrder(self, order: list[str]) -> None:  # noqa: N802 fontTools's name
+        """Set the glyphs."""
+
+    def setupCFF(  # noqa: N802 fontTools's name
+        self,
+        name: str,
+        info: dict[str, object],
+        glyphs: dict[str, object],
+        private: dict[str, object],
+    ) -> None:
+        """Set the CFF table."""
+
+
+def rust(name: str) -> str:
+    """Return the body of the array `name` of ENCODINGS."""
+    text = ENCODINGS.read_text(encoding="utf-8")
+    match = re.search(rf"\nconst {name}: [^=]+= \[(.*?)\n\];", text, re.DOTALL)
+    if match is None:
+        sys.exit(f"no array {name}")
+    body: str = match[1]
+    return body
+
+
+def words(name: str) -> list[str]:
+    """Return the strings of the array `name` of ENCODINGS, but its hyphens."""
+    found: list[str] = re.findall(r'"([^"]+)"', rust(name))
+    return [word for word in found if word != "-"]
+
+
+def characters() -> dict[str, list[int]]:
+    """Return the code points each glyph name of Annex D may stand for, best first."""
+    ascii_names = words("STRINGS")[1:96]
+    ascii_names[ord("'") - 32] = "quotesingle"
+    ascii_names[ord("`") - 32] = "grave"
+    codes = [int(c, 0) for c in rust("CP1252").replace(",", " ").split()]
+    codes += range(0xA0, 0x100)
+    listed = [
+        *zip(ascii_names, range(32, 127), strict=True),
+        *zip(words("WIN_ANSI")[1:], codes, strict=True),
+        *(
+            (name, int(code, 16))
+            for array in ("OTHERS", "NAMED")
+            for name, code in pairs(r'\("(\w+)", 0x(\w+)\)', rust(array))
+        ),
+        ("radicalex", 0x203E),
+    ]
+    found: dict[str, list[int]] = {}
+    for name, code in listed:
+        if code:
+            found.setdefault(name, []).append(code)
+    return found
+
+
+def face(name: str, wanted: list[str], sources: list[Font]) -> bytes:
+    """Return the bare CFF font `name` of the glyphs `wanted`, each of its first source.
+
+    It has 1000 units an em, and fontTools gives it the FontBBox of its glyphs.
+    """
+    builder = importlib.import_module("fontTools.fontBuilder")
+    transform = importlib.import_module("fontTools.pens.transformPen")
+    charstring = importlib.import_module("fontTools.pens.t2CharStringPen")
+    points = characters()
+    glyphs: dict[str, object] = {}
+    for font in sources:
+        scale = 1000 / cast("dict[str, int]", vars(font["head"]))["unitsPerEm"]
+        drawn, cmap = font.getGlyphSet(), font.getBestCmap()
+        held = {
+            glyph: cmap[code]
+            for glyph in wanted
+            for code in reversed(points[glyph])
+            if code in cmap
+        }
+        for glyph, own in {".notdef": ".notdef", **held}.items():
+            if glyph not in glyphs:
+                width = round(drawn[own].width * scale)
+                pen = cast("Pen", charstring.T2CharStringPen(width, drawn))
+                matrix = (scale, 0, 0, scale, 0, 0)
+                drawn[own].draw(cast("object", transform.TransformPen(pen, matrix)))
+                glyphs[glyph] = pen.getCharString()
+    if lacking := set(wanted) - set(glyphs):
+        sys.exit(f"{name} lacks {sorted(lacking)}")
+    info: dict[str, object] = {
+        "Notice": f"Modified from {' and '.join(map(notice, sources))}"
+    }
+    made = cast("Builder", builder.FontBuilder(1000, isTTF=False))
+    made.setupGlyphOrder([".notdef", *wanted])
+    made.setupCFF(name, info, glyphs, {})
+    return cast("Table", made.font["CFF "]).compile(made.font)
+
+
+def notice(font: Font) -> str:
+    """Return the name and version of `font`, its copyright, trademark and license."""
+    table = cast("Names", font["name"])
+    family, version, *rest = (table.getDebugName(n) or "" for n in (1, 5, 0, 7, 13))
+    return f"{family} {version.removeprefix('Version ')}: {' '.join(rest)}"
+
+
+def refuse_adobe(fonts: dict[str, Font], texts: dict[str, bytes]) -> None:
+    """Exit if a name record of `fonts` or one of `texts` names Adobe."""
+    named = {
+        name: [record.string for record in cast("Names", font["name"]).names]
+        for name, font in fonts.items()
+    }
+    for name, held in (named | {name: [text] for name, text in texts.items()}).items():
+        # Without the zeros of UTF-16.
+        if any(b"adobe" in text.replace(b"\0", b"").lower() for text in held):
+            sys.exit(f"{name} names Adobe")
+
+
+def write_fonts(sources: pathlib.Path) -> None:
+    """Write the fallback faces from the fonts in `sources`, and their notice."""
+    ttf = importlib.import_module("fontTools.ttLib")
+    names = [*LATIN.values(), *SYMBOLS]
+    files = [*(f"{name}.ttf" for name in names), "LICENSE.txt", "NOTICE"]
+    *data, apache, droid = pinned([sources / file for file in files], FONTS_PIN)
+    fonts = {
+        name: cast("Font", ttf.TTFont(io.BytesIO(font)))
+        for name, font in zip(names, data, strict=True)
+    }
+    refuse_adobe(fonts, {"LICENSE.txt": apache, "NOTICE": droid})
+
+    # Annex D.2's characters: those of CFF's ISOAdobe charset, and the euro.
+    latin = [*words("STRINGS")[1:229], "Euro"]
+    faces = {kind: (latin, [fonts[name]]) for kind, name in LATIN.items()}
+    droid_serif, noto = (fonts[name] for name in SYMBOLS)
+    faces["Symbol"] = (words("SYMBOL"), [droid_serif, noto])
+    faces["Dingbats"] = (words("ZAPF_DINGBATS"), [noto])
+    folder = DATA / "fonts"
+    if folder.exists():
+        shutil.rmtree(folder)
+    folder.mkdir(parents=True)
+    for name, (wanted, held) in faces.items():
+        (folder / f"{name}.cff").write_bytes(face(name, wanted, held))
+
+    # Droid's NOTICE: its copyright and license notice, then the license.
+    notices = sorted(set(map(notice, fonts.values())))
+    attribution = droid.decode().split("\n\n\n", 1)[0]
     write_notice(
-        "Foxit fonts, PDFium chromium/8212, in core/data/fonts: BSD-3-Clause\n"
-        "Original code copyright 2014 Foxit Software Inc."
-        " http://www.foxitsoftware.com\n\n"
-        + "\n".join(s.removeprefix("//").removeprefix(" ") for s in bsd.splitlines())
+        "Fallback fonts, from Arimo, Cousine, Tinos, Droid Serif and Noto Sans Symbols,"
+        " in core/data/fonts: Apache-2.0\n"
+        "Modified: subset, rescaled, converted to CFF and renamed.\n\n"
+        + "\n".join(notices)
+        + "\n\nDroid Serif's NOTICE:\n"
+        + f"{attribution.strip()}\n\n{apache.decode().strip()}"
     )
 
 
@@ -565,8 +739,8 @@ def write_joining(ucd: pathlib.Path) -> None:
 def main() -> None:
     """Write the part named."""
     match sys.argv:
-        case [_, "fonts", foxit]:
-            write_fonts(pathlib.Path(foxit))
+        case [_, "fonts", sources]:
+            write_fonts(pathlib.Path(sources))
         case [_, "scripts", source]:
             write_scripts(pathlib.Path(source))
         case [_, "joining", ucd]:

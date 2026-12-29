@@ -10,8 +10,8 @@ use starlightpdf_memory::render_work;
 /// pays for each face it searches, though that face was read for an earlier font.
 ///
 /// A second font costs more where its stand-in, the sans serif face, lacks a name: least for `ring`, which that face
-/// holds; more for `beta`, which only the Symbol face holds, after the sans serif, serif and fixed-pitch faces; most
-/// for `a100`, which only the Dingbats face holds, after Symbol.
+/// holds; more for `beta`, which only the Symbol face holds; most for `a100`, which only the Dingbats face holds, after
+/// Symbol.
 ///
 /// # Errors
 ///

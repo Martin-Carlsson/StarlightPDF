@@ -14,7 +14,7 @@
 #   before. Any other call that fails, a draw, an add, the open or a read, is a fault no expected code matches.
 # Without rendering a case passes when the replacement fails CapabilityMissing, but one expecting InvalidArgument, unless for a
 #   control character in replacement=, or with an empty pages=, which no page is read for, gives its value; draws are left out.
-# ISO 32000-2:2020, 9.6.2.2: Courier is 0.6 em a character, its box as draw_text.tsv has it 10.52 high in 10 points, the top at y; so
+# ISO 32000-2:2020, 9.6.2.2: Courier is 0.6 em a character, its box as draw_text.tsv has it 10.54 high in 10 points, the top at y; so
 #   Draft and Final, 5 characters, are 30 wide
-replace_text	-	page_count=2	page=0	text=Draft	font=Courier	font_size=10	x=20	y=20	then	page=1	text=Draft	font=Courier	font_size=10	x=20	y=20	replace	query=Draft	replacement=Final	read=search	find=Final	2 0 U+0046+U+0069+U+006E+U+0061+U+006C 20 20 30 10.52;1 U+0046+U+0069+U+006E+U+0061+U+006C 20 20 30 10.52
+replace_text	-	page_count=2	page=0	text=Draft	font=Courier	font_size=10	x=20	y=20	then	page=1	text=Draft	font=Courier	font_size=10	x=20	y=20	replace	query=Draft	replacement=Final	read=search	find=Final	2 0 U+0046+U+0069+U+006E+U+0061+U+006C 20 20 30 10.54;1 U+0046+U+0069+U+006E+U+0061+U+006C 20 20 30 10.54
 replace_text	-	page_count=2	page=0	text=Draft	font=Courier	font_size=10	x=20	y=20	then	page=1	text=Draft	font=Courier	font_size=10	x=20	y=20	replace	query=Draft	replacement=Final	read=search	find=Draft	2 none

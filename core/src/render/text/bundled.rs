@@ -1,77 +1,77 @@
 //! Fallback faces for text whose font is not embedded (ISO 32000-2:2020, 9.6.2.2), in `core/data`.
 
-/// `FoxitDingbats`.
-static DINGBATS: &[u8] = include_bytes!("../../../data/fonts/FoxitDingbats.cff");
+/// `Dingbats`.
+static DINGBATS: &[u8] = include_bytes!("../../../data/fonts/Dingbats.cff");
 
-/// `FoxitFixed`.
-static FIXED: &[u8] = include_bytes!("../../../data/fonts/FoxitFixed.cff");
+/// `Fixed`.
+static FIXED: &[u8] = include_bytes!("../../../data/fonts/Fixed.cff");
 
-/// `FoxitFixedBold`.
-static FIXED_BOLD: &[u8] = include_bytes!("../../../data/fonts/FoxitFixedBold.cff");
+/// `FixedBold`.
+static FIXED_BOLD: &[u8] = include_bytes!("../../../data/fonts/FixedBold.cff");
 
-/// `FoxitFixedBoldItalic`.
-static FIXED_BOLD_ITALIC: &[u8] = include_bytes!("../../../data/fonts/FoxitFixedBoldItalic.cff");
+/// `FixedBoldItalic`.
+static FIXED_BOLD_ITALIC: &[u8] = include_bytes!("../../../data/fonts/FixedBoldItalic.cff");
 
-/// `FoxitFixedItalic`.
-static FIXED_ITALIC: &[u8] = include_bytes!("../../../data/fonts/FoxitFixedItalic.cff");
+/// `FixedItalic`.
+static FIXED_ITALIC: &[u8] = include_bytes!("../../../data/fonts/FixedItalic.cff");
 
-/// `FoxitSans`.
-static SANS: &[u8] = include_bytes!("../../../data/fonts/FoxitSans.cff");
+/// `Sans`.
+static SANS: &[u8] = include_bytes!("../../../data/fonts/Sans.cff");
 
-/// `FoxitSansBold`.
-static SANS_BOLD: &[u8] = include_bytes!("../../../data/fonts/FoxitSansBold.cff");
+/// `SansBold`.
+static SANS_BOLD: &[u8] = include_bytes!("../../../data/fonts/SansBold.cff");
 
-/// `FoxitSansBoldItalic`.
-static SANS_BOLD_ITALIC: &[u8] = include_bytes!("../../../data/fonts/FoxitSansBoldItalic.cff");
+/// `SansBoldItalic`.
+static SANS_BOLD_ITALIC: &[u8] = include_bytes!("../../../data/fonts/SansBoldItalic.cff");
 
-/// `FoxitSansItalic`.
-static SANS_ITALIC: &[u8] = include_bytes!("../../../data/fonts/FoxitSansItalic.cff");
+/// `SansItalic`.
+static SANS_ITALIC: &[u8] = include_bytes!("../../../data/fonts/SansItalic.cff");
 
-/// `FoxitSerif`.
-static SERIF: &[u8] = include_bytes!("../../../data/fonts/FoxitSerif.cff");
+/// `Serif`.
+static SERIF: &[u8] = include_bytes!("../../../data/fonts/Serif.cff");
 
-/// `FoxitSerifBold`.
-static SERIF_BOLD: &[u8] = include_bytes!("../../../data/fonts/FoxitSerifBold.cff");
+/// `SerifBold`.
+static SERIF_BOLD: &[u8] = include_bytes!("../../../data/fonts/SerifBold.cff");
 
-/// `FoxitSerifBoldItalic`.
-static SERIF_BOLD_ITALIC: &[u8] = include_bytes!("../../../data/fonts/FoxitSerifBoldItalic.cff");
+/// `SerifBoldItalic`.
+static SERIF_BOLD_ITALIC: &[u8] = include_bytes!("../../../data/fonts/SerifBoldItalic.cff");
 
-/// `FoxitSerifItalic`.
-static SERIF_ITALIC: &[u8] = include_bytes!("../../../data/fonts/FoxitSerifItalic.cff");
+/// `SerifItalic`.
+static SERIF_ITALIC: &[u8] = include_bytes!("../../../data/fonts/SerifItalic.cff");
 
-/// `FoxitSymbol`.
-static SYMBOL: &[u8] = include_bytes!("../../../data/fonts/FoxitSymbol.cff");
+/// `Symbol`.
+static SYMBOL: &[u8] = include_bytes!("../../../data/fonts/Symbol.cff");
 
 /// A fallback face, a bare CFF font program.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) enum Face {
-    /// `FoxitDingbats`.
+    /// `Dingbats`.
     Dingbats,
-    /// `FoxitFixed`.
+    /// `Fixed`.
     Fixed,
-    /// `FoxitFixedBold`.
+    /// `FixedBold`.
     FixedBold,
-    /// `FoxitFixedBoldItalic`.
+    /// `FixedBoldItalic`.
     FixedBoldItalic,
-    /// `FoxitFixedItalic`.
+    /// `FixedItalic`.
     FixedItalic,
-    /// `FoxitSans`.
+    /// `Sans`.
     Sans,
-    /// `FoxitSansBold`.
+    /// `SansBold`.
     SansBold,
-    /// `FoxitSansBoldItalic`.
+    /// `SansBoldItalic`.
     SansBoldItalic,
-    /// `FoxitSansItalic`.
+    /// `SansItalic`.
     SansItalic,
-    /// `FoxitSerif`.
+    /// `Serif`.
     Serif,
-    /// `FoxitSerifBold`.
+    /// `SerifBold`.
     SerifBold,
-    /// `FoxitSerifBoldItalic`.
+    /// `SerifBoldItalic`.
     SerifBoldItalic,
-    /// `FoxitSerifItalic`.
+    /// `SerifItalic`.
     SerifItalic,
-    /// `FoxitSymbol`.
+    /// `Symbol`.
     Symbol,
 }
 
