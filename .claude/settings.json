@@ -17,7 +17,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh \"$CLAUDE_PROJECT_DIR/.claude/skills/build/hook.sh\" prompt"
+            "command": "h=\"$CLAUDE_PROJECT_DIR/.claude/skills/build/hook.py\"; [ -f \"$h\" ] || exit 1; python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null </dev/null || { echo 'The build hook needs Python 3.11 or newer' >&2; exit 1; }; exec python3 \"$h\" prompt"
           }
         ]
       }
@@ -27,7 +27,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh \"$CLAUDE_PROJECT_DIR/.claude/skills/build/hook.sh\" tool"
+            "command": "h=\"$CLAUDE_PROJECT_DIR/.claude/skills/build/hook.py\"; [ -f \"$h\" ] || exit 1; python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null </dev/null || { echo 'The build hook needs Python 3.11 or newer' >&2; exit 2; }; exec python3 \"$h\" tool"
           }
         ]
       }
@@ -37,7 +37,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh \"$CLAUDE_PROJECT_DIR\"/.claude/skills/build/hook.sh subagent"
+            "command": "h=\"$CLAUDE_PROJECT_DIR/.claude/skills/build/hook.py\"; [ -f \"$h\" ] || exit 1; python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null </dev/null || { echo 'The build hook needs Python 3.11 or newer' >&2; exit 2; }; exec python3 \"$h\" subagent"
           }
         ]
       }
