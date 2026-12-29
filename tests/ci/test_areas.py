@@ -306,9 +306,10 @@ class AreasTest(unittest.TestCase):
             "bindings/javascript/README.md": {"licenses"},
             "bindings/javascript/tests/api.test.mts": {*JAVASCRIPT, "core", "licenses"},
             ".claude/skills/build/SKILL.md": {"licenses"},
-            ".claude/skills/build/hook.sh": {"hook", "licenses", "shell"},
-            ".claude/skills/build/hook.test.sh": {"hook", "licenses", "shell"},
+            ".claude/skills/build/hook.py": {"hook", "licenses", "ruff"},
+            ".claude/skills/build/test_hook.py": {"hook", "licenses", "ruff"},
             ".claude/settings.json": {"hook", "licenses"},
+            ".claude/mods/version.py": {"licenses", "mods", "ruff"},
             "core/src/lib.rs": {
                 *CORE,
                 *DOCS,

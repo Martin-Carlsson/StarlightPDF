@@ -39,6 +39,10 @@ id = "RUSTSEC-2026-0659"
 reason = "serde_json: needs a hostile bool map key and only garbles an error message; JSON as above."
 
 [[advisories.ignore]]
+id = "RUSTSEC-2026-0729"
+reason = "tiny_http: header injection, needs a running server; only in rouille, the test runner's web server. Remove once a wasm-bindgen-cli release locks tiny_http 0.12.2 or newer."
+
+[[advisories.ignore]]
 crate = "pin-project-lite@0.2.17"
 reason = "Yanked, with no advisory; the release archive is built with it."
 

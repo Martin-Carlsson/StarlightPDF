@@ -31,5 +31,8 @@ fi
 "${ruff}" format --no-cache --config ruff.toml --check "$@"
 "${ruff}" check --no-cache --config ruff.toml --stdin-filename ci/licenses.py - <"${py}"
 "${ruff}" format --no-cache --config ruff.toml --diff --stdin-filename ci/licenses.py - <"${py}"
-# The CI scripts' Python, which no other area type checks.
-sh ci/mypy.sh - ci/*.py tests/ci "${py}"
+# The Python of the CI scripts and .claude/, which no other area type checks.
+files=$(git ls-files -co --exclude-standard '.claude/*.py' '.claude/*.pyi')
+set --
+for f in ${files}; do set -- "$@" "${f}"; done
+sh ci/mypy.sh - ci/*.py tests/ci "${py}" "$@"
