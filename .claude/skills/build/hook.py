@@ -92,15 +92,9 @@ from pathlib import Path
 
 root = os.environ.get("CLAUDE_PROJECT_DIR")
 if not root:
-    import subprocess
+    from hook_run import ask
 
-    done = subprocess.run(
-        ["git", "rev-parse", "--show-toplevel"],
-        check=False,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-    )
-    root = os.fsdecode(done.stdout).rstrip("\n")
+    root = ask("git", "rev-parse", "--show-toplevel")
 root = str(Path(root).absolute())
 os.chdir(root)
 # The root as named, links and all, for the hook and what it runs.

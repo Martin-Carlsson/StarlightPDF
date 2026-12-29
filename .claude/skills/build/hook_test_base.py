@@ -441,6 +441,13 @@ class Fixture(unittest.TestCase):
         """Wait until `path` exists."""
         self.until(path.exists, str(path), seconds)
 
+    def only(self, *programs: str) -> dict[str, str]:
+        """Return the variable PATH that names a new directory of `programs` alone."""
+        path = pathlib.Path(tempfile.mkdtemp(dir=self.tmp))
+        for program in programs:
+            (path / program).symlink_to(shutil.which(program) or program)
+        return {"PATH": str(path)}
+
     # Repositories.
 
     def reset(self, state: str | None = None) -> None:

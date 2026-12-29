@@ -3,6 +3,7 @@
 import contextlib
 import os
 import pathlib
+import shutil
 import sys
 import time
 from collections.abc import Iterator
@@ -69,17 +70,15 @@ os.cpu_count = lambda: 1
 """
 
 # HUPs the hook at both moments, and records in a file each that they came.
-CLEAN_UP = """# at clean-up: after the trials, the status settled, the main thread \
-removes its temporary files by shutil.rmtree and unneeded.pid by os or pathlib
-import functools, os, pathlib, shutil, signal, threading
-ran, tree, file = map(pathlib.Path, ({ran!r}, {tree!r}, {file!r}))
+CLEAN_UP = """# at clean-up: the trials over, the status settled and signals not yet \
+ignored, the run reads each trial's PID file by pathlib's read_bytes, as nothing else \
+does; then it removes unneeded.pid by os or pathlib
+import functools, os, pathlib, signal
+listed, file = map(pathlib.Path, ({listed!r}, {file!r}))
 hook = os.getpid()
 def hang_up(came):
     came.touch()
     os.kill(hook, signal.SIGHUP)
-def finished():
-    main = threading.current_thread() is threading.main_thread()
-    return main and os.getpid() == hook and ran.read_bytes().count(b"\\n") == 2
 def before(call, wanted, came):
     @functools.wraps(call)
     def noticed(path, *more, **how):
@@ -89,9 +88,60 @@ def before(call, wanted, came):
     return noticed
 def is_pid(path):
     return os.path.basename(os.fsdecode(path)) == "unneeded.pid"
-shutil.rmtree = before(shutil.rmtree, lambda path: finished(), tree)
+def is_listed(path):
+    return path.name.startswith("p.")
+pathlib.Path.read_bytes = before(pathlib.Path.read_bytes, is_listed, listed)
 os.unlink = before(os.unlink, is_pid, file)
 os.remove = before(os.remove, is_pid, file)
+"""
+
+TWO = """# two workers: the number of workers comes from os.cpu_count()
+import os
+os.cpu_count = lambda: 2
+"""
+
+# TERMs a worker as fork(2) returns in it, before Python knows of the new process, as a
+# signal to the run just then has it do. By C alone: a Python function would handle it.
+AT_FORK = """
+import ctypes, functools, signal
+libc = ctypes.PyDLL(None)
+term = functools.partial(libc["raise"], int(signal.SIGTERM))
+in_worker = ctypes.CFUNCTYPE(None)(term)
+# glibc has pthread_atfork only as this.
+name = "pthread_atfork" if hasattr(libc, "pthread_atfork") else "__register_atfork"
+libc[name](None, None, in_worker, None)
+"""
+
+# TERMs a worker as the subprocess module takes the lock it waits for a trial under.
+# Taking it again would wait forever: exits 99 instead, once it has said so.
+IN_WAIT = """
+import os, pathlib, signal, subprocess
+run, came = os.getpid(), pathlib.Path({came!r})
+start = subprocess.Popen.__init__
+class Lock:
+    def __init__(self, lock):
+        self.lock = lock
+    def acquire(self, blocking=True):
+        if blocking and self.lock.locked():
+            os.write(2, b"deadlock\\n")
+            os.killpg(self.pid, signal.SIGKILL)
+            os._exit(99)
+        got = self.lock.acquire(blocking)
+        if got and os.getpid() != run and not came.exists():
+            came.touch()
+            os.kill(os.getpid(), signal.SIGTERM)
+        return got
+    def __enter__(self):
+        return self.acquire()
+    def release(self):
+        self.lock.release()
+    def __exit__(self, *_):
+        self.release()
+def init(self, *more, **how):
+    start(self, *more, **how)
+    self._waitpid_lock = Lock(self._waitpid_lock)
+    self._waitpid_lock.pid = self.pid
+subprocess.Popen.__init__ = init
 """
 
 # Joins process group argv[1], says so in file argv[2] and sleeps.
@@ -420,12 +470,12 @@ def worker_signalled(t: Fixture) -> None:
 def hung_up_at_clean_up(t: Fixture) -> None:
     """HUP a finished run as it cleans up: it still does, its status kept."""
     lib(t, "keep\n")
-    ran, tree, file = (t.tmp / name for name in ("ran.up", "came.tree", "came.pid"))
-    line = f"echo >>'{ran}'; grep -qx keep lib.txt"
-    preamble = CLEAN_UP.format(ran=str(ran), tree=str(tree), file=str(file))
+    listed, file = (t.tmp / name for name in ("came.listed", "came.pid"))
+    preamble = CLEAN_UP.format(listed=str(listed), file=str(file))
+    line = "grep -qx keep lib.txt"
     done = t.hook("unneeded", line, preamble=preamble, signals=DEFAULT)
     t.assertEqual((done.code, done.err), (0, ""), done.out)
-    t.equal((tree.exists(), file.exists()), (True, True))
+    t.equal((listed.exists(), file.exists()), (True, True))
     t.assertFalse(recorded_pid(t).exists())
 
 
@@ -442,6 +492,46 @@ def _(t: Fixture) -> None:
     worker_signalled(t)
     hung_up_at_clean_up(t)
     t.assertFalse((t.tmp / "capped").exists())
+
+
+# A slow cp, still copying once the hook has the signal.
+@case("unneeded: a signal as a copy starts leaves none")
+def _(t: Fixture) -> None:
+    lib(t, "a\nb\n")
+    copied, came, temporary = (t.tmp / name for name in ("copied", "came", "temporary"))
+    temporary.mkdir()
+    real = shutil.which("cp")
+    text = f"#!/bin/sh\nsleep 0.5\n'{real}' \"$@\"\n: >'{copied}'\n"
+    t.script(t.bin / "cp", text)
+    at = AT.format(pid=str(recorded_pid(t)), came=str(came), command="^cp ")
+    env = {"TMPDIR": str(temporary)}
+    done = t.hook("unneeded", "true", preamble=TWO + at, env=env, signals=DEFAULT)
+    t.assertTrue(copied.exists(), done.text)
+    t.assertEqual(ended_early(t, done).code, 143)
+    t.equal(list(temporary.iterdir()), [])
+    counts(t, done.err, 2)
+
+
+@case("unneeded: a worker signalled as it starts tries no line")
+def _(t: Fixture) -> None:
+    lib(t, "a\nb\n")
+    ran = t.tmp / "ran"
+    done = t.hook("unneeded", f"echo >>'{ran}'", preamble=ONE + AT_FORK)
+    t.assertEqual((done.code, done.out), (1, ""), done.err)
+    counts(t, done.err, 2)
+    t.has_lines(ran, 1)
+
+
+@case("unneeded: a worker signalled as it waits ends")
+def _(t: Fixture) -> None:
+    lib(t, "a\nb\n")
+    came = t.tmp / "came"
+    line = "grep -qx a lib.txt || exec sleep 30"
+    done = t.hook("unneeded", line, preamble=ONE + IN_WAIT.format(came=str(came)))
+    t.assertTrue(came.exists())
+    t.lacks(done.err, "deadlock")
+    t.assertEqual((done.code, done.out), (1, ""), done.err)
+    counts(t, done.err, 2)
 
 
 # One line at a time takes over 64 s; the limit holds from 4 processors on.

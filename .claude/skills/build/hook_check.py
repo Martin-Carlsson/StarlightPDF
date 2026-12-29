@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import IO
 
 from hook_lints import lints
-from hook_process import DROPPED, Signals, Stream, ignore, limited, nice
+from hook_process import DROPPED, Stream, limited, nice, signals
 from hook_run import ask, attempt, extract, fetched, output, passes, tree
 from hook_state import (
     AREAS,
@@ -51,7 +51,6 @@ def check(scope: str) -> None:
     if not checks():
         stop("no build in progress, or no check: lines")
     nice()
-    signals = Signals()
     signals.install()
     if not hold(LOCK):
         stop("a check is in progress; no checks run")
@@ -61,16 +60,16 @@ def check(scope: str) -> None:
             # A copy a check makes lands in tmp.
             os.environ["TMPDIR"] = tmp
             tempfile.tempdir = tmp
-            passed = prepare(signals, tmp, everything=scope == "all").run()
+            passed = prepare(tmp, everything=scope == "all").run()
+            signals.leave()
         finally:
-            ignore()
             shutil.rmtree(tmp, ignore_errors=True)
     finally:
         remove(LOCK)
     sys.exit(not passed)
 
 
-def prepare(signals: Signals, tmp: str, *, everything: bool) -> "Run":
+def prepare(tmp: str, *, everything: bool) -> "Run":
     """Fetch main and list new files git does not ignore."""
     if not fetched():
         stop("git fetch origin main failed; no checks run")
@@ -78,7 +77,7 @@ def prepare(signals: Signals, tmp: str, *, everything: bool) -> "Run":
     output("git", "add", "-N", "--ignore-removal", ".")
     remove(COUNT)
     write(f"{RESULTS}.tmp", "")
-    return Run(signals, tmp, everything=everything)
+    return Run(tmp, everything=everything)
 
 
 def shared(command: str) -> str:
@@ -93,9 +92,8 @@ def shared(command: str) -> str:
 class Run:
     """A run of the checks."""
 
-    def __init__(self, signals: Signals, tmp: str, *, everything: bool) -> None:
+    def __init__(self, tmp: str, *, everything: bool) -> None:
         """List the checks."""
-        self.signals = signals
         self.tmp = tmp
         self.root = os.environ["PWD"]
         self.everything = everything
@@ -253,7 +251,7 @@ class Run:
     ) -> int:
         """Run ARGS limited, stderr dropped."""
         streams = (stdin, stdout, DROPPED)
-        return limited(self.signals, args, where, env, streams)
+        return limited(args, where, env, streams)
 
     def suite(self, command: str, output: str) -> int:
         """Run the shared COMMAND, its stdout to the file OUTPUT."""
@@ -268,7 +266,7 @@ class Run:
         with Path(log).open("wb") as file:
             args = ["sh", "-c", run]
             streams = (stdin, file, file)
-            status = limited(self.signals, args, self.root, env, streams)
+            status = limited(args, self.root, env, streams)
         if status:
             put(2, f"build: {command}\n{read(log)}")
         return status

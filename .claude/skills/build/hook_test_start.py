@@ -1,14 +1,23 @@
 """`next`, `ready` and `start`: picking an issue and preparing its branch."""
 
+import os
 import pathlib
 import re
 import shutil
 
-from hook_test_base import Fixture, Run, case, lines, read
+from hook_test_base import Fixture, Run, case, kill, lines, read
 
 SKILL_FILE = ".claude/skills/build/SKILL.md"
 RUN_URL = "https://example.test/runs/9"
 MODES = ("start", "next")
+WAITS = """# waits: next waits for its lock by time.sleep()
+import pathlib, time
+sleep = time.sleep
+def noticed(seconds):
+    pathlib.Path({path!r}).touch()
+    sleep(seconds)
+time.sleep = noticed
+"""
 
 
 def blocked(t: Fixture, issue: int, *blockers: str) -> None:
@@ -253,6 +262,31 @@ def _(t: Fixture) -> None:
             if mode == "next":
                 # Next left setup's lock.
                 t.assertTrue((t.proj / ".git" / "build-next").is_symlink())
+
+
+# While another live process, this one, holds the lock, then while ci/setup.sh runs.
+@case("next: a signal ends it as it waits and as it sets up")
+def _(t: Fixture) -> None:
+    begin(t, "next")
+    waiting, lock = t.tmp / "waiting", t.proj / ".git" / "build-next"
+    t.write(
+        "ci/setup.sh",
+        f"echo $$ >'{waiting}.new'; mv '{waiting}.new' '{waiting}'\nexec sleep 30\n",
+    )
+    lock.symlink_to(str(os.getpid()))
+    running = t.start_hook("next", preamble=WAITS.format(path=str(waiting)))
+    t.until_file(waiting)
+    kill(running.pid, "TERM")
+    t.assertEqual(running.wait().code, 143)
+    t.assertTrue(lock.is_symlink())
+    lock.unlink()
+    waiting.unlink()
+    running = t.start_hook("next")
+    t.until_file(waiting)
+    kill(running.pid, "TERM")
+    t.assertEqual(running.wait().code, 143)
+    kill(int(read(waiting)), "KILL")
+    t.assertFalse(lock.is_symlink())
 
 
 def main_is(t: Fixture, conclusion: str) -> None:

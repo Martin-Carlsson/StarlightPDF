@@ -8,7 +8,42 @@ import tempfile
 from collections.abc import Mapping
 from pathlib import Path
 
+from hook_process import signals
 from hook_state import COPIES, DIR, append, lines, out, remove, say, stop
+
+
+def run(
+    args: tuple[str, ...],
+    stderr: int | None,
+    env: Mapping[str, str] | None = None,
+    where: str | None = None,
+    data: str | None = None,
+) -> tuple[int, str, str]:
+    """ARGS' status, output and, if STDERR is a pipe, stderr, once they end.
+
+    Like a command not found in a shell, one that can't start has the status 127 and
+    says why on its stderr. Leaves if a signal came.
+    """
+    try:
+        done = subprocess.run(  # noqa: S603 arguments are the hook's
+            args,
+            check=False,
+            stdout=subprocess.PIPE,
+            stderr=stderr,
+            env={**os.environ, **(env or {})},
+            cwd=where,
+            input=None if data is None else os.fsencode(data),
+        )
+    except OSError as error:
+        why = f"{args[0]}: {error.strerror}"
+        if stderr is None:
+            say(why)
+        done = subprocess.CompletedProcess(args, 127, b"", os.fsencode(why))
+    signals.leave()
+    output, error_text = (
+        os.fsdecode(text or b"").rstrip("\n") for text in (done.stdout, done.stderr)
+    )
+    return shown(done.returncode), output, error_text
 
 
 def attempt(
@@ -22,16 +57,9 @@ def attempt(
 
     QUIET drops stderr, WHERE is the directory, DATA stdin.
     """
-    done = subprocess.run(  # noqa: S603 arguments are the hook's
-        args,
-        check=False,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL if quiet else None,
-        env={**os.environ, **(env or {})},
-        cwd=where,
-        input=None if data is None else os.fsencode(data),
-    )
-    return shown(done.returncode), os.fsdecode(done.stdout).rstrip("\n")
+    stderr = subprocess.DEVNULL if quiet else None
+    status, text, _ = run(args, stderr, env, where, data)
+    return status, text
 
 
 def shown(status: int) -> int:
@@ -153,13 +181,7 @@ def setup() -> None:
 
 def captured(*args: str) -> tuple[int, str, str]:
     """ARGS' status, output and stderr."""
-    done = subprocess.run(  # noqa: S603 arguments are the hook's
-        args, check=False, capture_output=True
-    )
-    output, error = (
-        os.fsdecode(text).rstrip("\n") for text in (done.stdout, done.stderr)
-    )
-    return shown(done.returncode), output, error
+    return run(args, subprocess.PIPE)
 
 
 def make_copy(args: list[str]) -> None:

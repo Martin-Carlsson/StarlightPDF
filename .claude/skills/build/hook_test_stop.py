@@ -2,11 +2,13 @@
 
 import os
 import pathlib
+from collections.abc import Mapping
 
 from hook_test_base import (
     COMMAND,
     URL,
     Fixture,
+    How,
     Run,
     case,
     compact,
@@ -187,6 +189,21 @@ def _(t: Fixture) -> None:
     refuses(t, ".")
 
 
+@case("stop: without gh on PATH, refuses")
+def _(t: Fixture) -> None:
+    checked(t, PR)
+    t.stop(2, "gh failed", env=t.only("git"))
+
+
+@case("stop: without git on PATH, refuses")
+def _(t: Fixture) -> None:
+    checked(t, PR)
+    t.stop(2, r"hook\.py check", env=t.only())
+    # Nor can git name the root.
+    how: How = {"env": t.only(), "unset": "CLAUDE_PROJECT_DIR", "cwd": t.proj}
+    t.stop(2, r"hook\.py check", **how)
+
+
 # A gh warning on stderr is never read as a bucket.
 @case("gh warning on stderr counts as green")
 def _(t: Fixture) -> None:
@@ -219,11 +236,16 @@ time.time = lambda: 2_000_000_000 + slept()
 """
 
 
-def ci(t: Fixture, limit: int | None = None) -> tuple[Run, float]:
-    """Run `ci`, with CI_LIMIT if given; return how it ended and the seconds slept."""
+def ci(
+    t: Fixture, limit: int | None = None, env: Mapping[str, str] | None = None
+) -> tuple[Run, float]:
+    """Run `ci`, with CI_LIMIT and `env` if given.
+
+    Return how it ended and the seconds slept.
+    """
     path = t.tmp / "slept"
     path.unlink(missing_ok=True)
-    env = {} if limit is None else {"CI_LIMIT": str(limit)}
+    env = {**(env or {}), **({} if limit is None else {"CI_LIMIT": str(limit)})}
     done = t.hook("ci", env=env, preamble=CLOCK.format(path=str(path)))
     return done, float(read(path)) if path.exists() else 0
 
@@ -273,6 +295,15 @@ def _(t: Fixture) -> None:
     t.write(t.tmp / "gh.once", error)
     t.gh_says("pass\n", 0, "")
     t.matches(ci(t)[0].out, r"\bgreen\b")
+
+
+@case("ci: without gh on PATH, retries until the limit")
+def _(t: Fixture) -> None:
+    t.reset(PR)
+    done, slept = ci(t, 60, t.only())
+    t.matches(done.out, r"\bpending\b.*\bgh\b")
+    t.assertEqual(done.code, 1, done.text)
+    t.assertEqual(slept, 60)
 
 
 # Right after the pull request opens, CI may report no checks yet.

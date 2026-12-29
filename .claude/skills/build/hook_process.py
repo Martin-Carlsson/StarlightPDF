@@ -1,11 +1,13 @@
 """Process groups, limits, signals and niceness: every call only POSIX has."""
 
 import contextlib
+import math
 import os
 import signal
 import subprocess
 import sys
-from collections.abc import Callable, Generator, Mapping
+import time
+from collections.abc import Callable, Mapping
 from types import FrameType
 from typing import IO
 
@@ -15,16 +17,25 @@ Stream = IO[bytes] | int
 
 DROPPED = subprocess.DEVNULL
 NICE = 10
+SIGNALS = ("SIGHUP", "SIGINT", "SIGTERM", "SIGPIPE")
+# Seconds between two looks at a process.
+PAUSE = 0.01
 
 
 class Signals:
-    """Leaves with 128 + N on signal N; while a process starts, once it has."""
+    """The first signal caught: leave exits with 128 + N for signal N.
 
-    def __init__(self, leave: Callable[[int], None] | None = None) -> None:
-        """Leave by calling LEAVE, or by exiting."""
-        self.leave = leave or quit_with
-        self.starting = False
+    No handler exits: that could come between a process's start and its listing, or
+    where the standard library holds a lock.
+    """
+
+    def __init__(self) -> None:
+        """Start with none caught."""
         self.held = 0
+        # Once set, no signal exits any more.
+        self.ending = False
+        # What a further signal calls, or any once ending.
+        self.further: Callable[[], None] | None = None
 
     def install(self, *names: str) -> None:
         """Handle HUP, INT, TERM and NAMES.
@@ -40,30 +51,39 @@ class Signals:
             else:
                 _ = signal.signal(number, self.caught)
 
+    def release(self) -> None:
+        """Let HUP, INT and TERM end the hook at once; leave if one came."""
+        for name in ("SIGHUP", "SIGINT", "SIGTERM"):
+            number = signal.Signals[name]
+            ignored = signal.getsignal(number) is nothing
+            action = signal.SIG_IGN if ignored else signal.SIG_DFL
+            _: object = signal.signal(number, action)
+        self.leave()
+
     def caught(self, number: int, _frame: FrameType | None) -> None:
-        """Leave for the signal NUMBER."""
-        if self.starting:
+        """Hold the signal NUMBER for leave, or act on a further one."""
+        if not (self.held or self.ending):
             self.held = 128 + number
-        else:
-            self.leave(128 + number)
+        elif self.further:
+            self.further()
 
-    @contextlib.contextmanager
-    def start(self) -> Generator[None]:
-        """Hold signals back while a process starts and is recorded."""
-        self.starting = True
-        try:
-            yield
-        finally:
-            self.starting = False
-        if self.held:
-            status, self.held = self.held, 0
-            self.leave(status)
+    def leave(self) -> None:
+        """Exit if a signal came."""
+        if self.held and not self.ending:
+            self.ending = True
+            sys.exit(self.held)
+
+    def wait(self, over: Callable[[], bool], limit: float | None = None) -> bool:
+        """Whether OVER holds within LIMIT seconds; leave if a signal comes."""
+        end = time.monotonic() + (math.inf if limit is None else limit)
+        while not (done := over()) and time.monotonic() < end:
+            self.leave()
+            time.sleep(PAUSE)
+        self.leave()
+        return done
 
 
-def quit_with(status: int) -> None:
-    """Exit with STATUS, whatever signals follow."""
-    ignore()
-    sys.exit(status)
+signals = Signals()
 
 
 def nothing(_number: int, _frame: FrameType | None) -> None:
@@ -72,7 +92,7 @@ def nothing(_number: int, _frame: FrameType | None) -> None:
 
 def ignore() -> None:
     """Ignore further signals, so none cuts the cleanup short."""
-    for name in ("SIGHUP", "SIGINT", "SIGTERM", "SIGPIPE"):
+    for name in SIGNALS:
         _: object = signal.signal(signal.Signals[name], signal.SIG_IGN)
 
 
@@ -111,7 +131,6 @@ def kill(pid: int, name: str, *, lead: bool = False) -> None:
 
 
 def limited(
-    signals: Signals,
     args: list[str],
     where: str,
     env: Mapping[str, str],
@@ -124,19 +143,15 @@ def limited(
     once.
     """
     limit = seconds("CHECK_LIMIT", 600)
-    process = None
+    process = spawn(args, where, env, streams)
     try:
-        with signals.start():
-            process = spawn(args, where, env, streams)
-        with contextlib.suppress(subprocess.TimeoutExpired):
-            return int(process.wait(limit) != 0)
+        if signals.wait(lambda: process.poll() is not None, limit):
+            return int(process.wait() != 0)
         kill(process.pid, "SIGTERM")
-        with contextlib.suppress(subprocess.TimeoutExpired):
-            process.wait(5)
+        signals.wait(lambda: process.poll() is not None, 5)
         kill(process.pid, "SIGKILL")
     except SystemExit:
-        if process:
-            kill(process.pid, "SIGKILL", lead=True)
+        kill(process.pid, "SIGKILL", lead=True)
         raise
     ended = f"build: ended after {limit} s: {args[-1]}"
     if isinstance(streams[2], int):
@@ -156,5 +171,19 @@ def fork() -> int:
     """Start a copy of this process: 0 in it, else its PID."""
     pid = 0
     if sys.platform != "win32":
-        pid = os.fork()
+        # Python drops a signal the copy gets before it is set up.
+        names = {signal.Signals[name] for name in SIGNALS}
+        before = signal.pthread_sigmask(signal.SIG_BLOCK, names)
+        try:
+            pid = os.fork()
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, before)
     return pid
+
+
+def ended(pid: int) -> bool:
+    """Whether the child PID has ended; reaps it."""
+    # No child: reaped by the system, as where SIGCHLD is ignored.
+    with contextlib.suppress(ChildProcessError):
+        return sys.platform == "win32" or os.waitpid(pid, os.WNOHANG)[0] == pid
+    return True

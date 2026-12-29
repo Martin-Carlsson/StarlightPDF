@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 from typing import NoReturn
 
-from hook_process import Signals
+from hook_process import signals
 from hook_run import ask, attempt, drop_copies, output, setup
 from hook_state import (
     BEHIND,
@@ -60,13 +60,15 @@ def following() -> None:
     """Take up the first issue that can be built, one worktree at a time."""
     drop_copies()
     lock = f"{output('git', 'rev-parse', '--git-common-dir')}/build-next"
-    Signals().install()
+    signals.install()
     while not hold(lock):
         time.sleep(1)
+        signals.leave()
     try:
         issue = take()
     finally:
         remove(lock)
+    signals.release()
     setup()
     out(f"{issue}\n")
 

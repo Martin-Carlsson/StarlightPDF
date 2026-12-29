@@ -11,18 +11,21 @@ import os
 import re
 import shutil
 import signal
-import subprocess
 import sys
 import tempfile
 import traceback
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from hook_lints import lints
 from hook_operands import Pair, operands
 from hook_pick import Picked, fingerprint, pick
-from hook_process import Signals, fork, ignore, kill, seconds, spawn
+from hook_process import ended, fork, ignore, kill, seconds, signals, spawn
 from hook_run import copy, output
 from hook_state import DIR, UNNEEDED, append, lines, out, read, remove, say, write
+
+if TYPE_CHECKING:
+    import subprocess
 
 PID = f"{DIR}/unneeded.pid"
 
@@ -34,17 +37,16 @@ def unneeded(args: list[str]) -> None:
         sys.exit(2)
     run = Run(args[0], tempfile.mkdtemp())
     Path(DIR).mkdir(parents=True, exist_ok=True)
-    status = 1
     try:
-        try:
-            run.signals.install("SIGPIPE")
-            write(PID, f"{os.getpid()}\n")
-            status = run.judged(args[1:])
-        finally:
-            # From here a signal kills the trials and no more exits.
-            run.ending = True
+        signals.install("SIGPIPE")
+        write(PID, f"{os.getpid()}\n")
+        status = run.judged(args[1:])
     finally:
+        # From here a signal kills the trials and no more exits.
+        signals.ending = True
         run.finish()
+        if signals.held:
+            sys.exit(signals.held)
     sys.exit(status)
 
 
@@ -53,11 +55,10 @@ class Run:
 
     def __init__(self, command: str, tmp: str) -> None:
         """Judge by COMMAND, working in the directory TMP."""
-        self.signals = Signals(self.leave)
+        signals.further = self.further
         self.command = command
         self.tmp = tmp
-        self.ending = False
-        # In a worker, the run handles a further signal.
+        self.pid = os.getpid()
         self.worker = 0
         self.workers: list[int] = []
         self.trial: subprocess.Popen[bytes] | None = None
@@ -68,12 +69,9 @@ class Run:
         self.pairs: list[list[Pair]] = []
         self.todo: list[int] | None = None
 
-    def leave(self, status: int) -> None:
-        """Exit with STATUS on a first signal; on a further one kill the trials."""
-        if not self.ending:
-            self.ending = True
-            sys.exit(status)
-        if not self.worker:
+    def further(self) -> None:
+        """Kill the trials on a further signal, unless in a worker."""
+        if os.getpid() == self.pid:
             self.stop()
 
     def stop(self) -> None:
@@ -100,7 +98,7 @@ class Run:
         self.end()
         for pid in self.workers:
             terminate(pid)
-        self.wait()
+        signals.wait(self.over)
         self.stop()
         ignore()
         left = len(self.todo or []) - len(lines(f"{self.tmp}/done"))
@@ -110,13 +108,10 @@ class Run:
         shutil.rmtree(self.tmp, ignore_errors=True)
         remove(PID)
 
-    def wait(self) -> None:
-        """Wait for every worker."""
-        while self.workers:
-            # One a signal cut the wait for just as it ended is gone.
-            with contextlib.suppress(ChildProcessError):
-                os.waitpid(self.workers[-1], 0)
-            self.workers.pop()
+    def over(self) -> bool:
+        """Whether every worker has ended."""
+        self.workers = [pid for pid in self.workers if not ended(pid)]
+        return not self.workers
 
     def judged(self, paths: list[str]) -> int:
         """Print the lines in PATHS found unneeded; the exit status."""
@@ -170,27 +165,22 @@ class Run:
         for k in range(2, count + 1):
             output("cp", "-pR", *clone, first, f"{self.tmp}/c{k}")
         for k in range(1, count + 1):
-            with self.signals.start():
-                pid = fork()
-                if not pid:
-                    self.work(k)
-                self.workers.append(pid)
-        self.wait()
+            pid = fork()
+            if not pid:
+                self.work(k)
+            self.workers.append(pid)
+        signals.wait(self.over)
 
     def work(self, k: int) -> None:
         """Judge, as worker K, the lines no other claims, then end the process."""
         status = 1
         try:
-            try:
-                self.worker = k
-                self.workers = []
-                self.copy = f"{self.tmp}/c{k}"
-                self.signals.starting = False
-                if not self.signals.held:
-                    self.claim()
-                    status = 0
-            finally:
-                self.ending = True
+            self.worker = k
+            self.workers = []
+            self.copy = f"{self.tmp}/c{k}"
+            signals.leave()
+            self.claim()
+            status = 0
         finally:
             error = sys.exception()
             if error and not isinstance(error, SystemExit):
@@ -276,20 +266,17 @@ class Run:
         """Whether COMMAND passes in the copy within LIMIT seconds."""
         listed = f"{self.tmp}/p.{self.worker}"
         env = {"CARGO_TARGET_DIR": f"{self.copy}/target"}
-        status = 1
-        with self.signals.start():
-            trial = spawn(["sh", "-c", command], self.copy, env)
-            self.trial = trial
-            write(listed, f"{trial.pid}\n")
-        with contextlib.suppress(subprocess.TimeoutExpired):
-            status = trial.wait(limit)
+        trial = spawn(["sh", "-c", command], self.copy, env)
+        self.trial = trial
+        write(listed, f"{trial.pid}\n")
+        in_time = signals.wait(lambda: trial.poll() is not None, limit)
         kill(trial.pid, "SIGKILL")
-        trial.wait()
+        status = trial.wait()
         self.trial = None
         write(listed, "")
         if Path(f"{self.tmp}/stopped").exists():
             sys.exit(1)
-        return status == 0
+        return in_time and status == 0
 
 
 def terminate(pid: int) -> None:

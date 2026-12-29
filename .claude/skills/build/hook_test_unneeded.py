@@ -44,14 +44,17 @@ def _(t: Fixture) -> None:
     t.append("lib.txt", "keep2\nextra2\n")
     t.write("new.txt", "extra\n")
     shutil.rmtree(t.dir)
-    line = (
+    ran, line = logged(
+        t,
         '[ "$CARGO_TARGET_DIR" = "$PWD/target" ] && mkdir -p "$CARGO_TARGET_DIR"'
-        " && test -d target && grep -qx keep1 lib.txt && grep -qx keep2 lib.txt"
+        " && test -d target && grep -qx keep1 lib.txt && grep -qx keep2 lib.txt",
     )
     done = t.hook("unneeded", line, preamble=LAX)
     t.assertNotEqual(done.code, 0)
     want = ["lib.txt:2: extra1", "lib.txt:4: extra2", "new.txt:1: extra"]
     t.equal(sorted(lines(done.out)), want)
+    # Once on the unchanged files and once a line.
+    t.has_lines(ran, 6)
 
 
 @case("unneeded passes when every line is needed")

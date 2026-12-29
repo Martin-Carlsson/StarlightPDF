@@ -264,6 +264,13 @@ def _(t: Fixture) -> None:
     t.bash(2, r"hook\.py check", CREATE)
 
 
+@case("tool: without git on PATH, refuses gh pr create")
+def _(t: Fixture) -> None:
+    t.reset(PASSING)
+    t.check(0)
+    t.says(2, r"hook\.py check", "tool", stdin=bash_call(CREATE), env=t.only())
+
+
 # An area `check all` found failing keeps the pull request closed until it passes.
 # On main, areas.sh selects a and b for any path; area a passes, b only with area.ok;
 # setup.sh logs its areas, check.sh each area and BASE.
