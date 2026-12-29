@@ -31,7 +31,7 @@ UNQUOTED = ("git", "-c", "core.quotePath=false", "diff")
 REFUSED = re.compile(
     r"CLAUDE\.md|(.*/)?Cargo\.lock|LICENSE|(\.github|supply-chain)/.*"
     r"|(.*/)?(\.?(clippy|ruff|rustfmt)|deny|rust-toolchain|\.cargo/config)\.toml"
-    r"|ci/(setup\.sh|tools/.*\.toml)|\.claude/mods/typecheck\.py|\".*"
+    r"|ci/(setup\.py|tools/.*\.toml)|\.claude/mods/typecheck\.py|\".*"
     r"|website/(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|wrangler\.jsonc"
     r"|biome\.jsonc|CLAUDE\.md)"
     r"|bindings/(javascript/package\.json|python/requirements-dev\.txt)"

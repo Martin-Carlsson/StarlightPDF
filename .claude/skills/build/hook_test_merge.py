@@ -141,7 +141,7 @@ def _(t: Fixture) -> None:
 # all else merges.
 REFUSED = (
     *("CLAUDE.md", "Cargo.lock", "core/Cargo.lock", "LICENSE", ".github/é.yml"),
-    *("ci/setup.sh", "supply-chain/x", "ci/tools/x/exceptions.toml", "clippy.toml"),
+    *("ci/setup.py", "supply-chain/x", "ci/tools/x/exceptions.toml", "clippy.toml"),
     *("deny.toml", "ruff.toml", "rust-toolchain.toml", "core/clippy.toml"),
     *(".cargo/config.toml", ".claude/skills/build/hook.py", ".claude/settings.json"),
     *(".claude/mods/typecheck.py", ".claude/skills/x/sub/SKILL.md"),
@@ -194,10 +194,10 @@ def _(t: Fixture) -> None:
     t.matches(done.text, "^paths: left to the verdict: ")
     names(t, done, "paths", *JUDGED)
     t.pr_base()
-    changes(t, *JUDGED, "ci/setup.sh")
+    changes(t, *JUDGED, "ci/setup.py")
     t.pr_ready()
     done = stops(t, "paths")
-    t.matches(done.text, r"^paths: not allowed: ci/setup\.sh *$")
+    t.matches(done.text, r"^paths: not allowed: ci/setup\.py *$")
 
 
 @case("merge: paths fails for each protected config file")

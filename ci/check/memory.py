@@ -1,0 +1,30 @@
+# Runs on: linux macos windows
+"""Lints the memory crate and runs the tests no other memory area runs."""
+
+from pathlib import Path
+
+import lib
+
+DOC = "cargo doc --no-deps --locked"
+WARNINGS = {"RUSTDOCFLAGS": "-D warnings"}
+# What memory-pages, memory-save and memory-split run.
+OTHERS = {
+    "budget",
+    "compress",
+    "insert",
+    "pages_and_streams",
+    "redact",
+    "save",
+    "split",
+}
+
+lib.run("python3 ci/lints.py")
+lib.run("cargo fmt --check -p starlightpdf-memory")
+lib.run("cargo clippy --all-targets --locked -p starlightpdf-memory")
+names = [path.stem for path in sorted(Path("tests/memory/tests").glob("*.rs"))]
+tests = [arg for name in names if name not in OTHERS for arg in ("--test", name)]
+lib.run("python3 ci/memory-tests.py", *tests)
+lib.run("cargo test --locked -p starlightpdf-memory --doc")
+# The public view flags links to private items; the private one checks their docs.
+lib.run(f"{DOC} -p starlightpdf-memory", env=WARNINGS)
+lib.run(f"{DOC} --document-private-items -p starlightpdf-memory", env=WARNINGS)

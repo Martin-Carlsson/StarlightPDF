@@ -6,7 +6,7 @@ permissions:
   contents: read
 defaults:
   run:
-    shell: bash
+    shell: python
 jobs:
   unlabel:
     name: Remove the building label from a closed issue
@@ -21,4 +21,12 @@ jobs:
       NUMBER: ${{ github.event.issue.number }}
     steps:
       - name: Remove the label
-        run: gh issue edit "${NUMBER}" --remove-label building
+        run: |
+          """Removes the label."""
+
+          import os
+          import subprocess
+          import sys
+
+          command = ["gh", "issue", "edit", os.environ["NUMBER"], "--remove-label", "building"]
+          sys.exit(subprocess.call(command))  # noqa: S603 arguments are the workflow's

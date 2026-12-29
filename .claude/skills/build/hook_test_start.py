@@ -5,7 +5,7 @@ import pathlib
 import re
 import shutil
 
-from hook_test_base import Fixture, Run, case, kill, lines, read
+from hook_test_base import Fixture, Run, case, kill, lines, python, read
 
 SKILL_FILE = ".claude/skills/build/SKILL.md"
 RUN_URL = "https://example.test/runs/9"
@@ -204,7 +204,7 @@ def _(t: Fixture) -> None:
     t.assertFalse((t.dir / "reviewed").exists())
 
 
-# Start and next, where they exit 0, run ci/setup.sh with no argument; its output and
+# Start and next, where they exit 0, run ci/setup.py with no argument; its output and
 # failure change neither stdout nor exit code.
 
 
@@ -227,7 +227,7 @@ def passed(t: Fixture, mode: str, done: Run) -> None:
 
 
 def setup_is(t: Fixture, code: int) -> None:
-    """Write a ci/setup.sh that exits `code`.
+    """Write a ci/setup.py that exits `code`.
 
     It logs its arguments, and "locked" while next's lock is held, to setup.log, takes
     that lock as another worktree would, prints on stdout and names area area-x on
@@ -243,7 +243,7 @@ def setup_is(t: Fixture, code: int) -> None:
         "echo area area-x failed >&2",
         f"exit {code}",
     )
-    t.write("ci/setup.sh", "".join(f"{line}\n" for line in text))
+    t.write("ci/setup.py", python("\n".join(text)))
 
 
 def set_up_once(t: Fixture) -> None:
@@ -251,7 +251,7 @@ def set_up_once(t: Fixture) -> None:
     t.assertEqual(read(t.tmp / "setup.log"), "0 \n")
 
 
-@case("start, next: run ci/setup.sh for every area and still exit 0")
+@case("start, next: run ci/setup.py for every area and still exit 0")
 def _(t: Fixture) -> None:
     for code in (0, 3):
         for mode in MODES:
@@ -264,14 +264,16 @@ def _(t: Fixture) -> None:
                 t.assertTrue((t.proj / ".git" / "build-next").is_symlink())
 
 
-# While another live process, this one, holds the lock, then while ci/setup.sh runs.
+# While another live process, this one, holds the lock, then while ci/setup.py runs.
 @case("next: a signal ends it as it waits and as it sets up")
 def _(t: Fixture) -> None:
     begin(t, "next")
     waiting, lock = t.tmp / "waiting", t.proj / ".git" / "build-next"
     t.write(
-        "ci/setup.sh",
-        f"echo $$ >'{waiting}.new'; mv '{waiting}.new' '{waiting}'\nexec sleep 30\n",
+        "ci/setup.py",
+        python(
+            f"echo $$ >'{waiting}.new'; mv '{waiting}.new' '{waiting}'\nexec sleep 30"
+        ),
     )
     lock.symlink_to(str(os.getpid()))
     running = t.start_hook("next", preamble=WAITS.format(path=str(waiting)))
@@ -297,7 +299,7 @@ def main_is(t: Fixture, conclusion: str) -> None:
 
 # Main green, green with no .claude/build yet, then failed: stderr is empty, then main's
 # CI alone.
-@case("start, next: print none of a passing ci/setup.sh's output")
+@case("start, next: print none of a passing ci/setup.py's output")
 def _(t: Fixture) -> None:
     for mode in MODES:
         for fresh, conclusion in (
@@ -321,7 +323,7 @@ def _(t: Fixture) -> None:
 
 
 # Prints line 1 to line 30, odd ones on stdout and even ones on stderr, then names
-# area-x as ci/setup.sh does and exits 3.
+# area-x as ci/setup.py does and exits 3.
 LOUD = """i=1
 while [ "${i}" -le 30 ]; do
   if [ $((i % 2)) -eq 1 ]; then echo "line ${i}"; else echo "line ${i}" >&2; fi
@@ -346,13 +348,13 @@ def is_whole_log(word: str) -> bool:
 # Stderr holds area-x and line 30 but none of line 1 to line 11, in at most 22 lines,
 # and the path of a file holding all 31 lines.
 @case(
-    "start, next: a failing ci/setup.sh prints its area, last 20 lines and log path"
+    "start, next: a failing ci/setup.py prints its area, last 20 lines and log path"
     " and changes no exit",
 )
 def _(t: Fixture) -> None:
     for mode in MODES:
         begin(t, mode)
-        t.write("ci/setup.sh", LOUD)
+        t.write("ci/setup.py", python(LOUD))
         main_is(t, "success")
         done = call(t, mode)
         passed(t, mode, done)

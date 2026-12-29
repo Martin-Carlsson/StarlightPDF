@@ -86,7 +86,7 @@ test("the manifest states the workspace's metadata, Node.js 24 and each entry po
   // npm's normalized form (docs.npmjs.com, "package.json", repository); the website, website/wrangler.jsonc.
   deepEqual(manifest.repository, { type: "git", url: `git+${core.repository}.git` });
   equal(manifest.homepage, "https://starlightpdf.com");
-  // ci/lib.sh's need_node_24.
+  // ci/lib.py's need_node_24.
   deepEqual(manifest.engines, { node: ">=24" });
   // Node.js "Modules: Packages", conditional exports: TypeScript's "types" first.
   for (const [entry, types] of [

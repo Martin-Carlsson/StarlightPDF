@@ -17,7 +17,7 @@ _Avoid_: shared tests
 ## CI
 
 **Area**:
-A set of checks run together by `sh ci/check.sh <area>`. CI runs the areas that a pull request's changes need.
+A set of checks run together by `python3 ci/check.py <area>`. CI runs the areas that a pull request's changes need.
 _Avoid_: job
 
 **Nightly**:

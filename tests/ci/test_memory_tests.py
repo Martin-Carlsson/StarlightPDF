@@ -1,8 +1,9 @@
-"""Runs `sh ci/memory-tests.sh --runner BIN`, as cargo does, on a stub test binary."""
+"""Runs `python3 ci/memory-tests.py --runner BIN`, as cargo does, on a stub."""
 
 import os
 import pathlib
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -27,7 +28,7 @@ class Runner(unittest.TestCase):
             bin_path.write_text(BIN)
             bin_path.chmod(0o755)
             done = subprocess.run(
-                ["sh", "ci/memory-tests.sh", "--runner", "bin"],
+                [sys.executable, "ci/memory-tests.py", "--runner", "bin"],
                 cwd=ROOT,
                 env={**os.environ, "PATH": f"{tmp}{os.pathsep}{os.environ['PATH']}"},
                 capture_output=True,

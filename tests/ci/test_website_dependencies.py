@@ -1,4 +1,4 @@
-"""Runs `sh ci/setup.sh website-dependencies`, then its check, on a small fixture.
+"""Runs `ci/setup.py website-dependencies`, then its check, on a small fixture.
 
 A `curl` stub serves each package's license; neither uses the network.
 """
@@ -8,6 +8,7 @@ import os
 import pathlib
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from collections.abc import Callable
@@ -103,20 +104,18 @@ def run(change: Callable[[pathlib.Path], object] | None = None) -> tuple[int, st
         if change:
             change(root)
         path = f"{base / 'bin'}{os.pathsep}{ENV['PATH']}"
-        done = subprocess.run(
-            [
-                "sh",
-                "-c",
-                'sh ci/setup.sh "$0"; sh ci/check.sh "$0"',
-                "website-dependencies",
-            ],
-            cwd=root,
-            env={**ENV, "PATH": path},
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        return done.returncode, done.stdout + done.stderr
+        status, output = 0, ""
+        for script in ("ci/setup.py", "ci/check.py"):
+            done = subprocess.run(  # noqa: S603 arguments are this test's
+                [sys.executable, script, "website-dependencies"],
+                cwd=root,
+                env={**ENV, "PATH": path},
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            status, output = done.returncode, output + done.stdout + done.stderr
+        return status, output
 
 
 def edit(path: str, old: str, new: str) -> Callable[[pathlib.Path], None]:

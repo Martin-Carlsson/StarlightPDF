@@ -84,7 +84,7 @@ export default defineConfig({
       experimental: { forkPreloads: true },
     }),
   ],
-  // The library, built by ci/wasm-package.sh; "paths" in tsconfig.json names it for types.
+  // The library, built by ci/wasm-package.py; "paths" in tsconfig.json names it for types.
   resolve: {
     alias: {
       starlightpdf: path("../target/website/package/index.js"),

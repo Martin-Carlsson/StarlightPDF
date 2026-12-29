@@ -1,8 +1,19 @@
 """`check`'s time limit and signals, `check all` and `reviewed`."""
 
 import pathlib
+import shutil
 
-from hook_test_base import Fixture, alive, case, kill, kill_group, lines, read
+from hook_test_base import (
+    ROOT,
+    Fixture,
+    alive,
+    case,
+    kill,
+    kill_group,
+    lines,
+    python,
+    read,
+)
 from hook_test_check import lists
 
 CREATE = "gh pr create --fill"
@@ -80,19 +91,18 @@ def _(t: Fixture) -> None:
         ended(t, name)
 
 
-# ci/setup.sh is over its limit with slow-setup, area slow with slow-area, area late
+# ci/setup.py is over its limit with slow-setup, area slow with slow-area, area late
 # without; neither file is on the merge base. slow and late fail otherwise: an area
 # ended at the limit is not rerun, and a rerun ended there fails.
 @case(
-    "check all: ends ci/setup.sh or an area over its limit and fails naming it",
+    "check all: ends ci/setup.py or an area over its limit and fails naming it",
     alone=True,
 )
 def _(t: Fixture) -> None:
     t.pr_base()
-    t.write("ci/areas.sh", "grep -q . && echo quick && echo slow && echo late\n")
-    t.write("ci/setup.sh", f"if [ -f slow-setup ]; then\n{slow(t, 'setup')}fi\n")
-    t.write(
-        "ci/check.sh",
+    t.write("ci/areas.py", python("grep -q . && echo quick && echo slow && echo late"))
+    t.write("ci/setup.py", python(f"if [ -f slow-setup ]; then\n{slow(t, 'setup')}fi"))
+    body = (
         """if [ "$1" = --list ]; then printf '%s linux\\n' quick slow late; exit 0; fi
 if [ "$1" = slow ]; then
 if [ -f slow-area ]; then
@@ -105,8 +115,9 @@ if [ "$1" = late ]; then
 if [ ! -f slow-area ]; then
 """
         + slow(t, "late")
-        + "fi\nexit 1\nfi\n",
+        + "fi\nexit 1\nfi\n"
     )
+    t.write("ci/check.py", python(body))
     t.commit("areas")
     t.publish()
     t.write("slow-setup", "")
@@ -114,13 +125,13 @@ if [ ! -f slow-area ]; then
     t.commit("slow")
     done = t.hook("check", "all", env={"CHECK_LIMIT": "1"})
     t.assertNotEqual(done.code, 0)
-    t.matches(read(t.results), r"^fail .*ci/setup\.sh")
-    lists(t, "fail sh ci/check.sh slow")
-    lists(t, "pass sh ci/check.sh quick")
-    lists(t, "fail sh ci/check.sh late")
+    t.matches(read(t.results), r"^fail .*ci/setup\.py")
+    lists(t, "fail python3 ci/check.py slow")
+    lists(t, "pass python3 ci/check.py quick")
+    lists(t, "fail python3 ci/check.py late")
     t.assertNotIn("also fails on main", done.out)
-    t.assertIn("ci/setup.sh", done.err)
-    t.assertIn("ci/check.sh slow", done.err)
+    t.assertIn("ci/setup.py", done.err)
+    t.assertIn("ci/check.py slow", done.err)
     ended(t, "setup", "area", "late")
 
 
@@ -134,9 +145,9 @@ def area_base(t: Fixture, areas: str, check: str) -> None:
     The build changes side.txt.
     """
     t.pr_base()
-    t.write("ci/areas.sh", f"{areas}\n")
-    t.write("ci/setup.sh", ":\n")
-    t.write("ci/check.sh", f"{check}\n")
+    t.write("ci/areas.py", python(areas))
+    t.write("ci/setup.py", "")
+    t.write("ci/check.py", python(check))
     t.write("side.txt", "main\n")
     t.commit("areas")
     t.publish()
@@ -145,7 +156,7 @@ def area_base(t: Fixture, areas: str, check: str) -> None:
 
 
 def stub(t: Fixture, name: str, rest: str) -> str:
-    """Return a ci/check.sh that lists area `name` alone and logs "AREA SIDE"."""
+    """Return sh for a ci/check.py listing area `name` alone and logging "AREA SIDE"."""
     return f"""if [ "$1" = --list ]; then echo '{name} linux'; exit 0; fi
 printf '%s %s\\n' "$1" "$(cat side.txt)" >>'{t.tmp}/area.log'
 {rest}"""
@@ -196,15 +207,15 @@ def _(t: Fixture) -> None:
     t.assertNotEqual(done.code, 0)
     logged = sorted(lines(read(t.tmp / "area.log")))
     t.equal(logged, ["new build", "old build", "old main"])
-    lists(t, "fail sh ci/check.sh old")
-    lists(t, "fail sh ci/check.sh new")
+    lists(t, "fail python3 ci/check.py old")
+    lists(t, "fail python3 ci/check.py new")
     t.assertNotIn("also fails on main", done.text)
     # With no merge base, nothing reruns.
     main_fails(t)
     t.git("checkout", "-q", "--orphan", "alone")
     t.commit("alone")
     t.hook("check", "all")
-    lists(t, "fail sh ci/check.sh broken")
+    lists(t, "fail python3 ci/check.py broken")
 
 
 # It is CI's to judge on the pull request: the gate and stop move on to the review.
@@ -220,48 +231,73 @@ def _(t: Fixture) -> None:
 
 
 # Area scripts: the same failing tests, one in each output format (the last with another
-# reason), or with none the same failing line (continued, starting with a variable),
-# also fail on main; another line (in a loop, under an EXIT trap, with the same text)
-# fails, as does the same line where only main fails a test.
+# reason), or with none the same failing step (continued, starting with a variable),
+# also fail on main; another step (in a loop, in a with block, or the same command at
+# another line) fails, as does the same step where only main fails a test, and a script
+# that names no step.
 SCRIPTS = {
-    "same-tests": """echo 'test core::same_case ... FAILED'
+    "same-tests": """import lib
+
+lib.run(
+    "sh -c",
+    '''echo 'test core::same_case ... FAILED'
 echo '    not ok 3 - node same case'
 echo 'FAIL: test_same (tests.test_x.T.test_same)' >&2
 echo "FAIL hook same case: exit 1, stderr: $(cat side.txt)"
-exit 1
+exit 1''',
+)
 """,
-    "same-step": """g=grep
-grep -q . side.txt
-"${g}" -q never \\
-  side.txt
+    "same-step": """import lib
+
+GREP = "grep"
+lib.run("grep -q . side.txt")
+lib.run(
+    f"{GREP} -q never "
+    "side.txt"
+)
 """,
-    "other-step": """trap : EXIT
-for f in side.txt; do
-  grep -q main "${f}"
-  grep -q build "${f}"
-done
+    "other-step": """import tempfile
+
+import lib
+
+with tempfile.TemporaryDirectory():
+    for path in ("side.txt",):
+        lib.run("grep -q main", path)
+        lib.run("grep -q build", path)
 """,
-    "base-tests": """if grep -q main side.txt; then echo 'test base_only ... FAILED'; fi
-grep -q never side.txt
+    "base-tests": """import sys
+
+import lib
+
+if not lib.status("grep -q main side.txt"):
+    sys.stdout.write("test base_only ... FAILED\\n")
+lib.run("grep -q never side.txt")
 """,
-    "same-text": """if grep -q build side.txt; then
-  echo build
-  exit 1
-fi
-if grep -q main side.txt; then
-  echo main
-  exit 1
-fi
+    "same-text": """import lib
+
+if not lib.status("grep -q build side.txt"):
+    lib.run("false")
+if not lib.status("grep -q main side.txt"):
+    lib.run("false")
+""",
+    "no-step": """import sys
+
+sys.exit("side.txt: refused")
 """,
 }
 # A test the branch fails and the merge base does not, though that fails another.
-NEW_TEST = """echo 'test case_x ... FAILED'
+NEW_TEST = """import lib
+
+lib.run(
+    "sh -c",
+    '''echo 'test case_x ... FAILED'
 if grep -q build side.txt; then
   echo 'test case_y ... FAILED'
 else
   echo 'test case_z ... FAILED'
 fi
-exit 1
+exit 1''',
+)
 """
 
 
@@ -272,16 +308,13 @@ def script_base(t: Fixture, scripts: dict[str, str]) -> None:
     """
     t.pr_base()
     for name, text in scripts.items():
-        head = "#!/bin/sh\n# os: linux macos\nset -eu\n"
-        t.write(f"ci/check/{name}.sh", head + text)
+        t.write(f"ci/check/{name}.py", f"# Runs on: linux macos\n{text}")
+    for name in ("lib.py", "check.py", "fuzz-areas.txt"):
+        shutil.copy(ROOT / "ci" / name, t.proj / "ci" / name)
+    t.append(".gitignore", "__pycache__/\n")
     areas = " ".join(scripts)
-    t.write("ci/areas.sh", f"grep -q . && printf '%s\\n' {areas}\n")
-    t.write("ci/setup.sh", ":\n")
-    t.write(
-        "ci/check.sh",
-        f"if [ \"$1\" = --list ]; then printf '%s linux\\n' {areas}; exit 0; fi\n"
-        'exec sh "ci/check/$1.sh"\n',
-    )
+    t.write("ci/areas.py", python(f"grep -q . && printf '%s\\n' {areas}"))
+    t.write("ci/setup.py", "")
     t.write("side.txt", "main\n")
     t.commit("areas")
     t.publish()
@@ -290,7 +323,7 @@ def script_base(t: Fixture, scripts: dict[str, str]) -> None:
 
 def verdict(t: Fixture, result: str, area: str) -> str:
     """Return the line of the results that gives `area` that result."""
-    start = f"{result} sh ci/check.sh {area}"
+    start = f"{result} python3 ci/check.py {area}"
     found = [
         line
         for line in lines(read(t.results))
@@ -311,10 +344,11 @@ def _(t: Fixture) -> None:
     for name in ("core::same_case", "node same case", "test_same", "hook same case"):
         t.assertIn(name, same)
     step = verdict(t, "also fails on main:", "same-step")
-    t.assertIn("-q never side.txt", step)
-    for area in ("other-step", "base-tests", "same-text"):
+    line = r": ci/check/same-step\.py:\d+: exit 1: grep -q never side\.txt$"
+    t.assertRegex(step, line)
+    for area in ("other-step", "base-tests", "same-text", "no-step"):
         verdict(t, "fail", area)
-        excused = f"also fails on main: sh ci/check.sh {area}"
+        excused = f"also fails on main: python3 ci/check.py {area}"
         t.assertNotIn(excused, done.out)
         t.assertNotIn(excused, read(t.results))
 
@@ -344,25 +378,26 @@ def _(t: Fixture) -> None:
     lists(t, f"pass {line}")
     lists(t, f"pass {line} # inputs: in.txt")
     t.hook("check", "all")
-    t.assertNotIn("pass sh ci/check.sh again", lines(read(t.results)))
+    t.assertNotIn("pass python3 ci/check.py again", lines(read(t.results)))
     t.write(t.tmp / "again.ok", "")
     t.says(0, "", "check", "all")
-    lists(t, "pass sh ci/check.sh again")
+    lists(t, "pass python3 ci/check.py again")
 
 
 AREAS = """while IFS= read -r p; do
   case ${p} in
     a/*) echo a ;;
     b/*) echo b ;;
-    *.sh) echo shell ;;
+    *.rs) echo rust ;;
     *) printf 'a\\nb\\n' ;;
   esac
 done | sort -u
 """
+CLIPPY = "cargo clippy --locked -p demo"
 
 
-# An area that passed is not run or set up again, nor its script as a lint, while no
-# file changed since selects it; its pass counts.
+# An area that passed is not run or set up again, nor its script's lint of a changed
+# file, while no file changed since selects it; its pass counts.
 @case(
     "check all: keeps the pass of an area no changed file selects and allows the pull"
     " request",
@@ -370,31 +405,34 @@ done | sort -u
 def _(t: Fixture) -> None:
     t.pr_base()
     log = t.tmp / "area.log"
-    t.write("ci/areas.sh", AREAS)
-    t.write("ci/setup.sh", f"echo \"setup $*\" >>'{log}'\n")
-    t.write(
-        "ci/check.sh",
-        "if [ \"$1\" = --list ]; then printf '%s linux\\n' a b shell; exit 0; fi\n"
-        f"echo \"$1\" >>'{log}'\n",
+    t.write("ci/areas.py", python(AREAS))
+    t.write("ci/setup.py", python(f"echo \"setup $*\" >>'{log}'"))
+    body = (
+        "if [ \"$1\" = --list ]; then printf '%s linux\\n' a b rust; exit 0; fi\n"
+        f"echo \"$1\" >>'{log}'"
     )
-    t.write("ci/check/shell.sh", f"echo shell >>'{log}'\n")
+    t.write("ci/check.py", python(body))
+    script = f'# Runs on: linux macos\nimport lib\n\nlib.run("{CLIPPY}")\n'
+    t.write("ci/check/rust.py", script)
+    t.script(t.bin / "cargo", f"#!/bin/sh\necho \"cargo $*\" >>'{log}'\n")
+    t.write("s/Cargo.toml", '[package]\nname = "demo"\n')
     t.commit("areas")
     t.publish()
     t.write("a/f", "1\n")
     t.write("b/f", "1\n")
-    t.write("s/x.sh", ":\n")
+    t.write("s/x.rs", "fn a() {}\n")
     t.says(0, "", "check", "all")
-    t.assertIn("a", lines(read(log)))
-    t.assertIn("shell", lines(read(log)))
+    for line in ("a", "rust", CLIPPY):
+        t.assertIn(line, lines(read(log)))
     t.append("b/f", "2\n")
     log.unlink()
     t.says(0, "", "check", "all")
     t.lacks(read(log), r"\ba\b")
     t.assertIn("b", lines(read(log)))
-    t.assertNotIn("shell", lines(read(log)))
-    lists(t, "pass sh ci/check.sh a")
-    lists(t, "pass sh ci/check.sh b")
-    lists(t, "pass sh ci/check/shell.sh")
+    t.lacks(read(log), r"\b(rust|cargo)\b")
+    for area in ("a", "b", "rust"):
+        lists(t, f"pass python3 ci/check.py {area}")
+    lists(t, f"pass {CLIPPY}")
     t.bash(0, "", CREATE)
 
 

@@ -429,24 +429,20 @@ def _(t: Fixture) -> None:
 
 @case("check: names mypy and the changed file with a type error")
 def _(t: Fixture) -> None:
-    path = "ci/typed.py"
-    done = linted(t, path, '"""Doc."""\n\nX: int = "a"\n', commit=True)
-    names(t, done, "mypy", path, f"{path}:3: error:")
+    lint_base(t)
+    paths = ("ci/typed.py", "ci/check/typed.py")
+    for path in paths:
+        t.write(path, '"""Doc."""\n\nX: int = "a"\n')
+    t.commit("lint")
+    names(t, t.hook("check"), "mypy", *(f"{path}:3: error:" for path in paths))
     # The other two groups, in one run without mypy itself, so each fails at once.
     lint_base(t)
-    (t.proj / "ci" / "mypy.sh").unlink()
+    (t.proj / "ci" / "mypy.py").unlink()
     t.write("tests/corpus-generators/g.py", '"""Doc."""\n')
     t.write("bindings/python/tests/test_g.py", '"""Doc."""\n')
     t.hook("check")
-    lists(t, "fail sh ci/mypy.sh - tests/corpus-generators")
-    t.matches(read(t.results), r"^fail sh ci/mypy\.sh - .* bindings/python/tests ")
-
-
-@case("check: names shellcheck and the changed file with a shellcheck error")
-def _(t: Fixture) -> None:
-    path = "tools/unquoted.sh"
-    done = linted(t, path, "#!/bin/sh\necho $1\n")
-    names(t, done, "shellcheck", path, f"In {path} line 2:", "SC2086")
+    lists(t, "fail python3 ci/mypy.py - tests/corpus-generators")
+    t.matches(read(t.results), r"^fail python3 ci/mypy\.py - .* bindings/python/tests ")
 
 
 # Where CI is set, Prettier colors its output unless told not to.
@@ -455,28 +451,6 @@ def _(t: Fixture) -> None:
     path = "bindings/javascript/spacing.js"
     done = linted(t, path, "const a = {b:1}\n", env={"CI": "true"})
     names(t, done, "prettier", path, f"[warn] {path}")
-
-
-# As in the shell area; ci/licenses.sh unchanged, ruff.sh does not run.
-@case("check: passes a changed shell file sourcing an unchanged one")
-def _(t: Fixture) -> None:
-    text = "#!/bin/sh\n# shellcheck source=ci/lib.sh\n. ci/lib.sh\n"
-    done = linted(t, "tools/sources.sh", text)
-    t.assertEqual(done.code, 0, done.text)
-    t.assertNotIn("ci/check/ruff.sh", read(t.results))
-
-
-# As the ruff area checks it: an import not at the top (E402).
-@case("check: names ruff and the Python of a changed ci/licenses.sh")
-def _(t: Fixture) -> None:
-    lint_base(t)
-    path = t.proj / "ci" / "licenses.sh"
-    text = read(path)
-    t.matches(text, "^PY$")
-    t.write(path, re.sub("(?m)^PY$", "import os\nPY", text))
-    done = t.hook("check")
-    t.assertNotEqual(done.code, 0)
-    t.assertIn("ci/licenses.py", done.text)
 
 
 # Rust lints, with a stub cargo: it logs its arguments to cargo.log and, where each line

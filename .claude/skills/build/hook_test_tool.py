@@ -16,6 +16,7 @@ from hook_test_base import (
     compact,
     kill_group,
     lines,
+    python,
     read,
 )
 
@@ -272,19 +273,18 @@ def _(t: Fixture) -> None:
 
 
 # An area `check all` found failing keeps the pull request closed until it passes.
-# On main, areas.sh selects a and b for any path; area a passes, b only with area.ok;
-# setup.sh logs its areas, check.sh each area and BASE.
+# On main, areas.py selects a and b for any path; area a passes, b only with area.ok;
+# setup.py logs its areas, check.py each area and BASE.
 @case("tool: gh pr create refused after a check all failing a selected area")
 def _(t: Fixture) -> None:
     t.pr_base()
     log = t.tmp / "area.log"
-    t.write("ci/areas.sh", "grep -q . && echo a && echo b\n")
-    t.write("ci/setup.sh", f"echo \"setup $*\" >>'{log}'\n")
+    t.write("ci/areas.py", python("grep -q . && echo a && echo b"))
+    t.write("ci/setup.py", python(f"echo \"setup $*\" >>'{log}'"))
     t.write(
-        "ci/check.sh",
-        f"""printf '%s %s\\n' "$1" "${{BASE:-}}" >>"{log}"
-[ "$1" = a ] || [ -f "{t.tmp}/area.ok" ]
-""",
+        "ci/check.py",
+        python(f"""printf '%s %s\\n' "$1" "${{BASE:-}}" >>"{log}"
+[ "$1" = a ] || [ -f "{t.tmp}/area.ok" ]"""),
     )
     t.commit("areas")
     t.publish()
@@ -387,7 +387,7 @@ TEXT = (
     'git commit -m "No rm -f *.o, gh pr merge, gh pr create or hook.py prompt"',
     "git commit -qm 'Run cd core' && rm -f .claude/build/x",
     """grep -rn 'rm -f "$tmp"' .claude | head -5""",
-    "git commit -qm 'gh pr merge'; sh ci/check.sh",
+    "git commit -qm 'gh pr merge'; sh tests/run.sh",
     r'git commit -m "say \"gh pr merge\""',
     "cat > f <<-'EOF'\n\tgh pr merge 1\n\tEOF",
     "echo 'gh pr merge 1' | grep --count x",

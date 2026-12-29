@@ -34,15 +34,15 @@ An older compiler fails: `starlightpdf@0.1.0 requires rustc 1.100.1`.
 
 ## JavaScript
 
-Build the npm package in a clone, with `rustup` and Node.js 24 with npm installed, then install the tarball into your project.
+Build the npm package in a clone, with `rustup`, Python 3.11 or newer and Node.js 24 with npm installed, then install the tarball into your project.
 
 ```sh
-sh ci/setup.sh javascript
-sh ci/javascript-package.sh
+python3 ci/setup.py javascript
+python3 ci/javascript-package.py
 npm install /path/to/StarlightPDF/target/javascript/starlightpdf-0.1.0.tgz
 ```
 
-`ci/setup.sh javascript` installs the pinned Rust toolchain, the `wasm32-unknown-unknown` target, `wasm-bindgen` and TypeScript; the build also runs Python 3.11 or newer. The package is ESM only and ships prebuilt WebAssembly, so its users need no Rust.
+`ci/setup.py javascript` installs the pinned Rust toolchain, the `wasm32-unknown-unknown` target, `wasm-bindgen` and TypeScript. The package is ESM only and ships prebuilt WebAssembly, so its users need no Rust.
 
 ## Python
 

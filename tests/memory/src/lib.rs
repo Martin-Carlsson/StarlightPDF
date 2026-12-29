@@ -280,7 +280,7 @@ where
         MEASURER
             .compare_exchange(0, me, Ordering::SeqCst, Ordering::SeqCst)
             .is_ok(),
-        "measurements overlap: run memory tests with ci/memory-tests.sh"
+        "measurements overlap: run memory tests with ci/memory-tests.py"
     );
     FIRST.store(NEXT.load(Ordering::SeqCst), Ordering::SeqCst);
     for counter in [&HELD, &TOP, &TOTAL] {

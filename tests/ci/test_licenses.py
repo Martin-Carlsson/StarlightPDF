@@ -1,4 +1,4 @@
-"""Runs `sh ci/licenses.sh` on copies of the repository.
+"""Runs `python3 ci/licenses.py` on copies of the repository.
 
 REUSE 3.3, "License Files" and "REUSE.toml".
 """
@@ -156,7 +156,7 @@ FROM_ADOBE: dict[str, Callable[[pathlib.Path], object]] = {
 
 
 def check(mutate: Callable[[pathlib.Path], object] | None = None) -> int:
-    """Return the exit code of ci/licenses.sh on a copy changed by `mutate`."""
+    """Return the exit code of ci/licenses.py on a copy changed by `mutate`."""
     files = (
         subprocess.run(
             ["git", "ls-files", "-z", "-co", "--exclude-standard"],
@@ -177,9 +177,9 @@ def check(mutate: Callable[[pathlib.Path], object] | None = None) -> int:
         if mutate:
             mutate(root)
         return subprocess.run(
-            ["sh", "ci/licenses.sh"],
+            [sys.executable, "ci/licenses.py"],
             cwd=root,
-            env={**ENV, "PY": sys.executable},
+            env=ENV,
             capture_output=True,
             check=False,
         ).returncode
