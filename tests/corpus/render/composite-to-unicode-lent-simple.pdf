@@ -16,10 +16,10 @@ stream
 endstream
 endobj
 5 0 obj
-<< /Type /Font /Subtype /Type1 /BaseFont /SLSerif /FirstChar 65 /LastChar 73 /Widths [1000 1000 1000 1000 1000 1000 1000 1000 1000] /Encoding << /Differences [65 /Scedilla /scedilla /Idot /Gcaron /gcaron /IJ /ij /lira /prescription] >> /FontDescriptor 6 0 R >>
+<< /Type /Font /Subtype /Type1 /BaseFont /SLSerif /FirstChar 65 /LastChar 73 /Widths [1000 1000 1000 1000 1000 1000 1000 1000 1000] /Encoding << /Differences [65 /alpha /Omega /aleph /summation /lozenge /a20 /a35 /a71 /a73] >> /FontDescriptor 6 0 R >>
 endobj
 6 0 obj
-<< /Type /FontDescriptor /FontName /SLSerif /Flags 262145 /FontBBox [0 0 1000 1000] /ItalicAngle 0 /Ascent 800 /Descent 0 /CapHeight 800 /StemV 80 >>
+<< /Type /FontDescriptor /FontName /SLSerif /Flags 6 /FontBBox [0 0 1000 1000] /ItalicAngle 0 /Ascent 800 /Descent 0 /CapHeight 800 /StemV 80 >>
 endobj
 xref
 0 7
@@ -29,9 +29,9 @@ xref
 0000000121 00000 n 
 0000000246 00000 n 
 0000000381 00000 n 
-0000000657 00000 n 
+0000000648 00000 n 
 trailer
 << /Size 7 /Root 1 0 R /ID [<000102030405060708090a0b0c0d0e0f> <000102030405060708090a0b0c0d0e0f>] >>
 startxref
-822
+808
 %%EOF

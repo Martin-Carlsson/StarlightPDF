@@ -726,14 +726,14 @@ redact_bytes	tests/corpus/redact/pages-count-low.pdf	cancel=100	read=text	bytes=
 redact_file	tests/corpus/redact/pages-count-low.pdf	cancel=100	read=text	bytes=434f554e54534543524554	absent
 # Text in a simple font not embedded is removed, its glyphs placed by Widths or, without them, by the standard font's
 #   bundled face: Times-Roman of Widths 1000; Helvetica under a subset tag (9.9.2), 20 wide and 100 high from 20, 50. Each
-#   glyph's box reaches the face's FontBBox, whose top, 945, is 55.5 from the page's top: a mark 50 to 56 from it, over
+#   glyph's box reaches the face's FontBBox, whose top, 878, is 62.2 from the page's top: a mark 57 to 63 from it, over
 #   no outline, takes SECRET, its T to 101.12, but not KEEP (12.5.6.23, 9.6.2.2).
 redact_bytes	tests/corpus/redact/standard-not-embedded.pdf	marks=0@15,90,60,30	read=text	bytes=534543524554	absent
 redact_file	tests/corpus/redact/standard-not-embedded.pdf	marks=0@15,90,60,30	read=text	bytes=534543524554	absent
 redact_bytes	tests/corpus/redact/standard-not-embedded.pdf	marks=0@15,90,60,30	read=text	bytes=4b454550	present
-redact_bytes	tests/corpus/redact/standard-face-bbox.pdf	marks=0@15,50,85,6	strict	read=text	bytes=534543524554	absent
-redact_bytes	tests/corpus/redact/standard-face-bbox.pdf	marks=0@15,50,85,6	strict	read=text	bytes=544b454550	absent
-redact_bytes	tests/corpus/redact/standard-face-bbox.pdf	marks=0@15,50,85,6	strict	read=text	bytes=4b454550	present
+redact_bytes	tests/corpus/redact/standard-face-bbox.pdf	marks=0@15,57,85,6	strict	read=text	bytes=534543524554	absent
+redact_bytes	tests/corpus/redact/standard-face-bbox.pdf	marks=0@15,57,85,6	strict	read=text	bytes=544b454550	absent
+redact_bytes	tests/corpus/redact/standard-face-bbox.pdf	marks=0@15,57,85,6	strict	read=text	bytes=4b454550	present
 # A glyph the face lacks, Ccaron, has no width there, so where the text after it lies is not known (9.6.2.2).
 redact_bytes	tests/corpus/redact/standard-missing-glyph.pdf	marks=0@15,101,81,29	read=ok	Unsupported
 # Text of glyphs its bundled face lacks, placed by Widths, redacts without failing: alpha, afii10017, Ccaron; a symbolic
@@ -778,7 +778,7 @@ redact_bytes	tests/corpus/render/text-cff-private-cut.pdf	marks=0@68.5,42,1.4,8	
 redact_bytes	tests/corpus/render/text-cff-private-cut.pdf	marks=0@100,42,20,8	read=render	index=0	200x100 60,52=ff0000 52,44=ff0000 67,59=ff0000
 redact_bytes	tests/corpus/render/text-truetype-loca-descending.pdf	marks=0@68.5,42,1.4,8	read=render	index=0	200x100 60,52=ffffff 52,44=ffffff 67,59=ffffff
 redact_bytes	tests/corpus/render/text-truetype-loca-descending.pdf	marks=0@100,42,20,8	read=render	index=0	200x100 60,52=ff0000 52,44=ff0000 67,59=ff0000
-#   The bundled A (9.8.2), by Helvetica's box 14 0 654 718, inks some of pixels 51,59 (x 50 to 100, y 0 to 50 of its
+#   The bundled A (9.8.2), by Helvetica's box 2 0 665 688, inks some of pixels 51,59 (x 50 to 100, y 0 to 50 of its
 #   units: the left leg), 62,59 (600 to 650: the right) and 56,46 (300 to 350, 650 to 700: the apex): ~127 from
 #   ff7f7f admits any ink but no white.
 redact_bytes	tests/corpus/render/text-cff-real-charstrings.pdf	marks=0@68.5,42,1.4,8	read=render	index=0	200x100 51,59=ffffff 62,59=ffffff 56,46=ffffff
@@ -812,13 +812,13 @@ redact_bytes	tests/corpus/render/widths-absent-embedded.pdf	marks=0@5,45,90,30	r
 redact_bytes	tests/corpus/render/widths-absent-flags-unreadable.pdf	marks=0@5,45,90,30	read=ok	Unsupported
 redact_bytes	tests/corpus/render/composite-to-unicode.pdf	marks=0@5,45,90,30	read=ok	Unsupported
 redact_bytes	tests/corpus/render/composite-to-unicode-undrawn.pdf	marks=0@5,45,90,30	read=ok	Unsupported
-redact_bytes	tests/corpus/render/composite-to-unicode-fixed.pdf	marks=0@5,45,90,30	read=ok	Unsupported
+redact_bytes	tests/corpus/render/composite-to-unicode-lent.pdf	marks=0@5,45,90,30	read=ok	Unsupported
 redact_bytes	tests/corpus/render/predefined-cmap-lost.pdf	marks=0@5,45,90,30	read=ok	Unsupported
 #   A composite font whose program cannot be used is placed by W: a mark over a corner of its first code's box, no outline,
 #   takes it (12.5.6.23, 9.9), as in a simple font not embedded.
 redact_bytes	tests/corpus/render/composite-to-unicode-unusable.pdf	marks=0@10,60,2,4	read=text	bytes=000300030003	absent
 redact_bytes	tests/corpus/render/composite-to-unicode-simple.pdf	marks=0@10,60,2,4	read=text	bytes=414141	absent
-redact_bytes	tests/corpus/render/composite-to-unicode-fixed-simple.pdf	marks=0@5,45,90,30	read=text	bytes=41424344	absent
+redact_bytes	tests/corpus/render/composite-to-unicode-lent-simple.pdf	marks=0@5,45,90,30	read=text	bytes=41424344	absent
 #   An embedded font without Encoding by Widths (9.6.5).
 redact_bytes	tests/corpus/render/text-own-encoding-type1.pdf	marks=0@5,45,90,30	read=text	bytes=014102	absent
 redact_bytes	tests/corpus/render/text-own-encoding-differences.pdf	marks=0@5,45,90,30	read=text	bytes=0141	absent

@@ -834,6 +834,7 @@ const fn leading(operator: u8, count: usize) -> Result<Option<bool>, Fault> {
     match operator {
         10 | 11 | 29 => Ok(None),
         1 | 3 | 14 | 18..=21 | 23 => Ok(Some(count & 1 == 1)),
+        4 | 22 => Ok(Some(count & 1 == 0)),
         _ => Err(Fault::Broken),
     }
 }

@@ -482,25 +482,25 @@ pub(super) fn named(
         .collect())
 }
 
-/// The faces searched for a glyph `face` lacks: the families in its style, then Symbol and Dingbats.
-fn others(face: Face) -> impl Iterator<Item = Face> {
-    let family = match face {
-        Face::Dingbats | Face::Fixed | Face::Sans | Face::Serif | Face::Symbol => {
-            [Face::Sans, Face::Serif, Face::Fixed]
-        }
-        Face::FixedBold | Face::SansBold | Face::SerifBold => {
-            [Face::SansBold, Face::SerifBold, Face::FixedBold]
-        }
-        Face::FixedBoldItalic | Face::SansBoldItalic | Face::SerifBoldItalic => [
-            Face::SansBoldItalic,
-            Face::SerifBoldItalic,
-            Face::FixedBoldItalic,
-        ],
-        Face::FixedItalic | Face::SansItalic | Face::SerifItalic => {
-            [Face::SansItalic, Face::SerifItalic, Face::FixedItalic]
-        }
-    };
-    family.into_iter().chain([Face::Symbol, Face::Dingbats])
+/// The faces searched for a glyph `face` lacks: Symbol and Dingbats, the Latin faces all holding the
+/// same; for either of those, the sans serif face and the other.
+const fn others(face: Face) -> [Face; 2] {
+    match face {
+        Face::Dingbats => [Face::Sans, Face::Symbol],
+        Face::Symbol => [Face::Sans, Face::Dingbats],
+        Face::Fixed
+        | Face::FixedBold
+        | Face::FixedBoldItalic
+        | Face::FixedItalic
+        | Face::Sans
+        | Face::SansBold
+        | Face::SansBoldItalic
+        | Face::SansItalic
+        | Face::Serif
+        | Face::SerifBold
+        | Face::SerifBoldItalic
+        | Face::SerifItalic => [Face::Symbol, Face::Dingbats],
+    }
 }
 
 /// The fallback face of a font fixed pitch, serif, italic and bold as `style` gives (9.8.2).

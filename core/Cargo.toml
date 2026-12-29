@@ -3,7 +3,7 @@ name = "starlightpdf"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license = "Apache-2.0 AND Unicode-3.0 AND BSD-3-Clause"
+license = "Apache-2.0 AND Unicode-3.0"
 description.workspace = true
 repository.workspace = true
 keywords.workspace = true
@@ -26,7 +26,7 @@ regex = { version = "=1.13.2", default-features = false, features = ["unicode"] 
 
 # ci/notices.py: the starts of the THIRD-PARTY-NOTICES.txt sections only this feature bundles.
 [package.metadata.notices]
-rendering = ["Foxit fonts", "Unicode Character Database 16.0, Scripts.txt"]
+rendering = ["Fallback fonts", "Unicode Character Database 16.0, Scripts.txt"]
 
 [lints]
 workspace = true

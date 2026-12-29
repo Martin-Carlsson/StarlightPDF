@@ -181,11 +181,11 @@ it("site notices give the version, licence text and NOTICE of each served npm pa
   }
 });
 
-it("the notices list the rendering decoders and the Foxit fonts", { timeout: LIMIT }, async () => {
+it("the notices list the rendering decoders and the fallback fonts", { timeout: LIMIT }, async () => {
   const notices = await servedNotices();
   assert.ok(STD.test(notices), "the notices have no line starting `Rust standard library `");
   const lines = notices.split("\n");
-  for (const start of ["hayro-ccitt ", "hayro-jbig2 ", "hayro-jpeg2000 ", "Foxit fonts, "]) {
+  for (const start of ["hayro-ccitt ", "hayro-jbig2 ", "hayro-jpeg2000 ", "Fallback fonts, "]) {
     assert.ok(
       lines.some((line) => line.startsWith(start)),
       `the notices have no line starting "${start}"`,

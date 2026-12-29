@@ -237,3 +237,7 @@ pathspec==1.1.1 \
     --hash=sha256:a00ce642f577bf7f473932318056212bc4f8bfdf53128c78bbd5af0b9b20b189
 typing-extensions==4.16.0 \
     --hash=sha256:481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8
+# fontTools (MIT): the standard font library; ci/bundled_data.py makes the fallback fonts with it. The last version with a
+# license classifier and no known advisory.
+fonttools==4.28.1 \
+    --hash=sha256:68071406009e7ef6a5fdcd85d95975cd6963867bb226f2b786bfffe15d1959ef

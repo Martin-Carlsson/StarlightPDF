@@ -2,7 +2,7 @@
 # replace_text as replace_text.tsv says. An empty replacement removes each match
 replace_text	-	text=Draft	font=Courier	font_size=10	replace	query=Draft	replacement=	read=blocks	unit=Line	1 none
 # Courier, 6 wide a character in 10 points: from the middle of a word, twice
-replace_text	-	text=redraft draft	font=Courier	font_size=10	replace	query=ra	replacement=	read=blocks	unit=Line	2 U+0072+U+0065+U+0064+U+0066+U+0074+U+0020+U+0064+U+0066+U+0074 0 0 54 10.52
+replace_text	-	text=redraft draft	font=Courier	font_size=10	replace	query=ra	replacement=	read=blocks	unit=Line	2 U+0072+U+0065+U+0064+U+0066+U+0074+U+0020+U+0064+U+0066+U+0074 0 0 54 10.54
 # edit_text.tsv describes fox.pdf. With its space, The brown fox is 59 of 67 wide, without 62; jumps, 24, does not fit either
 replace_text	tests/corpus/edit/fox.pdf	query=quick 	replacement=	read=blocks	unit=Line	2 U+0054+U+0068+U+0065+U+0020+U+0062+U+0072+U+006F+U+0077+U+006E+U+0020+U+0066+U+006F+U+0078 20 22 59 10;U+006A+U+0075+U+006D+U+0070+U+0073 20 34 24 10;U+0054+U+0068+U+0065+U+0020+U+0062+U+0072+U+006F+U+0077+U+006E+U+0020+U+0066+U+006F+U+0078 20 72 59 10;U+006A+U+0075+U+006D+U+0070+U+0073 20 84 24 10
 replace_text	tests/corpus/edit/fox.pdf	query=quick	replacement=	read=blocks	unit=Line	2 U+0054+U+0068+U+0065+U+0020+U+0062+U+0072+U+006F+U+0077+U+006E+U+0020+U+0066+U+006F+U+0078 20 22 62 10;U+006A+U+0075+U+006D+U+0070+U+0073 20 34 24 10;U+0054+U+0068+U+0065+U+0020+U+0062+U+0072+U+006F+U+0077+U+006E+U+0020+U+0066+U+006F+U+0078 20 72 62 10;U+006A+U+0075+U+006D+U+0070+U+0073 20 84 24 10

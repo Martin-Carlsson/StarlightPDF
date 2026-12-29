@@ -2,14 +2,14 @@
 # replace_text as replace_text.tsv says. The matches are those of search, but one over several lines is one
 # Courier, 6 wide a character in 10 points. Without regard to case, Draft, draft and the end of redraft match; case_sensitive leaves out
 #   the first, whole_words the last. In a regular expression . is any character; else it is a full stop
-replace_text	-	text=Draft draft redraft	font=Courier	font_size=10	replace	query=draft	replacement=X	read=blocks	unit=Line	3 U+0058+U+0020+U+0058+U+0020+U+0072+U+0065+U+0058 0 0 42 10.52
-replace_text	-	text=Draft draft redraft	font=Courier	font_size=10	replace	query=draft	replacement=X	case_sensitive	read=blocks	unit=Line	2 U+0044+U+0072+U+0061+U+0066+U+0074+U+0020+U+0058+U+0020+U+0072+U+0065+U+0058 0 0 66 10.52
-replace_text	-	text=Draft draft redraft	font=Courier	font_size=10	replace	query=draft	replacement=X	whole_words	read=blocks	unit=Line	2 U+0058+U+0020+U+0058+U+0020+U+0072+U+0065+U+0064+U+0072+U+0061+U+0066+U+0074 0 0 66 10.52
-replace_text	-	text=Draft draft redraft	font=Courier	font_size=10	replace	query=draft	replacement=X	case_sensitive	whole_words	read=blocks	unit=Line	1 U+0044+U+0072+U+0061+U+0066+U+0074+U+0020+U+0058+U+0020+U+0072+U+0065+U+0064+U+0072+U+0061+U+0066+U+0074 0 0 90 10.52
-replace_text	-	text=Draft draft redraft	font=Courier	font_size=10	replace	query=d.a	replacement=X	regex	read=blocks	unit=Line	3 U+0058+U+0066+U+0074+U+0020+U+0058+U+0066+U+0074+U+0020+U+0072+U+0065+U+0058+U+0066+U+0074 0 0 78 10.52
+replace_text	-	text=Draft draft redraft	font=Courier	font_size=10	replace	query=draft	replacement=X	read=blocks	unit=Line	3 U+0058+U+0020+U+0058+U+0020+U+0072+U+0065+U+0058 0 0 42 10.54
+replace_text	-	text=Draft draft redraft	font=Courier	font_size=10	replace	query=draft	replacement=X	case_sensitive	read=blocks	unit=Line	2 U+0044+U+0072+U+0061+U+0066+U+0074+U+0020+U+0058+U+0020+U+0072+U+0065+U+0058 0 0 66 10.54
+replace_text	-	text=Draft draft redraft	font=Courier	font_size=10	replace	query=draft	replacement=X	whole_words	read=blocks	unit=Line	2 U+0058+U+0020+U+0058+U+0020+U+0072+U+0065+U+0064+U+0072+U+0061+U+0066+U+0074 0 0 66 10.54
+replace_text	-	text=Draft draft redraft	font=Courier	font_size=10	replace	query=draft	replacement=X	case_sensitive	whole_words	read=blocks	unit=Line	1 U+0044+U+0072+U+0061+U+0066+U+0074+U+0020+U+0058+U+0020+U+0072+U+0065+U+0064+U+0072+U+0061+U+0066+U+0074 0 0 90 10.54
+replace_text	-	text=Draft draft redraft	font=Courier	font_size=10	replace	query=d.a	replacement=X	regex	read=blocks	unit=Line	3 U+0058+U+0066+U+0074+U+0020+U+0058+U+0066+U+0074+U+0020+U+0072+U+0065+U+0058+U+0066+U+0074 0 0 78 10.54
 replace_text	-	text=Draft draft redraft	font=Courier	font_size=10	replace	query=d.a	replacement=X	0
 # Matches do not overlap
-replace_text	-	text=aaaaa	font=Courier	font_size=10	replace	query=aa	replacement=b	read=blocks	unit=Line	2 U+0062+U+0062+U+0061 0 0 18 10.52
+replace_text	-	text=aaaaa	font=Courier	font_size=10	replace	query=aa	replacement=b	read=blocks	unit=Line	2 U+0062+U+0062+U+0061 0 0 18 10.54
 # search.tsv describes ada.pdf, 5 a character: UAX #15, NFKC composes E and U+0301 to its second word
 replace_text	tests/corpus/search/ada.pdf	query=E\u0301	replacement=d	case_sensitive	read=blocks	unit=Line	1 U+0041+U+0064+U+0061+U+0020+U+0064 20 92 25 10
 # Every drawing of a form counts (ISO 32000-2:2020, 8.10): edit_shared.tsv has fox, 13 wide in 10 points, six times on page 0 and once on

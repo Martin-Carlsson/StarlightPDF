@@ -1,9 +1,9 @@
 # operation	arguments	expected
 # draw_text as draw_font_glyphs.tsv says, edit_text as edit_text.tsv does. The fonts are made by tests/corpus-generators/shape.py
 # ISO 32000-2:2020, 9.6.2.2: Helvetica, a standard font, is not shaped, though an added font would be: f, i, A and V are 2.78,
-#   2.22, 6.67 and 6.67 wide at size 10, their boxes 11.7 high (draw_text.tsv)
-draw_text	-	add=tests/corpus/shape/liga.ttf,tests/corpus/shape/kern.ttf	text=fiAV	font_size=10	x=10	y=50	read=blocks	U+0066 10 50 2.78 11.7;U+0069 12.78 50 2.22 11.7;U+0041 15 50 6.67 11.7;U+0056 21.67 50 6.67 11.7
-edit_text	-	text=H	font_size=10	x=10	y=50	edit	x=10	y=50	width=7.22	height=11.7	text=fiAV	font=Helvetica	read=blocks	unit=Character	U+0066 10 50 2.78 11.7;U+0069 12.78 50 2.22 11.7;U+0041 15 50 6.67 11.7;U+0056 21.67 50 6.67 11.7
+#   2.22, 6.67 and 6.67 wide at size 10, their boxes 10.9 high (draw_text.tsv)
+draw_text	-	add=tests/corpus/shape/liga.ttf,tests/corpus/shape/kern.ttf	text=fiAV	font_size=10	x=10	y=50	read=blocks	U+0066 10 50 2.78 10.9;U+0069 12.78 50 2.22 10.9;U+0041 15 50 6.67 10.9;U+0056 21.67 50 6.67 10.9
+edit_text	-	text=H	font_size=10	x=10	y=50	edit	x=10	y=50	width=7.22	height=10.9	text=fiAV	font=Helvetica	read=blocks	unit=Character	U+0066 10 50 2.78 10.9;U+0069 12.78 50 2.22 10.9;U+0041 15 50 6.67 10.9;U+0056 21.67 50 6.67 10.9
 # Nor is the font a PDF holds, SLLiga-Regular, drawn with f and i apart: they are 3 and 2 wide, and stay so once the space between
 #   them, 2.5, is gone
 edit_text	-	add=tests/corpus/shape/liga.ttf	text=f i	font=SLLiga-Regular	font_size=10	x=10	y=50	edit	x=10	y=50	width=7.5	height=10	text=fi	read=blocks	unit=Character	U+0066 10 50 3 10;U+0069 13 50 2 10

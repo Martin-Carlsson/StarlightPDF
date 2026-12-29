@@ -27,10 +27,10 @@ blocks_file	tests/corpus/blocks/angle.pdf	index=0	unit=Character	U+0041 93.6 91.
 #   3 below the baseline to 7 above, top 107.
 blocks_bytes	tests/corpus/blocks/extent-descriptor.pdf	index=0	unit=Character	U+0041 20 93 5 10;U+0041 25 93 5 10
 blocks_file	tests/corpus/blocks/extent-descriptor.pdf	index=0	unit=Character	U+0041 20 93 5 10;U+0041 25 93 5 10
-# ISO 32000-2:2020, 9.6.2.2, 9.8: Helvetica without a descriptor takes its bundled face's FontBBox, [-166 -225 1000 945]
-#   read from the face: from 2.25 below to 9.45 above, 11.7 high, top 109.45.
-blocks_bytes	tests/corpus/blocks/extent-standard.pdf	index=0	unit=Character	U+0041 20 90.55 5 11.7
-blocks_file	tests/corpus/blocks/extent-standard.pdf	index=0	unit=Character	U+0041 20 90.55 5 11.7
+# ISO 32000-2:2020, 9.6.2.2, 9.8: Helvetica without a descriptor takes its bundled face's FontBBox, [-203 -212 1000 878]
+#   read from the face: from 2.12 below to 8.78 above, 10.9 high, top 108.78.
+blocks_bytes	tests/corpus/blocks/extent-standard.pdf	index=0	unit=Character	U+0041 20 91.22 5 10.9
+blocks_file	tests/corpus/blocks/extent-standard.pdf	index=0	unit=Character	U+0041 20 91.22 5 10.9
 # ISO 32000-2:2020, 9.6.4: a Type 3 font's FontBBox [0 -10 100 90] through FontMatrix 0.01 spans -0.1 to 0.9 em, so
 #   1 below to 9 above, top 109; its width 50 is 0.5 em.
 blocks_bytes	tests/corpus/blocks/extent-type3.pdf	index=0	unit=Character	U+0041 20 91 5 10
@@ -61,10 +61,10 @@ blocks_file	tests/corpus/blocks/modes.pdf	index=0	unit=Character	U+0041 20 92 5 
 blocks_bytes	tests/corpus/render/output-blank.pdf	index=0	unit=Character	none
 blocks_file	tests/corpus/render/output-blank.pdf	index=0	unit=Character	none
 # ISO 32000-2:2020, 9.6.2.2: without Widths, a glyph Helvetica lacks advances 0, so its box has no width: Ccaron at size
-#   40 from 10, 30, the face's FontBBox from 9 below to 37.8 above; a tab between A and B, 667 wide, at size 20 from 10,
-#   50, 4.5 below to 18.9 above. Annex D names neither, so neither has a character (9.10.2). Strict fails.
-blocks_bytes	tests/corpus/render/fallback-missing-glyph.pdf	index=0	unit=Character	U+FFFD 10 32.2 0 46.8
-blocks_file	tests/corpus/render/fallback-missing-glyph.pdf	index=0	unit=Character	U+FFFD 10 32.2 0 46.8
+#   40 from 10, 30, the face's FontBBox from 8.48 below to 35.12 above; a tab between A and B, 667 wide, at size 20 from 10,
+#   50, 4.24 below to 17.56 above. Annex D names neither, so neither has a character (9.10.2). Strict fails.
+blocks_bytes	tests/corpus/render/fallback-missing-glyph.pdf	index=0	unit=Character	U+FFFD 10 34.88 0 43.6
+blocks_file	tests/corpus/render/fallback-missing-glyph.pdf	index=0	unit=Character	U+FFFD 10 34.88 0 43.6
 blocks_bytes	tests/corpus/render/fallback-missing-glyph.pdf	strict	index=0	unit=Character	Unsupported
 blocks_file	tests/corpus/render/fallback-missing-glyph.pdf	strict	index=0	unit=Character	Unsupported
 blocks_bytes	tests/corpus/render/fallback-missing-glyph.pdf	strict	index=0	unit=Column	Unsupported
@@ -75,8 +75,8 @@ blocks_bytes	tests/corpus/render/fallback-missing-glyph.pdf	strict	index=0	unit=
 blocks_file	tests/corpus/render/fallback-missing-glyph.pdf	strict	index=0	unit=Paragraph	Unsupported
 blocks_bytes	tests/corpus/render/fallback-missing-glyph.pdf	strict	index=0	unit=Word	Unsupported
 blocks_file	tests/corpus/render/fallback-missing-glyph.pdf	strict	index=0	unit=Word	Unsupported
-blocks_bytes	tests/corpus/render/widths-standard-tab.pdf	index=0	unit=Character	U+0041 10 31.1 13.34 23.4;U+FFFD 23.34 31.1 0 23.4;U+0042 23.34 31.1 13.34 23.4
-blocks_file	tests/corpus/render/widths-standard-tab.pdf	index=0	unit=Character	U+0041 10 31.1 13.34 23.4;U+FFFD 23.34 31.1 0 23.4;U+0042 23.34 31.1 13.34 23.4
+blocks_bytes	tests/corpus/render/widths-standard-tab.pdf	index=0	unit=Character	U+0041 10 32.44 13.34 21.8;U+FFFD 23.34 32.44 0 21.8;U+0042 23.34 32.44 13.34 21.8
+blocks_file	tests/corpus/render/widths-standard-tab.pdf	index=0	unit=Character	U+0041 10 32.44 13.34 21.8;U+FFFD 23.34 32.44 0 21.8;U+0042 23.34 32.44 13.34 21.8
 blocks_bytes	tests/corpus/render/widths-standard-tab.pdf	strict	index=0	unit=Character	Unsupported
 blocks_file	tests/corpus/render/widths-standard-tab.pdf	strict	index=0	unit=Character	Unsupported
 blocks_bytes	tests/corpus/render/widths-standard-tab.pdf	strict	index=0	unit=Column	Unsupported
@@ -113,9 +113,9 @@ blocks_bytes	tests/corpus/render/widths-absent-arialmt.pdf	strict	index=0	unit=P
 blocks_file	tests/corpus/render/widths-absent-arialmt.pdf	strict	index=0	unit=Paragraph	Unsupported
 blocks_bytes	tests/corpus/render/widths-absent-arialmt.pdf	strict	index=0	unit=Word	Unsupported
 blocks_file	tests/corpus/render/widths-absent-arialmt.pdf	strict	index=0	unit=Word	Unsupported
-#   Symbol's alpha 631 wide, Ccaron, which no face holds, 0, and I 278.
-blocks_bytes	tests/corpus/render/widths-absent-lent.pdf	index=0	unit=Character	U+03B1 10 50 12.62 0;U+FFFD 22.62 50 0 0;U+0049 22.62 50 5.56 0
-blocks_file	tests/corpus/render/widths-absent-lent.pdf	index=0	unit=Character	U+03B1 10 50 12.62 0;U+FFFD 22.62 50 0 0;U+0049 22.62 50 5.56 0
+#   Symbol's alpha 611 wide, Ccaron, which no face holds, 0, and I 278.
+blocks_bytes	tests/corpus/render/widths-absent-lent.pdf	index=0	unit=Character	U+03B1 10 50 12.22 0;U+FFFD 22.22 50 0 0;U+0049 22.22 50 5.56 0
+blocks_file	tests/corpus/render/widths-absent-lent.pdf	index=0	unit=Character	U+03B1 10 50 12.22 0;U+FFFD 22.22 50 0 0;U+0049 22.22 50 5.56 0
 blocks_bytes	tests/corpus/render/widths-absent-lent.pdf	strict	index=0	unit=Character	Unsupported
 blocks_file	tests/corpus/render/widths-absent-lent.pdf	strict	index=0	unit=Character	Unsupported
 blocks_bytes	tests/corpus/render/widths-absent-lent.pdf	strict	index=0	unit=Column	Unsupported
@@ -127,8 +127,8 @@ blocks_file	tests/corpus/render/widths-absent-lent.pdf	strict	index=0	unit=Parag
 blocks_bytes	tests/corpus/render/widths-absent-lent.pdf	strict	index=0	unit=Word	Unsupported
 blocks_file	tests/corpus/render/widths-absent-lent.pdf	strict	index=0	unit=Word	Unsupported
 #   A at size 40 from 10, 30, Ascent 800 and Descent 0; then Helvetica's I, 278 wide, by its FontBBox.
-blocks_bytes	tests/corpus/render/fallback-unknown-advance.pdf	index=0	unit=Character	U+0041 10 38 26.68 32;U+0049 36.68 32.2 11.12 46.8
-blocks_file	tests/corpus/render/fallback-unknown-advance.pdf	index=0	unit=Character	U+0041 10 38 26.68 32;U+0049 36.68 32.2 11.12 46.8
+blocks_bytes	tests/corpus/render/fallback-unknown-advance.pdf	index=0	unit=Character	U+0041 10 38 26.68 32;U+0049 36.68 34.88 11.12 43.6
+blocks_file	tests/corpus/render/fallback-unknown-advance.pdf	index=0	unit=Character	U+0041 10 38 26.68 32;U+0049 36.68 34.88 11.12 43.6
 blocks_bytes	tests/corpus/render/fallback-unknown-advance.pdf	strict	index=0	unit=Character	Unsupported
 blocks_file	tests/corpus/render/fallback-unknown-advance.pdf	strict	index=0	unit=Character	Unsupported
 blocks_bytes	tests/corpus/render/fallback-unknown-advance.pdf	strict	index=0	unit=Column	Unsupported

@@ -7,13 +7,13 @@
 # The first that has it, of fonts of tests/corpus-generators/fonts.py: SLWorld-Regular has U+03BC, 800 wide, from 900 above to 300
 #   below, and A, but not C; SLSans-Regular has C, 350 wide, and U+03BC, 450
 edit_text	tests/corpus/edit/fonts-simple.pdf	index=1	x=20	y=92	width=13	height=10	add=tests/corpus/fonts/sans.ttf,tests/corpus/fonts/world.ttf	text=ABA\u03bcC	fallback=SLWorld-Regular,SLSans-Regular	read=text	U+0041+U+0042+U+0041 [ABCDEF+SLCodes-Regular] 10 [#000000] 1 20 92 18 10;U+03BC [TAG+SLWorld-Regular] 10 [#000000] 1 38 91 8 12;U+0043 [TAG+SLSans-Regular] 10 [#000000] 1 46 92 3.5 10
-# 9.6.2.2: a standard font: Helvetica's D, space and E are 722, 278 and 667 wide, their boxes from 9.45 above, 11.7 high
+# 9.6.2.2: a standard font: Helvetica's D, space and E are 722, 278 and 667 wide, their boxes from 8.78 above, 10.9 high
 #   (draw_text.tsv); B follows in its own font
-edit_text	tests/corpus/edit/fonts-simple.pdf	index=1	x=20	y=92	width=13	height=10	text=AD EB	fallback=Helvetica	read=text	U+0041 [ABCDEF+SLCodes-Regular] 10 [#000000] 1 20 92 5 10;U+0044+U+0020+U+0045 [Helvetica] 10 [#000000] 1 25 90.55 16.67 11.7;U+0042 [ABCDEF+SLCodes-Regular] 10 [#000000] 1 41.67 92 8 10
+edit_text	tests/corpus/edit/fonts-simple.pdf	index=1	x=20	y=92	width=13	height=10	text=AD EB	fallback=Helvetica	read=text	U+0041 [ABCDEF+SLCodes-Regular] 10 [#000000] 1 20 92 5 10;U+0044+U+0020+U+0045 [Helvetica] 10 [#000000] 1 25 91.22 16.67 10.9;U+0042 [ABCDEF+SLCodes-Regular] 10 [#000000] 1 41.67 92 8 10
 # 9.6.4: in Type 3 text, whose glyph space is 100 units an em, before B, 4 wide
-edit_text	tests/corpus/edit/fonts-type3.pdf	x=20	y=92	width=17	height=10	text=AfiDB	fallback=Helvetica	read=blocks	unit=Character	U+0041 20 92 5 10;U+0066+U+0069 25 92 8 10;U+0044 33 90.55 7.22 11.7;U+0042 40.22 92 4 10
+edit_text	tests/corpus/edit/fonts-type3.pdf	x=20	y=92	width=17	height=10	text=AfiDB	fallback=Helvetica	read=blocks	unit=Character	U+0041 20 92 5 10;U+0066+U+0069 25 92 8 10;U+0044 33 91.22 7.22 10.9;U+0042 40.22 92 4 10
 # Set font= to a font without B: it goes to the fallback, A does not
-edit_text	tests/corpus/edit/fonts-simple.pdf	index=1	x=20	y=92	width=13	height=10	add=tests/corpus/fonts/world.ttf	font=SLWorld-Regular	fallback=Helvetica	read=text	U+0041 [TAG+SLWorld-Regular] 10 [#000000] 1 20 91 5 12;U+0042 [Helvetica] 10 [#000000] 1 25 90.55 6.67 11.7
+edit_text	tests/corpus/edit/fonts-simple.pdf	index=1	x=20	y=92	width=13	height=10	add=tests/corpus/fonts/world.ttf	font=SLWorld-Regular	fallback=Helvetica	read=text	U+0041 [TAG+SLWorld-Regular] 10 [#000000] 1 20 91 5 12;U+0042 [Helvetica] 10 [#000000] 1 25 91.22 6.67 10.9
 # None has D
 edit_text	tests/corpus/edit/fonts-simple.pdf	index=1	x=20	y=92	width=13	height=10	add=tests/corpus/fonts/sans.ttf,tests/corpus/fonts/world.ttf	text=ABD	fallback=SLWorld-Regular,SLSans-Regular	Unsupported
 # None given: an empty outline, and .notdef for a space
