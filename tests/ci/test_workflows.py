@@ -45,6 +45,8 @@ SCRIPTS = (
     + VALID[VALID.index("  build:\n") :].replace("  build:\n", "  again:\n")
 )
 SHA = "08eba0b27e820071cde6df949e0beb9ba4906955"
+# The first two differ only in punctuation.
+FILES = ("a-b.yml", "a_b.yml", "other.yaml")
 TOOL = """#!/bin/sh
 for f; do grep -qs "bad NAME" -- "${f}" && exit 1; done
 exit 0
@@ -84,6 +86,28 @@ def shelled(workflow: str, job: str, step: str) -> str:
     return text.replace(NAMED, f"{NAMED}        shell: {step}\n") if step else text
 
 
+def disguised() -> dict[str, str]:
+    """Return VALID with a bash step, a key on the way to it in another YAML form."""
+    step = shelled("python", "", "bash")
+    texts = {
+        "run": mutated(RUN, "      - run: echo hi\n        shell: bash\n"),
+        "shell": step,
+        "defaults": shelled("python", "bash", ""),
+        "steps": step,
+        "jobs": step,
+    }
+    cases: dict[str, str] = {}
+    for key, text in texts.items():
+        before, _, after = text.rpartition(f"{key}:")
+        margin = " " * len(before.rpartition("\n")[2])
+        cases |= {
+            f"{key} escaped": f'{before}"\\x{ord(key[0]):x}{key[1:]}":{after}',
+            f"{key} tagged": f"{before}!!str {key}:{after}",
+            f"{key} explicit": f"{before}? {key}\n{margin}:{after}",
+        }
+    return cases
+
+
 def check(text: str) -> int:
     """Return the exit code with `text` as `ci.yml` next to a valid file."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -114,12 +138,12 @@ def area(bad: str = "hi", at: int = 0) -> int:
             (root / "target/bin" / tool).write_text(TOOL.replace("NAME", name))
             (root / "target/bin" / tool).chmod(0o755)
         (root / ".github/workflows").mkdir(parents=True)
-        first, *others = f"{SCRIPTS}\0{SCRIPTS}".split('"hi"')
+        first, *others = "\0".join([SCRIPTS] * len(FILES)).split('"hi"')
         texts = first + "".join(
             f'"{bad if number == at else "hi"}"{text}'
             for number, text in enumerate(others)
         )
-        for name, text in zip(("ci.yml", "other.yaml"), texts.split("\0"), strict=True):
+        for name, text in zip(FILES, texts.split("\0"), strict=True):
             (root / ".github/workflows" / name).write_text(text)
         return subprocess.run(
             [sys.executable, "ci/check.py", "workflows"],
@@ -131,7 +155,7 @@ def area(bad: str = "hi", at: int = 0) -> int:
 
 def missed(tool: str) -> list[int]:
     """Return the numbers of the scripts with which `tool` finds nothing bad."""
-    numbers = range(2 * SCRIPTS.count('"hi"'))
+    numbers = range(len(FILES) * SCRIPTS.count('"hi"'))
     return [at for at in numbers if not area(f"bad {tool}", at)]
 
 
@@ -261,11 +285,23 @@ class Workflows(unittest.TestCase):
             with self.subTest(shells):
                 self.assertEqual(check(shelled(*shells)), 0)
         inline = f"{RUNS_ON}    defaults: {{run: {{shell: bash}}}}\n"
+        step = shelled("python", "", "bash")
+        shell_line = "        shell: bash\n"
         cases = {
             "none": shelled("", "", ""),
+            "empty in the job": shelled("python", "''", ""),
             "inline": mutated(RUNS_ON, inline),
             "quoted key": mutated(NAMED, f'{NAMED}        "shell": bash\n'),
+            # YAML 1.2.2: 7.3.3 and 7.3.1, a scalar over lines; 9.2, documents; 3.2.1.1,
+            # unique keys. YAML 1.1, 5.4: U+2028 breaks a line.
+            "shell continued": step.replace("bash", "python\n          -c x {0}"),
+            "shell in another value": step
+            + '        env:\n          X: "\n        shell: python\n          "\n',
+            "shell twice": f"{step}        shell: python\n",
+            "shell after U+2028": mutated(RUN, f"{RUN[:-1]} # \u2028{shell_line}"),
+            "second document": f"{step}---\n{VALID}",
         }
+        cases |= disguised()
         for shell in ("bash", "sh", "python3 {0}"):
             cases |= {
                 f"{shell} in the workflow": shelled(shell, "", ""),
