@@ -513,6 +513,11 @@ impl Held {
         Ok(())
     }
 
+    /// [`Objects::size`] of the document.
+    pub(crate) fn size(&self) -> u32 {
+        self.store.objects("Held::size").size()
+    }
+
     /// Holds `bytes` more.
     ///
     /// # Errors
