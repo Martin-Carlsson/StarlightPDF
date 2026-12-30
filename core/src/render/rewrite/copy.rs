@@ -103,7 +103,7 @@ fn copied(owner: &Object, data: Vec<u8>, resources: Object) -> Object {
             .cloned()
             .collect()
     });
-    let mut made = Object::Stream(entries, Data::Bytes(Arc::from(data)));
+    let mut made = Object::Stream(entries, Box::new(Data::Bytes(Arc::from(data))));
     made.set(b"Filter", Some(Object::Name(b"FlateDecode".to_vec())));
     made.set(b"Resources", Some(resources));
     made

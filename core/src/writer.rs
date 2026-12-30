@@ -333,7 +333,8 @@ impl Numbering for Numbers<'_> {
     // A stream a change adds: the one written for it where an object holds it again.
     fn stream(&mut self, stream: Object) -> Result<u32, PdfError> {
         // Of one held in memory only.
-        let key = matches!(stream, Object::Stream(_, Data::Bytes(_))).then(|| digest(&stream));
+        let key = matches!(stream, Object::Stream(_, ref data) if matches!(**data, Data::Bytes(_)))
+            .then(|| digest(&stream));
         let again = key
             .and_then(|found| self.digests.get(&found))
             .and_then(|&at| self.added.get(at))
@@ -697,7 +698,7 @@ fn data_digests(object: &Object, bytes: &mut Vec<u8>) {
             }
         }
         Object::Stream(ref entries, ref found) => {
-            if let Data::Bytes(ref shared) = *found {
+            if let Data::Bytes(ref shared) = **found {
                 bytes.extend_from_slice(&sha256(shared));
             }
             for pair in entries {
@@ -1256,19 +1257,20 @@ fn roots(
 /// Whether `one` and `other` are streams a change adds alike: their data and dictionary, so that
 /// one is written for both.
 fn same(one: &Object, other: &Object) -> bool {
-    let (
-        &Object::Stream(ref first, Data::Bytes(ref data)),
-        &Object::Stream(ref second, Data::Bytes(ref again)),
-    ) = (one, other)
-    else {
-        return false;
-    };
-    (Arc::ptr_eq(data, again) || data == again)
-        && first.len() == second.len()
-        && first
-            .iter()
-            .zip(second)
-            .all(|(left, right)| left.0 == right.0 && annotations::same(&left.1, &right.1))
+    if let Object::Stream(ref first, ref one_data) = *one
+        && let Object::Stream(ref second, ref other_data) = *other
+        && let Data::Bytes(ref data) = **one_data
+        && let Data::Bytes(ref again) = **other_data
+    {
+        (Arc::ptr_eq(data, again) || data == again)
+            && first.len() == second.len()
+            && first
+                .iter()
+                .zip(second)
+                .all(|(left, right)| left.0 == right.0 && annotations::same(&left.1, &right.1))
+    } else {
+        false
+    }
 }
 
 /// Encrypts with `strings` each string in `object` but a signature's `Contents`, none in a stream
@@ -1707,11 +1709,11 @@ fn write(
     dictionary.retain(|entry| entry.0 != b"Length");
     let mut charge = run.objects.memory();
     let olds = olds(numbers.merged(), old, &mut charge)?;
-    let source = match data {
+    let source = match *data {
         Data::Stored(id) => Some(id),
         Data::Bytes(_) | Data::Produced(_) => None,
     };
-    let (mut entries, body) = transform(run, &olds, dictionary, data)?;
+    let (mut entries, body) = transform(run, &olds, dictionary, *data)?;
     let malformed = || PdfError::new(ErrorCode::Malformed, OPERATION);
     let opened = |id| stream::stored_data(run.objects, id)?.ok_or_else(malformed);
     // The source's data, read once, and the crypt filter it names.

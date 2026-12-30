@@ -23,7 +23,7 @@ use crate::store::Held;
 use crate::syntax::write_name;
 use crate::{ErrorCode, PdfError};
 
-/// The most bytes an object read takes, on any platform.
+/// The most bytes an operand counts for, on any platform.
 const ITEM: usize = 48;
 
 /// The least move written, in thousandths of the size: 2 to the -10.
@@ -35,7 +35,7 @@ pub(super) const NEAR: Fixed = Fixed::from_bits(1_i64 << 16_u32);
 /// The pieces of a `TJ` array, so that one never takes more than an operator may.
 const PIECES: usize = 4096;
 
-const _: () = assert!(size_of::<Object>() <= ITEM, "an object takes more");
+const _: () = assert!(size_of::<Object>() <= 32, "an object takes more");
 
 /// A font a stream names.
 #[derive(Clone, Copy, Eq, PartialEq)]

@@ -46,13 +46,18 @@ pub(crate) struct Listed<T> {
 }
 
 impl<T> Listed<T> {
-    /// Adds `item`, whose text takes `text` bytes; past [`LENT`] bytes the list counts against
-    /// the decoded limit beside all else held.
+    /// Adds `item`, counted `spare` bytes larger, whose text takes `text` bytes; past [`LENT`] bytes
+    /// the list counts against the decoded limit beside all else held.
     ///
     /// # Errors
     ///
     /// [`ErrorCode::LimitExceeded`] if they do not fit or the work runs out, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
-    pub(crate) fn push(&mut self, job: &Job<'_>, item: T, text: usize) -> Result<(), PdfError> {
+    pub(crate) fn push(
+        &mut self,
+        job: &Job<'_>,
+        item: T,
+        (spare, text): (usize, usize),
+    ) -> Result<(), PdfError> {
         let (count, room) = (self.list.len(), self.list.capacity());
         let grown = if count < room {
             room
@@ -61,7 +66,7 @@ impl<T> Listed<T> {
         };
         let more = u64::try_from(text).unwrap_or(u64::MAX);
         self.texts = self.texts.saturating_add(more);
-        let bytes = u64::try_from(grown.saturating_mul(size_of::<T>()))
+        let bytes = u64::try_from(grown.saturating_mul(size_of::<T>().saturating_add(spare)))
             .unwrap_or(u64::MAX)
             .saturating_add(self.texts);
         if bytes > self.lent.0.saturating_add(LENT) {
@@ -89,7 +94,7 @@ impl Listed<Edit> {
     /// As [`Self::push`].
     pub(crate) fn add(&mut self, job: &Job<'_>, edit: Edit) -> Result<(), PdfError> {
         let text = edit.text.capacity();
-        self.push(job, edit, text)
+        self.push(job, edit, (0, text))
     }
 }
 
@@ -256,7 +261,7 @@ pub(crate) fn rewritten(
     (items, ends): (&[Object], &[u64]),
 ) -> Result<(Vec<Object>, Vec<Object>), PdfError> {
     let add = |staged: &mut Stage, bytes: Vec<u8>| -> Result<Object, PdfError> {
-        let mut coded = Object::Stream(Vec::new(), Data::Bytes(Arc::from(bytes)));
+        let mut coded = Object::Stream(Vec::new(), Box::new(Data::Bytes(Arc::from(bytes))));
         coded.set(b"Filter", Some(Object::Name(b"FlateDecode".to_vec())));
         Ok(Object::Reference(staged.add(job, coded)?))
     };

@@ -303,7 +303,7 @@ pub(crate) fn coded<'doc>(job: &Job<'doc>, stream: &Resolved) -> Result<Opened<'
         stream::opened(
             job.objects,
             &job.overlay,
-            (entries, data),
+            (entries, *data),
             stream.id().map(|id| id.number),
         )
     };

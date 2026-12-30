@@ -714,7 +714,7 @@ pub(super) fn change<'run>(
     if made.is_some() || parent.is_some() || matches!(*resources.object, Object::Null) {
         return Ok(made);
     }
-    let image = Object::Stream(entries.clone(), data.clone());
+    let image = Object::Stream(entries.clone(), Box::new(data.clone()));
     let given = (run.objects, asked.0, run.progress);
     let found = drawn(given, (resources, intent), |inside| {
         let (_, name) = family(inside, &image)?;
@@ -788,7 +788,7 @@ pub(super) fn colourful(
     drawing: (&Resources, Intent, &Dictionary),
     data: &Data,
 ) -> Result<bool, PdfError> {
-    let image = Object::Stream(drawing.2.clone(), data.clone());
+    let image = Object::Stream(drawing.2.clone(), Box::new(data.clone()));
     let read = |key: &[u8]| readable(run.overlay.entry(run.objects, &image, key));
     let stencil = matches!(read(b"ImageMask")?, Some(Object::Boolean(true)));
     let gray =
@@ -837,7 +837,7 @@ fn converted<'run>(
         && let (Some(written), Some(own)) = (length, stored)
         && cost(&made, written) > cost(drawing.2, own)
     {
-        let image = Object::Stream(drawing.2.clone(), data.clone());
+        let image = Object::Stream(drawing.2.clone(), Box::new(data.clone()));
         let given = (run.objects, asked.0, run.progress);
         let read = drawn(given, (drawing.0, drawing.1), |inside| {
             if already(inside, &image)? {
@@ -847,7 +847,10 @@ fn converted<'run>(
             let Some(stood) = standing(inside.job, drawing.0, drawing.2, name.as_deref())? else {
                 return Ok(None);
             };
-            let grey = already(inside, &Object::Stream(stood.clone(), data.clone()))?;
+            let grey = already(
+                inside,
+                &Object::Stream(stood.clone(), Box::new(data.clone())),
+            )?;
             Ok(grey.then_some(stood))
         });
         let kept = readable(read)?.flatten();
@@ -1175,7 +1178,7 @@ pub(super) fn inline(
         .filter(|pair| pair.0 != b"Length")
         .cloned()
         .collect();
-    let image = Object::Stream(listed.clone(), Data::Bytes(Arc::clone(&held)));
+    let image = Object::Stream(listed.clone(), Box::new(Data::Bytes(Arc::clone(&held))));
     // Its colour key stays as an image `XObject`'s does (8.9.6.4).
     let keyed =
         data::items(given(b"Mask")).is_some() && readable(accepted(run, &image))? == Some(true);
@@ -1535,7 +1538,7 @@ fn planned(
     parent: Option<(&Object, &Resources, Intent)>,
 ) -> Result<Option<Plan>, PdfError> {
     let objects = run.objects;
-    let image = Object::Stream(entries.clone(), data.clone());
+    let image = Object::Stream(entries.clone(), Box::new(data.clone()));
     let read = |key: &[u8]| run.overlay.entry(objects, &image, key);
     let Some((stencil, masked, eight, sides)) = readable(described(&read))? else {
         return Ok(None);
@@ -1648,7 +1651,7 @@ fn recoded<'run>(
     let (objects, progress) = (run.objects, run.progress);
     let (overlay, quality, toward) = asked;
     let (resources, intent, entries) = drawing;
-    let image = Object::Stream(entries.clone(), data.clone());
+    let image = Object::Stream(entries.clone(), Box::new(data.clone()));
     let given = (objects, overlay, progress);
     // Data drawn at its own size, not its dictionary's, keeps it (7.4.9, 8.9.5).
     let fits = recoding.size.map(u64::from) == recoding.sides;
@@ -1719,7 +1722,7 @@ fn recoded<'run>(
     let columns = (u64::from(wide), resized);
     let mut changed = written(entries, (coding, shape), (space, recoding.listed), columns);
     if let Some((opacity, levels)) = recoding.mask {
-        let added = Object::Stream(opacity, Data::Bytes(Arc::from(levels)));
+        let added = Object::Stream(opacity, Box::new(Data::Bytes(Arc::from(levels))));
         changed.push((b"SMask".to_vec(), added));
     }
     Ok(Some((changed, length, body)))
@@ -2147,7 +2150,7 @@ fn turned<'run>(
             // Its samples of 8 bits cannot take fewer bytes (8.9.5.2), unless its data ends early.
             let (sides, deflates) = (toward.unwrap_or(recoding.size), since(run.version, 2));
             if taken <= least((sides, None), deflates) {
-                let image = Object::Stream(drawing.2.clone(), data.clone());
+                let image = Object::Stream(drawing.2.clone(), Box::new(data.clone()));
                 let given = (run.objects, overlay, run.progress);
                 let found = extent(given, (drawing.0, drawing.1), &image)?;
                 let Some(reach) = found.and_then(|pair| recoding.reach.ending(pair.1)) else {
@@ -2199,7 +2202,7 @@ fn turns(
     if values.is_some() {
         return Ok(true);
     }
-    let image = Object::Stream(drawing.2.clone(), data.clone());
+    let image = Object::Stream(drawing.2.clone(), Box::new(data.clone()));
     let found = extent(
         (run.objects, overlay, run.progress),
         (drawing.0, drawing.1),

@@ -86,7 +86,7 @@ fn keep(edits: &mut Edits, made: Vec<Drawn>) {
             edits.changes = edits.changes.wrapping_add(1);
         }
         for (&ObjectId { generation, number }, object) in added.ids().iter().zip(objects) {
-            let _old = edits.objects.insert(number, (generation, object));
+            let _old = edits.objects.insert(number, (generation, object, 0));
         }
         let fonts = &mut edits.extra.get_or_insert_default().fonts;
         let _old = fonts.insert(Arc::clone(added.file().name()), added);

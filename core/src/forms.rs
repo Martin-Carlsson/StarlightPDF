@@ -8,7 +8,7 @@ use core::str;
 use std::sync::{Mutex, PoisonError};
 
 use crate::annotations::{UNREAD, kept, page_dictionary, placed, real, tolerated};
-use crate::limits::{Charge, mapped, reserved};
+use crate::limits::{Charge, OBJECT_SPARE, mapped, reserved};
 use crate::metadata::{text, text_string};
 use crate::names::names;
 use crate::objects::ObjectId;
@@ -672,7 +672,11 @@ impl Field {
             if !listed || !matches!(dictionary, Object::Dictionary(_)) {
                 return Err(stale());
             }
-            charge.reserve(&mut chain, 1, objects.operation())?;
+            charge.reserve_as(
+                &mut chain,
+                1,
+                (OBJECT_SPARE, objects.operation(), ErrorCode::BudgetExceeded),
+            )?;
             chain.push((id, dictionary));
             (place, below) = (parent, Some(id));
         }
@@ -1956,7 +1960,8 @@ fn read(objects: Objects<'_>, overlay: &Overlay, store: &Arc<Store>) -> Result<F
             if stack.len() > depth {
                 return Err(PdfError::new(ErrorCode::LimitExceeded, operation));
             }
-            charge.reserve(&mut stack, 1, operation)?;
+            let spare = OBJECT_SPARE.saturating_mul(2);
+            charge.reserve_as(&mut stack, 1, (spare, operation, ErrorCode::BudgetExceeded))?;
             stack.push((kids.into_iter(), Some(place), named, flags));
         } else if kind(&named, bits(&flags)).is_some() {
             held.reserve(&mut terminals, 1, operation)?;
@@ -2177,7 +2182,8 @@ pub(crate) fn unsigned(
             let mut at = Some(place);
             while let Some(found) = at {
                 let &(id, parent) = form.nodes.0.get(found).ok_or_else(|| objects.malformed())?;
-                chain.1.reserve(&mut chain.0, 1, operation)?;
+                let counted = (OBJECT_SPARE, operation, ErrorCode::BudgetExceeded);
+                chain.1.reserve_as(&mut chain.0, 1, counted)?;
                 chain.0.push((id, overlay.resolve(objects, id)?));
                 at = parent;
             }

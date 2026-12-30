@@ -191,6 +191,9 @@ fn a_value_is_set_whole_or_not_at_all() -> Result<(), Box<dyn Error>> {
             cases.push((0, limits));
         }
     }
+    let mut least = ResourcePolicyOptions::default();
+    least.memory_budget = Some(512);
+    cases.push((0, least));
     for (entries, value, written) in kinds {
         let mut ended = [0_usize; 2];
         for &(padding, ref limits) in &cases {

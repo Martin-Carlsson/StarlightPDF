@@ -599,7 +599,7 @@ impl Recalled {
         }
         let mut read = resourced(objects, overlay, source)?;
         // Holding no more than counted.
-        data::compact(&mut read);
+        let _freed = read.compact();
         let made = Rc::new(read);
         if let Ok(mut recent) = self.recent.try_borrow_mut() {
             recent.push(Recent {

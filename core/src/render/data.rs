@@ -5,7 +5,7 @@ mod resources;
 mod stream;
 
 pub(crate) use object::{
-    Known, compact, copy, followed, made, reference, resolve, resolved, sharing, size, sized,
+    Known, copy, followed, made, reference, resolve, resolved, sharing, size, sized,
 };
 pub(crate) use resources::{Category, Scope, listed, named, space};
 pub(crate) use stream::{

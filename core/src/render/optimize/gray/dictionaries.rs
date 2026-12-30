@@ -940,7 +940,7 @@ pub(super) fn streamed(made: Option<Object>, streams: Option<bool>) -> Option<Ob
         };
         let data = packed.unwrap_or_else(|| table.clone());
         if data.len().saturating_add(APART) < string {
-            *slot = Object::Stream(entries, Data::Bytes(Arc::from(data)));
+            *slot = Object::Stream(entries, Box::new(Data::Bytes(Arc::from(data))));
         }
     }
     Some(Object::Array(items))

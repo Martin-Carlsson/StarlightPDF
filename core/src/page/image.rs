@@ -265,10 +265,10 @@ fn xobject(
     operation: &'static str,
 ) -> Result<ObjectId, PdfError> {
     let part = |kind| {
-        Data::Produced(Arc::new(Part {
+        Box::new(Data::Produced(Arc::new(Part {
             image: Arc::clone(shared),
             kind,
-        }))
+        })))
     };
     let name = |bytes: &[u8]| Object::Name(bytes.to_vec());
     let entry = |key: &[u8], value| (key.to_vec(), value);

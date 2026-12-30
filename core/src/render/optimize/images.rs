@@ -217,7 +217,7 @@ impl Images {
     ) -> Result<Option<Decoded<'run>>, PdfError> {
         let mut whole = Whole {
             alpha: None,
-            image: Object::Stream(entries.clone(), data.clone()),
+            image: Object::Stream(entries.clone(), Box::new(data.clone())),
             opacity: false,
             overlay: Arc::clone(&self.overlay),
             premultiplied: false,
@@ -341,7 +341,7 @@ impl Images {
         let read = if held.is_some() {
             held
         } else {
-            let image = Object::Stream(entries.clone(), data.clone());
+            let image = Object::Stream(entries.clone(), Box::new(data.clone()));
             let given = (run.objects, run.progress);
             kept(soft(given, &self.overlay, &image, None))?.flatten()
         };
@@ -423,7 +423,7 @@ impl Images {
         (entries, data): (&Dictionary, &Data),
         drawn: bool,
     ) -> Result<bool, PdfError> {
-        let image = Object::Stream(entries.clone(), data.clone());
+        let image = Object::Stream(entries.clone(), Box::new(data.clone()));
         let read = within(run.objects, &self.overlay, run.progress, |job| {
             run_on(job, &Object::Null, |inside| {
                 let made = data::made(job, image, None)?;
@@ -473,7 +473,10 @@ fn added(mut entries: Dictionary, bytes: Vec<u8>) -> (Object, u64) {
     let cost = OBJECT
         .saturating_add(size(text.len()))
         .saturating_add(length);
-    (Object::Stream(entries, Data::Bytes(Arc::from(data))), cost)
+    (
+        Object::Stream(entries, Box::new(Data::Bytes(Arc::from(data)))),
+        cost,
+    )
 }
 
 /// The device space of `count` colours (8.6.4).

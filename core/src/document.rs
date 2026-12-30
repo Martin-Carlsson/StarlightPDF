@@ -1080,7 +1080,7 @@ impl Document {
         }
         let object = match found {
             Object::Stream(mut entries, data) => {
-                let length = i64::try_from(stream::length(objects, data)?)
+                let length = i64::try_from(stream::length(objects, *data)?)
                     .map_err(|_error| objects.malformed())?;
                 entries.retain(|entry| entry.0 != b"Length");
                 entries.push((b"Length".to_vec(), Object::Integer(length)));
@@ -1856,7 +1856,7 @@ impl Document {
                 stream::held(
                     objects,
                     &self.overlay,
-                    (entries, data),
+                    (entries, *data),
                     options.decode,
                     sink,
                     id.number,

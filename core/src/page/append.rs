@@ -257,7 +257,7 @@ pub(super) fn append(
         }
     };
     let content = |bytes: Vec<u8>| {
-        let stream = Object::Stream(Vec::new(), Data::Bytes(bytes.into()));
+        let stream = Object::Stream(Vec::new(), Box::new(Data::Bytes(bytes.into())));
         pay(&stream, None)?;
         overlay.add(stream, operation).map(Object::Reference)
     };
@@ -408,7 +408,8 @@ fn left(
     let drawn = match existing.last() {
         Some(&Object::Reference(id)) => matches!(
             overlay.get(objects, id.number)?,
-            Some((_, Object::Stream(_, Data::Bytes(bytes)))) if bytes.starts_with(DRAWN.as_bytes())
+            Some((_, Object::Stream(_, data)))
+                if matches!(*data, Data::Bytes(ref bytes) if bytes.starts_with(DRAWN.as_bytes()))
         ),
         Some(_) => false,
         None => true,

@@ -630,7 +630,7 @@ fn stream((content, size, turns): (String, [Fixed; 2], i64), font: &Object, name
         matrix.extend([none.clone(), none]);
         entries.push((b"Matrix".to_vec(), Object::Array(matrix)));
     }
-    Object::Stream(entries, Data::Bytes(content.into_bytes().into()))
+    Object::Stream(entries, Box::new(Data::Bytes(content.into_bytes().into())))
 }
 
 /// The size `style` gives, fitted to `inner` where 0, and the lines of `encoded`.

@@ -261,7 +261,7 @@ impl Added {
             Object::Dictionary(descendant),
             Object::Dictionary(file.descriptor(name, refer(3))),
             self.program(objects, glyphs)?,
-            Object::Stream(Vec::new(), Data::Bytes(unicode.into())),
+            Object::Stream(Vec::new(), Box::new(Data::Bytes(unicode.into()))),
         ];
         if self.ids.len() == OBJECTS {
             for entry in font.iter_mut().filter(|entry| entry.0 == b"Encoding") {
@@ -282,7 +282,7 @@ impl Added {
                     ("CMapName", named(ENCODING)),
                     ("CIDSystemInfo", system("Identity")),
                 ]),
-                Data::Bytes(encoding.into()),
+                Box::new(Data::Bytes(encoding.into())),
             ));
         }
         made.insert(0, Object::Dictionary(font));
@@ -320,7 +320,7 @@ impl Added {
         };
         Ok(Object::Stream(
             dictionary([entry]),
-            Data::Produced(Arc::new(data)),
+            Box::new(Data::Produced(Arc::new(data))),
         ))
     }
 }

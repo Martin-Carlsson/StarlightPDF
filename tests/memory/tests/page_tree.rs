@@ -17,6 +17,8 @@ use starlightpdf::document::{
     CreateOptions, Document, OpenOptions, Optimization, PageOptions, SaveOptions,
 };
 use starlightpdf::edit::ApplyRedactionsOptions;
+#[cfg(target_pointer_width = "64")]
+use starlightpdf::input::BytesSourceOptions;
 use starlightpdf::input::{ReadAt, ReadAtSourceOptions, Source};
 use starlightpdf::limits::{ResourcePolicy, ResourcePolicyOptions};
 use starlightpdf::output::{MemorySinkOptions, Sink};
@@ -26,6 +28,8 @@ use starlightpdf::security::Cipher;
 use starlightpdf::{ErrorCode, PdfError};
 use starlightpdf_memory::generated::{Records, Virtual, overflow};
 use starlightpdf_memory::peak;
+#[cfg(target_pointer_width = "64")]
+use starlightpdf_memory::{pdf, retained};
 
 /// Bytes an operation may read of a file beyond [`PER_BYTE`] per byte of it: 1 MiB.
 const BEYOND: u64 = 1 << 20;
@@ -548,6 +552,22 @@ fn one_node(pages: u32) -> Result<Vec<String>, Box<dyn Error>> {
     Ok(bodies)
 }
 
+/// A document of `objects`, numbered from 1, the first the catalog, opened under `policy`.
+///
+/// # Errors
+///
+/// If opening fails.
+#[cfg(target_pointer_width = "64")]
+fn opened(objects: &[String], policy: Option<&ResourcePolicy>) -> Result<Document, PdfError> {
+    let mut source = BytesSourceOptions::default();
+    source.bytes = Arc::new(pdf::file("1.7", " \n", objects));
+    Document::open(
+        &Source::from_bytes(&source)?,
+        policy,
+        &OpenOptions::default(),
+    )
+}
+
 /// Each of [`OPERATIONS`] on each of [`REPEATED_KIDS`], opened anew, reads at most [`PER_BYTE`] per
 /// byte of it and [`BEYOND`] from the open on, whether or not it fails (ISO 32000-2:2020, 7.7.3.2).
 ///
@@ -745,6 +765,86 @@ fn references(numbers: Range<usize>) -> Result<String, Box<dyn Error>> {
     Ok(list)
 }
 
+/// Looks up each of the first `pages` pages of `document` and rotates it by 90 degrees.
+///
+/// # Errors
+///
+/// If a lookup or rotation fails: the page's index and the error.
+#[cfg(target_pointer_width = "64")]
+fn rotate_each(document: &Document, pages: u32) -> Result<(), (u32, PdfError)> {
+    let mut options = PageOptions::default();
+    let mut rotate = RotateByOptions::default();
+    rotate.degrees = 90_i32;
+    for index in 0..pages {
+        options.index = index;
+        document
+            .page(&options)
+            .and_then(|page| page.rotate_by(&rotate))
+            .map_err(|error| (index, error))?;
+    }
+    Ok(())
+}
+
+/// A document of 2,000 pages directly under the root holds at most 1,000 bytes a page more once
+/// every page is looked up and rotated than when opened.
+///
+/// # Errors
+///
+/// If a call fails, or the document holds more.
+#[test]
+#[cfg(target_pointer_width = "64")]
+fn rotating_2000_flat_pages_holds_at_most_1000_bytes_each() -> Result<(), Box<dyn Error>> {
+    let mut objects = vec![
+        String::from("<< /Type /Catalog /Pages 2 0 R >>"),
+        format!(
+            "<< /Type /Pages /Kids [{}] /Count 2000 >>",
+            references(3..2_003)?
+        ),
+    ];
+    objects.resize(2_002, small_page(2));
+    let document = opened(&objects, None)?;
+    let (rotated, held) = retained(|| rotate_each(&document, 2_000));
+    rotated.map_err(|failed| format!("page and error {failed:?}"))?;
+    if held <= 2_000 * 1_000 {
+        Ok(())
+    } else {
+        Err(format!("{held} bytes held for 2000 pages").into())
+    }
+}
+
+/// Every page of 4,000, in nodes of 50, is looked up and rotated under a memory budget of 480,000
+/// bytes.
+///
+/// # Errors
+///
+/// If a call fails.
+#[test]
+#[cfg(target_pointer_width = "64")]
+fn rotating_4000_pages_in_nodes_of_50_fits_480000_bytes() -> Result<(), Box<dyn Error>> {
+    let mut objects = vec![
+        String::from("<< /Type /Catalog /Pages 2 0 R >>"),
+        format!(
+            "<< /Type /Pages /Kids [{}] /Count 4000 >>",
+            references(3..83)?
+        ),
+    ];
+    // Objects 3 to 82 are the nodes, 83 to 4082 their pages.
+    for first in (83..4_083).step_by(50) {
+        objects.push(format!(
+            "<< /Type /Pages /Parent 2 0 R /Kids [{}] /Count 50 >>",
+            references(first..first.saturating_add(50))?
+        ));
+    }
+    for node in 3..83 {
+        objects.resize(objects.len().saturating_add(50), small_page(node));
+    }
+    let mut limits = ResourcePolicyOptions::default();
+    limits.memory_budget = Some(480_000);
+    let document = opened(&objects, Some(&ResourcePolicy::new(&limits)?))?;
+    rotate_each(&document, 4_000).map_err(|failed| format!("page and error {failed:?}"))?;
+    Ok(())
+}
+
 /// Saves `document` decrypted to memory with `options`, breaking signatures.
 ///
 /// # Errors
@@ -875,6 +975,15 @@ fn shuffled(count: u32) -> Result<Vec<u32>, Box<dyn Error>> {
         order.swap(last, pick);
     }
     Ok(order)
+}
+
+/// A page whose parent is object `parent`, with a media box and a font of its own.
+#[cfg(target_pointer_width = "64")]
+fn small_page(parent: usize) -> String {
+    format!(
+        "<< /Type /Page /Parent {parent} 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 << /Type /Font \
+         /Subtype /Type1 /BaseFont /Helvetica >> >> >> >>"
+    )
 }
 
 /// A balanced tree whose `Count`s are right split in halves and saved: at most [`SPLITS`] times what

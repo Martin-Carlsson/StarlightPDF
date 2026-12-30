@@ -38,7 +38,9 @@ impl Stage {
     ///
     /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when numbers run out or past the decoded limit, [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object, [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
     pub(crate) fn add(&mut self, job: &Job<'_>, object: Object) -> Result<ObjectId, PdfError> {
-        let key = if let Object::Stream(ref entries, Data::Bytes(ref bytes)) = object {
+        let key = if let Object::Stream(ref entries, ref data) = object
+            && let Data::Bytes(ref bytes) = **data
+        {
             let mut text = String::new();
             Object::Dictionary(entries.clone()).syntax(&mut text);
             let found = (text, Arc::clone(bytes));
@@ -213,7 +215,10 @@ impl Stage {
 /// About the bytes `object` holds.
 fn held(object: &Object) -> u64 {
     let data = match *object {
-        Object::Stream(_, Data::Bytes(ref bytes)) => u64::try_from(bytes.len()).unwrap_or(u64::MAX),
+        Object::Stream(_, ref found) => match **found {
+            Data::Bytes(ref bytes) => u64::try_from(bytes.len()).unwrap_or(u64::MAX),
+            Data::Produced(_) | Data::Stored(_) => 0,
+        },
         Object::Array(_)
         | Object::Boolean(_)
         | Object::Dictionary(_)
@@ -222,7 +227,6 @@ fn held(object: &Object) -> u64 {
         | Object::Null
         | Object::Real(_)
         | Object::Reference(_)
-        | Object::Stream(..)
         | Object::String(_) => 0,
     };
     data.saturating_add(data::size(object))

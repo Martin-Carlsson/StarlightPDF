@@ -399,7 +399,8 @@ fn filled(
 ) -> Result<(), PdfError> {
     let mut fill = marks::fill(marks);
     fill.push_str(overlays);
-    let stream = |bytes: Vec<u8>| Object::Stream(Vec::new(), Data::Bytes(Arc::from(bytes)));
+    let stream =
+        |bytes: Vec<u8>| Object::Stream(Vec::new(), Box::new(Data::Bytes(Arc::from(bytes))));
     let mut middle = match rewritten {
         Some(made) => made,
         None if fill.is_empty() => return Ok(()),

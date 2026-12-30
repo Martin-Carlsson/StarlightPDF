@@ -6,7 +6,7 @@ use core::cell::RefCell;
 use core::iter;
 
 use crate::crypto::md5::Md5;
-use crate::limits::{Charge, mapped};
+use crate::limits::{Charge, OBJECT_SPARE, mapped};
 use crate::object_stream::Sequences;
 use crate::objects::{ObjectId, XrefKind};
 use crate::output::Sink;
@@ -120,8 +120,11 @@ impl Numbering for Own<'_> {
         self.next = number
             .checked_add(1)
             .ok_or_else(|| PdfError::new(ErrorCode::LimitExceeded, OPERATION))?;
-        self.charge
-            .reserve_or(&mut self.added, 1, (OPERATION, ErrorCode::LimitExceeded))?;
+        self.charge.reserve_as(
+            &mut self.added,
+            1,
+            (OBJECT_SPARE, OPERATION, ErrorCode::LimitExceeded),
+        )?;
         self.added.push((number, stream));
         Ok(number)
     }

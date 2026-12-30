@@ -6,7 +6,7 @@ use alloc::collections::btree_map::Entry;
 
 use crate::PdfError;
 use crate::annotations::{self, AnnotationKind, array, bounds, tolerated};
-use crate::limits::mapped;
+use crate::limits::{OBJECT_COUNTED, mapped};
 use crate::objects::ObjectId;
 use crate::overlay::Object;
 use crate::page::display::{Affine, SCALE, display, units};
@@ -789,7 +789,7 @@ fn look(
     let Some(stream) = tolerated(job.objects, made.map(Some), None)? else {
         return Ok(None);
     };
-    job.spend(stream.held().saturating_mul(DRAWN_WORK))?;
+    job.spend(stream.held_as(OBJECT_COUNTED, 0).saturating_mul(DRAWN_WORK))?;
     Ok(Some(stream))
 }
 
