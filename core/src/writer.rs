@@ -442,11 +442,24 @@ impl Out<'_> {
     ///
     /// [`ErrorCode::Io`] if the sink fails.
     fn put(&mut self, bytes: &[u8]) -> Result<(), PdfError> {
-        self.buffer.extend_from_slice(bytes);
-        if self.buffer.len() >= CHUNK {
-            self.flush()?;
+        // Never grows the buffer.
+        for piece in bytes.chunks(CHUNK) {
+            if self.buffer.len().saturating_add(piece.len()) > CHUNK {
+                self.flush()?;
+            }
+            self.buffer.extend_from_slice(piece);
         }
         Ok(())
+    }
+
+    /// Makes room in the sink for what is gathered and `more` bytes.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Io`] when memory runs out.
+    fn reserve(&self, more: u64) -> Result<(), PdfError> {
+        let gathered = size(self.buffer.len());
+        self.sink.reserve(gathered.saturating_add(more), OPERATION)
     }
 }
 
@@ -1754,6 +1767,7 @@ fn write(
     value(&mut text, Object::Dictionary(entries), numbers)?;
     text.extend_from_slice(b"\nstream\n");
     out.put(&text)?;
+    out.reserve(written)?;
     let mut given = 0_u64;
     let mut give = |target: &mut Out<'_>, bytes: &[u8]| {
         given = given.saturating_add(size(bytes.len()));
@@ -1770,7 +1784,8 @@ fn write(
         Body::Made(_, made) => made.write(&mut |bytes| give(out, bytes))?,
         Body::Kept(Data::Stored(_)) => {
             let mut pull = stored.take().ok_or_else(malformed)?;
-            let mut buffer = vec![0; CHUNK];
+            // Not empty: data past a length of 0 must show.
+            let mut buffer = vec![0; usize::try_from(length).unwrap_or(CHUNK).clamp(1, CHUNK)];
             loop {
                 let pulled = pull.pull(&mut buffer)?;
                 let Some(bytes) = buffer.get(..pulled).filter(|bytes| !bytes.is_empty()) else {
