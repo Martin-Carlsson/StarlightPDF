@@ -569,7 +569,7 @@ pub(super) fn copied(
             .cloned()
             .collect()
     });
-    let mut made = Object::Stream(entries, Data::Bytes(Arc::from(out)));
+    let mut made = Object::Stream(entries, Box::new(Data::Bytes(Arc::from(out))));
     made.set(b"Filter", Some(Object::Name(b"FlateDecode".to_vec())));
     if layout.kind == 5 {
         made.set(b"ShadingType", Some(Object::Integer(4)));

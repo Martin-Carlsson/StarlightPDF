@@ -113,31 +113,6 @@ impl Weight {
     }
 }
 
-/// `value` with the room of each of its parts cut to what it holds, as [`size`] counts it.
-pub(crate) fn compact(value: &mut Object) {
-    match *value {
-        Object::Array(ref mut items) => {
-            items.shrink_to_fit();
-            for item in items {
-                compact(item);
-            }
-        }
-        Object::Dictionary(ref mut entries) | Object::Stream(ref mut entries, _) => {
-            entries.shrink_to_fit();
-            for pair in entries {
-                pair.0.shrink_to_fit();
-                compact(&mut pair.1);
-            }
-        }
-        Object::Name(ref mut bytes) | Object::String(ref mut bytes) => bytes.shrink_to_fit(),
-        Object::Boolean(_)
-        | Object::Integer(_)
-        | Object::Null
-        | Object::Real(_)
-        | Object::Reference(_) => {}
-    }
-}
-
 /// `value`, just copied or read, its size taken as work, so a large object used often is bounded,
 /// and checked against the decoded limit beside all that is held.
 ///

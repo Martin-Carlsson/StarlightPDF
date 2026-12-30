@@ -1115,6 +1115,9 @@ where
             other => other?,
         }
     }
+    if leaves.stale(objects) {
+        visit.doubt();
+    }
     drop(restored);
     Ok(())
 }

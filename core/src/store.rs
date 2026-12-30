@@ -2729,7 +2729,7 @@ impl<'store> Objects<'store> {
                     if reader.next_token()? == Some(Token::Keyword(Keyword::Stream)) =>
                 {
                     entries.retain(|entry| entry.0 != b"Length");
-                    Object::Stream(entries, Data::Stored(id))
+                    Object::Stream(entries, Box::new(Data::Stored(id)))
                 }
                 other @ (Object::Array(_)
                 | Object::Boolean(_)

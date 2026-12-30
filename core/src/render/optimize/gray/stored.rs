@@ -134,14 +134,16 @@ impl Written {
     /// only to those written. What it holds counts with all the save holds (7.3.10).
     fn place(&self, run: &Rewrite<'_>, given: &Object, vouched: bool) -> Option<u32> {
         let bytes = match *given {
-            Object::Stream(_, Data::Bytes(ref bytes)) => Some(bytes),
+            Object::Stream(_, ref data) => match **data {
+                Data::Bytes(ref bytes) => Some(bytes),
+                Data::Produced(_) | Data::Stored(_) => return None,
+            },
             Object::Array(_) | Object::Dictionary(_) | Object::Name(_) | Object::String(_) => None,
             Object::Boolean(_)
             | Object::Integer(_)
             | Object::Null
             | Object::Real(_)
-            | Object::Reference(_)
-            | Object::Stream(..) => return None,
+            | Object::Reference(_) => return None,
         };
         let cleaned;
         let made = if vouched {
@@ -304,7 +306,7 @@ fn pack(object: &Object, bytes: &mut Vec<u8>, data: &mut Vec<Data>) {
         }
         Object::Stream(ref entries, ref found) => {
             bytes.push(b's');
-            data.push(found.clone());
+            data.push(Data::clone(found));
             pack_pairs(entries, bytes, data);
         }
         Object::String(ref text) => {
@@ -382,7 +384,7 @@ fn unpacked(bytes: &mut &[u8], data: &mut Iter<'_, Data>) -> Option<Object> {
             number: u32::try_from(ungrouped(bytes)?).ok()?,
         }),
         b's' => {
-            let found = data.next()?.clone();
+            let found = Box::new(data.next()?.clone());
             Object::Stream(unpacked_pairs(bytes, data)?, found)
         }
         b'(' => Object::String(taken(bytes)?),

@@ -129,6 +129,16 @@ fn braced(source: &[u8]) -> Option<Vec<&[u8]>> {
     Some(words)
 }
 
+/// The calculator program of `words`, then `rest` (7.10.5).
+fn enclosed(words: &[&[u8]], rest: &str) -> Vec<u8> {
+    let mut program = b"{".to_vec();
+    program.extend_from_slice(&words.join(&b' '));
+    program.push(b' ');
+    program.extend_from_slice(rest.as_bytes());
+    program.push(b'}');
+    program
+}
+
 /// The exponent of the exponential function `owner`; none for another (7.10.3).
 ///
 /// # Errors
@@ -152,7 +162,7 @@ fn exponent(job: &Job<'_>, owner: &Object) -> Result<Option<Object>, PdfError> {
 /// sampled function in one row after the PNG Sub predictor where smaller still (7.4.4).
 pub(super) fn flated(flate: bool, mut entries: Dictionary, bytes: &Arc<[u8]>) -> Object {
     let Some(found) = flate.then(|| deflated(bytes)).flatten() else {
-        return Object::Stream(entries, Data::Bytes(Arc::clone(bytes)));
+        return Object::Stream(entries, Box::new(Data::Bytes(Arc::clone(bytes))));
     };
     entries.push((b"Filter".to_vec(), Object::Name(b"FlateDecode".to_vec())));
     let sampled = |bits: i64| {
@@ -189,10 +199,10 @@ pub(super) fn flated(flate: bool, mut entries: Dictionary, bytes: &Arc<[u8]>) ->
             && size(coded.len()).saturating_add(beside) < size(found.len())
         {
             entries.push((b"DecodeParms".to_vec(), parameters));
-            return Object::Stream(entries, Data::Bytes(Arc::from(coded)));
+            return Object::Stream(entries, Box::new(Data::Bytes(Arc::from(coded))));
         }
     }
-    Object::Stream(entries, Data::Bytes(Arc::from(found)))
+    Object::Stream(entries, Box::new(Data::Bytes(Arc::from(found))))
 }
 
 /// The grey of the exponential function `source`, where `greying` greys colours as a sum of their
@@ -487,7 +497,7 @@ fn pieced(job: &Job<'_>, source: &Resolved, greying: &Greying) -> Result<Option<
 pub(super) fn plain(value: &Object) -> bool {
     let filtered = match *value {
         Object::Stream(ref entries, ref data) => {
-            matches!(*data, Data::Produced(_))
+            matches!(**data, Data::Produced(_))
                 || entries
                     .iter()
                     .any(|pair| pair.0 == b"Filter" && !matches!(pair.1, Object::Null))
@@ -606,11 +616,11 @@ pub(super) fn programmed(
             }
             _ => return Ok(None),
         };
-    let mut program = b"{".to_vec();
-    program.extend_from_slice(&words.join(&b' '));
-    program.push(b' ');
-    program.extend_from_slice(weighed.trim_start().as_bytes());
-    program.push(b'}');
+    let program = enclosed(&words, weighed.trim_start());
+    // Freed before the program is read, which takes as much again.
+    drop(words);
+    let length = source.len();
+    drop(source);
     let entries = vec![
         (b"FunctionType".to_vec(), Object::Integer(4)),
         (b"Domain".to_vec(), Object::Array(domain)),
@@ -619,7 +629,7 @@ pub(super) fn programmed(
             Object::Array(vec![Object::Integer(0), Object::Integer(1)]),
         ),
     ];
-    let candidate = Object::Stream(entries, Data::Bytes(Arc::from(program)));
+    let candidate = Object::Stream(entries, Box::new(Data::Bytes(Arc::from(program))));
     // As the renderer reads it.
     let before = job.work.get();
     let parsed = read(job, &candidate)?;
@@ -629,7 +639,7 @@ pub(super) fn programmed(
         .saturating_mul(2)
         .saturating_add(data::size(&candidate))
         .saturating_add(parsed.bytes());
-    Ok((parsed.outputs() == 1).then_some(((candidate, source.len(), exact), parsed, (work, room))))
+    Ok((parsed.outputs() == 1).then_some(((candidate, length, exact), parsed, (work, room))))
 }
 
 /// The grey of `drawn`, a function, its space and intent, at each of the renderer's ramp points
@@ -693,19 +703,20 @@ pub(super) fn read(job: &Job<'_>, made: &Object) -> Result<Rc<Function>, PdfErro
 
 /// Whether `one` and `other` are a stream of the same data and alike entries.
 pub(super) fn same(one: &Object, other: &Object) -> bool {
-    let (
-        &Object::Stream(ref first, Data::Bytes(ref data)),
-        &Object::Stream(ref second, Data::Bytes(ref again)),
-    ) = (one, other)
-    else {
-        return false;
-    };
-    let text = |entries: &Dictionary| {
-        let mut made = String::new();
-        Object::Dictionary(entries.clone()).syntax(&mut made);
-        made
-    };
-    Arc::ptr_eq(data, again) && text(first) == text(second)
+    if let Object::Stream(ref first, ref one_data) = *one
+        && let Object::Stream(ref second, ref other_data) = *other
+        && let Data::Bytes(ref data) = **one_data
+        && let Data::Bytes(ref again) = **other_data
+    {
+        let text = |entries: &Dictionary| {
+            let mut made = String::new();
+            Object::Dictionary(entries.clone()).syntax(&mut made);
+            made
+        };
+        Arc::ptr_eq(data, again) && text(first) == text(second)
+    } else {
+        false
+    }
 }
 
 /// A sampled function over `domain` of `size` samples a side giving `tones` in `bits`, 1, 2, 4, 8
@@ -739,7 +750,7 @@ pub(super) fn sampled(
         (b"Size".to_vec(), Object::Array(size)),
         (b"BitsPerSample".to_vec(), Object::Integer(i64::from(bits))),
     ];
-    Object::Stream(entries, Data::Bytes(Arc::from(samples)))
+    Object::Stream(entries, Box::new(Data::Bytes(Arc::from(samples))))
 }
 
 /// [`shading`], but none for one that stays in colour; where `judged`, only whether it does.
@@ -1020,14 +1031,16 @@ pub(super) fn streamed(made: &Object) -> u64 {
         Object::Dictionary(ref entries) => entries
             .iter()
             .fold(0_u64, |total, pair| total.saturating_add(streamed(&pair.1))),
-        Object::Stream(_, Data::Bytes(ref bytes)) => size(bytes.len()),
+        Object::Stream(_, ref data) => match **data {
+            Data::Bytes(ref bytes) => size(bytes.len()),
+            Data::Produced(_) | Data::Stored(_) => 0,
+        },
         Object::Boolean(_)
         | Object::Integer(_)
         | Object::Name(_)
         | Object::Null
         | Object::Real(_)
         | Object::Reference(_)
-        | Object::Stream(..)
         | Object::String(_) => 0,
     }
 }
@@ -1170,19 +1183,27 @@ pub(super) fn within(job: &Job<'_>, pieces: [u32; 2], each: u64) -> bool {
 /// A dictionary in place, deflated in an object stream with others, or a stream as an object of its
 /// own, with its `Length`, which the syntax of a stream leaves out (7.3.8, 7.3.10, 7.5.7).
 pub(super) fn written(made: &Object, packing: Packing) -> u64 {
-    let stored = if let Object::Stream(ref entries, Data::Bytes(ref bytes)) = *made {
+    let stored = if let Object::Stream(ref entries, ref data) = *made
+        && let Data::Bytes(ref bytes) = **data
+    {
         flated(packing.flate, entries.clone(), bytes)
     } else {
         made.clone()
     };
     let mut text = String::new();
     stored.syntax(&mut text);
-    let Object::Stream(_, Data::Bytes(ref bytes)) = stored else {
+    let held = if let Object::Stream(_, ref data) = stored
+        && let Data::Bytes(ref bytes) = **data
+    {
+        Some(size(bytes.len()))
+    } else {
+        None
+    };
+    let Some(length) = held else {
         // Deflated alone, about as with others.
         let packed = packing.objects.then(|| deflated(text.as_bytes())).flatten();
         return size(packed.map_or(text.len(), |found| found.len()));
     };
-    let length = size(bytes.len());
     size(text.len())
         .saturating_add(length)
         .saturating_add(size(b"/Length ".len()))

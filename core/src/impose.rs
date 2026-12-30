@@ -178,7 +178,7 @@ impl<'asking> Streams<'asking> for Read<'asking> {
         let Object::Stream(entries, data) = self.source.ended(from, item)?.0 else {
             return Ok(None);
         };
-        let stored = match data {
+        let stored = match *data {
             Data::Stored(id) => {
                 stream::stored_within(from, id, (from.input().clone(), self.asking.work()))?
                     .ok_or_else(|| from.malformed())?
@@ -376,7 +376,7 @@ fn form(
         store: Arc::clone(store),
     };
     overlay.add(
-        Object::Stream(entries, Data::Produced(Arc::new(content))),
+        Object::Stream(entries, Box::new(Data::Produced(Arc::new(content)))),
         OPERATION,
     )
 }
@@ -450,7 +450,7 @@ pub(crate) fn impose(
             ),
         ];
         if !operators.is_empty() {
-            let stream = Object::Stream(Vec::new(), Data::Bytes(operators.into()));
+            let stream = Object::Stream(Vec::new(), Box::new(Data::Bytes(operators.into())));
             entries.push((
                 b"Contents".to_vec(),
                 Object::Reference(overlay.add(stream, OPERATION)?),

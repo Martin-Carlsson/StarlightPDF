@@ -193,7 +193,7 @@ impl Stretch {
     /// As [`Listed::push`].
     pub(super) fn add(&mut self, job: &Job<'_>, step: Step) -> Result<(), PdfError> {
         let text = step.text.as_ref().map_or(0, String::capacity);
-        self.steps.push(job, step, text)
+        self.steps.push(job, step, (0, text))
     }
 
     /// Glyphs are removed: what only moved the text's place before them in the text object goes.

@@ -18,7 +18,7 @@ use crate::crypto::aes::Aes;
 use crate::crypto::md5::Md5;
 use crate::crypto::rc4::Rc4;
 use crate::crypto::sha2::{sha256, sha384, sha512};
-use crate::limits::{Charge, mapped};
+use crate::limits::{Charge, OBJECT_SPARE, mapped};
 use crate::metadata::pdf_doc;
 use crate::objects::ObjectId;
 use crate::overlay::Object;
@@ -1055,7 +1055,8 @@ pub(crate) fn embedded_files(
                 Vec::new()
             }
         };
-        listed.reserve(&mut stack, next.len(), operation)?;
+        let counted = (OBJECT_SPARE, operation, ErrorCode::BudgetExceeded);
+        listed.reserve_as(&mut stack, next.len(), counted)?;
         stack.extend(next);
     }
     Ok(found)

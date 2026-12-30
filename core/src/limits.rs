@@ -4,6 +4,7 @@ use alloc::sync::Arc;
 use core::sync::atomic::{AtomicU64, Ordering};
 use std::path::PathBuf;
 
+use crate::overlay::Object;
 use crate::{ErrorCode, PdfError};
 
 /// Bytes one stream may decode to unless a policy sets it: 1 GiB.
@@ -24,6 +25,12 @@ const DEFAULT_WARNING_LIMIT: u32 = 1_000;
 /// The deepest nesting a policy may set: reading and writing recurse once per level, so more could
 /// overflow a 2 MiB thread stack.
 const MAX_DEPTH_LIMIT: u32 = 1024;
+
+/// Bytes an object counts for but in the memory an edit is charged.
+pub(crate) const OBJECT_COUNTED: usize = 2 * size_of::<Vec<u8>>();
+
+/// Those of [`OBJECT_COUNTED`] beyond its size.
+pub(crate) const OBJECT_SPARE: usize = OBJECT_COUNTED - size_of::<Object>();
 
 /// Bytes a [`Ledger`] takes from the budget at least, where they fit, so that few reads take twice.
 const STEP: u64 = 0x1_0000;
@@ -65,6 +72,34 @@ impl Charge<'_> {
         self.reserve_or(items, more, (operation, ErrorCode::BudgetExceeded))
     }
 
+    /// As [`Self::reserve_or`], each item counted `spare` bytes larger.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::reserve_or`].
+    pub(crate) fn reserve_as<T>(
+        &mut self,
+        items: &mut Vec<T>,
+        more: usize,
+        (spare, operation, failed): (usize, &'static str, ErrorCode),
+    ) -> Result<(), PdfError> {
+        let (length, old) = (items.len(), items.capacity());
+        if old.saturating_sub(length) >= more {
+            return Ok(());
+        }
+        let capacity = old.saturating_mul(2).max(length.saturating_add(more));
+        let counted = |count: usize| {
+            reserved::<T>(count).saturating_add(reserved::<u8>(count.saturating_mul(spare)))
+        };
+        self.take(counted(capacity), operation)?;
+        items
+            .try_reserve_exact(capacity.saturating_sub(length))
+            .map_err(|_error| PdfError::new(failed, operation))?;
+        let freed = self.keep(counted(old));
+        self.policy.give(freed);
+        Ok(())
+    }
+
     /// As [`Self::reserve`], failing with `failed` where they cannot be allocated.
     ///
     /// # Errors
@@ -77,18 +112,7 @@ impl Charge<'_> {
         more: usize,
         (operation, failed): (&'static str, ErrorCode),
     ) -> Result<(), PdfError> {
-        let (length, old) = (items.len(), items.capacity());
-        if old.saturating_sub(length) >= more {
-            return Ok(());
-        }
-        let capacity = old.saturating_mul(2).max(length.saturating_add(more));
-        self.take(reserved::<T>(capacity), operation)?;
-        items
-            .try_reserve_exact(capacity.saturating_sub(length))
-            .map_err(|_error| PdfError::new(failed, operation))?;
-        let freed = self.keep(reserved::<T>(old));
-        self.policy.give(freed);
-        Ok(())
+        self.reserve_as(items, more, (0, operation, failed))
     }
 
     /// Takes `bytes` more.

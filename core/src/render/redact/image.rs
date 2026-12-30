@@ -167,7 +167,7 @@ fn copy(
             .cloned()
             .collect()
     });
-    let mut made = Object::Stream(entries, Data::Bytes(Arc::from(coded)));
+    let mut made = Object::Stream(entries, Box::new(Data::Bytes(Arc::from(coded))));
     made.set(b"Filter", Some(name(b"FlateDecode")));
     for (key, value) in set {
         made.set(key, value);
@@ -224,7 +224,7 @@ pub(super) fn inline(
 ) -> Result<Option<ObjectId>, PdfError> {
     let (dictionary, stored, _named) = inline::taken(run, operations)?;
     let entries = data::pairs(&dictionary).cloned().unwrap_or_default();
-    let mut image = Object::Stream(entries, Data::Bytes(stored));
+    let mut image = Object::Stream(entries, Box::new(Data::Bytes(stored)));
     image.set(b"Type", Some(name(b"XObject")));
     image.set(b"Subtype", Some(name(b"Image")));
     let found = data::made(run.job, image, None)?;
@@ -638,7 +638,7 @@ fn spelled(
         let components = i64::try_from(colours).unwrap_or(i64::MAX);
         let icc = Object::Stream(
             vec![(b"N".to_vec(), Object::Integer(components))],
-            Data::Bytes(Arc::from(profile)),
+            Box::new(Data::Bytes(Arc::from(profile))),
         );
         let made = stage.add(job, icc)?;
         let space = Object::Array(vec![name(b"ICCBased"), Object::Reference(made)]);

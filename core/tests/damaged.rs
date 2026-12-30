@@ -453,6 +453,25 @@ fn a_rebuild_that_failed_io_is_done_again() {
     );
 }
 
+/// A table wrong about both pages, rebuilt while they are counted, gives each count and the saved
+/// file the 2 pages `Kids` names (ISO 32000-2:2020, 7.5.4, 7.7.3.2).
+///
+/// # Panics
+///
+/// If a call fails, a page count differs or the saved file warns.
+#[test]
+fn a_rebuild_while_counting_keeps_the_count() {
+    let name = "rebuild-during-count-mutated.pdf";
+    let counts = corpus(name)
+        .and_then(|bytes| {
+            let document = open(bytes, false)?;
+            Ok([document.page_count()?, document.page_count()?])
+        })
+        .map_err(|error| error.to_string());
+    assert_eq!(counts, Ok([2; 2]), "{name}");
+    saves(name, 2);
+}
+
 /// An object whose table entry is right reads after a refused rebuild (ISO 32000-2:2020, 7.5.4).
 ///
 /// Object 4's entry is wrong and its rebuild fails past the decoded limit; string object 100 then

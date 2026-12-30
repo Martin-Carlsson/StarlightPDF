@@ -69,8 +69,8 @@ pub(crate) struct Edits {
     extra: Option<Box<Extra>>,
     /// The number the next added object gets.
     next: u32,
-    /// Changed and added objects, by number.
-    objects: BTreeMap<u32, (u16, Object)>,
+    /// Changed and added objects, by number: generation, value and the bytes cut from its room.
+    objects: BTreeMap<u32, (u16, Object, u32)>,
     /// The entries paid for, those of `objects` and more to come, and the bytes of them, of what
     /// [`Overlay::pay`] paid for and of `extra`, taken from the memory budget; after both, so given
     /// back once they are freed.
@@ -95,7 +95,7 @@ impl Edits {
             .ok_or_else(|| PdfError::new(ErrorCode::LimitExceeded, "Overlay::add"))?;
         // Entries rebuilt since the document was opened can hold an object under the number.
         let hides = number < self.paid.1.size();
-        self.put(number, (0, object), operation)?;
+        self.put(number, (0, object, 0), operation)?;
         self.next = next;
         if hides {
             self.touch();
@@ -113,9 +113,17 @@ impl Edits {
         let (kept, id) = self.extra.as_deref()?.copies.get_key_value(data)?;
         matches!(
             self.objects.get(&id.number),
-            Some(&(0, Object::Stream(_, Data::Bytes(ref held)))) if Arc::ptr_eq(held, kept)
+            Some(&(0, Object::Stream(_, ref found), _))
+                if matches!(**found, Data::Bytes(ref held) if Arc::ptr_eq(held, kept))
         )
         .then_some(*id)
+    }
+
+    /// Object `number` as changed or added here, and its generation.
+    fn edited(&self, number: u32) -> Option<(u16, Object)> {
+        self.objects
+            .get(&number)
+            .map(|found| (found.0, found.1.clone()))
     }
 
     /// The fonts added, by name; none where there are none.
@@ -124,9 +132,11 @@ impl Edits {
         self.extra.as_deref().map(|extra| &extra.fonts)
     }
 
-    /// The bytes the change here of object `number` holds.
+    /// The bytes the change here of object `number` held before its room was cut, as paid for.
     fn held(&self, number: u32) -> u64 {
-        self.objects.get(&number).map_or(0, |found| found.1.held())
+        self.objects
+            .get(&number)
+            .map_or(0, |found| found.1.held().saturating_add(u64::from(found.2)))
     }
 
     /// The import that numbers object `number`, unless changed here.
@@ -159,7 +169,7 @@ impl Edits {
     fn put(
         &mut self,
         number: u32,
-        value: (u16, Object),
+        value: (u16, Object, u32),
         operation: &'static str,
     ) -> Result<(), PdfError> {
         if !self.objects.contains_key(&number) {
@@ -194,10 +204,17 @@ impl Edits {
     fn set(
         &mut self,
         id: ObjectId,
-        object: Object,
+        mut object: Object,
         operation: &'static str,
     ) -> Result<(), PdfError> {
-        self.put(id.number, (id.generation, object), operation)?;
+        // One changed before was copied from here, its parts without spare room.
+        let freed = if self.objects.contains_key(&id.number) {
+            object.fit()
+        } else {
+            object.compact()
+        };
+        let cut = u32::try_from(freed).unwrap_or(u32::MAX);
+        self.put(id.number, (id.generation, object, cut), operation)?;
         self.next = self.next.max(id.number.saturating_add(1));
         Ok(())
     }
@@ -248,12 +265,48 @@ pub(crate) enum Object {
     /// An indirect reference.
     Reference(ObjectId),
     /// A stream: its dictionary, `Length` left out, and data; only as an indirect object.
-    Stream(Dictionary, Data),
+    Stream(Dictionary, Box<Data>),
     /// A string's bytes.
     String(Vec<u8>),
 }
 
 impl Object {
+    /// Cuts the room of each of its parts to what it holds; the bytes that frees.
+    pub(crate) fn compact(&mut self) -> u64 {
+        let parts = match *self {
+            Self::Array(ref mut items) => items
+                .iter_mut()
+                .map(Self::compact)
+                .fold(0, u64::saturating_add),
+            Self::Dictionary(ref mut entries) | Self::Stream(ref mut entries, _) => entries
+                .iter_mut()
+                .map(|entry| fit(&mut entry.0).saturating_add(entry.1.compact()))
+                .fold(0, u64::saturating_add),
+            Self::Boolean(_)
+            | Self::Integer(_)
+            | Self::Name(_)
+            | Self::Null
+            | Self::Real(_)
+            | Self::Reference(_)
+            | Self::String(_) => 0,
+        };
+        self.fit().saturating_add(parts)
+    }
+
+    /// As [`Self::compact`], but not in the parts of an array, a dictionary or a stream.
+    fn fit(&mut self) -> u64 {
+        match *self {
+            Self::Array(ref mut items) => fit(items),
+            Self::Dictionary(ref mut entries) | Self::Stream(ref mut entries, _) => fit(entries),
+            Self::Name(ref mut bytes) | Self::String(ref mut bytes) => fit(bytes),
+            Self::Boolean(_)
+            | Self::Integer(_)
+            | Self::Null
+            | Self::Real(_)
+            | Self::Reference(_) => 0,
+        }
+    }
+
     /// The value of `key`, when a dictionary or stream holds it.
     pub(crate) fn get(&self, key: &[u8]) -> Option<Self> {
         match *self {
@@ -274,26 +327,38 @@ impl Object {
 
     /// The bytes it holds beside itself, of a stream's data those held here.
     pub(crate) fn held(&self) -> u64 {
+        self.held_as(size_of::<Self>(), size_of::<Data>())
+    }
+
+    /// As [`Self::held`], were each object of `object` bytes and the box of a stream's data of
+    /// `boxed`.
+    pub(crate) fn held_as(&self, object: usize, boxed: usize) -> u64 {
+        let pair = size_of::<(Vec<u8>, Self)>()
+            .saturating_sub(size_of::<Self>())
+            .saturating_add(object);
+        let inner = |value: &Self| value.held_as(object, boxed);
         let listed = |entries: &Dictionary| {
             entries
                 .iter()
-                .map(|entry| reserved::<u8>(entry.0.capacity()).saturating_add(entry.1.held()))
+                .map(|entry| reserved::<u8>(entry.0.capacity()).saturating_add(inner(&entry.1)))
                 .fold(
-                    reserved::<(Vec<u8>, Self)>(entries.capacity()),
+                    reserved::<u8>(entries.capacity().saturating_mul(pair)),
                     u64::saturating_add,
                 )
         };
         match *self {
-            Self::Array(ref items) => items
-                .iter()
-                .map(Self::held)
-                .fold(reserved::<Self>(items.capacity()), u64::saturating_add),
+            Self::Array(ref items) => items.iter().map(inner).fold(
+                reserved::<u8>(items.capacity().saturating_mul(object)),
+                u64::saturating_add,
+            ),
             Self::Dictionary(ref entries) => listed(entries),
             Self::Name(ref bytes) | Self::String(ref bytes) => reserved::<u8>(bytes.capacity()),
-            Self::Stream(ref entries, ref data) => listed(entries).saturating_add(match *data {
-                Data::Bytes(ref bytes) => reserved::<u8>(bytes.len()),
-                Data::Produced(_) | Data::Stored(_) => 0,
-            }),
+            Self::Stream(ref entries, ref data) => listed(entries)
+                .saturating_add(reserved::<u8>(boxed))
+                .saturating_add(match **data {
+                    Data::Bytes(ref bytes) => reserved::<u8>(bytes.len()),
+                    Data::Produced(_) | Data::Stored(_) => 0,
+                }),
             Self::Boolean(_)
             | Self::Integer(_)
             | Self::Null
@@ -471,9 +536,9 @@ impl Overlay {
                 };
                 tie(&mut found.1, id);
             }
-            let _none = edits.objects.insert(number, (0, object));
+            let _none = edits.objects.insert(number, (0, object, 0));
         }
-        edits.objects.extend(changed);
+        edits.objects.extend(uncut(changed));
         edits.next = next;
         edits.touch();
         drop(edits);
@@ -592,7 +657,7 @@ impl Overlay {
             .objects
             .range(from..)
             .next()
-            .map(|(&number, &(generation, ref object))| (number, generation, object.clone()))
+            .map(|(&number, &(generation, ref object, _))| (number, generation, object.clone()))
     }
 
     /// The trailer's `Root` and `Info` when changed here.
@@ -790,7 +855,7 @@ impl Overlay {
         let found = edits
             .objects
             .get(&number)
-            .map(|&(generation, ref object)| (generation, trim(object)));
+            .map(|&(generation, ref object, _)| (generation, trim(object)));
         drop(edits);
         Ok(found)
     }
@@ -809,7 +874,7 @@ impl Overlay {
         sequence: &mut Sequences<'view>,
     ) -> Result<Option<(u16, Object)>, PdfError> {
         let edits = self.edits();
-        let (edited, import) = (edits.objects.get(&number).cloned(), edits.imported(number));
+        let (edited, import) = (edits.edited(number), edits.imported(number));
         drop(edits);
         if let Some(found) = import {
             return found.object(objects, number);
@@ -993,7 +1058,7 @@ impl Overlay {
         if self.view.is_none() {
             let edits = self.edits();
             let held = match edits.objects.get(&id.number) {
-                Some(&(generation, Object::Dictionary(ref entries)))
+                Some(&(generation, Object::Dictionary(ref entries), _))
                     if generation == id.generation =>
                 {
                     entries
@@ -1125,10 +1190,7 @@ impl Overlay {
         id: ObjectId,
     ) -> Result<Option<ObjectId>, PdfError> {
         let edits = self.edits();
-        let (edited, import) = (
-            edits.objects.get(&id.number).cloned(),
-            edits.imported(id.number),
-        );
+        let (edited, import) = (edits.edited(id.number), edits.imported(id.number));
         drop(edits);
         if let Some(found) = import {
             return Ok(match found.object(objects, id.number)? {
@@ -1278,7 +1340,7 @@ impl Overlay {
                 id
             } else {
                 let filter = (b"Filter".to_vec(), Object::Name(b"FlateDecode".to_vec()));
-                let stream = Object::Stream(vec![filter], Data::Bytes(Arc::clone(&data)));
+                let stream = Object::Stream(vec![filter], Box::new(Data::Bytes(Arc::clone(&data))));
                 let id = edits.add(stream, operation)?;
                 // An insert alone would keep the key of the one since changed.
                 let shared = &mut edits.extra.get_or_insert_default().copies;
@@ -1579,7 +1641,7 @@ impl Reading {
         }
         edits.paid.1.give(freed);
         edits.touch();
-        edits.objects.extend(objects);
+        edits.objects.extend(uncut(objects));
         edits.redacted |= redacted;
         drop(edits);
         Ok(())
@@ -1632,7 +1694,7 @@ impl Reading {
         edits.next = edits.next.max(import.end());
         for (id, object) in objects {
             edits.next = edits.next.max(id.number.saturating_add(1));
-            edits.put(id.number, (id.generation, object), operation)?;
+            edits.put(id.number, (id.generation, object, 0), operation)?;
         }
         // After every number in use, so the imports stay in order.
         let extra = edits.extra.get_or_insert_default();
@@ -1858,6 +1920,13 @@ struct Walked {
     wrong: Option<(u64, bool, u32, &'static str)>,
 }
 
+/// Cuts the room of `items` to what they hold; the bytes that frees.
+fn fit<T>(items: &mut Vec<T>) -> u64 {
+    let room = items.capacity();
+    items.shrink_to_fit();
+    reserved::<T>(room.saturating_sub(items.capacity()))
+}
+
 /// The generation of object `number` that its entry in `objects` gives; `None` when free or
 /// missing (ISO 32000-2:2020, 7.5.4, 7.5.8.3).
 ///
@@ -1873,6 +1942,13 @@ pub(crate) fn stored_generation(
         Some(entry) if entry.kind == XrefKind::Compressed => Some(0),
         Some(_) | None => None,
     })
+}
+
+/// `objects` as [`Edits`] holds them, no room cut.
+fn uncut(objects: BTreeMap<u32, (u16, Object)>) -> impl Iterator<Item = (u32, (u16, Object, u32))> {
+    objects
+        .into_iter()
+        .map(|(number, (generation, object))| (number, (generation, object, 0)))
 }
 
 /// The bytes [`Extra::copies`] takes for the data `copies`.

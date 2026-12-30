@@ -5,6 +5,7 @@ use core::cell::{Cell, RefCell};
 use core::ops::ControlFlow;
 
 use crate::joined::{self, DAMAGED, Streams};
+use crate::limits::OBJECT_COUNTED;
 use crate::overlay::{Dictionary, Object};
 use crate::pull::Pull;
 use crate::render::OPERATION;
@@ -295,7 +296,7 @@ impl<'data> Operations<'data> {
         self.held = self
             .held
             .saturating_add(payload)
-            .saturating_add(size_of::<Object>());
+            .saturating_add(OBJECT_COUNTED);
         if self.held > job::OPERANDS_HELD {
             return Err(job.capped());
         }

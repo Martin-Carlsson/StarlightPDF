@@ -412,7 +412,7 @@ pub(super) fn by(page: &Page, by: f64) -> Result<(), PdfError> {
     if let Some(first) = wrap {
         let content = |bytes: Vec<u8>| {
             overlay.add(
-                Object::Stream(Vec::new(), Data::Bytes(bytes.into())),
+                Object::Stream(Vec::new(), Box::new(Data::Bytes(bytes.into()))),
                 SCALE_BY,
             )
         };

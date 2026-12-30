@@ -6,6 +6,7 @@ use alloc::rc::Rc;
 use core::mem;
 use core::ops::ControlFlow;
 
+use crate::limits::OBJECT_SPARE;
 use crate::metadata;
 use crate::objects::ObjectId;
 use crate::overlay::Object;
@@ -740,7 +741,7 @@ fn ended(
             span: level.span,
             value: made,
         };
-        return frame.copies.push(run.job, copy, 0);
+        return frame.copies.push(run.job, copy, (OBJECT_SPARE, 0));
     }
     made.syntax(&mut text);
     text.push_str(" BDC");
@@ -914,7 +915,7 @@ fn graphics(
         span: frame.span,
         value: state,
     };
-    frame.copies.push(job, copy, 0)
+    frame.copies.push(job, copy, (OBJECT_SPARE, 0))
 }
 
 /// The box both `first` and `second` hold, empty where none.

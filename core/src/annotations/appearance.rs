@@ -86,7 +86,7 @@ pub(super) fn appearance(shape: &Shape, matrix: &Affine, bounds: &[i128; 4]) -> 
     ];
     Some(Object::Stream(
         entries,
-        Data::Bytes(out.into_bytes().into()),
+        Box::new(Data::Bytes(out.into_bytes().into())),
     ))
 }
 

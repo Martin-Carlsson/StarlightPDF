@@ -153,14 +153,14 @@ impl Import {
             ),
             Object::Dictionary(entries) => Object::Dictionary(self.shift_entries(from, entries)?),
             Object::Stream(entries, data) => {
-                let kept = match data {
+                let kept = Box::new(match *data {
                     Data::Stored(id) => Data::Produced(Arc::new(Stored {
                         id,
                         length: stream::length(from, Data::Stored(id))?,
                         store: Arc::clone(&self.store),
                     })),
                     other @ (Data::Bytes(_) | Data::Produced(_)) => other,
-                };
+                });
                 Object::Stream(self.shift_entries(from, entries)?, kept)
             }
             other @ (Object::Boolean(_)
