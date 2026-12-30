@@ -36,6 +36,8 @@ class Options(TypedDict, total=False):
     stdin: str
     stdout: IO[bytes] | IO[str] | int
     stderr: IO[bytes] | IO[str] | int
+    # Seconds until it is killed and subprocess.TimeoutExpired raised.
+    timeout: float
     # What a first word `python3` stands for, in place of this process's Python.
     python: Path
 
@@ -79,6 +81,7 @@ def _start(
             input=None if text is None else text.encode("utf-8", "surrogateescape"),
             stdout=options.get("stdout"),
             stderr=options.get("stderr"),
+            timeout=options.get("timeout"),
             check=False,
         )
     except OSError as error:
@@ -121,6 +124,21 @@ def venv(directory: Path) -> Path:
     run("python3 -m venv", directory)
     windows = directory / "Scripts" / "python.exe"
     return windows if windows.exists() else directory / "bin" / "python"
+
+
+def base_tree(directory: Path) -> Path | None:
+    """Return a tree of BASE's files, made in `directory`, None if BASE is HEAD."""
+    # CI's base, else origin/main.
+    base = os.environ.get("BASE") or "origin/main"
+    head, commit = output("git rev-parse HEAD", base).split()
+    if commit == head:
+        return None
+    tree = directory / "base"
+    tree.mkdir()
+    archive = directory / "base.tar"
+    run("git archive -o", archive, commit)
+    run("tar -xf", archive, "-C", tree)
+    return tree
 
 
 def fuzz_rows() -> list[list[str]]:

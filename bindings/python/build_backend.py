@@ -43,6 +43,8 @@ SOURCES = (
     "bindings/javascript/src",
     "fuzz/Cargo.toml",
     "fuzz/fuzz_targets",
+    "benchmark/Cargo.toml",
+    "benchmark/src",
     "tests/memory/Cargo.toml",
     "tests/memory/src",
 )
