@@ -47,6 +47,10 @@ use crate::store::{Bounds, Descent, Held, Objects, Store};
 use crate::syntax::{At, Located, Reader, Token, Value};
 use crate::{ErrorCode, PdfError};
 
+/// The least bytes of a node whose `Kids` and `Count` page lookups keep: a smaller one is read again
+/// for little.
+const KEPT_NODE: u32 = 0x400;
+
 /// The media box of a page without one: US Letter, as viewers show it.
 const LETTER: [f64; 4] = [0.0, 0.0, 612.0, 792.0];
 
@@ -169,7 +173,7 @@ impl<'store> Kids<'store> {
     }
 
     /// The kids of node `id`, held by `overlay` or read in place from their start; `Kids` not
-    /// read again where `kept` is the node read in place.
+    /// read again where [`known_kids`] gives them.
     ///
     /// # Errors
     ///
@@ -178,15 +182,15 @@ impl<'store> Kids<'store> {
         objects: Objects<'store>,
         overlay: &Overlay,
         id: ObjectId,
-        kept: Option<Node>,
+        known: Known<'_>,
     ) -> Result<Self, PdfError> {
         if overlay.holds(id.number) {
             return Ok(Self::Held(id, 0));
         }
         let node = objects.dictionary(Some(Value::Reference(id)))?;
-        let kids = match kept {
-            Some(Node::Stored(at, kids)) if at == node => kids,
-            Some(_) | None => match objects.get(node, b"Kids")? {
+        let kids = match known_kids(known, node) {
+            Some(kids) => kids,
+            None => match objects.get(node, b"Kids")? {
                 // An array the overlay holds is read through it.
                 Some(Value::Reference(array)) if overlay.holds(array.number) => {
                     return Ok(Self::Held(id, 0));
@@ -241,16 +245,22 @@ impl<'store> Kids<'store> {
     }
 }
 
+/// A node a lookup read, and the ladders page lookups keep, where any.
+type Known<'kept> = (Option<Node>, Option<&'kept Ladders>);
+
 /// What page lookups keep so that each reads few kids again (ISO 32000-2:2020, 7.7.3.2).
 ///
 /// Per node, for each kid past the first [`UNLADDERED`] to the furthest read, where it is, from
-/// where [`Node::start`] gives, and the pages of the kids before it; their bytes taken from the
-/// memory budget.
+/// where [`Node::start`] gives, and the pages of the kids before it; per node below the root of
+/// [`KEPT_NODE`] bytes read in place, its `Kids` and `Count`; their bytes taken from the memory
+/// budget.
 #[derive(Debug)]
 pub(crate) struct Ladders {
     /// The ladders, by node.
     kept: BTreeMap<Node, Vec<(u32, u32)>>,
-    /// The bytes of `kept`; after it, so given back once it is freed.
+    /// The `Kids` arrays and `Count`s of large nodes.
+    nodes: BTreeMap<At, (At, u64)>,
+    /// The bytes of `kept` and `nodes`; after them, so given back once they are freed.
     taken: Held,
 }
 
@@ -289,10 +299,7 @@ impl Ladders {
                 u32::try_from(before),
             )
         {
-            let ladder = match *ladders {
-                Some(ref mut found) => found,
-                None => ladders.insert(Self::new(store.hold(0, operation)?)),
-            };
+            let ladder = Self::made((ladders, store), operation)?;
             let steps = match ladder.kept.entry(node) {
                 Entry::Occupied(found) => found.into_mut(),
                 Entry::Vacant(empty) => {
@@ -308,12 +315,44 @@ impl Ladders {
         Ok(())
     }
 
-    /// None kept, their bytes held by `taken`.
-    const fn new(taken: Held) -> Self {
-        Self {
-            kept: BTreeMap::new(),
-            taken,
-        }
+    /// Keeps in `ladders`, as [`Self::keep`], the `Kids` array and `Count` of the node at `node`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::BudgetExceeded`] where they do not fit.
+    fn keep_node(
+        ladders: (&mut Option<Self>, &Arc<Store>),
+        (node, kids, count): (At, At, u64),
+        operation: &'static str,
+    ) -> Result<(), PdfError> {
+        let ladder = Self::made(ladders, operation)?;
+        ladder.taken.take(mapped::<At, (At, u64)>(1), operation)?;
+        let _none = ladder.nodes.insert(node, (kids, count));
+        Ok(())
+    }
+
+    /// `ladders`, made of `store`'s budget where none.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::BudgetExceeded`] past the memory budget.
+    fn made<'kept>(
+        (ladders, store): (&'kept mut Option<Self>, &Arc<Store>),
+        operation: &'static str,
+    ) -> Result<&'kept mut Self, PdfError> {
+        Ok(match *ladders {
+            Some(ref mut found) => found,
+            None => ladders.insert(Self {
+                kept: BTreeMap::new(),
+                nodes: BTreeMap::new(),
+                taken: store.hold(0, operation)?,
+            }),
+        })
+    }
+
+    /// The `Kids` array and `Count` of the node at `node`, where kept.
+    fn node(&self, node: At) -> Option<(At, u64)> {
+        self.nodes.get(&node).copied()
     }
 }
 
@@ -1014,7 +1053,7 @@ impl Page {
             return Err(numbered(objects.malformed()));
         }
         dictionary.set(b"Rotate", Some(Object::Integer(degrees)));
-        self.overlay.set(self.id, dictionary, operation)
+        self.overlay.set_aside(self.id, dictionary, operation)
     }
 }
 
@@ -1195,7 +1234,7 @@ fn by_count(
     (store, overlay): (&Arc<Store>, &Arc<Overlay>),
     index: u32,
 ) -> Result<Page, PdfError> {
-    let key = (overlay.changes(), objects.rebuilt());
+    let key = (overlay.tree_changes(), objects.rebuilt());
     let mut ladders = overlay.ladders(key.1);
     let found = if overlay.is_changed() {
         descend(objects, (store, overlay), &mut ladders, u64::from(index)).map(|(page, stops)| {
@@ -1259,7 +1298,7 @@ fn descend(
 /// [`tree::taken`] takes them.
 ///
 /// Kids before where the last lookup kept stopped, or the last `ladders` keep with no more pages
-/// before them, are not read again while the overlay does not change, as they give what they gave
+/// before them, are not read again while the page tree does not change, as they give what they gave
 /// then. A node the overlay does not hold is read in place, one it holds an item of `Kids` at a
 /// time, and of each kid only `Kids` and `Count` (ISO 32000-2:2020, 7.7.3).
 ///
@@ -1287,13 +1326,14 @@ fn descend_once(
         let level = stops.len();
         let mut kids = match link {
             Object::Reference(named) => {
+                let last_node = kept.get(level).map(|stop| stop.node);
                 let id = if depth == 0 {
-                    tree::top(objects, overlay, named)?
+                    top(objects, overlay, named, last_node)?
                 } else {
                     named
                 };
                 path.push(id);
-                Kids::open(objects, overlay, id, kept.get(level).map(|stop| stop.node))
+                Kids::open(objects, overlay, id, (last_node, ladders.as_ref()))
                     .map_err(|error| error.in_object(id.number))?
             }
             Object::Dictionary(_) if depth == 0 => {
@@ -1336,7 +1376,8 @@ fn descend_once(
                 return Ok(Reached::Doubt);
             };
             objects.within_walk(limit)?;
-            let Some((branch, pages)) = tree::taken(objects, overlay, kid)? else {
+            let known = Some((&mut *ladders, store));
+            let Some((branch, pages)) = tree::taken(objects, overlay, known, kid)? else {
                 return Ok(Reached::Doubt);
             };
             Ladders::keep(
@@ -1477,9 +1518,10 @@ fn find_stored_once(
             .and_then(|level| last.get(level))
             .copied();
         depth = depth.saturating_add(1);
-        let kids = match kept {
-            Some((node, array, ..)) if node == dictionary => array,
-            Some(_) | None => objects
+        let last_node = kept.map(|stop| Node::Stored(stop.0, stop.1));
+        let kids = match known_kids((last_node, ladders.as_ref()), dictionary) {
+            Some(array) => array,
+            None => objects
                 .get(dictionary, b"Kids")?
                 .as_ref()
                 .and_then(Value::array)
@@ -1527,7 +1569,8 @@ fn find_stored_once(
             let numbered = |error: PdfError| error.in_object(kid.number);
             // The pages before, at most the index looked up, and the index, saturated.
             let stop = (dictionary, kids, place, saturated(before), saturated(at));
-            let Some((branch, pages)) = tree::taken(objects, overlay, kid)? else {
+            let known = Some((&mut *ladders, store));
+            let Some((branch, pages)) = tree::taken(objects, overlay, known, kid)? else {
                 return Ok(Reached::Doubt);
             };
             if !branch && left == 0 {
@@ -1610,6 +1653,14 @@ fn held_rectangle(
     }
     let [x0, y0, x1, y1] = numbers;
     Ok([x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)])
+}
+
+/// The `Kids` array of the node at `node`, where `known` gives it.
+fn known_kids((read, ladders): Known<'_>, node: At) -> Option<At> {
+    match read {
+        Some(Node::Stored(at, kids)) if at == node => Some(kids),
+        Some(_) | None => ladders?.node(node).map(|found| found.0),
+    }
 }
 
 /// [`find`] with `objects`, which reads under `bounds`.
@@ -1712,6 +1763,27 @@ fn stored_root(
         root.as_ref().and_then(Value::reference),
         objects.dictionary(root)?,
     ))
+}
+
+/// [`tree::top`], a root read in place not read again where it is `last`, whose `Kids` the last
+/// lookup read: with those it is no page.
+///
+/// # Errors
+///
+/// As [`tree::top`].
+fn top(
+    objects: Objects<'_>,
+    overlay: &Overlay,
+    named: ObjectId,
+    last: Option<Node>,
+) -> Result<ObjectId, PdfError> {
+    if let Some(Node::Stored(node, _)) = last
+        && !overlay.holds(named.number)
+        && objects.dictionary(Some(Value::Reference(named))).ok() == Some(node)
+    {
+        return Ok(named);
+    }
+    tree::top(objects, overlay, named)
 }
 
 /// [`find`] once a walk found a wrong `Count` or skipped a kid: as [`tree::walked`] finds it
