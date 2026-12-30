@@ -129,6 +129,16 @@ fn braced(source: &[u8]) -> Option<Vec<&[u8]>> {
     Some(words)
 }
 
+/// The calculator program of `words`, then `rest` (7.10.5).
+fn enclosed(words: &[&[u8]], rest: &str) -> Vec<u8> {
+    let mut program = b"{".to_vec();
+    program.extend_from_slice(&words.join(&b' '));
+    program.push(b' ');
+    program.extend_from_slice(rest.as_bytes());
+    program.push(b'}');
+    program
+}
+
 /// The exponent of the exponential function `owner`; none for another (7.10.3).
 ///
 /// # Errors
@@ -606,11 +616,11 @@ pub(super) fn programmed(
             }
             _ => return Ok(None),
         };
-    let mut program = b"{".to_vec();
-    program.extend_from_slice(&words.join(&b' '));
-    program.push(b' ');
-    program.extend_from_slice(weighed.trim_start().as_bytes());
-    program.push(b'}');
+    let program = enclosed(&words, weighed.trim_start());
+    // Freed before the program is read, which takes as much again.
+    drop(words);
+    let length = source.len();
+    drop(source);
     let entries = vec![
         (b"FunctionType".to_vec(), Object::Integer(4)),
         (b"Domain".to_vec(), Object::Array(domain)),
@@ -629,7 +639,7 @@ pub(super) fn programmed(
         .saturating_mul(2)
         .saturating_add(data::size(&candidate))
         .saturating_add(parsed.bytes());
-    Ok((parsed.outputs() == 1).then_some(((candidate, source.len(), exact), parsed, (work, room))))
+    Ok((parsed.outputs() == 1).then_some(((candidate, length, exact), parsed, (work, room))))
 }
 
 /// The grey of `drawn`, a function, its space and intent, at each of the renderer's ramp points
