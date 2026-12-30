@@ -399,20 +399,22 @@ pub(crate) enum Walked {
 ///
 /// [`ErrorCode::Malformed`] for a damaged object or page tree or, under strict, a wrong `Count`, [`ErrorCode::LimitExceeded`] past a limit or for a tree deeper than the depth limit, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::StaleHandle`] for a part of a document since changed.
 fn count(objects: Objects<'_>, overlay: &Overlay) -> Result<u64, PdfError> {
-    let key = (overlay.changes(), objects.rebuilt());
-    match walk(
-        objects,
-        overlay,
-        Walk::root(objects, overlay)?,
-        (None, &mut []),
-        None,
-    )? {
-        Walked::Past(found) => {
-            overlay.keep_count(key, found);
-            Ok(found)
+    settled(objects, || {
+        let key = (overlay.changes(), objects.rebuilt());
+        match walk(
+            objects,
+            overlay,
+            Walk::root(objects, overlay)?,
+            (None, &mut []),
+            None,
+        )? {
+            Walked::Past(found) => {
+                overlay.keep_count(key, found);
+                Ok(found)
+            }
+            Walked::Found(_) => Err(objects.malformed()),
         }
-        Walked::Found(_) => Err(objects.malformed()),
-    }
+    })
 }
 
 /// The page at `index` through `overlay` as the page tree's `Kids` give it, none past the last
@@ -473,6 +475,20 @@ fn held_count(
 /// [`ErrorCode::Malformed`] for a damaged object or page tree or, under strict, a wrong `Count`, [`ErrorCode::LimitExceeded`] past a limit or for a tree deeper than the depth limit, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::StaleHandle`] for a part of a document since changed.
 #[cfg(feature = "rendering")]
 pub(crate) fn index(
+    objects: Objects<'_>,
+    overlay: &Overlay,
+    page: ObjectId,
+) -> Result<Option<u64>, PdfError> {
+    settled(objects, || index_once(objects, overlay, page))
+}
+
+/// [`index`], of the store as it is.
+///
+/// # Errors
+///
+/// As [`index`].
+#[cfg(feature = "rendering")]
+fn index_once(
     objects: Objects<'_>,
     overlay: &Overlay,
     page: ObjectId,
@@ -589,22 +605,24 @@ pub(crate) fn path_pages(
     overlay: &Overlay,
     path: &[ObjectId],
 ) -> Result<Vec<u64>, PdfError> {
-    let mut found: Vec<(ObjectId, Option<u64>)> = path.iter().map(|&id| (id, None)).collect();
-    let key = (overlay.changes(), objects.rebuilt());
-    match walk(
-        objects,
-        overlay,
-        Walk::root(objects, overlay)?,
-        (None, &mut found),
-        None,
-    )? {
-        Walked::Past(pages) => overlay.keep_count(key, pages),
-        Walked::Found(_) => return Err(objects.malformed()),
-    }
-    found
-        .into_iter()
-        .map(|(_, pages)| pages.ok_or_else(|| objects.malformed()))
-        .collect()
+    settled(objects, || {
+        let mut found: Vec<(ObjectId, Option<u64>)> = path.iter().map(|&id| (id, None)).collect();
+        let key = (overlay.changes(), objects.rebuilt());
+        match walk(
+            objects,
+            overlay,
+            Walk::root(objects, overlay)?,
+            (None, &mut found),
+            None,
+        )? {
+            Walked::Past(pages) => overlay.keep_count(key, pages),
+            Walked::Found(_) => return Err(objects.malformed()),
+        }
+        found
+            .into_iter()
+            .map(|(_, pages)| pages.ok_or_else(|| objects.malformed()))
+            .collect()
+    })
 }
 
 /// The nodes from `top`, the root, to the one whose `Kids` hold the page at `index` through
@@ -684,6 +702,26 @@ fn read(
     Ok((Read::Stored(node), branch))
 }
 
+/// What `walk` gives of the page tree, walked again if it rebuilt the store, whose entries may
+/// hold a kid it skipped before; once, as a store is rebuilt at most once (ISO 32000-2:2020,
+/// 7.5.4).
+///
+/// # Errors
+///
+/// As `walk`.
+pub(crate) fn settled<T>(
+    objects: Objects<'_>,
+    mut walk: impl FnMut() -> Result<T, PdfError>,
+) -> Result<T, PdfError> {
+    let rebuilt = objects.rebuilt();
+    let found = walk();
+    if objects.rebuilt() == rebuilt {
+        return found;
+    }
+    drop(found);
+    walk()
+}
+
 /// The page tree nodes through `overlay` with a kid skipped under them, and the pages under each
 /// (ISO 32000-2:2020, 7.7.3.2).
 ///
@@ -707,13 +745,14 @@ pub(crate) fn skipped(
     {
         return Ok(found);
     }
-    let walked = Walk::root(objects, overlay).and_then(|start| {
+    let walked = settled(objects, || {
+        found.clear();
         walk(
             objects,
             overlay,
-            start,
+            Walk::root(objects, overlay)?,
             (None, &mut []),
-            Some((&mut found, charge)),
+            Some((&mut found, &mut *charge)),
         )
     });
     match walked {
@@ -865,13 +904,15 @@ pub(crate) fn under(
     if let Some((_, found)) = taken(objects, overlay, None, id)? {
         return Ok(found);
     }
-    let node = Frame::open(objects, overlay, id)
-        .and_then(|found| found.ok_or_else(|| objects.malformed()))
-        .map_err(|error| error.in_object(id.number))?;
-    match walk(objects, overlay, Walk::new(node), (None, &mut []), None)? {
-        Walked::Past(found) => Ok(found),
-        Walked::Found(_) => Err(objects.malformed()),
-    }
+    settled(objects, || {
+        let node = Frame::open(objects, overlay, id)
+            .and_then(|found| found.ok_or_else(|| objects.malformed()))
+            .map_err(|error| error.in_object(id.number))?;
+        match walk(objects, overlay, Walk::new(node), (None, &mut []), None)? {
+            Walked::Past(found) => Ok(found),
+            Walked::Found(_) => Err(objects.malformed()),
+        }
+    })
 }
 
 /// The page tree walked in `Kids` order from where `walk` is to the page at `index`, else to its
@@ -991,22 +1032,24 @@ pub(crate) fn walked(
     overlay: &Overlay,
     index: u64,
 ) -> Result<Walked, PdfError> {
-    let changes = overlay.changes();
-    let key = (overlay.tree_changes(), objects.rebuilt());
-    let kept = overlay.cursor(key).filter(|cursor| cursor.index <= index);
-    if let Some(number) = kept.as_ref().and_then(|cursor| cursor.wrong) {
-        overlay.keep_wrong((changes, key.1), (number, WRONG));
-    }
-    let start = match kept {
-        Some(cursor) if cursor.index == index => return Ok(Walked::Found(cursor)),
-        Some(cursor) => Walk::resumed(objects, overlay, &cursor)?,
-        None => Walk::root(objects, overlay)?,
-    };
-    let found = walk(objects, overlay, start, (Some(index), &mut []), None)?;
-    if let Walked::Found(ref cursor) = found {
-        overlay.keep_cursor(key, cursor.clone());
-    }
-    Ok(found)
+    settled(objects, || {
+        let changes = overlay.changes();
+        let key = (overlay.tree_changes(), objects.rebuilt());
+        let kept = overlay.cursor(key).filter(|cursor| cursor.index <= index);
+        if let Some(number) = kept.as_ref().and_then(|cursor| cursor.wrong) {
+            overlay.keep_wrong((changes, key.1), (number, WRONG));
+        }
+        let start = match kept {
+            Some(cursor) if cursor.index == index => return Ok(Walked::Found(cursor)),
+            Some(cursor) => Walk::resumed(objects, overlay, &cursor)?,
+            None => Walk::root(objects, overlay)?,
+        };
+        let found = walk(objects, overlay, start, (Some(index), &mut []), None)?;
+        if let Walked::Found(ref cursor) = found {
+            overlay.keep_cursor(key, cursor.clone());
+        }
+        Ok(found)
+    })
 }
 
 /// The node a walk found a wrong `Count` at, by number, 0 for a root written in the catalog, or the
@@ -1022,12 +1065,16 @@ pub(crate) fn wrong(
     objects: Objects<'_>,
     overlay: &Overlay,
 ) -> Result<Option<(u32, &'static str)>, PdfError> {
-    let rebuilt = objects.rebuilt();
-    match overlay.wrong(rebuilt) {
-        Some((changes, _)) if changes != overlay.changes() && !overlay.tree_counted(rebuilt) => {
-            let _: u64 = count(objects, overlay)?;
-            Ok(overlay.wrong(rebuilt).map(|found| found.1))
+    settled(objects, || {
+        let rebuilt = objects.rebuilt();
+        match overlay.wrong(rebuilt) {
+            Some((changes, _))
+                if changes != overlay.changes() && !overlay.tree_counted(rebuilt) =>
+            {
+                let _: u64 = count(objects, overlay)?;
+                Ok(overlay.wrong(rebuilt).map(|found| found.1))
+            }
+            found => Ok(found.map(|kept| kept.1)),
         }
-        found => Ok(found.map(|kept| kept.1)),
-    }
+    })
 }

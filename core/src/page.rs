@@ -1458,7 +1458,9 @@ pub(crate) fn find(
     // each would be decoded again (7.5.7).
     let bounds = Bounds::lookups();
     let objects = store.objects("Document::page").unchecked().within(&bounds);
-    let found = looked_up(objects, &bounds, (store, overlay), index);
+    let found = tree::settled(objects, || {
+        looked_up(objects, &bounds, (store, overlay), index)
+    });
     objects.keep_unpacked();
     found
 }

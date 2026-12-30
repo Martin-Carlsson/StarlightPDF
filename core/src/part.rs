@@ -85,6 +85,9 @@ pub(crate) struct Leaves {
     limit: u64,
     /// The bytes served this thread when [`Self::next`] last gave a page.
     paused: u64,
+    /// Whether the store was rebuilt when it first skipped a kid, if it did.
+    #[cfg(feature = "rendering")]
+    skipped: Option<bool>,
     /// The nodes descended through, the root's first, and their kids left.
     stack: Vec<(ObjectId, Level)>,
 }
@@ -140,6 +143,8 @@ impl Leaves {
             left: overlay.next().max(objects.size()),
             limit,
             paused: input::served(),
+            #[cfg(feature = "rendering")]
+            skipped: None,
             stack: vec![(top, Level::new(objects, overlay, top)?)],
         })
     }
@@ -167,6 +172,8 @@ impl Leaves {
             };
             objects.within_walk(self.limit)?;
             let Some((node, _)) = kind(objects, overlay, id)? else {
+                #[cfg(feature = "rendering")]
+                let _first = self.skipped.get_or_insert_with(|| objects.rebuilt());
                 continue;
             };
             self.left = self
@@ -186,6 +193,14 @@ impl Leaves {
             self.stack.push((id, Level::new(objects, overlay, id)?));
         }
         Ok(None)
+    }
+
+    /// Whether the store was rebuilt since a kid was skipped, which it may hold after all
+    /// (ISO 32000-2:2020, 7.5.4).
+    #[cfg(feature = "rendering")]
+    pub(crate) fn stale(&self, objects: Objects<'_>) -> bool {
+        self.skipped
+            .is_some_and(|rebuilt| rebuilt != objects.rebuilt())
     }
 }
 
@@ -635,6 +650,19 @@ impl Pages {
     ///
     /// [`ErrorCode::Malformed`] for a catalog without a `Pages` reference, a node or page reached twice, a kid no dictionary, `Kids` not an array of references, or a `Count` wrong in strict mode, [`ErrorCode::LimitExceeded`] for more objects than the object limit, a tree deeper than the depth limit, too many pages or no memory for the index, [`ErrorCode::BudgetExceeded`] past the memory budget or when memory for kids runs out; reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::StaleHandle`] for a part of a document since changed.
     pub(crate) fn read(
+        objects: Objects<'_>,
+        overlay: &Overlay,
+        store: &Arc<Store>,
+    ) -> Result<Self, PdfError> {
+        tree::settled(objects, || Self::read_once(objects, overlay, store))
+    }
+
+    /// [`Self::read`], of the store as it is.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::read`].
+    fn read_once(
         objects: Objects<'_>,
         overlay: &Overlay,
         store: &Arc<Store>,
