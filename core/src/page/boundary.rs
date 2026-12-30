@@ -91,5 +91,5 @@ pub(super) fn set(page: &Page, options: &SetBoundaryOptions) -> Result<(), PdfEr
         kept
     };
     dictionary.set(key, Some(array(stored)));
-    overlay.set(page.id, dictionary, SET)
+    overlay.set_aside(page.id, dictionary, SET)
 }

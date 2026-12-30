@@ -16,12 +16,13 @@ use starlightpdf::document::{Document, OpenOptions, PageOptions, SaveOptions};
 use starlightpdf::edit::ApplyRedactionsOptions;
 use starlightpdf::input::{BytesSourceOptions, Source};
 use starlightpdf::output::{MemorySinkOptions, Sink};
+use starlightpdf::page::{BoundaryOptions, Page, RotateByOptions};
 use starlightpdf::rendering::{ColorSpace, RenderOptions};
 
 /// A mark's side, in displayed points: misses what lies past it, and overflows for a `UserUnit` below 0.006.
 const BEYOND: f64 = 1e12;
 
-/// Pages rendered and redacted.
+/// First pages rendered, redacted and looked up again.
 const PAGES: u32 = 10;
 
 /// The length of `bytes` and their FNV-1a 64-bit digest.
@@ -38,6 +39,48 @@ fn digest(bytes: &[u8]) -> String {
 fn failed(message: &str) -> ExitCode {
     drop(writeln!(io::stderr(), "{message}"));
     ExitCode::FAILURE
+}
+
+/// Prints what looking up the first of `count` pages and the last gives in one document of `source`, each rotated
+/// right after, then what looking them up again gives, then the document's warnings.
+///
+/// # Errors
+///
+/// Those of writing to `out`.
+fn looked_up(out: &mut StdoutLock<'_>, source: &Source, count: Option<u32>) -> io::Result<()> {
+    // `open` printed the error.
+    let Ok(document) = open(source, false) else {
+        return Ok(());
+    };
+    let last = count
+        .and_then(|pages| pages.checked_sub(1))
+        .filter(|&index| index >= PAGES);
+    let indices = (0..count.unwrap_or(PAGES).min(PAGES)).chain(last);
+    let mut turn = RotateByOptions::default();
+    turn.degrees = 90_i32;
+    for (label, turned) in [("look up", true), ("look up again", false)] {
+        for index in indices.clone() {
+            let mut at = PageOptions::default();
+            at.index = index;
+            let number = index.saturating_add(1);
+            let page = document.page(&at);
+            match page
+                .as_ref()
+                .map_err(PdfError::code)
+                .and_then(|found| shown(found).map_err(|error| error.code()))
+            {
+                Ok(text) => writeln!(out, "{label} {number}: {text}")?,
+                Err(code) => writeln!(out, "{label} {number}: error {}", code.name())?,
+            }
+            if let (true, Ok(found)) = (turned, page) {
+                match found.rotate_by(&turn) {
+                    Ok(()) => writeln!(out, "rotate {number}: ok")?,
+                    Err(error) => writeln!(out, "rotate {number}: error {}", error.code().name())?,
+                }
+            }
+        }
+    }
+    warned(out, &document, 0, 0)
 }
 
 fn main() -> ExitCode {
@@ -139,8 +182,9 @@ fn render(document: &Document, index: u32) -> Result<Vec<u8>, PdfError> {
 fn run(out: &mut StdoutLock<'_>, source: &Source) -> io::Result<()> {
     opened(out, "open", source, false)?;
     opened(out, "open strict", source, true)?;
-    let pages =
-        step(out, "page_count", source, Document::page_count)?.map_or(0, |count| count.min(PAGES));
+    let count = step(out, "page_count", source, Document::page_count)?;
+    looked_up(out, source, count)?;
+    let pages = count.map_or(0, |all| all.min(PAGES));
     for index in 0..pages {
         let label = format!("render {}", index.saturating_add(1));
         drop(step(out, &label, source, |document| {
@@ -175,6 +219,24 @@ fn save(document: &Document, color_space: Option<ColorSpace>) -> Result<Vec<u8>,
     let sink = Sink::in_memory(&MemorySinkOptions::default())?;
     drop(document.save(&sink, None, &options)?);
     sink.take_bytes()
+}
+
+/// The object, crop box size and rotation of `page`.
+///
+/// # Errors
+///
+/// Those of the calls.
+fn shown(page: &Page) -> Result<String, PdfError> {
+    let id = page.id()?;
+    let crop = page.boundary(&BoundaryOptions::default())?;
+    Ok(format!(
+        "object {} {}, {} by {}, rotated {}",
+        id.number,
+        id.generation,
+        crop.width,
+        crop.height,
+        page.rotation()?
+    ))
 }
 
 /// Prints `label` and the result of `operation` on `source` freshly opened, with the warnings it added; the value.

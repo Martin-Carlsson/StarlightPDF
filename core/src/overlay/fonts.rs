@@ -83,7 +83,7 @@ pub(crate) fn find(overlay: &Overlay, name: &str) -> Option<Added> {
 fn keep(edits: &mut Edits, made: Vec<Drawn>) {
     for (added, objects) in made {
         if !objects.is_empty() {
-            edits.changes = edits.changes.wrapping_add(1);
+            edits.touch();
         }
         for (&ObjectId { generation, number }, object) in added.ids().iter().zip(objects) {
             let _old = edits.objects.insert(number, (generation, object, 0));

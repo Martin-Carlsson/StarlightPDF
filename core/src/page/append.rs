@@ -282,7 +282,7 @@ pub(super) fn append(
     let contents = with(existing, own, opening, under);
     dictionary.set(b"Contents", Some(contents));
     pay(&dictionary, Some(page.id.number))?;
-    overlay.set(page.id, dictionary, operation)
+    overlay.set_aside(page.id, dictionary, operation)
 }
 
 /// The resources `listed` with `state` and `resources`, which `shared`, where given, keeps once made,

@@ -22,10 +22,12 @@ use starlightpdf::input::BytesSourceOptions;
 use starlightpdf::input::{ReadAt, ReadAtSourceOptions, Source};
 use starlightpdf::limits::{ResourcePolicy, ResourcePolicyOptions};
 use starlightpdf::output::{MemorySinkOptions, Sink};
+use starlightpdf::page::Page;
 use starlightpdf::page::{BoundaryOptions, RotateByOptions};
 use starlightpdf::rendering::ColorSpace;
 use starlightpdf::security::Cipher;
 use starlightpdf::{ErrorCode, PdfError};
+use starlightpdf_memory::allocated;
 use starlightpdf_memory::generated::{Records, Virtual, overflow};
 use starlightpdf_memory::peak;
 #[cfg(target_pointer_width = "64")]
@@ -50,6 +52,9 @@ const FANOUT: usize = 10;
 /// Pages inserted.
 const INSERTS: u32 = 100;
 
+/// Every page from the first.
+const IN_ORDER: Order = |count| Ok((0..count).collect());
+
 /// Times what counting the pages reads that 100 inserts, or looking up every page, may read.
 const ITERATED: u64 = 3;
 
@@ -58,6 +63,9 @@ const LARGE: usize = 2_000;
 
 /// Levels of nodes of the balanced tree.
 const LEVELS: u32 = 3;
+
+/// Most that twice the pages may cost, over what they do: 2.2.
+const LINEAR: [u64; 2] = [22, 10];
 
 /// Pages of the one node whose every page is looked up under [`BUDGET`].
 const MILLION: u32 = 1_000_000;
@@ -75,6 +83,9 @@ const OPERATIONS: [(&str, Operation); 4] = [
     ("insert_pages", inserted),
     ("redaction", redacted),
 ];
+
+/// The orders pages are looked up in, by name.
+const ORDERS: [(&str, Order); 2] = [("in order", IN_ORDER), ("random", shuffled)];
 
 /// Bytes of each page object of the [`MILLION`]-page file, padded with spaces.
 const PAGE: u64 = 64;
@@ -94,6 +105,13 @@ const REPEATED_KIDS: [&str; 3] = [
 
 /// The xorshift seed of [`shuffled`].
 const SEED: u32 = 0x2545_F491;
+
+/// Where all pages are, by name: under the root, one node below it, or 20 nodes evenly.
+const SHAPES: [(&str, Tree); 3] = [
+    ("root", one_node),
+    ("one node", |pages| nodes(1, pages)),
+    ("20 nodes", |pages| nodes(20, pages)),
+];
 
 /// Pages of the node every negative kid holds.
 const SHARED: usize = 2_000;
@@ -160,6 +178,15 @@ type Found = (Option<ErrorCode>, bool, [u64; 2]);
 
 /// An operation on a document, its result aside from the bytes it reads.
 type Operation = fn(&Document) -> Result<(), PdfError>;
+
+/// The order to look up so many pages in.
+type Order = fn(u32) -> Result<Vec<u32>, Box<dyn Error>>;
+
+/// What is done with each page right after its lookup.
+type Step = fn(&Page) -> Result<(), PdfError>;
+
+/// The objects of a document of so many pages.
+type Tree = fn(u32) -> Result<Vec<String>, Box<dyn Error>>;
 
 /// The bytes of `bytes` that looking up every page from the last reads once its pages are
 /// counted and a page inserted before page 1, then those that counting its pages reads.
@@ -241,6 +268,60 @@ fn balanced() -> Result<(Vec<String>, usize), Box<dyn Error>> {
     Ok((bodies, pages))
 }
 
+/// The work, source bytes and bytes allocated of `step` on each page of `bodies` right after its
+/// lookup, at `order`, once page `rotated` is rotated.
+///
+/// # Errors
+///
+/// If a call fails, or as soon as the work or source bytes are not [`linear`] to `smaller`.
+fn costs(
+    bodies: &[String],
+    order: &[u32],
+    rotated: Option<u32>,
+    step: Step,
+    smaller: [u64; 3],
+) -> Result<[u64; 3], Box<dyn Error>> {
+    let counting = Arc::new(Counting::new(file(bodies)?));
+    let read_at: Arc<dyn ReadAt> = Arc::<Counting>::clone(&counting);
+    let document = Document::open(
+        &Source::from_read_at(&read_at, &ReadAtSourceOptions::default())?,
+        None,
+        &OpenOptions::default(),
+    )?;
+    let mut options = PageOptions::default();
+    if let Some(index) = rotated {
+        options.index = index;
+        rotate(&document.page(&options)?)?;
+    }
+    let now = || {
+        (
+            starlightpdf::work_spent(),
+            counting.read.load(Ordering::Relaxed),
+        )
+    };
+    let start = now();
+    let (spent, total) = allocated(|| -> Result<[u64; 2], Box<dyn Error>> {
+        let mut spent = [0; 2];
+        for (done, &index) in order.iter().enumerate() {
+            options.index = index;
+            step(&document.page(&options)?)?;
+            let (work, read) = now();
+            spent = [work.saturating_sub(start.0), read.saturating_sub(start.1)];
+            if !(linear(smaller[0], spent[0]) && linear(smaller[1], spent[1])) {
+                return Err(format!(
+                    "work and bytes read {spent:?} after {done} of {} pages, for half the pages {:?}",
+                    order.len(),
+                    [smaller[0], smaller[1]]
+                )
+                .into());
+            }
+        }
+        Ok(spent)
+    });
+    let [work, read] = spent?;
+    Ok([work, read, u64::try_from(total)?])
+}
+
 /// The last page under a root whose every kid is a node of one page with a `Count` of a million:
 /// a lookup reads about one walk, not one per kid.
 ///
@@ -256,6 +337,32 @@ fn counts_too_large_cost_one_walk() -> Result<(), Box<dyn Error>> {
     } else {
         Err(format!("error, bounded reads, bytes read and a count's {found:?}").into())
     }
+}
+
+/// The bytes [`costs`] allocates for `tree` at each of `sizes`, the second twice the first, the
+/// middle page rotated first if `rotated`.
+///
+/// # Errors
+///
+/// If a call fails, or the work or source bytes are not [`linear`].
+fn doubled(
+    tree: Tree,
+    sizes: [u32; 2],
+    order: Order,
+    rotated: bool,
+    step: Step,
+) -> Result<[u64; 2], Box<dyn Error>> {
+    let run = |pages: u32, smaller| {
+        costs(
+            &tree(pages)?,
+            &order(pages)?,
+            rotated.then_some(pages >> 1_u32),
+            step,
+            smaller,
+        )
+    };
+    let smaller = run(sizes[0], [u64::MAX; 3])?;
+    Ok([smaller[2], run(sizes[1], smaller)?[2]])
 }
 
 /// Every page in turn under a root whose every kid is a node of one page with a `Count` of a
@@ -313,6 +420,34 @@ fn file(bodies: &[String]) -> Result<Vec<u8>, Box<dyn Error>> {
     Ok(out)
 }
 
+/// Adds a highlight annotation to `page`.
+///
+/// # Errors
+///
+/// If adding it fails.
+fn highlight(page: &Page) -> Result<(), PdfError> {
+    let mut mark = AddAnnotationOptions::default();
+    mark.kind = AnnotationKind::Highlight;
+    mark.x = 100.0_f64;
+    mark.y = 100.0_f64;
+    mark.width = 200.0_f64;
+    mark.height = 20.0_f64;
+    drop(page.add_annotation(None, &mark)?);
+    Ok(())
+}
+
+/// Highlighting each page of one node right after its lookup, in order, costs work and source
+/// bytes linear in the pages (ISO 32000-2:2020, 7.7.3.2).
+///
+/// # Errors
+///
+/// If a call fails or a cost is not [`linear`].
+#[test]
+fn highlighting_each_page_costs_linear() -> Result<(), Box<dyn Error>> {
+    let _allocated: [u64; 2] = doubled(one_node, ONE_NODE, IN_ORDER, false, highlight)?;
+    Ok(())
+}
+
 /// Inserts every page of `document` into a new document, allowing loss.
 ///
 /// # Errors
@@ -353,6 +488,23 @@ fn inserts_cost_one_walk() -> Result<(), Box<dyn Error>> {
     } else {
         Err(format!("error {code:?}, bytes read {read} and a count's {walk}").into())
     }
+}
+
+/// [`nodes`] of 50 pages, the first `Count` one too large.
+///
+/// # Errors
+///
+/// Never in practice: on a number out of range.
+fn large_count(pages: u32) -> Result<Vec<String>, Box<dyn Error>> {
+    let mut bodies = nodes(pages.checked_div(50).ok_or("no nodes")?, pages)?;
+    let first = bodies.get_mut(2).ok_or("no node")?;
+    *first = first.replace("/Count 50 ", "/Count 51 ");
+    Ok(bodies)
+}
+
+/// Whether `larger` is at most [`LINEAR`] times `smaller`.
+const fn linear(smaller: u64, larger: u64) -> bool {
+    larger.saturating_mul(LINEAR[1]) <= smaller.saturating_mul(LINEAR[0])
 }
 
 /// Looks up the page at `index` of `bytes`: the error code, if any, and whether it read at most
@@ -435,6 +587,23 @@ fn lookups_after_a_repairing_insert_cost_as_on_right_counts() -> Result<(), Box<
     }
 }
 
+/// Looking up every page once one is rotated costs work and source bytes linear in the pages, in
+/// each of [`SHAPES`] and [`ORDERS`] (ISO 32000-2:2020, 7.7.3.2).
+///
+/// # Errors
+///
+/// If a call fails or a cost is not [`linear`].
+#[test]
+fn lookups_after_a_rotation_cost_linear() -> Result<(), Box<dyn Error>> {
+    for (shape, tree) in SHAPES {
+        for (name, order) in ORDERS {
+            let _allocated: [u64; 2] = doubled(tree, ONE_NODE, order, true, |_page| Ok(()))
+                .map_err(|error| format!("{shape}, {name}: {error}"))?;
+        }
+    }
+    Ok(())
+}
+
 /// Every page in turn, no page count between, once a count found a wrong `Count` and an insert
 /// left one wrong: one count again, and about one walk, not a count per page.
 ///
@@ -475,6 +644,23 @@ fn lookups_after_an_edit_count_once() -> Result<(), Box<dyn Error>> {
     } else {
         Err(format!("error {code:?}, bytes read {read} and a count's {walk}").into())
     }
+}
+
+/// Looking up every page below a node costs work and source bytes linear in the pages, in each of
+/// [`SHAPES`] but the root's, in each of [`ORDERS`] (ISO 32000-2:2020, 7.7.3.2).
+///
+/// # Errors
+///
+/// If a call fails or a cost is not [`linear`].
+#[test]
+fn lookups_below_a_node_cost_linear() -> Result<(), Box<dyn Error>> {
+    for (shape, tree) in SHAPES.into_iter().skip(1) {
+        for (name, order) in ORDERS {
+            let _allocated: [u64; 2] = doubled(tree, ONE_NODE, order, false, |_page| Ok(()))
+                .map_err(|error| format!("{shape}, {name}: {error}"))?;
+        }
+    }
+    Ok(())
 }
 
 /// A catalog, then one node of [`MILLION`] pages, generated as read.
@@ -529,6 +715,37 @@ fn million() -> Option<Virtual> {
         "trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{table}\n%%EOF\n"
     ))?;
     Some(file)
+}
+
+/// A catalog, then a root over `count` nodes that hold `pages` pages evenly.
+///
+/// # Errors
+///
+/// Never in practice: on a number out of range.
+fn nodes(count: u32, pages: u32) -> Result<Vec<String>, Box<dyn Error>> {
+    let first = usize::try_from(count)?.saturating_add(3);
+    let each = usize::try_from(pages.checked_div(count).ok_or("no nodes")?)?;
+    let mut bodies = vec![
+        String::from("<< /Type /Catalog /Pages 2 0 R >>"),
+        format!(
+            "<< /Type /Pages /Kids [{}] /Count {pages} /MediaBox [0 0 612 792] >>",
+            references(3..first)?
+        ),
+    ];
+    let mut leaves = Vec::new();
+    for node in 3..first {
+        let start = first.saturating_add(leaves.len());
+        bodies.push(format!(
+            "<< /Type /Pages /Parent 2 0 R /Kids [{}] /Count {each} >>",
+            references(start..start.saturating_add(each))?
+        ));
+        leaves.resize(
+            leaves.len().saturating_add(each),
+            format!("<< /Type /Page /Parent {node} 0 R >>"),
+        );
+    }
+    bodies.extend(leaves);
+    Ok(bodies)
 }
 
 /// A catalog, then one node of `pages` pages.
@@ -765,6 +982,17 @@ fn references(numbers: Range<usize>) -> Result<String, Box<dyn Error>> {
     Ok(list)
 }
 
+/// Rotates `page` by 90 degrees.
+///
+/// # Errors
+///
+/// If rotating it fails.
+fn rotate(page: &Page) -> Result<(), PdfError> {
+    let mut options = RotateByOptions::default();
+    options.degrees = 90_i32;
+    page.rotate_by(&options)
+}
+
 /// Looks up each of the first `pages` pages of `document` and rotates it by 90 degrees.
 ///
 /// # Errors
@@ -842,6 +1070,41 @@ fn rotating_4000_pages_in_nodes_of_50_fits_480000_bytes() -> Result<(), Box<dyn 
     limits.memory_budget = Some(480_000);
     let document = opened(&objects, Some(&ResourcePolicy::new(&limits)?))?;
     rotate_each(&document, 4_000).map_err(|failed| format!("page and error {failed:?}"))?;
+    Ok(())
+}
+
+/// Rotating each page right after its lookup costs work, source bytes and bytes allocated linear
+/// in the pages, in each of [`SHAPES`] and [`ORDERS`] (ISO 32000-2:2020, 7.7.3.2).
+///
+/// # Errors
+///
+/// If a call fails or a cost is not [`linear`].
+#[test]
+fn rotating_each_page_costs_linear() -> Result<(), Box<dyn Error>> {
+    for (shape, tree) in SHAPES {
+        for (name, order) in ORDERS {
+            let [smaller, larger] = doubled(tree, ONE_NODE, order, false, rotate)
+                .map_err(|error| format!("{shape}, {name}: {error}"))?;
+            if !linear(smaller, larger) {
+                return Err(format!(
+                    "{shape}, {name}: {larger} bytes allocated, for half the pages {smaller}"
+                )
+                .into());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Rotating each page right after its lookup, in order, costs work and source bytes linear in the
+/// pages where the first node's `Count` is too large (ISO 32000-2:2020, 7.7.3.2).
+///
+/// # Errors
+///
+/// If a call fails or a cost is not [`linear`].
+#[test]
+fn rotating_under_a_large_count_costs_linear() -> Result<(), Box<dyn Error>> {
+    let _allocated: [u64; 2] = doubled(large_count, [1_000, 2_000], IN_ORDER, false, rotate)?;
     Ok(())
 }
 

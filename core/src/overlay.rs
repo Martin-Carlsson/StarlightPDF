@@ -32,6 +32,10 @@ use crate::{ErrorCode, PdfError};
 /// The page tree nodes an overlay keeps read (see [`Overlay::kept_node`]).
 const NODES: usize = 8;
 
+/// What a change that may touch the page tree adds to [`Edits::changes`]: past that many others
+/// between two, one more counts as touching it, which only drops what is kept.
+const TOUCH: u64 = 1 << 24;
+
 /// Bytes a page tree walk may read beyond [`WALK_PER_BYTE`] per byte of the files it reads:
 /// 128 KiB.
 const WALK_BEYOND: u64 = 0x2_0000;
@@ -56,8 +60,11 @@ pub(crate) type Dictionary = Vec<(Vec<u8>, Object)>;
 /// The overlay's state.
 #[derive(Debug)]
 pub(crate) struct Edits {
-    /// Changes made, which make [`Reading`]s from before them stale.
+    /// Changes made, which make [`Reading`]s from before them stale: [`TOUCH`] for each, 1 for one
+    /// that leaves the page tree alone. One number, as each document holds its overlay.
     changes: u64,
+    /// Whether each change counts as touching the page tree.
+    every: bool,
     /// Boxed, as most documents have none and each holds its overlay.
     extra: Option<Box<Extra>>,
     /// The number the next added object gets.
@@ -86,9 +93,15 @@ impl Edits {
         let next = number
             .checked_add(1)
             .ok_or_else(|| PdfError::new(ErrorCode::LimitExceeded, "Overlay::add"))?;
+        // Entries rebuilt since the document was opened can hold an object under the number.
+        let hides = number < self.paid.1.size();
         self.put(number, (0, object, 0), operation)?;
         self.next = next;
-        self.changes = self.changes.wrapping_add(1);
+        if hides {
+            self.touch();
+        } else {
+            self.leave();
+        }
         Ok(ObjectId {
             generation: 0,
             number,
@@ -134,6 +147,11 @@ impl Edits {
         self.numbering(number).cloned()
     }
 
+    /// Counts a change that leaves the page tree alone.
+    const fn leave(&mut self) {
+        self.changes = self.changes.wrapping_add(1);
+    }
+
     /// The import that numbers object `number`.
     fn numbering(&self, number: u32) -> Option<&Arc<Import>> {
         let imports = &self.extra.as_deref()?.imports;
@@ -175,6 +193,35 @@ impl Edits {
             self.paid.0 = wanted;
         }
         Ok(())
+    }
+
+    /// Replaces object `id`; a later added object takes a number after it. The change is not
+    /// counted.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::BudgetExceeded`] where its entry does not fit.
+    fn set(
+        &mut self,
+        id: ObjectId,
+        mut object: Object,
+        operation: &'static str,
+    ) -> Result<(), PdfError> {
+        // One changed before was copied from here, its parts without spare room.
+        let freed = if self.objects.contains_key(&id.number) {
+            object.fit()
+        } else {
+            object.compact()
+        };
+        let cut = u32::try_from(freed).unwrap_or(u32::MAX);
+        self.put(id.number, (id.generation, object, cut), operation)?;
+        self.next = self.next.max(id.number.saturating_add(1));
+        Ok(())
+    }
+
+    /// Counts a change that may touch the page tree.
+    const fn touch(&mut self) {
+        self.changes = self.changes.wrapping_add(TOUCH);
     }
 }
 
@@ -493,13 +540,13 @@ impl Overlay {
         }
         edits.objects.extend(uncut(changed));
         edits.next = next;
-        edits.changes = edits.changes.wrapping_add(1);
+        edits.touch();
         drop(edits);
         Ok(())
     }
 
-    /// The changes made here and to the viewed document, which [`Self::keep_descent`] takes, so
-    /// that what is kept of a walk lapses with either.
+    /// The changes made here and to the viewed document, so that what is kept of a walk lapses with
+    /// either.
     pub(crate) fn changes(&self) -> u64 {
         let own = self.edits().changes;
         self.view
@@ -510,6 +557,11 @@ impl Overlay {
     /// Marks the document closed, for [`Self::ensure_open`].
     pub(crate) fn close(&self) {
         self.closed.store(true, Ordering::Release);
+    }
+
+    /// Counts every change from now on, and those made, as touching the page tree.
+    pub(crate) fn count_every(&self) {
+        self.edits().every = true;
     }
 
     /// The pages [`Self::keep_count`] kept while the overlay is unchanged and the store's rebuilt
@@ -528,8 +580,8 @@ impl Overlay {
             .map(|kept| kept.2)
     }
 
-    /// Where the last walk to a page stopped, kept by [`Self::keep_cursor`], while the overlay and
-    /// the store's rebuilt state are as `key` gives them.
+    /// Where the last walk to a page stopped, kept by [`Self::keep_cursor`], while the page tree's
+    /// changes and the store's rebuilt state are as `key` gives them.
     pub(crate) fn cursor(&self, (changes, rebuilt): (u64, bool)) -> Option<Cursor> {
         if !self.walking.load(Ordering::Acquire) {
             return None;
@@ -543,13 +595,13 @@ impl Overlay {
             .map(|kept| kept.2.clone())
     }
 
-    /// Where the last page lookup stopped, kept by [`Self::keep_descent`]; empty once the overlay
+    /// Where the last page lookup stopped, kept by [`Self::keep_descent`]; empty once the page tree
     /// changed or the store's rebuilt state is no longer `rebuilt`.
     pub(crate) fn descent(&self, rebuilt: bool) -> Vec<Stop> {
         if !self.walking.load(Ordering::Acquire) {
             return Vec::new();
         }
-        let changes = self.changes();
+        let changes = self.tree_changes();
         self.walked
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -878,17 +930,19 @@ impl Overlay {
     /// Keeps the pages a page count found, begun after `changes` changes with the store's rebuilt
     /// state `rebuilt`.
     pub(crate) fn keep_count(&self, (changes, rebuilt): (u64, bool), pages: u64) {
-        self.walk(|walked| walked.counts = Some((changes, rebuilt, pages)));
+        let tree = self.tree_changes();
+        let counted = (self.changes() == changes).then_some(tree);
+        self.walk(|walked| walked.counts = Some((changes, rebuilt, pages, counted)));
     }
 
-    /// Keeps where a walk to a page stopped, begun after `changes` changes with the store's rebuilt
-    /// state `rebuilt`.
+    /// Keeps where a walk to a page stopped, begun after `changes` changes of the page tree with the
+    /// store's rebuilt state `rebuilt`.
     pub(crate) fn keep_cursor(&self, (changes, rebuilt): (u64, bool), cursor: Cursor) {
         self.walk(|walked| walked.cursor = Some((changes, rebuilt, cursor)));
     }
 
-    /// Keeps where a page lookup stopped, begun after `changes` changes with the store's rebuilt
-    /// state `rebuilt`.
+    /// Keeps where a page lookup stopped, begun after `changes` changes of the page tree with the
+    /// store's rebuilt state `rebuilt`.
     pub(crate) fn keep_descent(&self, changes: u64, rebuilt: bool, stops: Vec<Stop>) {
         self.walk(|walked| walked.descent = Some((changes, rebuilt, stops)));
     }
@@ -899,8 +953,8 @@ impl Overlay {
         self.walk(|walked| walked.fields = Some((changes, rebuilt, fields)));
     }
 
-    /// Keeps the ladders of page lookups begun after `changes` changes with the store's rebuilt
-    /// state `rebuilt`, for [`Self::ladders`].
+    /// Keeps the ladders of page lookups begun after `changes` changes of the page tree with the
+    /// store's rebuilt state `rebuilt`, for [`Self::ladders`].
     pub(crate) fn keep_ladders(&self, (changes, rebuilt): (u64, bool), ladders: Ladders) {
         self.walk(|walked| walked.ladders = Some((changes, rebuilt, ladders)));
     }
@@ -1043,13 +1097,13 @@ impl Overlay {
         }
     }
 
-    /// The ladders page lookups keep, taken for one to use and keep again, unless the overlay
+    /// The ladders page lookups keep, taken for one to use and keep again, unless the page tree
     /// changed or the store's rebuilt state is no longer `rebuilt` since they were kept.
     pub(crate) fn ladders(&self, rebuilt: bool) -> Option<Ladders> {
         if !self.walking.load(Ordering::Acquire) {
             return None;
         }
-        let changes = self.changes();
+        let changes = self.tree_changes();
         self.walked
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -1065,6 +1119,7 @@ impl Overlay {
             closed: AtomicBool::new(false),
             edits: Mutex::new(Edits {
                 changes: 0,
+                every: false,
                 extra: None,
                 next: next.max(1),
                 objects: BTreeMap::new(),
@@ -1220,20 +1275,31 @@ impl Overlay {
     pub(crate) fn set(
         &self,
         id: ObjectId,
-        mut object: Object,
+        object: Object,
         operation: &'static str,
     ) -> Result<(), PdfError> {
         let mut edits = self.edits();
-        // One changed before was copied from here, its parts without spare room.
-        let freed = if edits.objects.contains_key(&id.number) {
-            object.fit()
-        } else {
-            object.compact()
-        };
-        let cut = u32::try_from(freed).unwrap_or(u32::MAX);
-        edits.put(id.number, (id.generation, object, cut), operation)?;
-        edits.next = edits.next.max(id.number.saturating_add(1));
-        edits.changes = edits.changes.wrapping_add(1);
+        edits.set(id, object, operation)?;
+        edits.touch();
+        drop(edits);
+        Ok(())
+    }
+
+    /// [`Self::set`] that leaves the page tree alone: `id` is a page, which stays one under the same
+    /// `Parent`, or was just added.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::BudgetExceeded`] where its entry does not fit.
+    pub(crate) fn set_aside(
+        &self,
+        id: ObjectId,
+        object: Object,
+        operation: &'static str,
+    ) -> Result<(), PdfError> {
+        let mut edits = self.edits();
+        edits.set(id, object, operation)?;
+        edits.leave();
         drop(edits);
         Ok(())
     }
@@ -1323,6 +1389,7 @@ impl Overlay {
             .saturating_add(fonts);
         let copied = Edits {
             changes: edits.changes,
+            every: edits.every,
             extra: edits.extra.clone(),
             next: edits.next,
             objects: edits.objects.clone(),
@@ -1372,6 +1439,33 @@ impl Overlay {
             .into_iter()
             .filter(|entry| matches!(entry.0.as_slice(), b"Root" | b"Info"))
             .collect())
+    }
+
+    /// Those of [`Self::changes`] that may touch the page tree, all of the viewed document's among
+    /// them.
+    pub(crate) fn tree_changes(&self) -> u64 {
+        let edits = self.edits();
+        let own = if edits.every {
+            edits.changes
+        } else {
+            edits.changes & TOUCH.wrapping_neg()
+        };
+        drop(edits);
+        self.view
+            .as_deref()
+            .map_or(own, |view| own.wrapping_add(view.changes()))
+    }
+
+    /// Whether the last page count [`Self::keep_count`] kept walked the page tree as it is, the
+    /// store's rebuilt state `rebuilt`.
+    pub(crate) fn tree_counted(&self, rebuilt: bool) -> bool {
+        let changes = self.tree_changes();
+        self.walked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .and_then(|walked| walked.counts.as_ref())
+            .is_some_and(|kept| kept.1 == rebuilt && kept.3 == Some(changes))
     }
 
     /// Whether objects are seen through a view.
@@ -1424,7 +1518,7 @@ impl Overlay {
     /// The state, locked to change, the change counted.
     fn writable(&self) -> MutexGuard<'_, Edits> {
         let mut edits = self.edits();
-        edits.changes = edits.changes.wrapping_add(1);
+        edits.touch();
         edits
     }
 
@@ -1546,7 +1640,7 @@ impl Reading {
             return Err(error);
         }
         edits.paid.1.give(freed);
-        edits.changes = edits.changes.wrapping_add(1);
+        edits.touch();
         edits.objects.extend(uncut(objects));
         edits.redacted |= redacted;
         drop(edits);
@@ -1596,7 +1690,7 @@ impl Reading {
             reserved::<Arc<Import>>(1).saturating_add(reserved::<Import>(1)),
             operation,
         )?;
-        edits.changes = edits.changes.wrapping_add(1);
+        edits.touch();
         edits.next = edits.next.max(import.end());
         for (id, object) in objects {
             edits.next = edits.next.max(id.number.saturating_add(1));
@@ -1626,7 +1720,7 @@ impl Reading {
         if edits.changes != self.changes {
             return Err(PdfError::new(ErrorCode::StaleHandle, operation));
         }
-        edits.changes = edits.changes.wrapping_add(1);
+        edits.touch();
         edits.next = edits.next.max(made.next);
         // An entry paid for twice pays for a later one.
         edits.paid.0 = edits.paid.0.saturating_add(replace(&mut made.paid.0, 0));
@@ -1802,18 +1896,18 @@ pub(crate) trait View: Debug + Send + Sync {
 #[derive(Debug, Default)]
 struct Walked {
     /// The pages a page count found, with the changes and whether the store was rebuilt when it
-    /// began.
-    counts: Option<(u64, bool, u64)>,
-    /// Where the last walk to a page stopped, with the changes and whether the store was rebuilt
-    /// when it began.
+    /// began, and the page tree's changes unless the overlay changed meanwhile.
+    counts: Option<(u64, bool, u64, Option<u64>)>,
+    /// Where the last walk to a page stopped, with the page tree's changes and whether the store was
+    /// rebuilt when it began.
     cursor: Option<(u64, bool, Cursor)>,
-    /// Where the last page lookup stopped, with the changes and whether the store was rebuilt
-    /// when it began.
+    /// Where the last page lookup stopped, with the page tree's changes and whether the store was
+    /// rebuilt when it began.
     descent: Option<(u64, bool, Vec<Stop>)>,
     /// What form fields share, with the changes and whether the store was rebuilt when it began.
     fields: Option<(u64, bool, Shared)>,
-    /// The ladders page lookups keep, with the changes and whether the store was rebuilt when the
-    /// last began.
+    /// The ladders page lookups keep, with the page tree's changes and whether the store was rebuilt
+    /// when the last began.
     ladders: Option<(u64, bool, Ladders)>,
     /// The values of a key and `Parent` of page tree nodes read from the source, the last read
     /// first, and whether the store was rebuilt when they were read.
