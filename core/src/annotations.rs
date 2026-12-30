@@ -756,7 +756,7 @@ pub(crate) fn add(
             ADD,
         )?;
         entries.push((b"Popup".to_vec(), Object::Reference(made)));
-        overlay.set(note, Object::Dictionary(entries), ADD)?;
+        overlay.set_aside(note, Object::Dictionary(entries), ADD)?;
         annots.extend([Object::Reference(note), Object::Reference(made)]);
         note
     } else {
@@ -769,7 +769,7 @@ pub(crate) fn add(
         .rposition(|item| matches!(*item, Object::Reference(found) if found == id))
         .unwrap_or_default();
     dictionary.set(b"Annots", Some(Object::Array(annots.clone())));
-    overlay.set(page, dictionary, ADD)?;
+    overlay.set_aside(page, dictionary, ADD)?;
     let listing = Listing {
         annots,
         kept: kept(objects, overlay),

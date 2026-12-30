@@ -659,7 +659,7 @@ impl Pages {
         // Each open node, its `Count` where a whole number, the pages before it and whether a kid
         // was skipped under it.
         let open = |id: ObjectId, before: u32| -> Result<_, PdfError> {
-            let declared = tree::taken(objects, overlay, id)?.map(|(_, pages)| pages);
+            let declared = tree::taken(objects, overlay, None, id)?.map(|(_, pages)| pages);
             Ok((
                 Level::new(objects, overlay, id)?,
                 id,
