@@ -146,11 +146,27 @@ impl Drop for InUse<'_> {
 /// Bytes held in memory.
 struct Memory(Mutex<Vec<u8>>);
 
+impl Memory {
+    /// Makes room in `held` for `more` bytes, growing to 9/8 of the need: doubling could hold
+    /// three times the bytes at once.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorKind::OutOfMemory`] when memory runs out.
+    fn grow(held: &mut Vec<u8>, more: usize) -> io::Result<()> {
+        if held.capacity().saturating_sub(held.len()) >= more {
+            return Ok(());
+        }
+        let spare = held.len().saturating_add(more).wrapping_shr(3);
+        held.try_reserve_exact(more.saturating_add(spare))
+            .map_err(|error| io::Error::new(ErrorKind::OutOfMemory, error))
+    }
+}
+
 impl Append for Memory {
     fn append(&self, bytes: &[u8]) -> io::Result<()> {
         let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        held.try_reserve(bytes.len())
-            .map_err(|error| io::Error::new(ErrorKind::OutOfMemory, error))?;
+        Self::grow(&mut held, bytes.len())?;
         held.extend_from_slice(bytes);
         drop(held);
         Ok(())
@@ -281,6 +297,20 @@ impl Sink {
         };
         drop(pending);
         edited
+    }
+
+    /// Makes room for `more` bytes in a sink in memory.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Io`] when memory runs out.
+    pub(crate) fn reserve(&self, more: u64, operation: &'static str) -> Result<(), PdfError> {
+        let Some(memory) = self.memory.as_ref() else {
+            return Ok(());
+        };
+        let mut held = memory.0.lock().unwrap_or_else(PoisonError::into_inner);
+        Memory::grow(&mut held, usize::try_from(more).unwrap_or(usize::MAX))
+            .map_err(|error| PdfError::io(&error, operation))
     }
 
     /// Takes the sink for one operation, until the guard drops.

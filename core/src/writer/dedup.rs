@@ -4,14 +4,14 @@
 use alloc::collections::BTreeSet;
 use core::{array, mem};
 
-use crate::crypto::sha2::sha256;
+use crate::crypto::sha2::{Sha256, sha256};
 use crate::limits::{Charge, mapped, reserved};
 use crate::objects::ObjectId;
 use crate::overlay::{Data, Object};
 use crate::pull::fill;
 use crate::store::Objects;
 use crate::stream::as_stored;
-use crate::writer::{CHUNK, OPERATION, Rewrite, Written, asking};
+use crate::writer::{OPERATION, Rewrite, Written, asking};
 use crate::{ErrorCode, PdfError};
 
 /// The colour space families arrays name (8.6).
@@ -26,11 +26,11 @@ const FAMILIES: [&[u8]; 8] = [
     b"Separation",
 ];
 
-/// The bytes of a SHA-256 hash.
-const HASH: usize = 32;
-
 /// The tables of a [`Map`], a power of two: each holds the keys whose spread's top bits pick it.
 const PARTS: usize = 64;
+
+/// The bytes of stream data read at once, held on the stack.
+const PIECE: usize = 0x4000;
 
 /// Spreads keys over slots: 2^64 over the golden ratio.
 const SPREAD: u64 = 0x9E37_79B9_7F4A_7C15;
@@ -306,27 +306,21 @@ impl Reader<'_, '_> {
         Ok(())
     }
 
-    /// The hash of `data`, read in chunks, each hashed after the hash before.
+    /// The hash of `data`.
     ///
     /// # Errors
     ///
     /// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for a filter it cannot use.
-    fn digest(&self, data: &Data) -> Result<[u8; HASH], PdfError> {
+    fn digest(&self, data: &Data) -> Result<[u8; 32], PdfError> {
         let mut stored = as_stored(asking(self.run, data)?, data)?;
-        let mut buffer = vec![0; HASH.saturating_add(CHUNK)];
-        let mut state = [0; HASH];
+        let mut buffer = [0; PIECE];
+        let mut hash = Sha256::default();
         loop {
-            let (head, tail) = buffer.split_at_mut(HASH);
-            head.copy_from_slice(&state);
-            let filled = fill(&mut *stored, tail)?;
+            let filled = fill(&mut *stored, &mut buffer)?;
             if filled == 0 {
-                return Ok(state);
+                return Ok(hash.finish());
             }
-            state = sha256(
-                buffer
-                    .get(..HASH.saturating_add(filled))
-                    .unwrap_or_default(),
-            );
+            hash.update(buffer.get(..filled).unwrap_or_default());
         }
     }
 
@@ -375,7 +369,7 @@ impl Reader<'_, '_> {
             as_stored(asking(self.run, kept)?, kept)?,
             as_stored(asking(self.run, other)?, other)?,
         );
-        let (mut left_bytes, mut right_bytes) = (vec![0; CHUNK], vec![0; CHUNK]);
+        let (mut left_bytes, mut right_bytes) = ([0; PIECE], [0; PIECE]);
         loop {
             let got = fill(&mut *one_data, &mut left_bytes)?;
             let given = fill(&mut *other_data, &mut right_bytes)?;
