@@ -72,6 +72,22 @@ TABLES: tuple[Rules, ...] = (
             ("corpus",),
         ),
     ),
+    (
+        # In-crate tests do not ship.
+        (("*.md", "core/src*/tests.rs", "core/src*/tests/*"), ()),
+        (
+            (
+                "Cargo.lock",
+                "Cargo.toml",
+                "benchmark/*",
+                "core/Cargo.toml",
+                "core/data/*",
+                "core/src/*",
+                "rust-toolchain.toml",
+            ),
+            ("benchmark",),
+        ),
+    ),
     # Corpus files fuzz targets compile in.
     (
         (("tests/corpus/edit/fox.ttf",), ("fuzz", "fuzz-edit", "fuzz-replace")),
@@ -102,6 +118,7 @@ TABLES: tuple[Rules, ...] = (
             ("ci/website-dependencies.py",),
             ("ci-website-dependencies", "website-dependencies"),
         ),
+        (("ci/check/benchmark.py",), ("ci-areas", "ci-benchmark", "ci-deploy")),
         (
             ("ci/check/corpus.py",),
             ("ci-areas", "ci-corpus", "ci-deploy", "corpus"),
@@ -222,6 +239,8 @@ TABLES: tuple[Rules, ...] = (
         (("core/tests/support/pdf.rs",), (*CORE, *MEMORY)),
         (("core/tests/*", "tests/unicode/*"), CORE),
         (("tests/memory/*",), MEMORY),
+        # memory lints it.
+        (("benchmark/*",), ("memory",)),
         (("core/*",), BUILD),
         # `corpus` adds to these.
         (("tests/corpus/*",), ("python", *CORE, *MEMORY, *JAVASCRIPT)),

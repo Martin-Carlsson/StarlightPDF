@@ -324,13 +324,16 @@ def install_languages(area: str) -> None:
         node_npm()
     if matches(
         area,
-        "advisories audits ci-notices core core-* dependencies dependency-licenses "
-        "docs-* fuzz javascript javascript-* memory memory-* python tool-dependencies "
-        "website",
+        "advisories audits benchmark ci-notices core core-* dependencies "
+        "dependency-licenses docs-* fuzz javascript javascript-* memory memory-* "
+        "python tool-dependencies website",
     ):
-        # rust-toolchain.toml's.
-        lib.run("rustup toolchain install --no-self-update")
-        lib.run("cargo fetch --locked")
+        with tempfile.TemporaryDirectory() as tmp:
+            base = lib.base_tree(Path(tmp)) if area == "benchmark" else None
+            for tree in (Path(), base) if base else (Path(),):
+                # rust-toolchain.toml's.
+                lib.run("rustup toolchain install --no-self-update", cwd=tree)
+                lib.run("cargo fetch --locked", cwd=tree)
 
 
 def install(area: str) -> None:

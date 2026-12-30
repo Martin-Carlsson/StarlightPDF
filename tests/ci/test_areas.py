@@ -335,6 +335,7 @@ class AreasTest(unittest.TestCase):
                 *MEMORY,
                 *FUZZ,
                 *JAVASCRIPT,
+                "benchmark",
                 "licenses",
                 "python",
                 "website",
@@ -399,6 +400,14 @@ class AreasTest(unittest.TestCase):
                 "licenses",
                 "ruff",
             }
+        cases["ci/check/benchmark.py"] = {
+            "benchmark",
+            "ci-areas",
+            "ci-benchmark",
+            "ci-deploy",
+            "licenses",
+            "ruff",
+        }
         cases["ci/check/corpus.py"].add("ci-corpus")
         cases["ci/check/website-dependencies.py"].add("ci-website-dependencies")
         cases["ci/check/core.py"].add("javascript-node")
@@ -410,6 +419,41 @@ class AreasTest(unittest.TestCase):
         for path, expected in cases.items():
             with self.subTest(path=path):
                 self.assertEqual(expected, areas(path))
+
+    def test_benchmark(self) -> None:
+        """What the shipped core or the benchmark is built from selects its area."""
+        cases = {
+            True: (
+                "core/src/lib.rs",
+                "core/data/fonts/Sans.cff",
+                "Cargo.lock",
+                "Cargo.toml",
+                "core/Cargo.toml",
+                "rust-toolchain.toml",
+                "benchmark/Cargo.toml",
+                "benchmark/src/bin/save.rs",
+                "ci/check/benchmark.py",
+            ),
+            False: (
+                "core/tests/open.rs",
+                "core/src/crypto/tests.rs",
+                "core/src/crypto/tests/vectors.rs",
+                "tests/memory/src/lib.rs",
+                "tests/corpus/blocks/ab.pdf",
+                "tests/ci/test_benchmark.py",
+                "README.md",
+                "bindings/python/Cargo.toml",
+                "bindings/python/src/lib.rs",
+                "bindings/javascript/Cargo.toml",
+                "bindings/javascript/src/lib.rs",
+                "website/package.json",
+                "website/src/app.css",
+            ),
+        }
+        for selected, paths in cases.items():
+            for path in paths:
+                with self.subTest(path=path):
+                    self.assertEqual(selected, "benchmark" in areas(path))
 
     def test_all(self) -> None:
         """The area map and what every area runs select every area."""
