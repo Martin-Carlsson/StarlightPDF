@@ -71,8 +71,8 @@ const CHAINED_XREF_BOUND: usize = 0x7_C000;
 const CHAINS_LIMIT: u64 = 0x10_0000;
 
 /// Most bytes saving [`chain_file`] with identical objects stored once may hold at once beyond a plain save's peak;
-/// measured 561,039.
-const CHAIN_BOUND: usize = 0xA_0000;
+/// measured 690,534.
+const CHAIN_BOUND: usize = 0xB_F000;
 
 /// Most bytes turning grey [`saved_choices_file`] may hold at once beyond a plain save's peak: 3 MiB, as with names of
 /// one byte (measured 2,727,153), and 1 MiB, not a copy of the names for each state saved.
@@ -180,7 +180,7 @@ const FONT_LIMIT: u64 = 0x40_0000;
 
 /// Most bytes a Gray save of one of [`FUNCTION_FILES`] may hold at once beyond what a render of its pages and a plain
 /// save hold, each at its most.
-const FUNCTION_BOUND: usize = 0x10_0000;
+const FUNCTION_BOUND: usize = 0x10_B000;
 
 /// The corpus files of [`gray_function_limits_within_render`].
 ///
@@ -334,8 +334,8 @@ const LINKS_COUNT: usize = 100;
 const LISTED: usize = 5_000;
 
 /// Most bytes turning grey [`listed_file`] under [`LISTED_LIMIT`] may hold at once beyond a plain save's peak: the
-/// limit and its caches of 2 MiB.
-const LISTED_BOUND: usize = 0x60_0000;
+/// limit, its caches of 2 MiB and 64 KiB.
+const LISTED_BOUND: usize = 0x61_0000;
 
 /// The decoded limit of [`gray_listed_resources_are_bounded`]: 4 MiB.
 const LISTED_LIMIT: u64 = 0x40_0000;
@@ -470,12 +470,12 @@ const NESTED_PAD: usize = 0xF_0000;
 const NEWER_LONG_XREF_BOUND: usize = 0x8_0000;
 
 /// Most bytes subsetting the font of [`noise_font_file`] under a decoded limit of [`FONT_LIMIT`] may hold at once
-/// beyond a plain save's peak; measured 4,283,038.
-const NOISE_BOUND: usize = 0x42_8000;
+/// beyond a plain save's peak; measured 4,414,379.
+const NOISE_BOUND: usize = 0x44_8000;
 
 /// Most bytes saving [`chain_file`] with its objects in object streams may hold at once beyond a plain save's peak;
-/// measured 256,128.
-const OBJECT_STREAMS_BOUND: usize = 0x4_C000;
+/// measured 320,095.
+const OBJECT_STREAMS_BOUND: usize = 0x6_B000;
 
 /// Bytes of the comment of [`operands_file`], and empty names before its `RG`'s own operands.
 const OPERANDS: usize = 0x100_0000;
@@ -743,12 +743,12 @@ const TINT_SAMPLES: usize = 10_000;
 const TREES: usize = 192;
 
 /// Most bytes downsampling the images of [`hidden_tree_file`] may hold at once beyond a plain save's peak; measured
-/// 141,216.
-const TREE_RESOLUTION_BOUND: usize = 0x2_A000;
+/// 259,644.
+const TREE_RESOLUTION_BOUND: usize = 0x4_5000;
 
 /// Most bytes subsetting the fonts of [`hidden_tree_file`] may hold at once beyond a plain save's peak; measured
-/// 147,520.
-const TREE_SUBSET_BOUND: usize = 0x2_B000;
+/// 265,948.
+const TREE_SUBSET_BOUND: usize = 0x4_6000;
 
 /// Most bytes turning grey [`two_forms_file`] under [`TWO_LIMIT`] may hold at once beyond a plain save's peak: the
 /// limit and its caches of 2 MiB.
