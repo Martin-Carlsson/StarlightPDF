@@ -45,3 +45,4 @@ where
     writeln!(io::stdout(), "{elapsed}")?;
     Ok(())
 }
+// Scratch.
