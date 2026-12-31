@@ -83,6 +83,10 @@ impl Convert for Calibrated {
         }
         Ok(self.linear.rgb(held))
     }
+
+    fn work(&self) -> Option<u64> {
+        Some(0)
+    }
 }
 
 /// A curve from 0 to 1, sampled evenly.
@@ -176,6 +180,10 @@ impl Convert for Lab {
             *slot = sixteenths(value);
         }
         Ok(self.linear.rgb(lab(held)))
+    }
+
+    fn work(&self) -> Option<u64> {
+        Some(LAB_WORK)
     }
 }
 

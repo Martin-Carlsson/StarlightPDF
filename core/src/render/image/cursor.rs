@@ -10,7 +10,7 @@ use crate::render::data::Resolved;
 use crate::render::geometry::Area;
 use crate::render::image::sampler::Walks;
 use crate::render::image::samples::Layout;
-use crate::render::image::{SCAN_ROWS, View, stages};
+use crate::render::image::{ROW_WORK, SCAN_ROWS, View, stages};
 use crate::render::job::{BAND_ROWS, Job};
 use crate::render::lent::Yielding;
 use crate::render::{OPERATION, allocate, codec, colour, data};
@@ -24,6 +24,9 @@ const DECODED: u64 = 0x80_0000;
 
 /// The bytes the open decoders and the swaths hold together.
 const KEPT: u64 = 0x70_0000;
+
+/// The most work a scan of a JPEG takes to read past its end, a buffer.
+const SCAN_WORK: u64 = 0x2000;
 
 /// The least a swath counts beside its data, so that few are searched.
 const SLOT: u64 = 0x4000;
@@ -117,6 +120,12 @@ impl<'data> Cursor<'data> {
     /// The layout.
     pub(super) const fn layout(&self) -> Layout {
         self.layout
+    }
+
+    /// The most work every row takes, one read of the stored data taking at most `stored`.
+    pub(super) fn most(&self, stored: u64) -> u64 {
+        let row = u64::try_from(self.layout.stride).unwrap_or(u64::MAX);
+        self.rows.most(&self.layout, stored).saturating_add(row)
     }
 
     /// A cursor before the first row.
@@ -455,6 +464,8 @@ pub(super) struct Decoding {
 pub(super) struct Decodings {
     /// Them, the least recent first.
     held: Yielding<Vec<Decoding>>,
+    /// The bytes of those the pass that measures met.
+    met: u64,
 }
 
 impl Decodings {
@@ -465,6 +476,14 @@ impl Decodings {
         let entry = held.remove(index);
         held.push(entry.clone());
         Some(entry)
+    }
+
+    /// Counts an image of `bytes` decoded, which the pass that measures meets: whether the bands hold
+    /// it from its first on.
+    pub(super) const fn keeps(&mut self, bytes: u64) -> bool {
+        let first = self.met == 0;
+        self.met = self.met.saturating_add(bytes).saturating_add(STAGE);
+        first || self.met <= DECODED
     }
 
     /// Offers the images held to `job`, so that they give way when room is needed.
@@ -500,6 +519,10 @@ struct HeldRows {
 }
 
 impl Rows for HeldRows {
+    fn most(&self, _layout: &Layout, _stored: u64) -> u64 {
+        0
+    }
+
     fn read(
         &mut self,
         job: &Job<'_>,
@@ -547,6 +570,15 @@ impl Jpeg<'_> {
 }
 
 impl Rows for Jpeg<'_> {
+    fn most(&self, layout: &Layout, stored: u64) -> u64 {
+        // A scan ends at the next one's marker, so together they read each byte of the data once: a
+        // unit as it is stored, one as it is pulled and one here.
+        u64::from(layout.height)
+            .saturating_mul(self.work(layout.stride, true))
+            .saturating_add(stored.saturating_mul(3))
+            .saturating_add(self.decoder.scanned().saturating_mul(SCAN_WORK))
+    }
+
     fn read(
         &mut self,
         job: &Job<'_>,
@@ -644,6 +676,19 @@ impl Plain<'_> {
 }
 
 impl Rows for Plain<'_> {
+    fn most(&self, layout: &Layout, stored: u64) -> u64 {
+        // Each byte counted as decoded and as read, and each row's reads.
+        layout
+            .whole()
+            .saturating_mul(3)
+            .saturating_add(
+                u64::from(layout.height)
+                    .saturating_add(1)
+                    .saturating_mul(ROW_WORK),
+            )
+            .saturating_add(stored)
+    }
+
     fn read(
         &mut self,
         job: &Job<'_>,
@@ -759,6 +804,9 @@ impl Reach<'_> {
 
 /// What gives rows in order.
 trait Rows {
+    /// The most work reading every row takes, one read of the stored data taking at most `stored`.
+    fn most(&self, layout: &Layout, stored: u64) -> u64;
+
     /// Puts row `index`, not above the last, in `out` and returns the bytes that are data.
     ///
     /// # Errors
@@ -806,6 +854,12 @@ impl<'data> Source<'data> {
     /// The bytes its decoder, just begun, holds while kept open.
     pub(super) fn kept(&self) -> Option<u64> {
         self.fresh.as_ref()?.size
+    }
+
+    /// The most work every row its decoder, just begun, gives takes, one read of the stored data
+    /// taking at most `stored`.
+    pub(super) fn most(&self, stored: u64) -> Option<u64> {
+        self.fresh.as_ref().map(|cursor| cursor.most(stored))
     }
 
     /// The decoder to read from row `first` on: one kept, else one at the start.
@@ -872,6 +926,10 @@ struct SwathRows {
 }
 
 impl Rows for SwathRows {
+    fn most(&self, _layout: &Layout, _stored: u64) -> u64 {
+        0
+    }
+
     fn read(
         &mut self,
         _job: &Job<'_>,

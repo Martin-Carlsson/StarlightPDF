@@ -14,6 +14,24 @@ use starlightpdf_memory::{Made, dropped, peak, zlib_repeated};
 /// The text, repeated from line to line.
 const TEXT: &str = "The quick brown fox jumps over the lazy dog. ";
 
+/// A baseline JPEG of 3000 x 3000 grey pixels, all 128: two zero bits a block (ITU-T T.81, B.2).
+fn grey_jpeg() -> Vec<u8> {
+    let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xDB, 0, 67, 0];
+    jpeg.extend_from_slice(&[1; 64]);
+    jpeg.extend_from_slice(&[0xFF, 0xC0, 0, 11, 8, 0x0B, 0xB8, 0x0B, 0xB8, 1, 1, 0x11, 0]);
+    jpeg.extend_from_slice(&[0xFF, 0xC4, 0, 38]);
+    for class in [0x00, 0x10] {
+        // One symbol, 0, of one bit.
+        jpeg.extend_from_slice(&[class, 1]);
+        jpeg.extend_from_slice(&[0; 16]);
+    }
+    jpeg.extend_from_slice(&[0xFF, 0xDA, 0, 8, 1, 1, 0, 0, 63, 0]);
+    // 140,625 blocks.
+    jpeg.resize(jpeg.len().saturating_add(35_157), 0);
+    jpeg.extend_from_slice(&[0xFF, 0xD9]);
+    jpeg
+}
+
 /// The image page at 72 and at 150 pixels an inch peaks and works within the limits.
 ///
 /// # Panics
@@ -92,6 +110,43 @@ fn render(file: Vec<u8>, resolution: u32) -> Made<(usize, u64)> {
     });
     result?;
     Ok((top, starlightpdf::work_spent().saturating_sub(start)))
+}
+
+/// The page of one 3000 x 3000 image of `entries` and `data`, upright.
+fn scan(entries: &str, data: &[u8]) -> Vec<u8> {
+    let all = format!(
+        "/Type /XObject /Subtype /Image /Width 3000 /Height 3000 /BitsPerComponent 8 {entries}"
+    );
+    page_file(
+        "600 600",
+        "XObject",
+        stream(&all, data),
+        "q 600 0 0 600 0 0 cm /R Do Q",
+    )
+}
+
+/// The image page as scans are coded, in calibrated colour and as a grey JPEG, at 150 pixels an inch peaks and works
+/// within the limits.
+///
+/// # Panics
+///
+/// If a render fails or passes a limit.
+#[test]
+fn scanned_image_pages() {
+    let colour = zlib_repeated(&[1, 2, 3, 4, 5, 6], [10, 60, 200, 90, 250, 30, 140], 3_857_142)
+        .map(|data| {
+            let entries = "/ColorSpace [/CalRGB << /WhitePoint [0.9505 1 1.089] /Gamma [2.2 2.2 2.2] >>] \
+                           /Filter /FlateDecode";
+            scan(entries, &data)
+        });
+    let grey = "/ColorSpace /DeviceGray /Filter /DCTDecode";
+    within(
+        [
+            (colour, 150, 180_000_000),
+            (Ok(scan(grey, &grey_jpeg())), 150, 60_000_000),
+        ],
+        1_750_000,
+    );
 }
 
 /// A 612 x 792 pt page of `lines` lines, `apart` points apart, of 68 characters of [`TEXT`] in 10 pt Helvetica, not

@@ -164,25 +164,20 @@ impl Placed {
             last.abs_diff(low).saturating_add(1)
         };
         let columns = count(&horizontal, first);
-        let read = columns
-            .saturating_mul(horizontal.length().saturating_add(1))
-            .saturating_add(1);
+        let read = horizontal.read(columns, 0).saturating_add(1);
         let row = read
             .saturating_mul(each)
             .saturating_add(read >> 3_u32)
             .saturating_add(columns.saturating_mul(SUM_WORK));
-        let line = vertical
-            .length()
-            .saturating_add(1)
+        // Rows of pixels in one block are read again where a band ends between them.
+        let lines = area.work(0, 1);
+        let blocks = count(&vertical, second);
+        let shared = lines.saturating_sub(blocks);
+        let rows = vertical.read(blocks, shared);
+        let once = rows
             .saturating_mul(row)
-            .saturating_add(VISIT_WORK)
-            .saturating_add(1);
-        let cut = if vertical.single() {
-            0
-        } else {
-            area.work(0, 1).saturating_sub(count(&vertical, second))
-        };
-        [area.work(0, line), columns, cut]
+            .saturating_add(lines.saturating_mul(VISIT_WORK.saturating_add(1)));
+        [once, columns, if vertical.single() { 0 } else { shared }]
     }
 
     /// The unit square under `matrix`; `None` where that is singular. An upright one thinner
@@ -389,6 +384,28 @@ impl Scale {
             block(corners.into_iter().fold(i128::MAX, i128::min)),
             block(corners.into_iter().fold(i128::MIN, i128::max)),
         )
+    }
+
+    /// The most texels that `blocks` blocks side by side read, `again` of them twice: beside those
+    /// they cover, one where two meet and one at each end.
+    fn read(&self, blocks: u64, again: u64) -> u64 {
+        let each = self.length().saturating_add(1);
+        let count = i128::from(blocks);
+        let (texels, rest) = (
+            self.pitch.checked_div(self.whole).unwrap_or(0),
+            self.pitch.checked_rem(self.whole).unwrap_or(0),
+        );
+        let parts = count.saturating_mul(rest).checked_div(self.whole);
+        let covered = count
+            .saturating_mul(texels)
+            .saturating_add(parts.unwrap_or(0))
+            .saturating_add(1);
+        u64::try_from(covered)
+            .unwrap_or(u64::MAX)
+            .saturating_add(blocks)
+            .saturating_add(2)
+            .min(blocks.saturating_mul(each))
+            .saturating_add(again.saturating_mul(each))
     }
 
     /// Whether a block is one texel.

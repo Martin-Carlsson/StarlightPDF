@@ -890,7 +890,8 @@ pub(crate) fn undone<'data>(
     let image = image_filter(store, &mut listed)?;
     let most = match *listed.as_slice() {
         [] => Some(1),
-        [(ref name, _)] if name == b"FlateDecode" => Some(INFLATE_WORK),
+        // How long coded data an image filter then takes is not known.
+        [(ref name, _)] if name == b"FlateDecode" && image.is_none() => Some(INFLATE_WORK),
         _ => None,
     };
     // What its predictors' rows hold counts while it is read.

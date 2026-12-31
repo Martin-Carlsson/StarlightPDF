@@ -114,6 +114,8 @@ pub(crate) struct Planes {
     most: Rc<Cell<(u64, u64)>>,
     /// The operation that renders, which errors name.
     operation: &'static str,
+    /// The bytes the bands may hold beside what measuring holds.
+    room: Rc<Cell<u64>>,
 }
 
 impl Planes {
@@ -127,11 +129,21 @@ impl Planes {
         ));
     }
 
+    /// The bytes the bands may hold beside what measuring held.
+    pub(crate) fn beside(&self) -> u64 {
+        self.room.get()
+    }
+
     /// Counts `size` until the plane is dropped.
     fn hold(&self, size: u64) {
         let (now, peak) = self.count.get();
         let next = now.saturating_add(size);
         self.count.set((next, peak.max(next)));
+    }
+
+    /// Counts `bytes` that the bands may hold beside what measuring holds.
+    pub(crate) fn holds(&self, bytes: u64) {
+        self.room.set(self.room.get().saturating_add(bytes));
     }
 
     /// Whether planes only count.
@@ -146,6 +158,7 @@ impl Planes {
             measure,
             most: Rc::new(Cell::new((0, 0))),
             operation,
+            room: Rc::new(Cell::new(0)),
         }
     }
 

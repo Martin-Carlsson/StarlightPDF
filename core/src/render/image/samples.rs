@@ -410,12 +410,13 @@ impl Samples {
         })
     }
 
-    /// The most work a texel takes, its colour converted; `None` where not known.
-    pub(super) fn known_work(&self) -> Option<u64> {
-        self.colours
-            .as_ref()
-            .is_none_or(|colours| colours.how.space.is_direct())
-            .then(|| self.work().saturating_add(1))
+    /// As [`known_work`], of these.
+    pub(super) fn known_work(&self) -> Option<[u64; 2]> {
+        let how = self.colours.as_ref().map(|colours| &colours.how);
+        if how.is_some_and(|given| !given.matte.is_empty()) {
+            return None;
+        }
+        known_work(how.map(|given| &*given.space), self.layout.bits)
     }
 
     /// The layout.
@@ -466,24 +467,10 @@ impl Samples {
         Ok(found)
     }
 
-    /// The work of a texel's components past the first few, each read and keyed.
-    fn wide(&self) -> u64 {
-        let components = self
-            .colours
-            .as_ref()
-            .map_or(1, |colours| colours.how.space.components());
-        u64::try_from(components >> 2_u32).unwrap_or(u64::MAX)
-    }
-
-    /// The work of reading a texel to average: more for several components, which convert.
+    /// The work of reading a texel to average.
     pub(super) fn work(&self) -> u64 {
-        let several = self
-            .colours
-            .as_ref()
-            .is_some_and(|colours| colours.how.space.components() > 1);
-        1_u64
-            .saturating_add(u64::from(several))
-            .saturating_add(self.wide())
+        let given = self.colours.as_ref();
+        reading(given.map_or(1, |colours| colours.how.space.components()))
     }
 }
 
@@ -520,6 +507,23 @@ pub(super) fn full_colour(raw: &mut [u16]) {
     .map(|value| u16::try_from((value >> 16_u32).clamp(0_i32, 255_i32)).unwrap_or(0));
 }
 
+/// The most work a texel of `bits` a sample takes in `space`, none for a mask, and that a band
+/// takes beside; `None` where not known.
+pub(super) fn known_work(space: Option<&Space>, bits: u32) -> Option<[u64; 2]> {
+    let Some(found) = space else {
+        return Some([reading(1), 0]);
+    };
+    let read = reading(found.components());
+    let [each, slots] = Converter::most(found)?;
+    Some(if found.components() == 1 && bits <= 8 {
+        // Each value converts once a band.
+        let values = 1_u64.wrapping_shl(bits);
+        [read, values.saturating_mul(each).saturating_add(slots)]
+    } else {
+        [read.saturating_add(each), slots]
+    })
+}
+
 /// The bits set from bit `from` to bit `to` of `row`, high bit first.
 fn ones(row: &[u8], (from, to): (u32, u32)) -> u64 {
     let mut count = 0_u64;
@@ -535,6 +539,15 @@ fn ones(row: &[u8], (from, to): (u32, u32)) -> u64 {
         at = at.saturating_add(stop.saturating_sub(start));
     }
     count
+}
+
+/// The work of reading a texel of `components` to average: more for several, which convert, and for
+/// those past the first few, each read and keyed.
+fn reading(components: usize) -> u64 {
+    u64::try_from(components >> 2_u32)
+        .unwrap_or(u64::MAX)
+        .saturating_add(1)
+        .saturating_add(u64::from(components > 1))
 }
 
 /// `value` with the matte `matte` undone at opacity `alpha` (11.6.5.3).

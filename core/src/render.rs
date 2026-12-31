@@ -210,7 +210,10 @@ fn finer(job: &Job<'_>, frame: &Frame, rows: u32, (left, replayed): (u64, u64)) 
         .saturating_add(again)
         .saturating_add(replays.saturating_mul(7));
     // With less room, what is kept for the next band may give way.
-    let room = job.lent.borrow().peak().saturating_add(ROOM);
+    let held = job.lent.borrow().peak();
+    let room = held
+        .saturating_add(job.planes.beside())
+        .saturating_add(ROOM);
     if most <= left
         && replays <= work_limit(job.objects, 0)
         && room <= job.objects.spare()

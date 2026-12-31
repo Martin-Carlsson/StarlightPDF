@@ -88,6 +88,10 @@ impl Convert for Based {
         }
         Ok(self.profile.rgb(given, intent))
     }
+
+    fn work(&self) -> Option<u64> {
+        Some(self.profile.work())
+    }
 }
 
 /// Of a `CalRGB` space, each component's gamma and the rows of its map to linear sRGB, as
@@ -109,6 +113,10 @@ impl Convert for Cmyk {
         let one = Fixed::from_i64(1);
         Ok([cyan, magenta, yellow].map(|ink| one.minus(ink.plus(black)).unit()))
     }
+
+    fn work(&self) -> Option<u64> {
+        Some(0)
+    }
 }
 
 /// What turns a colour within its ranges into RGB.
@@ -123,6 +131,9 @@ trait Convert {
     ///
     /// [`ErrorCode::Malformed`] for too few values, or under strict when a tint transformation fails, [`ErrorCode::LimitExceeded`] when the work runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     fn rgb(&self, job: &Job<'_>, values: &[Fixed], intent: Intent) -> Result<[u16; 3], PdfError>;
+
+    /// The most work [`Self::rgb`] takes; `None` where not known.
+    fn work(&self) -> Option<u64>;
 }
 
 /// Converts many colours of one space.
@@ -171,6 +182,20 @@ impl Converter {
         }
         (self.keys, self.colours, self.misses) = (keys, colours, 0);
         Ok(())
+    }
+
+    /// The most work a colour of `space` takes, and that a converter's slots do; `None` where not
+    /// known.
+    pub(crate) fn most(space: &Space) -> Option<[u64; 2]> {
+        let own = space.work()?;
+        if space.direct {
+            return Some([own, 0]);
+        }
+        let compared = u64::try_from(space.components() >> 2_u32).ok()?;
+        let each = own.saturating_add(MISS_WORK).saturating_add(compared);
+        // They double up to `CONVERTED`.
+        let slots = u64::try_from(CONVERTED).ok()?.saturating_mul(2);
+        Some([each, slots])
     }
 
     /// Converts colours of `space` with `intent`.
@@ -278,6 +303,10 @@ impl Convert for Gray {
     fn rgb(&self, _job: &Job<'_>, values: &[Fixed], _intent: Intent) -> Result<[u16; 3], PdfError> {
         Ok([values.first().copied().unwrap_or_default().unit(); 3])
     }
+
+    fn work(&self) -> Option<u64> {
+        Some(0)
+    }
 }
 
 /// An Indexed space (8.6.6.3).
@@ -319,6 +348,10 @@ impl Convert for Indexed {
             *slot = Fixed::from_bits(saturated(bits));
         }
         self.base.rgb(job, &held, intent)
+    }
+
+    fn work(&self) -> Option<u64> {
+        self.base.work()
     }
 }
 
@@ -690,6 +723,10 @@ impl Convert for Rgb {
             .ok_or_else(|| job.objects.malformed())?;
         Ok(found.map(Fixed::unit))
     }
+
+    fn work(&self) -> Option<u64> {
+        Some(0)
+    }
 }
 
 /// A colour space.
@@ -743,11 +780,6 @@ impl Space {
         }
     }
 
-    /// Whether each colour converts in a unit of work.
-    pub(crate) const fn is_direct(&self) -> bool {
-        self.direct
-    }
-
     /// Whether painting in it marks the page (8.6.6.4).
     pub(crate) const fn marks(&self) -> bool {
         self.marks
@@ -795,6 +827,11 @@ impl Space {
         }
         job.spend(1)?;
         self.kind.rgb(job, within, intent)
+    }
+
+    /// The most work [`Self::rgb`] takes; `None` where not known.
+    fn work(&self) -> Option<u64> {
+        self.kind.work().map(|own| own.saturating_add(1))
     }
 }
 
@@ -849,6 +886,10 @@ impl Convert for Tinted {
         self.tint.evaluate(job, values, &mut held)?;
         self.alternate.rgb(job, &held, intent)
     }
+
+    fn work(&self) -> Option<u64> {
+        None
+    }
 }
 
 /// `Separation` of `All`, as on RGB: one less the tint.
@@ -862,6 +903,10 @@ impl Convert for Whole {
     fn rgb(&self, _job: &Job<'_>, values: &[Fixed], _intent: Intent) -> Result<[u16; 3], PdfError> {
         let tint = values.first().copied().unwrap_or_default();
         Ok([Fixed::from_i64(1).minus(tint).unit(); 3])
+    }
+
+    fn work(&self) -> Option<u64> {
+        Some(0)
     }
 }
 
