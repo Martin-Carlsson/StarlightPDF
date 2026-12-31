@@ -52,7 +52,9 @@ def main() -> None:
     command: list[str] = [sys.executable, script, "--runner"]
     # An array of strings in JSON is one in TOML too, whatever the paths hold.
     value = json.dumps(command, ensure_ascii=False)
-    test = "cargo test --locked -p starlightpdf-memory --config"
+    # Measure code with cargo's default LTO, which Cargo.toml turns off for tests.
+    lto = "--config profile.test.lto=false"
+    test = f"cargo test --locked -p starlightpdf-memory {lto} --config"
     lib.run(test, f"target.'cfg(all())'.runner = {value}", *sys.argv[1:])
 
 

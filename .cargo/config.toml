@@ -1,0 +1,3 @@
+# Huge pages for rustc's allocator: on Linux, about a tenth off an incremental rebuild.
+[env]
+MALLOC_CONF = "thp:always,metadata_thp:always"
