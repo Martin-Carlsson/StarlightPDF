@@ -125,6 +125,21 @@ def _(t: Fixture) -> None:
     t.matches(stops(t, "paths").text, "^verdict: ")
 
 
+@case("merge comments each failed condition on the pull request")
+def _(t: Fixture) -> None:
+    t.pr_base()
+    t.write("CLAUDE.md", "x\n")
+    head = t.pr_ready()
+    drop(t, "verdict:")
+    merge_runs(t)
+    comment = (
+        f"{URL} --body `hook.py merge` did not merge {head}:\n\n"
+        "    paths: not allowed: CLAUDE.md\n"
+        f"    verdict: no safe verdict for {head}\n"
+    )
+    t.equal(read(t.gh_log).split("pr comment ")[1:], [comment])
+
+
 @case("merge removes the label when GitHub refuses")
 def _(t: Fixture) -> None:
     pr_docs(t)
