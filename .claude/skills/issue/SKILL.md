@@ -9,7 +9,7 @@ Write a GitHub issue for: $ARGUMENTS
 
 No `rm` through a variable, `cd` or glob; temporary files only under the scratchpad, by literal path; no download beyond what `ci/setup.py` installs.
 
-1. **Research.** Read `README.md`, `GLOSSARY.md`, `.architecture-decisions/` and the relevant code, and note the files each task will change. Search existing issues; if one covers this, say so and stop. Find open issues that must merge before this one (`Blocked by`) or after it (`Blocking`). Research the dependencies the task needs.
+1. **Research.** Read `README.md`, `GLOSSARY.md`, `.architecture-decisions/` and the relevant code, and note the files each task will change and each result existing callers get that it will change: follow the other callers of the code it changes, and the inputs that will meet a new limit or failure. Search existing issues; if one covers this, say so and stop. Find open issues that must merge before this one (`Blocked by`) or after it (`Blocking`). Research the dependencies the task needs.
 2. **Classify.** Bug: existing behaviour is wrong. Feature: new behaviour. A merged issue is a bug only if every task is one.
 3. **Ask.** Ask only for a fact you cannot find in the repository, its issues or its pull requests, or a choice that is hard to reverse, surprising without context and a real trade-off. Make every other choice yourself. Recommend an answer to every question, multi-select included. A few questions at a time. The issue must establish, by finding or deciding:
    - Bug: steps to reproduce, input, expected, actual.

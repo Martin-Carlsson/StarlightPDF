@@ -305,7 +305,7 @@ fn replaced<'request>(
     (asked, text, grouped): (&'request Result<Request, ErrorCode>, &'request str, bool),
     (stage, fonts): (&mut Stage, &mut Fonts<'request>),
 ) -> Result<u64, PdfError> {
-    let (total, objects) = (search.total(), store.objects(REPLACE));
+    let (total, (_call, objects)) = (search.total(), store.call(REPLACE));
     let mut kept = store.hold(0, REPLACE)?;
     // The matches of each page changed, which a page tree may list twice.
     let mut known: BTreeMap<u32, u64> = BTreeMap::new();

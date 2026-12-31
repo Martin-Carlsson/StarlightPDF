@@ -1057,7 +1057,7 @@ fn breaks(span: &Span<'_, '_>, glyphs: &[Glyph<'_>]) -> Vec<Break> {
 ///
 /// [`ErrorCode::NotImplemented`] for vertical text, else as [`Writer::new`], [`Writer::lines`] and [`Writer::append`].
 pub(super) fn draw(page: &Page, options: &DrawTextOptions) -> Result<(), PdfError> {
-    let objects = page.store.objects(DRAW);
+    let (_call, objects) = page.store.call(DRAW);
     let left = Cell::new(work_limit(objects, 0));
     let bounded = objects.worked(&left);
     let level = match options.direction {

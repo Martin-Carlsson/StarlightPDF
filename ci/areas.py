@@ -132,7 +132,11 @@ TABLES: tuple[Rules, ...] = (
                 "website-dependencies",
             ),
         ),
-        (("ci/wasm-package.py",), ("docs-javascript", "website", *JAVASCRIPT)),
+        # ci-deploy runs these two.
+        (
+            ("ci/wasm-package.py",),
+            ("ci-deploy", "docs-javascript", "website", *JAVASCRIPT),
+        ),
         (
             ("ci/notices.py",),
             (
@@ -144,7 +148,10 @@ TABLES: tuple[Rules, ...] = (
                 *JAVASCRIPT,
             ),
         ),
-        (("ci/javascript-package.py",), ("docs-javascript", *JAVASCRIPT)),
+        (
+            ("ci/javascript-package.py",),
+            ("ci-deploy", "docs-javascript", *JAVASCRIPT),
+        ),
         (("ci/docs.py",), ("ci-docs", *DOCS)),
         (("ci/workflows.py",), ("ci-workflows", "workflows")),
         (("ci/release.py",), ("ci-release",)),

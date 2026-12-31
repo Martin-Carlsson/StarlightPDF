@@ -1,5 +1,6 @@
 //! Published test vectors.
 
+mod md5_lengths;
 #[cfg(feature = "signing")]
 mod rsa_sigver;
 #[cfg(feature = "signing")]
@@ -20,6 +21,7 @@ use super::rsa;
 #[cfg(feature = "signing")]
 use super::sha1::Sha1;
 use super::sha2::{sha256, sha384, sha512};
+use md5_lengths::MD5_LENGTHS;
 #[cfg(feature = "signing")]
 use rsa_sigver::{RSA_SIGVER_15, RSA_SIGVER_PSS};
 #[cfg(feature = "signing")]
@@ -107,6 +109,39 @@ fn hex(digits: &str) -> Option<Vec<u8>> {
         .chunks(2)
         .map(|pair| u8::from_str_radix(str::from_utf8(pair).ok()?, 16).ok())
         .collect()
+}
+
+/// RFC 1321, 3: messages of 0 to 200 bytes, hashed whole and in two parts split at every place.
+///
+/// # Panics
+///
+/// If a digest differs from the table's.
+#[test]
+fn md5_every_length_and_split() {
+    let bytes: Vec<u8> = (0..200).collect();
+    for (length, digest) in MD5_LENGTHS.into_iter().enumerate() {
+        let message = bytes.get(..length).unwrap_or_default();
+        assert_eq!(message.len(), length, "message length");
+        let expected = hex(digest);
+        let mut whole = Md5::default();
+        whole.update(message);
+        assert_eq!(
+            Some(whole.finish().to_vec()),
+            expected,
+            "MD5 of {length} bytes"
+        );
+        for split in 0..=length {
+            let (head, tail) = message.split_at(split);
+            let mut parts = Md5::default();
+            parts.update(head);
+            parts.update(tail);
+            assert_eq!(
+                Some(parts.finish().to_vec()),
+                expected,
+                "MD5 of {length} bytes split at {split}"
+            );
+        }
+    }
 }
 
 /// RFC 1321, A.5: the test suite, hashed whole and a byte at a time.

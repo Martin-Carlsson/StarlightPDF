@@ -11,8 +11,8 @@ use starlightpdf::progress::Progress;
 
 use crate::draw::{self, number, unescaped};
 use crate::{
-    After, Case, Failure, ROOT, content, decimal, failed, fonts, from_bytes, integer, kid, render,
-    tokens, twice,
+    After, Case, Failure, ROOT, content, decimal, failed, fonts, from_bytes, integer, kid, policy,
+    render, tokens, twice,
 };
 
 /// What a case asks.
@@ -248,11 +248,15 @@ fn copies(document: &Document, request: &Request) -> Result<String, Failure> {
 /// give or, without rendering, for text stamped or failing otherwise than `CapabilityMissing`.
 fn stamped(relative: &str, request: &Request, expected: &str) -> Result<String, Failure> {
     let document = if relative == "-" {
-        let document = Document::create(None, &CreateOptions::default())?;
+        let document = Document::create(policy(None)?.as_ref(), &CreateOptions::default())?;
         drop(document.insert_blank_page(&request.page)?);
         document
     } else {
-        Document::open(&from_bytes(relative)?, None, &OpenOptions::default())?
+        Document::open(
+            &from_bytes(relative)?,
+            policy(None)?.as_ref(),
+            &OpenOptions::default(),
+        )?
     };
     for stamp in &request.stamps {
         let outcome = stamp.on(&document, expected);

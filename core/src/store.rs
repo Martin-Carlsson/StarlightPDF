@@ -4,12 +4,14 @@
 use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use alloc::rc::Rc;
 use alloc::rc::Weak;
-use alloc::sync::Arc;
+use alloc::sync::{self, Arc};
 use core::cell::{Cell, OnceCell, RefCell};
 use core::cmp::Ordering;
 use core::fmt::{self, Debug, Formatter};
+use core::marker::PhantomData;
 use core::mem::take;
 use core::ptr;
+use core::sync::atomic::{AtomicUsize, Ordering as Atomic};
 use std::collections::HashSet;
 use std::sync::{Mutex, MutexGuard, PoisonError, RwLock};
 
@@ -32,6 +34,12 @@ use crate::work;
 use crate::xref::{self, Damaged, TrailerAt};
 use crate::xref_stream::Section;
 use crate::{ErrorCode, PdfError, Version, parse_header};
+
+std::thread_local! {
+    /// How many [`Call`]s run on this thread, and the live caches with a limit they
+    /// read.
+    static CALLS: RefCell<(usize, Vec<sync::Weak<Cache>>)> = const { RefCell::new((0, Vec::new())) };
+}
 
 /// Bytes past a place where an object stream is read that what the store keeps of it must hold,
 /// short of its end, for the read to use it: more than an object's reader fills at once.
@@ -288,6 +296,119 @@ impl Bounds {
     }
 }
 
+/// What the store keeps between calls to save rereading, and what counts against its limit.
+#[derive(Debug)]
+struct Cache {
+    /// The threads whose [`Call`] reads it, where it has a limit: until none does, it keeps as much
+    /// as without one.
+    calls: AtomicUsize,
+    /// Bytes of what form fields share, as [`Counted`] counts them.
+    fields: AtomicUsize,
+    /// The policy's cache limit.
+    limit: Option<usize>,
+    /// The object streams page lookups read, the last used last, as [`Objects::keep_unpacked`]
+    /// keeps them: each would decode them again.
+    streams: Mutex<VecDeque<Arc<Unpacked>>>,
+}
+
+impl Cache {
+    /// Has the [`Call`] running on this thread, if one does, read it.
+    fn enter(self: &Arc<Self>) {
+        if self.limit.is_none() {
+            return;
+        }
+        // Fails only while the thread ends: kept within the limit then.
+        let _entered = CALLS.try_with(|calls| {
+            let (running, ref mut caches) = *calls.borrow_mut();
+            let known = |cache: &sync::Weak<Self>| ptr::eq(cache.as_ptr(), Arc::as_ptr(self));
+            if running > 0 && !caches.iter().any(known) {
+                let _before = self.calls.fetch_add(1, Atomic::Relaxed);
+                caches.retain(|cache| cache.strong_count() > 0);
+                caches.push(Arc::downgrade(self));
+            }
+        });
+    }
+
+    /// Has the object streams give way, the first used first, until they fit in `most` bytes,
+    /// [`Self::room`] and [`UNPACKED_STREAMS`] streams.
+    fn fit(&self, most: usize) {
+        let mut streams = self.streams();
+        let room = most.min(self.room());
+        let mut total = unpacked_sum(&streams);
+        while total > room || streams.len() > UNPACKED_STREAMS {
+            let Some(gone) = streams.pop_front() else {
+                break;
+            };
+            total = total.saturating_sub(unpacked_bytes(gone.data.len(), gone.members.len()));
+        }
+        drop(streams);
+    }
+
+    /// Nothing, under `policy`'s cache limit.
+    fn new(policy: &Policy) -> Arc<Self> {
+        Arc::new(Self {
+            calls: AtomicUsize::new(0),
+            fields: AtomicUsize::new(0),
+            limit: policy
+                .cache_limit()
+                .map(|limit| usize::try_from(limit).unwrap_or(usize::MAX)),
+            streams: Mutex::default(),
+        })
+    }
+
+    /// The bytes its limit leaves object streams now.
+    fn room(&self) -> usize {
+        match self.limit {
+            Some(limit) if self.calls.load(Atomic::Relaxed) == 0 => {
+                limit.saturating_sub(self.fields.load(Atomic::Relaxed))
+            }
+            Some(_) | None => usize::MAX,
+        }
+    }
+
+    /// The object streams, locked.
+    fn streams(&self) -> MutexGuard<'_, VecDeque<Arc<Unpacked>>> {
+        self.streams.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// A call running on this thread: once the outermost is dropped, the caches read keep what their
+/// limits allow.
+pub(crate) struct Call(PhantomData<*const ()>);
+
+impl Default for Call {
+    fn default() -> Self {
+        let _begun = CALLS.try_with(|calls| {
+            let running = &mut calls.borrow_mut().0;
+            *running = running.saturating_add(1);
+        });
+        Self(PhantomData)
+    }
+}
+
+impl Drop for Call {
+    fn drop(&mut self) {
+        let ended = CALLS.try_with(|calls| {
+            let (ref mut running, ref mut caches) = *calls.borrow_mut();
+            *running = running.saturating_sub(1);
+            if *running == 0 {
+                take(caches)
+            } else {
+                Vec::new()
+            }
+        });
+        for cache in ended
+            .unwrap_or_default()
+            .iter()
+            .filter_map(sync::Weak::upgrade)
+        {
+            if cache.calls.fetch_sub(1, Atomic::Relaxed) == 1 {
+                cache.fit(usize::MAX);
+            }
+        }
+    }
+}
+
 /// An object stream kept decoded.
 struct Container {
     /// `First` and `N`, once read.
@@ -318,9 +439,26 @@ impl Container {
     }
 }
 
+/// Bytes of what form fields share, counted against the cache limit while this lives.
+#[derive(Debug)]
+pub(crate) struct Counted {
+    /// The bytes.
+    bytes: usize,
+    /// What they count in.
+    cache: Arc<Cache>,
+}
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        let _before = self.cache.fields.fetch_sub(self.bytes, Atomic::Relaxed);
+    }
+}
+
 /// What an operation keeps decoded.
 #[derive(Default)]
 pub(crate) struct Decoded {
+    /// The call the operation is part of.
+    _call: Call,
     /// The bytes of `streams`.
     bytes: usize,
     /// Whether an object stream was refused for room since last asked.
@@ -1048,6 +1186,21 @@ impl<'store> Objects<'store> {
         u64::try_from(total).unwrap_or(u64::MAX)
     }
 
+    /// `bytes` of what form fields share, to be kept between calls, counted against the cache limit
+    /// while the result lives; none past it.
+    pub(crate) fn counted(self, bytes: u64) -> Option<Counted> {
+        let cache = &self.store.cache;
+        let held = usize::try_from(bytes).unwrap_or(usize::MAX);
+        cache.limit.is_none_or(|limit| held <= limit).then(|| {
+            cache.enter();
+            let _before = cache.fields.fetch_add(held, Atomic::Relaxed);
+            Counted {
+                bytes: held,
+                cache: Arc::clone(cache),
+            }
+        })
+    }
+
     /// `First` and `N` of object stream `number`, whose dictionary is at `dictionary`, read once
     /// while it is kept: each member would read its dictionary again.
     ///
@@ -1239,11 +1392,7 @@ impl<'store> Objects<'store> {
 
     /// Gives up the object streams the store keeps for page lookups.
     fn drop_lookups(self) {
-        self.store
-            .unpacked
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clear();
+        self.store.cache.streams().clear();
     }
 
     /// Whether stream `number` is one [`decryption::embedded_files`] finds, walked once, and again
@@ -1454,23 +1603,9 @@ impl<'store> Objects<'store> {
     }
 
     /// Has the object streams the store keeps for page lookups give way, the first used first,
-    /// until they and the sections held fit in [`Self::lookups_most`] and
-    /// [`UNPACKED_STREAMS`] streams.
+    /// until they fit in [`Self::lookups_most`] and [`UNPACKED_STREAMS`] streams.
     fn fit_unpacked(self) {
-        let most = self.lookups_most().saturating_sub(self.section_bytes());
-        let mut store = self
-            .store
-            .unpacked
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let mut total = unpacked_sum(&store);
-        while total > most || store.len() > UNPACKED_STREAMS {
-            let Some(gone) = store.pop_front() else {
-                break;
-            };
-            total = total.saturating_sub(unpacked_bytes(gone.data.len(), gone.members.len()));
-        }
-        drop(store);
+        self.store.cache.fit(self.lookups_most());
     }
 
     /// Fails [`ErrorCode::LimitExceeded`] where `bytes` more are past the room free beside what
@@ -1965,7 +2100,7 @@ impl<'store> Objects<'store> {
         let Some(bounds) = self.bounds.filter(|found| found.unpacking) else {
             return;
         };
-        let most = self.lookups_most().saturating_sub(self.section_bytes());
+        let most = self.lookups_most();
         let kept = bounds.containers.borrow();
         for number in &kept.order {
             let Some(found) = kept.streams.get(number) else {
@@ -2056,11 +2191,7 @@ impl<'store> Objects<'store> {
                 start: u64::try_from(from).unwrap_or(u64::MAX),
             });
             drop(pieces);
-            let mut store = self
-                .store
-                .unpacked
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
+            let mut store = self.store.cache.streams();
             store.retain(|old| old.number != *number || old.rebuilt != kept.rebuilt);
             store.push_back(unpacked);
             drop(store);
@@ -2074,11 +2205,7 @@ impl<'store> Objects<'store> {
         if found.rebuilt != self.store.is_rebuilt() {
             return;
         }
-        let mut store = self
-            .store
-            .unpacked
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut store = self.store.cache.streams();
         store.retain(|old| old.number != found.number || old.rebuilt != found.rebuilt);
         store.push_back(found);
         drop(store);
@@ -2344,12 +2471,15 @@ impl<'store> Objects<'store> {
     }
 
     /// The most bytes page lookups keep in the store: [`CONTAINERS`], a quarter of the decoded
-    /// limit, at least [`LOOKUPS_LEAST`], and the decoded limit.
+    /// limit, at least [`LOOKUPS_LEAST`], and the decoded limit, less the sections held, and what
+    /// the cache limit leaves.
     fn lookups_most(self) -> usize {
         let limit = usize::try_from(self.decoded_limit()).unwrap_or(usize::MAX);
         limit
             .min((limit >> 2_u32).max(LOOKUPS_LEAST))
             .min(CONTAINERS)
+            .saturating_sub(self.section_bytes())
+            .min(self.store.cache.room())
     }
 
     /// A [`ErrorCode::Malformed`] error.
@@ -2376,10 +2506,7 @@ impl<'store> Objects<'store> {
         (entry, number): (XrefEntry, u32),
         (rebuilt, back, backward): (bool, bool, bool),
     ) -> Result<Reader<Feeder<'store>>, PdfError> {
-        let room = self
-            .lookups_most()
-            .saturating_sub(self.section_bytes())
-            .min(WINDOW);
+        let room = self.lookups_most().min(WINDOW);
         let index = u64::from(entry.index);
         let least = usize::try_from(AHEAD.saturating_mul(2)).unwrap_or(usize::MAX);
         if index >= count || room < least {
@@ -3920,11 +4047,8 @@ impl<'store> Objects<'store> {
             return None;
         }
         let rebuilt = self.store.is_rebuilt();
-        let mut kept = self
-            .store
-            .unpacked
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        self.store.cache.enter();
+        let mut kept = self.store.cache.streams();
         let at = kept
             .iter()
             .position(|found| found.number == number && found.rebuilt == rebuilt)?;
@@ -3936,13 +4060,7 @@ impl<'store> Objects<'store> {
 
     /// The bytes of the object streams the store keeps decoded for page lookups.
     fn unpacked_total(self) -> usize {
-        unpacked_sum(
-            &self
-                .store
-                .unpacked
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner),
-        )
+        unpacked_sum(&self.store.cache.streams())
     }
 
     /// Whether reads use and keep what the store keeps decoded of object streams: page lookups and
@@ -4364,6 +4482,8 @@ struct Sections {
 /// A document's shared state: its source, limits, where its objects are and its warnings.
 #[derive(Debug)]
 pub(crate) struct Store {
+    /// What it keeps between calls.
+    cache: Arc<Cache>,
     /// The predefined `CMap` files supplied, by name.
     #[cfg(feature = "rendering")]
     cmaps: BTreeMap<Vec<u8>, Source>,
@@ -4403,9 +4523,6 @@ pub(crate) struct Store {
     strict: bool,
     /// The newest trailer dictionary, else the catalog and Info found by scanning.
     trailer: Trailer,
-    /// The object streams page lookups read, the last used last, as [`Objects::keep_unpacked`]
-    /// keeps them: each would decode them again.
-    unpacked: Mutex<VecDeque<Arc<Unpacked>>>,
     /// The header's version.
     version: Version,
     /// The deviations tolerated, from the first.
@@ -4413,6 +4530,11 @@ pub(crate) struct Store {
 }
 
 impl Store {
+    /// The objects, read for `operation`, and the call reading them, which must live as long.
+    pub(crate) fn call(&self, operation: &'static str) -> (Call, Objects<'_>) {
+        (Call::default(), self.objects(operation))
+    }
+
     /// Fails with [`ErrorCode::LimitExceeded`] when more than the policy's objects are in use.
     ///
     /// # Errors
@@ -4452,6 +4574,7 @@ impl Store {
         #[cfg(not(feature = "rendering"))]
         drop(cmaps);
         Ok(Self {
+            cache: Cache::new(&limits),
             #[cfg(feature = "rendering")]
             cmaps,
             declared: 0,
@@ -4471,7 +4594,6 @@ impl Store {
             })?,
             strict: false,
             trailer: Trailer::Scanned(None, None),
-            unpacked: Mutex::default(),
             version,
             warnings: Mutex::default(),
         })
@@ -4589,7 +4711,7 @@ impl Store {
         found
     }
 
-    /// The objects, read for `operation`.
+    /// The objects, read for `operation`, part of a [`Call`].
     pub(crate) const fn objects(&self, operation: &'static str) -> Objects<'_> {
         Objects {
             asked: None,
@@ -4619,6 +4741,7 @@ impl Store {
         #[cfg(not(feature = "rendering"))]
         drop(cmaps);
         let mut store = Self {
+            cache: Cache::new(&limits),
             #[cfg(feature = "rendering")]
             cmaps,
             declared: 0,
@@ -4636,7 +4759,6 @@ impl Store {
             source: source.clone(),
             strict,
             trailer: Trailer::Scanned(None, None),
-            unpacked: Mutex::default(),
             version: Version::default(),
             warnings: Mutex::default(),
         };

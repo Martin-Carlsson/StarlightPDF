@@ -490,7 +490,7 @@ impl Page {
         /// The operation.
         const BOUNDARY: &str = "Page::boundary";
         self.overlay.ensure_open(BOUNDARY)?;
-        let objects = self.store.objects(BOUNDARY);
+        let (_call, objects) = self.store.call(BOUNDARY);
         let number = self.id.number;
         let media = if let Some(found) = self.rectangle(objects, b"MediaBox", true)? {
             found
@@ -1000,7 +1000,7 @@ impl Page {
     ///
     /// As [`Page::rotation`].
     fn turned(&self, operation: &'static str) -> Result<i64, PdfError> {
-        let objects = self.store.objects(operation);
+        let (_call, objects) = self.store.call(operation);
         let (degrees, wrong) =
             display::rotation(objects, &self.overlay, &Object::Reference(self.id))?;
         if wrong {
@@ -1020,7 +1020,7 @@ impl Page {
         /// The operation.
         const USER_SPACE_MATRIX: &str = "Page::user_space_matrix";
         self.overlay.ensure_open(USER_SPACE_MATRIX)?;
-        let objects = self.store.objects(USER_SPACE_MATRIX);
+        let (_call, objects) = self.store.call(USER_SPACE_MATRIX);
         let numbered = |error: PdfError| error.in_object(self.id.number);
         let dictionary = self.overlay.resolve(objects, self.id).map_err(numbered)?;
         if !matches!(dictionary, Object::Dictionary(_)) {
@@ -1046,7 +1046,7 @@ impl Page {
     ///
     /// [`ErrorCode::Malformed`] for a damaged page object or one not a dictionary, [`ErrorCode::LimitExceeded`], [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Unsupported`], [`ErrorCode::StaleHandle`].
     fn write_rotation(&self, degrees: i64, operation: &'static str) -> Result<(), PdfError> {
-        let objects = self.store.objects(operation);
+        let (_call, objects) = self.store.call(operation);
         let numbered = |error: PdfError| error.in_object(self.id.number);
         let mut dictionary = self.overlay.resolve(objects, self.id).map_err(numbered)?;
         if !matches!(dictionary, Object::Dictionary(_)) {

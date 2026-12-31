@@ -157,6 +157,7 @@ static create(options: ResourcePolicyOptions): Promise<ResourcePolicy>
 def __new__(
     cls,
     *,
+    cache_limit: int | None = None,
     decoded_limit: int | None = None,
     depth_limit: int | None = None,
     memory_budget: int | None = None,
@@ -167,6 +168,7 @@ def __new__(
 
 | Option          | Type                | Default    | Description                                                                                                             |
 | --------------- | ------------------- | ---------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `cache_limit`   | integer, at least 1 | none       | Bytes each document may keep between calls to save rereading; see [Limits](#limits).                                    |
 | `decoded_limit` | integer, at least 1 | 1 GiB      | Bytes one stream may decode to. Past it: `LimitExceeded`.                                                               |
 | `depth_limit`   | integer, 1 to 1,024 | 256        | How deep arrays and dictionaries may nest. Past it: `LimitExceeded`.                                                    |
 | `memory_budget` | integer, at least 1 | 1 GiB      | Bytes of held work (overlay, bookkeeping, buffers) the policy's documents may hold together. Past it: `BudgetExceeded`. |
@@ -180,8 +182,9 @@ Fails with `InvalidArgument` for a limit of 0 (but `warning_limit`) or a `depth_
 ## Limits
 
 - Temporary storage is not implemented. Work past the memory budget always fails `BudgetExceeded` rather than spilling to disk, and a forward-only source fails `NotSeekable`, except in Rust's `Document::add_font`.
-- These Rust options fail `NotImplemented` when set: `cache_limit`, `concurrency`, `temporary_directory`, `temporary_quota`. The bindings do not offer them.
+- These Rust options fail `NotImplemented` when set: `concurrency`, `temporary_directory`, `temporary_quota`. The bindings do not offer them.
 - So far `memory_budget` counts added fonts, per-object bookkeeping and object reads outside saves, renders, page lookups and form fields; other work is not yet charged.
+- `cache_limit` covers decoded object streams and what form fields share, together. It lowers their fixed limits, 4 MiB and 32 MiB per document, and never raises them.
 - Reading form fields keeps what they share, such as a list of choices, beside `memory_budget`: per document at most 32 MiB and a quarter of it. It is freed at the next read of choices after a change, or once the document and everything read from it are dropped; closing the document does not free it.
 - Reading a form field or setting its value, if it succeeds, gives the same whatever was read before, unless an earlier read rebuilt a damaged cross-reference table. Near a limit, whether it succeeds may depend on earlier reads. A value that fails to be set changes nothing.
 - A render also has a fixed [work limit](/docs/features/render); past it, it fails `LimitExceeded`.

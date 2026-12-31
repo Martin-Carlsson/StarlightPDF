@@ -1,24 +1,24 @@
 // The conformance suite in Node.js, and its runner.
-import { deepEqual } from "node:assert/strict";
-import { appendFile } from "node:fs/promises";
+import { deepEqual, ok } from "node:assert/strict";
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { test } from "node:test";
-import { node, suites } from "./conformance.mts";
+import { pathToFileURL } from "node:url";
+import { FAILING, FAILURES, inParts, node, suites } from "./conformance.mts";
 import { installed, withoutRendering } from "./harness.mts";
 import { run } from "./runner.mjs";
 
 // With STARLIGHTPDF_DIGESTS, the SHA-256 of each save.tsv save unencrypted or by cipher=Rc4 is appended to the file it names.
 test("conformance passes in Node.js", async () => {
-  const { api } = await installed();
-  const digests = process.env["STARLIGHTPDF_DIGESTS"];
-  const environment =
-    digests === undefined ? node(api) : { ...node(api), digest: async (line: string) => appendFile(digests, line) };
-  deepEqual(await run(api, environment, await suites(), process.env["STARLIGHTPDF_CASE"]), []);
+  const { loader } = await installed();
+  const { STARLIGHTPDF_CASE: only, STARLIGHTPDF_DIGESTS: digests } = process.env;
+  deepEqual(await inParts(loader, await suites(), only, digests), []);
 });
 
 // Save, render and redact cases that need rendering pass on CapabilityMissing with the document unchanged.
 test("conformance passes in Node.js without rendering", async () => {
-  const { api } = await withoutRendering(await installed());
-  deepEqual(await run(api, node(api), await suites(), process.env["STARLIGHTPDF_CASE"]), []);
+  const { loader } = await withoutRendering(await installed());
+  deepEqual(await inParts(loader, await suites(), process.env["STARLIGHTPDF_CASE"]), []);
 });
 
 test("the conformance runner reports as the other runners do", async (context) => {
@@ -148,4 +148,43 @@ test("the conformance runner reports as the other runners do", async (context) =
       ["s.tsv:1"],
     );
   });
+});
+
+test("failures and disagreements come once and in suite order in Node.js", async () => {
+  const { loader } = await installed();
+  deepEqual(await inParts(loader, FAILING), FAILURES);
+});
+
+test("failures and disagreements come once and in suite order in Node.js without rendering", async () => {
+  const { loader } = await withoutRendering(await installed());
+  deepEqual(await inParts(loader, FAILING), FAILURES);
+});
+
+test("a filter no case has fails once in Node.js", async () => {
+  const { loader } = await installed();
+  deepEqual(await inParts(loader, FAILING, "a.tsv:1"), ["no case matches a.tsv:1"]);
+});
+
+test("a filter no case has fails once in Node.js without rendering", async () => {
+  const { loader } = await withoutRendering(await installed());
+  deepEqual(await inParts(loader, FAILING, "a.tsv:1"), ["no case matches a.tsv:1"]);
+});
+
+test("a part that ends without its result fails the run", async () => {
+  const { dir } = await installed();
+  const file = join(dir, "load-exiting.mjs");
+  // In a worker thread process.exit ends only that thread, here with code 0.
+  await writeFile(
+    file,
+    [
+      'import * as real from "starlightpdf";',
+      "export const api = { ...real, headerVersion: () => process.exit(0) };",
+      "",
+    ].join("\n"),
+  );
+  const open = "open_bytes\ttests/corpus/header/version-1.7.pdf\tok\n";
+  const exit = "header_version\ttests/corpus/header/version-1.7.pdf\t1.7\n";
+  const suite = ["s.tsv", `${open}${exit}${open}${open}`] as const;
+  const outcome = await inParts(pathToFileURL(file).href, [suite]).then(() => "passed", String);
+  ok(/ended without its result/u.test(outcome), outcome);
 });

@@ -345,7 +345,7 @@ type Slot = (Option<usize>, Key);
 pub(super) fn by(page: &Page, by: f64) -> Result<(), PdfError> {
     page.overlay.ensure_open(SCALE_BY)?;
     let scale = fixed(by).filter(|units| *units > 0).ok_or_else(invalid)?;
-    let objects = page.store.objects(SCALE_BY);
+    let (_call, objects) = page.store.call(SCALE_BY);
     let overlay = &*page.overlay;
     let numbered = |error: PdfError| error.in_object(page.id.number);
     let mut dictionary = overlay.resolve(objects, page.id).map_err(numbered)?;

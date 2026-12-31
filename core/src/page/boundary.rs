@@ -41,7 +41,7 @@ pub(super) fn set(page: &Page, options: &SetBoundaryOptions) -> Result<(), PdfEr
     let [left, right] = edges(options.x, options.width).ok_or_else(invalid)?;
     let [bottom, top] = edges(options.y, options.height).ok_or_else(invalid)?;
     let given = [left, bottom, right, top];
-    let objects = page.store.objects(SET);
+    let (_call, objects) = page.store.call(SET);
     let overlay = &*page.overlay;
     let number = page.id.number;
     let mut dictionary = overlay

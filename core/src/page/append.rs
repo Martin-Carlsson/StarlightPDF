@@ -181,7 +181,7 @@ pub(super) fn append(
     (resources, embed): (&[Resource<'_>], &Embed<'_>),
     mut stamp: Option<Stamp<'_, '_>>,
 ) -> Result<(), PdfError> {
-    let objects = page.store.objects(operation);
+    let (_call, objects) = page.store.call(operation);
     let overlay = &*page.overlay;
     let numbered = |error: PdfError| error.in_object(page.id.number);
     let mut dictionary = overlay.resolve(objects, page.id).map_err(numbered)?;

@@ -49,7 +49,7 @@ mod text;
 
 use alloc::collections::BTreeSet;
 use alloc::sync::Arc;
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 use core::fmt::Write as _;
 use core::mem;
 use core::num::NonZero;
@@ -225,7 +225,8 @@ const MODES: [(SaveMode, &str); 3] = [
 ];
 
 /// The keys every family that opens a file takes.
-const OPEN: [&str; 8] = [
+const OPEN: [&str; 9] = [
+    "cache_limit",
     "cmaps",
     "decoded_limit",
     "depth_limit",
@@ -387,6 +388,9 @@ const SAVED_RENDER: &str =
     "render_bytes\ttests/corpus/optimize/objects.pdf\tsaved\toptimizations=ObjectStreams";
 
 thread_local! {
+    /// Whether this thread's cases open and create under a `cache_limit` of 1.
+    static LIMITED: Cell<bool> = const { Cell::new(false) };
+
     /// The `save.tsv` case this thread runs while `STARLIGHTPDF_DIGESTS` is set: its position, arguments and saves.
     static SAVING: RefCell<Option<(String, String, u32)>> = const { RefCell::new(None) };
 }
@@ -583,8 +587,9 @@ fn attempt(&(ref position, line): &(String, &str)) -> Result<(), String> {
         return Err(format!("{position}: malformed line '{line}'"));
     };
     let args: Vec<&str> = fields.collect();
-    let digests =
-        position.starts_with("save.tsv:") && env::var_os("STARLIGHTPDF_DIGESTS").is_some();
+    let digests = !LIMITED.get()
+        && position.starts_with("save.tsv:")
+        && env::var_os("STARLIGHTPDF_DIGESTS").is_some();
     SAVING.set(digests.then(|| (position.clone(), args.join("\t"), 0)));
     check(operation, &args, expected).map_err(|error| format!("{position}: {error}"))
 }
@@ -864,7 +869,7 @@ fn content(document: &Document, page: Object) -> Result<String, Failure> {
 fn created(case: &Case) -> Result<String, Failure> {
     let mut options = CreateOptions::default();
     options.version = case.save.version;
-    let mut document = Document::create(None, &options)?;
+    let mut document = Document::create(policy(None)?.as_ref(), &options)?;
     for page in &case.pages {
         drop(document.insert_blank_page(page)?);
     }
@@ -1020,7 +1025,7 @@ fn drawn(path: &str, case: &Case, expected: &str) -> Result<String, Failure> {
         let page = document.page(&options)?;
         (document, page)
     } else {
-        let policy = case.policy.as_ref().map(ResourcePolicy::new).transpose()?;
+        let policy = policy(case.policy.as_ref())?;
         let document = Document::create(policy.as_ref(), &CreateOptions::default())?;
         let page = document.insert_blank_page(&case.page)?;
         turned(&document, case)?;
@@ -1082,6 +1087,26 @@ fn entry(dictionary: Object, key: &str) -> Option<Object> {
         .into_iter()
         .find(|pair| pair.0 == key)
         .map(|pair| pair.1)
+}
+
+/// Every case, or those the filter names, gives the same result when each document is opened and created under a
+/// `cache_limit` of 1, unless the case sets one.
+///
+/// # Errors
+///
+/// If a suite file cannot be read, or a case fails or disagrees with another.
+#[test]
+fn every_case_gives_the_same_result_under_a_cache_limit_of_1() -> Result<(), String> {
+    let suites = suites()?;
+    let pairs: Vec<(&str, &str)> = suites
+        .iter()
+        .map(|pair| (pair.0.as_str(), pair.1.as_str()))
+        .collect();
+    let only = case_filter();
+    if only.is_some() && cases(&pairs, only.as_deref()).is_empty() {
+        return Ok(());
+    }
+    run_cases(&pairs, only.as_deref(), true)
 }
 
 /// Every `tests/corpus/optimize/gray-*.pdf` has a saved Gray render case expecting grey or an error code.
@@ -1493,7 +1518,7 @@ fn imposed(document: &Document, case: &Case) -> Result<String, Failure> {
 ///
 /// The failure of the first call that fails, or a case failure if two saves differ.
 fn inserted(case: &Case) -> Result<String, Failure> {
-    let document = Document::create(None, &CreateOptions::default())?;
+    let document = Document::create(policy(None)?.as_ref(), &CreateOptions::default())?;
     for options in &case.pages {
         drop(document.insert_blank_page(options)?);
     }
@@ -1858,7 +1883,7 @@ fn open(source: &Source, case: &Case) -> Result<Document, PdfError> {
 ///
 /// As [`open`].
 fn open_with(source: &Source, case: &Case, password: &str) -> Result<Document, PdfError> {
-    let policy = case.policy.as_ref().map(ResourcePolicy::new).transpose()?;
+    let policy = policy(case.policy.as_ref())?;
     let mut options = OpenOptions::default();
     for pair in &case.cmaps {
         let mut file = FileSourceOptions::default();
@@ -2167,6 +2192,22 @@ fn picked(document: &Document, case: &Case, index: u32) -> Result<Document, Fail
     parts.next()?.ok_or_else(missing)
 }
 
+/// The resource policy of the options `given`; while [`LIMITED`] with a `cache_limit` of 1 unless they set one.
+///
+/// # Errors
+///
+/// As [`ResourcePolicy::new`].
+pub(crate) fn policy(
+    given: Option<&ResourcePolicyOptions>,
+) -> Result<Option<ResourcePolicy>, PdfError> {
+    let mut options = given.cloned();
+    if LIMITED.get() {
+        let limits = options.get_or_insert_default();
+        limits.cache_limit = limits.cache_limit.or(Some(1));
+    }
+    options.as_ref().map(ResourcePolicy::new).transpose()
+}
+
 /// The object `path`, `/`-separated keys and array indices, reaches from the catalog through
 /// the references on the way.
 ///
@@ -2324,6 +2365,15 @@ fn round(value: f64) -> String {
 ///
 /// When no case is chosen, a case fails or panics, or two cases disagree.
 fn run(suites: &[(&str, &str)], only: Option<&str>) -> Result<(), String> {
+    run_cases(suites, only, false)
+}
+
+/// As [`run`]; when `limited`, every document is opened and created under a `cache_limit` of 1 unless its case sets one.
+///
+/// # Errors
+///
+/// As [`run`].
+fn run_cases(suites: &[(&str, &str)], only: Option<&str>, limited: bool) -> Result<(), String> {
     let chosen = cases(suites, only);
     if chosen.is_empty() {
         return Err(only.map_or_else(
@@ -2341,6 +2391,7 @@ fn run(suites: &[(&str, &str)], only: Option<&str>) -> Result<(), String> {
         for worker in 0..workers {
             let mine = chosen.iter().enumerate().skip(worker).step_by(workers);
             handles.push(scope.spawn(move || {
+                LIMITED.set(limited);
                 mine.filter_map(|(at, pair)| {
                     slot(cores, &pair.0, || attempt(pair))
                         .unwrap_or_else(|_panic| Err(format!("{}: panicked", pair.0)))
@@ -2436,7 +2487,8 @@ fn set(case: &mut Case, key: &str, value: &str) -> Option<()> {
         "password" => case.password = String::from(value),
         "saved_password" => case.saved_password = text(),
         "cmaps" => case.cmaps = cmaps(value)?,
-        "decoded_limit" | "depth_limit" | "memory_budget" | "object_limit" | "warning_limit" => {
+        "cache_limit" | "decoded_limit" | "depth_limit" | "memory_budget" | "object_limit"
+        | "warning_limit" => {
             set_limit(case.policy.get_or_insert_default(), key, value)?;
         }
         "id" => {
@@ -2532,6 +2584,7 @@ fn set(case: &mut Case, key: &str, value: &str) -> Option<()> {
 /// Sets the limit `key`'s `value` in `policy`; `None` when the value is bad.
 fn set_limit(policy: &mut ResourcePolicyOptions, key: &str, value: &str) -> Option<()> {
     match key {
+        "cache_limit" => policy.cache_limit = Some(integer(value)?),
         "decoded_limit" => policy.decoded_limit = Some(integer(value)?),
         "depth_limit" => policy.depth_limit = Some(integer(value)?),
         "memory_budget" => policy.memory_budget = Some(integer(value)?),
@@ -2684,7 +2737,7 @@ pub(crate) fn sheets(
         return Err(Failure::Case(String::from("imposing changed the source")));
     }
     let bytes = twice(&outcome?, &SaveOptions::default(), None, case)?;
-    let policy = case.policy.as_ref().map(ResourcePolicy::new).transpose()?;
+    let policy = policy(case.policy.as_ref())?;
     let mut source = BytesSourceOptions::default();
     source.bytes = Arc::new(bytes);
     let mut options = OpenOptions::default();

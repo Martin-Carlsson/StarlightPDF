@@ -380,6 +380,8 @@ export class Source {
 
 /** Limits for `ResourcePolicy.create`; unset means a safe library default. */
 export interface ResourcePolicyOptions {
+  /** Bytes each document may keep between calls to save rereading. */
+  readonly cacheLimit?: number;
   /** Bytes one stream may decode to. */
   readonly decodedLimit?: number;
   /** How deep objects may nest. */
