@@ -26,7 +26,9 @@ lib.run("cargo clippy --all-targets --locked -p benchmark")
 names = [path.stem for path in sorted(Path("tests/memory/tests").glob("*.rs"))]
 tests = [arg for name in names if name not in OTHERS for arg in ("--test", name)]
 lib.run("python3 ci/memory-tests.py", *tests)
-lib.run("cargo test --locked -p starlightpdf-memory --doc")
+# As ci/memory-tests.py builds, or the core compiles twice.
+LTO = "--config profile.test.lto=false"
+lib.run(f"cargo test --locked -p starlightpdf-memory {LTO} --doc")
 # The public view flags links to private items; the private one checks their docs.
 for package in ("starlightpdf-memory", "benchmark"):
     lib.run(f"{DOC} -p {package}", env=WARNINGS)
