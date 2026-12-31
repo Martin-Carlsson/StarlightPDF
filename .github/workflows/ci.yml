@@ -466,8 +466,8 @@ jobs:
           import sys
           from pathlib import Path
 
-          build = "pip wheel --no-deps --no-index -w target/wheels ./bindings/python"
-          command = [sys.executable, "-m", *build.split()]
+          pip = [sys.executable, "-m", "pip", "wheel", "--no-deps", "--no-index"]
+          command = [*pip, "-w", "target/wheels", "./bindings/python"]
           subprocess.run(command, check=True)  # noqa: S603 arguments are this script's
           [sources] = Path("target/release").glob("*starlightpdf_python.d")
           shutil.copy(sources, "target/wheels")
