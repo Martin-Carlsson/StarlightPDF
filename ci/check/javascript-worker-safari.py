@@ -12,3 +12,4 @@ lib.run(
     "bindings/javascript/tests/conformance-worker.test.mts",
     env={"STARLIGHTPDF_BROWSER": "safari"},
 )
+# Scratch change for a CI run; not to be merged.
