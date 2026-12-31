@@ -1579,8 +1579,8 @@ pub struct ResourcePolicy(limits::ResourcePolicy);
 
 #[wasm_bindgen]
 impl ResourcePolicy {
-    /// A policy with the limits `decodedLimit`, `depthLimit`, `memoryBudget`, `objectLimit` and `warningLimit` of
-    /// `options`; `undefined` for the default.
+    /// A policy with the limits `cacheLimit`, `decodedLimit`, `depthLimit`, `memoryBudget`, `objectLimit` and
+    /// `warningLimit` of `options`; `undefined` for the default.
     ///
     /// # Errors
     ///
@@ -1590,6 +1590,7 @@ impl ResourcePolicy {
         /// The operation, as JavaScript names it.
         const CREATE: &str = "ResourcePolicy.create";
         let made = options!(|key| ResourcePolicyOptions {
+            cache_limit: whole(options, key, CREATE)?,
             decoded_limit: whole(options, key, CREATE)?,
             depth_limit: whole(options, key, CREATE)?,
             memory_budget: whole(options, key, CREATE)?,

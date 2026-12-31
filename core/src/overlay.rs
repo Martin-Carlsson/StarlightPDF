@@ -23,7 +23,7 @@ use crate::page::tree::Cursor;
 use crate::page::{Ladders, Stop};
 use crate::part::Pages;
 use crate::pull::Pull;
-use crate::store::{Held, Objects, Store};
+use crate::store::{Counted, Held, Objects, Store};
 #[cfg(feature = "rendering")]
 use crate::syntax::Value;
 use crate::syntax::{write_name, write_real, write_string};
@@ -948,9 +948,14 @@ impl Overlay {
     }
 
     /// Keeps what form fields share, begun after `changes` changes with the store's rebuilt state
-    /// `rebuilt`, for [`Self::take_fields`].
-    pub(crate) fn keep_fields(&self, (changes, rebuilt): (u64, bool), fields: Shared) {
-        self.walk(|walked| walked.fields = Some((changes, rebuilt, fields)));
+    /// `rebuilt`, for [`Self::take_fields`], its bytes `counted` while kept.
+    pub(crate) fn keep_fields(
+        &self,
+        (changes, rebuilt): (u64, bool),
+        fields: Shared,
+        counted: Counted,
+    ) {
+        self.walk(|walked| walked.fields = Some((changes, rebuilt, fields, counted)));
     }
 
     /// Keeps the ladders of page lookups begun after `changes` changes of the page tree with the
@@ -1904,8 +1909,9 @@ struct Walked {
     /// Where the last page lookup stopped, with the page tree's changes and whether the store was
     /// rebuilt when it began.
     descent: Option<(u64, bool, Vec<Stop>)>,
-    /// What form fields share, with the changes and whether the store was rebuilt when it began.
-    fields: Option<(u64, bool, Shared)>,
+    /// What form fields share, with the changes and whether the store was rebuilt when it began, and
+    /// its bytes counted.
+    fields: Option<(u64, bool, Shared, Counted)>,
     /// The ladders page lookups keep, with the page tree's changes and whether the store was rebuilt
     /// when the last began.
     ladders: Option<(u64, bool, Ladders)>,

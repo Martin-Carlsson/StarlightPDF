@@ -5,6 +5,8 @@ import pathlib
 import re
 import unittest
 
+import starlightpdf
+
 ROOT = pathlib.Path(__file__).resolve().parents[3]
 BINDING = ROOT / "bindings" / "python" / "src" / "lib.rs"
 STUB = ROOT / "bindings" / "python" / "starlightpdf" / "__init__.pyi"
@@ -24,7 +26,6 @@ FIELD = re.compile(r"\w+(?=:(?!:))")
 NOT_TAKEN = {
     "OpenOptions": ["private_key"],
     "ResourcePolicyOptions": [
-        "cache_limit",
         "concurrency",
         "temporary_directory",
         "temporary_quota",
@@ -121,6 +122,13 @@ class Options(unittest.TestCase):
                 expected = sorted(core[record])
                 self.assertEqual(listed, expected)
         self.assertLessEqual(NOT_TAKEN.keys(), built.keys())
+
+    def test_a_cache_limit_of_0_is_an_invalid_argument(self) -> None:
+        """A policy may keep little, not nothing."""
+        starlightpdf.ResourcePolicy(cache_limit=1)
+        with self.assertRaises(starlightpdf.PdfError) as caught:
+            starlightpdf.ResourcePolicy(cache_limit=0)
+        self.assertEqual(caught.exception.code, "InvalidArgument")
 
     def test_stub_keywords_are_the_table(self) -> None:
         """A keyword table's fields are its method's keyword-only parameters."""

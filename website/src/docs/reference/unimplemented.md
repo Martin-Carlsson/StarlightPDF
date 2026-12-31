@@ -134,7 +134,7 @@ These operations work, but the listed values fail `NotImplemented`. Columns JS a
 | `Document.split`             | `by` `Bookmarks` or `Size`                                                                                                                              | Yes    | Yes    |
 | `Document.prepare_signature` | `kind` `DocumentTimestamp`                                                                                                                              | Yes    | Yes    |
 | `PendingSignature.finalize`  | `private_key` without `signature`                                                                                                                       | Yes    | Yes    |
-| `ResourcePolicy`             | `cache_limit`, `concurrency`, `temporary_directory`, `temporary_quota` set                                                                              | No     | No     |
+| `ResourcePolicy`             | `concurrency`, `temporary_directory`, `temporary_quota` set                                                                                             | No     | No     |
 
 No layer can be made or read yet, so the bindings type `hidden_layers` as empty and `layer` as `null` or `None`, and a [`TextSpan`](/docs/reference/types#textspan)'s `layer` is always none. JavaScript's `prepareSignature` fails `NotSeekable` first.
 

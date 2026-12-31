@@ -2628,8 +2628,9 @@ impl ResourcePolicy {
     ///
     /// A `TypeError` for a limit that is not an integer; a `PdfError` [`ErrorCode::InvalidArgument`] for a limit of 0 or out of range, or a `depth_limit` over 1,024.
     #[new]
-    #[pyo3(signature = (*, decoded_limit = None, depth_limit = None, memory_budget = None, object_limit = None, warning_limit = None))]
+    #[pyo3(signature = (*, cache_limit = None, decoded_limit = None, depth_limit = None, memory_budget = None, object_limit = None, warning_limit = None))]
     fn new(
+        cache_limit: Option<&Bound<'_, PyAny>>,
         decoded_limit: Option<&Bound<'_, PyAny>>,
         depth_limit: Option<&Bound<'_, PyAny>>,
         memory_budget: Option<&Bound<'_, PyAny>>,
@@ -2639,6 +2640,7 @@ impl ResourcePolicy {
         /// The operation.
         const NEW: &str = "ResourcePolicy.new";
         let options = record!(ResourcePolicyOptions {
+            cache_limit: maybe_whole(cache_limit, NEW, "cache_limit")?,
             decoded_limit: maybe_whole(decoded_limit, NEW, "decoded_limit")?,
             depth_limit: maybe_whole(depth_limit, NEW, "depth_limit")?,
             memory_budget: maybe_whole(memory_budget, NEW, "memory_budget")?,

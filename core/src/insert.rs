@@ -638,7 +638,7 @@ pub(crate) fn insert(
 ) -> Result<(), PdfError> {
     overlay.ensure_open(OPERATION)?;
     from_overlay.ensure_open(OPERATION)?;
-    let objects = store.objects(OPERATION);
+    let (_call, objects) = store.call(OPERATION);
     let reading = Reading::new(overlay);
     // Taken before this document changes, so a document inserts into itself as it was.
     let source = Arc::new(from_overlay.snapshot(store, OPERATION)?);

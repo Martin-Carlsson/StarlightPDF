@@ -550,12 +550,8 @@ pub(crate) fn add_bookmark(
     if parent.is_some_and(|found| !Arc::ptr_eq(&found.overlay, overlay)) {
         return Err(PdfError::new(ErrorCode::InvalidArgument, ADD));
     }
-    let id = outline::add(
-        store.objects(ADD),
-        overlay,
-        parent.map(|found| found.id),
-        options,
-    )?;
+    let (_call, objects) = store.call(ADD);
+    let id = outline::add(objects, overlay, parent.map(|found| found.id), options)?;
     Ok(Bookmark {
         id,
         listing: None,

@@ -17,6 +17,27 @@ use starlightpdf::{ErrorCode, PdfError};
 /// Sets one option.
 type Setter = fn(&mut ResourcePolicyOptions);
 
+/// A cache limit of 0 is an invalid argument; one of 1 is accepted.
+///
+/// # Panics
+///
+/// If 0 is not refused with its code or 1 is refused.
+#[test]
+fn a_cache_limit_of_0_is_an_invalid_argument() {
+    let made = [0, 1].map(|limit| {
+        let mut options = ResourcePolicyOptions::default();
+        options.cache_limit = Some(limit);
+        ResourcePolicy::new(&options)
+            .map(|_| ())
+            .map_err(|error| error.code())
+    });
+    assert_eq!(
+        made,
+        [Err(ErrorCode::InvalidArgument), Ok(())],
+        "cache_limit 0 and 1"
+    );
+}
+
 /// The deepest depth limit saves its deepest object.
 ///
 /// # Panics
@@ -168,8 +189,7 @@ fn new_rejects_zero_or_too_deep_limits_and_unimplemented_options() {
             "{name}"
         );
     }
-    let others: [(&str, Setter); 4] = [
-        ("cache_limit", |options| options.cache_limit = Some(1)),
+    let others: [(&str, Setter); 3] = [
         ("concurrency", |options| options.concurrency = Some(1)),
         ("temporary_directory", |options| {
             options.temporary_directory = Some(PathBuf::new());

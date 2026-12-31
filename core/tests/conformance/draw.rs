@@ -12,7 +12,7 @@ use starlightpdf::page::Page;
 
 use crate::render::{self, is_code};
 use crate::{
-    Case, Failure, blocks, decimal, failed, fonts, from_bytes, image_read, integer, reopen,
+    Case, Failure, blocks, decimal, failed, fonts, from_bytes, image_read, integer, policy, reopen,
     save_bytes, search, stamp, twice, warnings,
 };
 
@@ -266,7 +266,7 @@ fn drawn(relative: &str, request: &Request, expected: &str) -> Result<String, Fa
     let index = request.index.unwrap_or(0);
     let adds = request.draws.iter().any(Draw::adds);
     let (document, page) = if relative == "-" {
-        let blank = Document::create(None, &CreateOptions::default())?;
+        let blank = Document::create(policy(None)?.as_ref(), &CreateOptions::default())?;
         let page = blank.insert_blank_page(&request.page)?;
         if adds {
             let bytes = save_bytes(&blank, &SaveOptions::default(), None)?;
@@ -277,7 +277,11 @@ fn drawn(relative: &str, request: &Request, expected: &str) -> Result<String, Fa
             (blank, page)
         }
     } else {
-        let document = Document::open(&from_bytes(relative)?, None, &OpenOptions::default())?;
+        let document = Document::open(
+            &from_bytes(relative)?,
+            policy(None)?.as_ref(),
+            &OpenOptions::default(),
+        )?;
         let page = paged(&document, index)?;
         (document, page)
     };

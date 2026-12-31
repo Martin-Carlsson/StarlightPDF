@@ -700,7 +700,7 @@ pub(crate) fn add(
     let too_large = || PdfError::new(ErrorCode::LimitExceeded, ADD);
     taken(options, data.is_some())?;
     let (place, quads, runs) = outlined(options)?;
-    let objects = store.objects(ADD);
+    let (_call, objects) = store.call(ADD);
     let mut dictionary = page_dictionary(objects, overlay, page)?;
     let matrix = display(objects, overlay, &dictionary)?.matrix;
     let mut entries = described(

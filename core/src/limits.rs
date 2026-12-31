@@ -201,6 +201,8 @@ impl Drop for Ledger<'_> {
 struct Limits {
     /// Bytes of held work.
     budget: u64,
+    /// Bytes each document keeps between calls.
+    cache: Option<u64>,
     /// Bytes one stream may decode to.
     decoded: u64,
     /// Nesting depth of arrays and dictionaries.
@@ -233,6 +235,11 @@ impl Policy {
             .map_or((DEFAULT_MEMORY_BUDGET, &self.taken), |found| {
                 (found.limits.budget, &found.limits.taken)
             })
+    }
+
+    /// Bytes kept between calls to save rereading, where set.
+    pub(crate) fn cache_limit(&self) -> Option<u64> {
+        self.given.as_ref()?.limits.cache
     }
 
     /// A charge to the memory budget, of nothing yet.
@@ -340,14 +347,14 @@ impl ResourcePolicy {
     pub fn new(options: &ResourcePolicyOptions) -> Result<Self, PdfError> {
         /// The operation.
         const NEW: &str = "ResourcePolicy::new";
-        if options.cache_limit.is_some()
-            || options.concurrency.is_some()
+        if options.concurrency.is_some()
             || options.temporary_directory.is_some()
             || options.temporary_quota.is_some()
         {
             return Err(PdfError::new(ErrorCode::NotImplemented, NEW));
         }
         if [
+            options.cache_limit,
             options.decoded_limit,
             options.depth_limit.map(u64::from),
             options.memory_budget,
@@ -365,6 +372,7 @@ impl ResourcePolicy {
         Ok(Self {
             limits: Arc::new(Limits {
                 budget: options.memory_budget.unwrap_or(DEFAULT_MEMORY_BUDGET),
+                cache: options.cache_limit,
                 decoded: options.decoded_limit.unwrap_or(DEFAULT_DECODED_LIMIT),
                 depth: options.depth_limit.unwrap_or(DEFAULT_DEPTH_LIMIT),
                 objects: options.object_limit.unwrap_or(DEFAULT_OBJECT_LIMIT),
@@ -381,9 +389,8 @@ impl ResourcePolicy {
 #[derive(Clone, Debug, Default)]
 #[non_exhaustive]
 pub struct ResourcePolicyOptions {
-    /// Bytes of decoded data the cache keeps.
-    ///
-    /// Not implemented: [`ResourcePolicy::new`] fails with [`ErrorCode::NotImplemented`] when set.
+    /// Bytes each document keeps between calls to save rereading: decoded object streams, at most
+    /// 4 MiB, and what form fields share, at most 32 MiB; `None`: those limits alone.
     pub cache_limit: Option<u64>,
     /// Threads one operation may use.
     ///
@@ -396,7 +403,7 @@ pub struct ResourcePolicyOptions {
     /// Bytes of held work (overlay, bookkeeping, buffers) before spilling or failing; `None`:
     /// 1 GiB. So far, per-object bookkeeping and object reads outside saves, renders, page lookups
     /// and form fields count. What form fields share is kept beside it, per document at most a
-    /// quarter of it and 32 MiB.
+    /// quarter of it, 32 MiB and, between calls, `cache_limit`.
     pub memory_budget: Option<u64>,
     /// Objects in use per document; `None`: 16,777,216.
     pub object_limit: Option<u64>,

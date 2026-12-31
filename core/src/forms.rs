@@ -517,8 +517,10 @@ impl Field {
         };
         let found = read.map(|()| choices.found);
         // One full starts over: what filled it may be of no use to others.
-        if !shared.room.full {
-            self.overlay.keep_fields(now, shared);
+        if !shared.room.full
+            && let Some(counted) = objects.counted(shared.room.taken(objects))
+        {
+            self.overlay.keep_fields(now, shared, counted);
         }
         if button {
             // Out of work is no deviation.
@@ -1207,6 +1209,11 @@ impl Room {
             Some(_) | None => self.full = true,
         }
         !self.full
+    }
+
+    /// The bytes taken, of the room `objects` gave.
+    fn taken(&self, objects: Objects<'_>) -> u64 {
+        Self::new(objects).left.saturating_sub(self.left)
     }
 }
 /// Options for [`Field::set_info`]; `None` leaves a property unchanged.
