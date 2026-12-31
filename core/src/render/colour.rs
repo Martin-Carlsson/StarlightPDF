@@ -780,6 +780,11 @@ impl Space {
         }
     }
 
+    /// Whether it is `DeviceRGB`, unconverted.
+    pub(crate) const fn is_rgb(&self) -> bool {
+        self.direct && self.ranges.len() == 3
+    }
+
     /// Whether painting in it marks the page (8.6.6.4).
     pub(crate) const fn marks(&self) -> bool {
         self.marks

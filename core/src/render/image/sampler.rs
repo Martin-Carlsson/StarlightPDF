@@ -8,7 +8,7 @@ use alloc::collections::BTreeSet;
 use crate::PdfError;
 use crate::render::fixed::{self, Fixed};
 use crate::render::geometry::{Area, Matrix, Point};
-use crate::render::image::samples::Cell;
+use crate::render::image::samples::{Cell, Rgb};
 use crate::render::job::Job;
 use crate::render::math;
 use crate::render::plane::Plane;
@@ -501,6 +501,39 @@ impl Sum {
         self.weight = self.weight.saturating_add(weight.saturating_mul(times));
     }
 
+    /// Adds the texels of `span` that `row` has, each `down` times its weight; how many differ
+    /// from the one before.
+    fn add_rgb(&mut self, row: &mut Rgb<'_>, span: &Span, down: u64) -> u64 {
+        let (left, right) = span.all();
+        let index = |column: u32| usize::try_from(column).unwrap_or(usize::MAX);
+        let within = index(left)..index(right).min(row.texels.len());
+        let texels = row.texels.get(within).unwrap_or_default();
+        let (mut color, mut count, mut changes) = ([0_u64; 3], 0_u64, 0_u64);
+        for (column, &texel) in (left..).zip(texels) {
+            changes = changes.wrapping_add(u64::from(*row.last != Some(texel)));
+            *row.last = Some(texel);
+            // A row has under 2^21 texels, a weight is up to 2^15 and a colour under 2^16.
+            let weight = span.weight(column);
+            for ((total, colours), sample) in color.iter_mut().zip(row.colours).zip(texel) {
+                let part = colours.get(usize::from(sample)).copied().unwrap_or(0);
+                *total = total.wrapping_add(u64::from(part).wrapping_mul(weight));
+            }
+            count = count.wrapping_add(weight);
+        }
+        let times = count.saturating_mul(down);
+        let full = times.saturating_mul(u64::from(u16::MAX));
+        for (total, part) in self.color.iter_mut().zip(color) {
+            let product = part
+                .saturating_mul(u64::from(u16::MAX))
+                .saturating_mul(down);
+            *total = total.saturating_add(product);
+        }
+        self.count = self.count.saturating_add(times);
+        self.shape = self.shape.saturating_add(full);
+        self.weight = self.weight.saturating_add(full);
+        changes
+    }
+
     /// The mean, colour weighed by alpha.
     fn mean(&self) -> Cell {
         let part = |total: u64, over: u64| {
@@ -542,6 +575,9 @@ pub(super) trait Texels {
     ///
     /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for damaged JPEG data or, under strict, damaged or short data, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter or coding feature, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
     fn read(&mut self, job: &Job<'_>, row: u32) -> Result<(), PdfError>;
+
+    /// The row read last where its texels are opaque `DeviceRGB` of 8 bits; `None` otherwise.
+    fn rgb(&mut self) -> Option<Rgb<'_>>;
 
     /// The work of reading a texel to average.
     fn work(&self) -> u64;
@@ -688,6 +724,17 @@ impl Walks {
             job.spend(walked.saturating_add(sums_work))?;
             texels.read(job, row)?;
             let down = rows.weight(row);
+            if let Some(mut found) = texels.rgb() {
+                let mut changes = 0_u64;
+                for (sum, span) in sums.iter_mut().zip(columns) {
+                    changes = changes.saturating_add(sum.add_rgb(&mut found, span, down));
+                }
+                // One at a time, so that progress is told at the same points.
+                for _ in 0..changes {
+                    job.spend(1)?;
+                }
+                continue;
+            }
             for (sum, span) in sums.iter_mut().zip(columns) {
                 let (left, right) = span.all();
                 // Counted by bytes only where that saves more than it costs.

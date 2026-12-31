@@ -301,16 +301,30 @@ impl Layout {
     }
 }
 
+/// A row of opaque `DeviceRGB` of 8 bits, as far as its data came.
+pub(super) struct Rgb<'row> {
+    /// The colours of each component's samples.
+    pub colours: &'row [[u16; 256]; 3],
+    /// The texel read last.
+    pub last: &'row mut Option<[u8; 3]>,
+    /// The texels.
+    pub texels: &'row [[u8; 3]],
+}
+
 /// What the rows of one image mean.
 pub(super) struct Samples {
     /// The colours; none for a mask. Boxed, as the stack is small on WebAssembly.
     colours: Option<Box<Colours>>,
     /// The map to values.
     decode: Decode,
+    /// The texel read last through [`Samples::rgb`].
+    last: Option<[u8; 3]>,
     /// The layout.
     layout: Layout,
     /// The texels of each sample value, unveiled, as they are met; empty: not yet kept.
     memo: Vec<Option<Cell>>,
+    /// The colours of each component's samples, where opaque `DeviceRGB` of 8 bits.
+    rgb: Option<Box<[[u16; 256]; 3]>>,
     /// A mask's values are opacity, not the share painted less.
     soft: bool,
 }
@@ -392,6 +406,21 @@ impl Samples {
             table = allocate::room(decode.width, OPERATION)?;
             table.resize(decode.width, None);
         }
+        let direct = layout.bits == 8
+            && layout.components == 3
+            && how.space.is_rgb()
+            && how.alpha.is_none()
+            && how.key.is_empty()
+            && !how.ycc;
+        let rgb = direct.then(|| {
+            let mut colours = Box::new([[0; 256]; 3]);
+            for (component, slots) in colours.iter_mut().enumerate() {
+                for (slot, sample) in slots.iter_mut().zip(0..) {
+                    *slot = decode.value(component, sample).unit();
+                }
+            }
+            colours
+        });
         let colours = Colours {
             converter: Converter::new(job, &how.space, how.intent)?,
             how,
@@ -404,8 +433,10 @@ impl Samples {
         Ok(Self {
             colours: Some(Box::new(colours)),
             decode,
+            last: None,
             layout,
             memo: Vec::new(),
+            rgb,
             soft: false,
         })
     }
@@ -424,13 +455,24 @@ impl Samples {
         self.layout
     }
 
+    /// The texels of `row` where they are opaque `DeviceRGB` of 8 bits; `None` otherwise.
+    pub(super) fn rgb<'row>(&'row mut self, row: &'row [u8]) -> Option<Rgb<'row>> {
+        Some(Rgb {
+            colours: self.rgb.as_deref()?,
+            last: &mut self.last,
+            texels: row.as_chunks::<3>().0,
+        })
+    }
+
     /// The samples of a mask, `soft` or one that cuts out.
     pub(super) const fn share(layout: Layout, decode: Decode, soft: bool) -> Self {
         Self {
             colours: None,
             decode,
+            last: None,
             layout,
             memo: Vec::new(),
+            rgb: None,
             soft,
         }
     }

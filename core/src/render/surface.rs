@@ -105,6 +105,17 @@ pub(crate) struct Composite {
     pub soft: Option<Soft>,
 }
 
+impl Composite {
+    /// The work of a pixel.
+    fn work(&self) -> u64 {
+        if self.blend == blend::Mode::Normal {
+            MARK_WORK
+        } else {
+            BLEND_WORK
+        }
+    }
+}
+
 /// A transparency group to begin.
 #[derive(Clone, Copy)]
 pub(crate) struct Group {
@@ -215,6 +226,34 @@ impl Layer {
         }
         Ok(found)
     }
+
+    /// As [`Layer::land`], for an opaque `color` by `Normal`, where nothing knocks out.
+    fn wash(&mut self, marks: &Marks<'_>, color: [u16; 3], how: &Composite) {
+        let from = offset(self.pixels.area.left, marks.left);
+        let to = offset(self.pixels.area.left, marks.right);
+        let row = self.pixels.row_mut(marks.row).get_mut(from..to);
+        let mut pixels = row.unwrap_or_default();
+        let cover = marks.cover;
+        if cover.values.is_empty() || !marks.clip.values.is_empty() || how.soft.is_some() {
+            for (column, pixel) in (marks.left..).zip(pixels) {
+                let covered = fixed::unit(cover.at(column), marks.clip.at(column));
+                let alpha = fixed::unit(covered, fixed::unit(how.alpha, marks.soft.at(column)));
+                *pixel = join(*pixel, alpha, premultiplied(color, alpha));
+            }
+            return;
+        }
+        let covered = offset(cover.left, marks.left)..offset(cover.left, marks.right);
+        let values = cover.values.get(covered).unwrap_or_default();
+        for equal in values.chunk_by(|one, next| one == next) {
+            let stretch = pixels.split_off_mut(..equal.len()).unwrap_or_default();
+            let share = equal.first().map_or(0, |value| wide(*value));
+            let alpha = fixed::unit(share, how.alpha);
+            let above = premultiplied(color, alpha);
+            for pixel in stretch {
+                *pixel = join(*pixel, alpha, above);
+            }
+        }
+    }
 }
 
 impl Paint for Layer {
@@ -257,6 +296,8 @@ struct Marks<'row> {
     cover: Track<'row>,
     /// The first column.
     left: i32,
+    /// The column after the last.
+    right: i32,
     /// The row.
     row: i32,
     /// The source.
@@ -313,9 +354,9 @@ pub(crate) struct Soft {
 }
 
 /// One colour everywhere.
-pub(crate) struct Solid {
+struct Solid {
     /// The colour.
-    pub color: [u16; 3],
+    color: [u16; 3],
 }
 
 impl Paint for Solid {
@@ -383,23 +424,19 @@ impl Surface {
         }
     }
 
-    /// Paints `paint` where `shape` covers; at once done while measuring.
+    /// As [`Surface::draw`]; `washed`: the colour of `paint` where [`Layer::wash`] can lay it.
     ///
     /// # Errors
     ///
     /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) if its size overflows or the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, and those of `paint`.
-    pub(crate) fn draw(
+    fn compose(
         &mut self,
         job: &Job<'_>,
         shape: Shape<'_>,
-        paint: &mut dyn Paint,
+        (paint, washed): (&mut dyn Paint, Option<[u16; 3]>),
         how: &Composite,
     ) -> Result<(), PdfError> {
-        let each = if how.blend == blend::Mode::Normal {
-            MARK_WORK
-        } else {
-            BLEND_WORK
-        };
+        let each = how.work();
         if job.planes.measuring() {
             // A row's runs are at most one in 17 columns and two more; a unit a pixel covers the rest.
             let area = shape.area.intersect(how.clip.area);
@@ -471,8 +508,10 @@ impl Surface {
                         .saturating_add(looked)
                         .saturating_add(RUN_WORK),
                 )?;
-                allocate::refill(&mut samples, (span.width(), Sample::default()), operation)?;
-                paint.row(job, row, left, &mut samples)?;
+                if washed.is_none() {
+                    allocate::refill(&mut samples, (span.width(), Sample::default()), operation)?;
+                    paint.row(job, row, left, &mut samples)?;
+                }
                 if blending {
                     allocate::refill(&mut under, (span.width(), [0; 4]), operation)?;
                     backdrop(job, below, row, left, &mut under)?;
@@ -481,6 +520,7 @@ impl Surface {
                     clip,
                     cover,
                     left,
+                    right,
                     row,
                     samples: &samples,
                     soft: how.soft.as_ref().map_or_else(
@@ -489,10 +529,29 @@ impl Surface {
                     ),
                     under: &under,
                 };
-                top.land(&marks, how);
+                if let Some(color) = washed {
+                    top.wash(&marks, color, how);
+                } else {
+                    top.land(&marks, how);
+                }
             }
         }
         Ok(())
+    }
+
+    /// Paints `paint` where `shape` covers; at once done while measuring.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) if its size overflows or the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, and those of `paint`.
+    pub(crate) fn draw(
+        &mut self,
+        job: &Job<'_>,
+        shape: Shape<'_>,
+        paint: &mut dyn Paint,
+        how: &Composite,
+    ) -> Result<(), PdfError> {
+        self.compose(job, shape, (paint, None), how)
     }
 
     /// Composites the group begun last into what holds it.
@@ -647,6 +706,25 @@ impl Surface {
         self
     }
 
+    /// Paints `color` where `shape` covers; at once done while measuring.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) if its size overflows or the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
+    pub(crate) fn wash(
+        &mut self,
+        job: &Job<'_>,
+        shape: Shape<'_>,
+        color: [u16; 3],
+        how: &Composite,
+    ) -> Result<(), PdfError> {
+        let washed = self.layers.last().is_some_and(|top| {
+            how.blend == blend::Mode::Normal && !top.knockout && top.shape.is_none()
+        });
+        let laid = washed.then_some(color);
+        self.compose(job, shape, (&mut Solid { color }, laid), how)
+    }
+
     /// What every pass shares, which holds the area.
     pub(crate) const fn whole(&self) -> Area {
         self.whole
@@ -703,7 +781,7 @@ impl Track<'_> {
     fn at(&self, column: i32) -> u16 {
         let index = usize::try_from(column.saturating_sub(self.left)).ok();
         let value = index.and_then(|place| self.values.get(place));
-        u16::from(*value.unwrap_or(&self.outside)).wrapping_mul(0x0101)
+        wide(*value.unwrap_or(&self.outside))
     }
 
     /// The columns of `span`, all within it, from the first value not 0 to the last.
@@ -899,4 +977,9 @@ fn visited(area: Area) -> u64 {
     u64::try_from(area.width())
         .unwrap_or(u64::MAX)
         .saturating_add(1)
+}
+
+/// The 8-bit `value` as a unit value.
+fn wide(value: u8) -> u16 {
+    u16::from(value).wrapping_mul(0x0101)
 }
