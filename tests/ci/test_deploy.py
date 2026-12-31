@@ -50,6 +50,15 @@ NODE = """#!/bin/sh
 [ "$1" = --test ] || exit 0
 for a; do case ${a} in *.test.mts) echo "${a}" >>"${RAN}" ;; esac; done
 """
+# Logs the cargo profile settings the website's module would be built with.
+MODULE = """import os
+from pathlib import Path
+names = sorted(name for name in os.environ if name.startswith("CARGO_PROFILE_"))
+with Path("profile").open("a") as log:
+    log.write(" ".join(f"{name}={os.environ[name]}" for name in names) + "\\n")
+"""
+# Cargo's defaults for a release build (The Cargo Book, Profiles).
+DEFAULTS = "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_LTO=false"
 ENDS = ("failure", "cancelled")  # How a job fails; past its time, cancelled.
 # Run the command after their options, as the real ones do.
 UNSHARE = """#!/bin/sh
@@ -309,8 +318,11 @@ def packaged(area: str, *, shared: bool) -> str:
         return " ".join(sorted(set(log.read_text().split())))
 
 
-def tested(*part: str) -> list[str]:
-    """Return the test files ci/check/website.py runs for `part`, its tools stubs."""
+def website_check(*part: str) -> tuple[str, list[str]]:
+    """Run ci/check/website.py for `part`, its tools stubs.
+
+    Return its module's cargo profile settings and the test files it runs.
+    """
     with tempfile.TemporaryDirectory() as tmp:
         root = pathlib.Path(tmp)
         tools = root / "website/node_modules/.bin"
@@ -329,8 +341,8 @@ def tested(*part: str) -> list[str]:
             "ci/check/website.py",
         ):
             shutil.copy(ROOT / path, root / path)
-        for path in ("ci/wasm-package.py", "ci/notices.py"):
-            (root / path).touch()
+        (root / "ci/wasm-package.py").write_text(MODULE)
+        (root / "ci/notices.py").touch()
         (root / "target/website/package/LICENSE").touch()
         for name in TESTS:
             (root / "website/tests" / name).touch()
@@ -348,7 +360,12 @@ def tested(*part: str) -> list[str]:
             env={"PATH": f"{tools}{os.pathsep}{os.environ['PATH']}", "RAN": str(log)},
             check=True,
         )
-        return log.read_text().split()
+        return (root / "profile").read_text(), log.read_text().split()
+
+
+def tested(*part: str) -> list[str]:
+    """Return the test files ci/check/website.py runs for `part`."""
+    return website_check(*part)[1]
 
 
 def git(root: pathlib.Path, *args: str) -> None:
@@ -890,6 +907,13 @@ class Scripts(unittest.TestCase):
             if not name.startswith(("dev.", "tool-"))
         ]
         self.assertEqual(" ".join(sorted(tested("deploy"))), " ".join(every))
+
+    def test_only_the_deployed_module_has_the_release_settings(self) -> None:
+        """Every part but deploy builds the module with cargo's default settings."""
+        for part in ((), *((part,) for part in PARTS), ("deploy",)):
+            with self.subTest(part):
+                expected = "" if part == ("deploy",) else DEFAULTS
+                self.assertEqual(website_check(*part)[0], f"{expected}\n")
 
     def test_newest(self) -> None:
         """A commit is the newest until main's website differs from its own."""
