@@ -38,6 +38,8 @@ export interface Installed {
   readonly api: Api;
   /** The directory it is installed in, beside `node_modules`. */
   readonly dir: string;
+  /** The URL of a module that exports them as `api`. */
+  readonly loader: string;
   /** Its own directory. */
   readonly pkg: string;
 }
@@ -154,8 +156,9 @@ async function install(): Promise<Installed> {
     withoutRust(),
   );
   await writeFile(join(dir, "load.mjs"), 'export * as api from "starlightpdf";\n');
-  const loaded: { readonly api: Api } = await import(pathToFileURL(join(dir, "load.mjs")).href);
-  return { api: loaded.api, dir, pkg: join(dir, "node_modules", "starlightpdf") };
+  const loader = pathToFileURL(join(dir, "load.mjs")).href;
+  const loaded: { readonly api: Api } = await import(loader);
+  return { api: loaded.api, dir, loader, pkg: join(dir, "node_modules", "starlightpdf") };
 }
 
 /** The package, installed once per test file. */
@@ -281,20 +284,23 @@ ${module}
 `;
 }
 
-/** The entry `starlightpdf/without-rendering` as installed: loaded in this process, and its file. */
-export async function withoutRendering(installed: Installed): Promise<{ readonly api: Api; readonly url: string }> {
-  const loader = join(installed.dir, "load-without.mjs");
+/** The entry `starlightpdf/without-rendering` as installed: loaded in this process, the URL of a module that exports it as `api`, and its file. */
+export async function withoutRendering(
+  installed: Installed,
+): Promise<{ readonly api: Api; readonly loader: string; readonly url: string }> {
+  const file = join(installed.dir, "load-without.mjs");
   await writeFile(
-    loader,
+    file,
     [
       'export * as api from "starlightpdf/without-rendering";',
       'export const url = import.meta.resolve("starlightpdf/without-rendering");',
       "",
     ].join("\n"),
   );
-  const loaded: { readonly api: Api; readonly url: string } = await import(pathToFileURL(loader).href);
+  const loader = pathToFileURL(file).href;
+  const loaded: { readonly api: Api; readonly url: string } = await import(loader);
   const at = loaded.url.lastIndexOf("/node_modules/starlightpdf/");
-  return { api: loaded.api, url: loaded.url.slice(at) };
+  return { api: loaded.api, loader, url: loaded.url.slice(at) };
 }
 
 /** A page that runs `name` of browser.mjs with `args`, loading the package at `entry` as static files. */
