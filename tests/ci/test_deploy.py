@@ -1,11 +1,13 @@
 """Runs ci.yml's area step with a `git` stub, then its job conditions, per trigger.
 
-Also the scripts its deploy runs: ci/check/website.py with stubs, ci/newest.py.
+Also the scripts its deploy runs: ci/check/website.py with stubs, ci/newest.py; and
+the areas that test the package it shares, with stubs.
 
 No network: the conditions are evaluated here, in the expression forms ci.yml uses.
 """
 
 import itertools
+import json
 import os
 import pathlib
 import re
@@ -19,6 +21,7 @@ import unittest
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 CI = ROOT / ".github" / "workflows" / "ci.yml"
 MAIN = "refs/heads/main"
+PULL = "refs/pull/1/merge"
 PARENT = "1" * 40
 STEP = 6  # Indent of a step.
 WEBSITE = "website/src/app.html"
@@ -100,6 +103,46 @@ import sys
 
 pathlib.Path("ran").write_text(" ".join(sys.argv[1:]))
 """
+ALL = ("linux", "macos", "windows")
+# Each area that tests the package in a browser, and its systems.
+BROWSERS = {
+    "javascript-join": ALL,
+    "javascript-main-thread": ALL,
+    "javascript-main-thread-firefox": ("linux",),
+    "javascript-main-thread-safari": ("macos",),
+    "javascript-split": ALL,
+    "javascript-worker": ALL,
+    "javascript-worker-firefox": ("linux",),
+    "javascript-worker-safari": ("macos",),
+}
+JOIN = "ci/check/javascript-join.py"
+SAFARI = "ci/check/javascript-worker-safari.py"  # Selects no browser area.
+TARBALL = "starlightpdf-0.1.0.tgz"
+# What builds the package and tests it: each logs what it does to file ${RAN}.
+PACKAGERS = {
+    "cargo": """#!/bin/sh
+if [ "$1" = metadata ]; then
+  echo '{"packages":[{"name":"starlightpdf-javascript","version":"0.1.0",'
+  echo '"description":"","keywords":[],"homepage":"","license":"","repository":""}]}'
+  exit
+fi
+echo compiled >>"${RAN}"
+mkdir -p target/wasm32-unknown-unknown/release
+touch target/wasm32-unknown-unknown/release/starlightpdf_javascript.wasm
+""",
+    "wasm-bindgen": """#!/bin/sh
+mkdir -p "$4"
+""",
+    "npx": """#!/bin/sh
+touch target/javascript/package/index.d.ts
+""",
+    "npm": f"""#!/bin/sh
+echo new >../{TARBALL}
+""",
+    "node": """#!/bin/sh
+[ "$1" != --test ] || cat target/javascript/*.tgz >>"${RAN}"
+""",
+}
 WORD = re.compile(
     r"\s*(contains\(needs\.\*\.result, '\w+'\)"
     r"|\|\||&&|==|!=|!|\(|\)|'[^']*'|[\w.-]+\(\)|[\w.-]+)"
@@ -189,6 +232,81 @@ def areas(event: str, changed: str, before: str = PARENT) -> dict[str, str]:
             raise AssertionError(done.stderr)
         pairs = (line.split("=", 1) for line in output.read_text().splitlines())
         return {key: value for key, value in pairs if value}
+
+
+def declared(found: dict[str, str]) -> dict[str, str]:
+    """Return the `changes` job's outputs when its area step's are `found`."""
+    context = {f"steps.areas.outputs.{key}": value for key, value in found.items()}
+    return {
+        key: str(Expression(unwrap(value), context, {}).value())
+        for key, value in keys("changes", 6, "outputs").items()
+    }
+
+
+def entries(job: str, outputs: dict[str, str]) -> dict[str, tuple[str, ...]]:
+    """Return each area of `job`'s matrix and its systems, given `changes`' outputs."""
+    name = re.fullmatch(
+        r"\s*fromJSON\(needs\.changes\.outputs\.([\w-]+)\)\s*",
+        unwrap(keys(job, 6, "strategy")["matrix"]),
+    )
+    if not name:
+        msg = f"{job}: no matrix from an output of changes"
+        raise AssertionError(msg)
+    matrix: dict[str, list[dict[str, str]]] = json.loads(outputs[name[1]])
+    found: dict[str, tuple[str, ...]] = {}
+    for entry in matrix["include"]:
+        system = entry["os"].split("-")[0].replace("ubuntu", "linux")
+        found[entry["area"]] = (*found.get(entry["area"], ()), system)
+    return found
+
+
+def gate(results: dict[str, str], browsers: str) -> int:
+    """Return the status of the `ci` job's first script.
+
+    Its needs have `results`; `browsers` is the output of `changes`.
+    """
+    context = {f"needs.{job}.result": results[job] for job in needed("ci")}
+    context["needs.changes.outputs.browsers"] = browsers
+    env = {
+        key: str(Expression(unwrap(value), context, {}).value())
+        for key, value in keys("ci", 6, "env").items()
+    }
+    text = script("ci", "Fail unless every check passed or was skipped")
+    with tempfile.TemporaryDirectory() as tmp:
+        return execute(text, pathlib.Path(tmp), **env)
+
+
+def packaged(area: str, *, shared: bool) -> str:
+    """Return what `area` compiles and the packages it tests, sorted, a space between.
+
+    An earlier run left the package `old`; CI names the package `shared`, if any.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        shutil.copytree(ROOT / "ci", root / "ci")
+        (root / "ci/notices.py").write_text("")
+        for path in ("LICENSE", "bindings/javascript/package.json"):
+            (root / path).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(ROOT / path, root / path)
+        for name, text in PACKAGERS.items():
+            stub(root / "bin" / name, text)
+        for path, text in (
+            (f"target/javascript/{TARBALL}", "old\n"),
+            (TARBALL, "shared\n"),
+        ):
+            (root / path).parent.mkdir(parents=True, exist_ok=True)
+            (root / path).write_text(text)
+        log = root / "ran"
+        env = {
+            "PATH": f"{root / 'bin'}{os.pathsep}{os.environ['PATH']}",
+            "RAN": str(log),
+        }
+        if shared:
+            env["STARLIGHTPDF_PACKAGE"] = str(root / TARBALL)
+        subprocess.run(  # noqa: S603 arguments are this test's
+            [sys.executable, "ci/check.py", area], cwd=root, env=env, check=True
+        )
+        return " ".join(sorted(set(log.read_text().split())))
 
 
 def tested(*part: str) -> list[str]:
@@ -513,6 +631,12 @@ def jobs() -> list[str]:
     return found
 
 
+def needed(job: str) -> list[str]:
+    """Return the jobs `job` needs."""
+    names = keys(job).get("needs", "").strip("[]").split(",")
+    return [name.strip() for name in names if name.strip()]
+
+
 def simulate(
     event: str,
     ref: str,
@@ -526,9 +650,7 @@ def simulate(
     results: dict[str, str] = {}
     for job in jobs():
         own = keys(job)
-        needs = [
-            n.strip() for n in own.get("needs", "").strip("[]").split(",") if n.strip()
-        ]
+        needs = needed(job)
         ancestors[job] = set(needs).union(*(ancestors[n] for n in needs))
         above = [results[a] for a in ancestors[job]]
         status = {
@@ -662,6 +784,34 @@ class Deploy(unittest.TestCase):
                 results = simulate("schedule", MAIN, outputs, failing, how)
                 self.assertEqual(ran(results), want)
 
+    def test_one_browser_area_gets_the_shared_package(self) -> None:
+        """One browser area without `javascript` still has its package built."""
+        out = declared(areas("pull_request", JOIN))
+        results = simulate("pull_request", PULL, {"changes": out})
+        self.assertEqual(ran(results), "browser changes check ci package")
+        join = {"javascript-join": ALL}
+        self.assertEqual(entries("browser", out), join)
+        others = entries("check", out)
+        self.assertNotIn("javascript-join", others)
+        self.assertNotIn("javascript", others)
+
+    def test_no_browser_area_skips_the_shared_package(self) -> None:
+        """Without a browser area, neither the package's job nor the browsers' runs."""
+        out = declared(areas("pull_request", SAFARI))
+        results = simulate("pull_request", PULL, {"changes": out})
+        for job in ("package", "browser"):
+            self.assertEqual(results.get(job, "no such job"), "skipped", job)
+
+    def test_only_browser_areas_wait_for_the_package(self) -> None:
+        """Every browser area is in the browser job; the areas that build are not."""
+        out = declared(areas("workflow_dispatch", ""))
+        self.assertIn("browser", jobs())
+        self.assertEqual(entries("browser", out), BROWSERS)
+        others = entries("check", out)
+        self.assertFalse(BROWSERS.keys() & others.keys())
+        for area in ("javascript", "javascript-node"):
+            self.assertEqual(others[area], ALL)
+
 
 class Scripts(unittest.TestCase):
     """What ci.yml's steps and the scripts they run do."""
@@ -696,6 +846,33 @@ class Scripts(unittest.TestCase):
         for case, (cancelled, notes, opens) in cases.items():
             with self.subTest(case):
                 self.assertIs(reported(cancelled, notes), opens)
+
+    def test_a_failed_package_build_fails_all_checks_pass(self) -> None:
+        """So does a build skipped though a browser area needs it."""
+        self.assertEqual(
+            " ".join(sorted(needed("ci"))), "browser changes check package"
+        )
+        out = declared(areas("pull_request", JOIN))
+        none = declared(areas("pull_request", SAFARI))
+        for failing, how in itertools.product(needed("ci"), ENDS):
+            with self.subTest(failing=failing, how=how):
+                results = simulate("pull_request", PULL, {"changes": out}, failing, how)
+                self.assertEqual(results["ci"], "success", "it does not run")
+                # A `changes` that fails outputs nothing.
+                browsers = "" if failing == "changes" else out["browsers"]
+                self.assertNotEqual(gate(results, browsers), 0)
+        passed = dict.fromkeys(jobs(), "success")
+        skipped = {**passed, "package": "skipped", "browser": "skipped"}
+        self.assertNotEqual(gate(skipped, out["browsers"]), 0)
+        self.assertEqual(gate(passed, out["browsers"]), 0)
+        self.assertEqual(gate(skipped, none["browsers"]), 0)
+
+    def test_only_ci_names_a_package(self) -> None:
+        """Each browser area builds what it tests, unless given CI's package."""
+        for area in BROWSERS:
+            with self.subTest(area):
+                self.assertEqual(packaged(area, shared=False), "compiled new")
+                self.assertEqual(packaged(area, shared=True), "shared")
 
     def test_every_file_runs_in_one_part(self) -> None:
         """The parts together run each test file once, as no argument does."""
