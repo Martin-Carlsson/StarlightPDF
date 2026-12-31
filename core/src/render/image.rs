@@ -28,7 +28,7 @@ use crate::render::{codec, function};
 use crate::{PdfError, stream};
 use cursor::{Cursor, Cursors, Decoded, Decodings, Key, Reach, Source};
 use sampler::{Placed, Texels, Walks, Written};
-use samples::{Cell, Colouring, Decode, Layout, Samples, WHOLE};
+use samples::{Cell, Colouring, Decode, Layout, Rgb, Samples, WHOLE};
 
 /// The message for an image's data not of its size.
 const MISSIZED: &str = "an image's data is not of its Width and Height";
@@ -506,6 +506,13 @@ impl Texels for Scanned<'_> {
             veil.0.seek(job, row)?;
         }
         self.main.0.seek(job, row)
+    }
+
+    fn rgb(&mut self) -> Option<Rgb<'_>> {
+        if self.veil.is_some() {
+            return None;
+        }
+        self.main.1.rgb(self.main.0.row())
     }
 
     fn work(&self) -> u64 {

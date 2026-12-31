@@ -15,7 +15,7 @@ use crate::render::interpret::{Run, name_operand, numbers, pixel_edged};
 use crate::render::job::Job;
 use crate::render::path::Path;
 use crate::render::plane::Plane;
-use crate::render::surface::{Clip, Composite, Group, Shape, Solid};
+use crate::render::surface::{Clip, Composite, Group, Shape};
 use crate::render::{blend, colour, shading, tiling};
 use crate::{ErrorCode, PdfError};
 
@@ -176,7 +176,7 @@ pub(crate) fn fill(run: &mut Run<'_, '_>, shape: Shape<'_>, which: Which) -> Res
     };
     match chosen {
         Fill::None => Ok(()),
-        Fill::Solid(color) => run.surface.draw(job, shape, &mut Solid { color }, &how),
+        Fill::Solid(color) => run.surface.wash(job, shape, color, &how),
         Fill::Pattern(found) => {
             // Its space and state are of the stream that selected it (8.7.2, 8.7.3.1).
             let parent = run.state.parent.clone();
