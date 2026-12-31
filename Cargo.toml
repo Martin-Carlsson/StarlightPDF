@@ -216,6 +216,11 @@ unused_dependencies = "deny"
 unused_workspace_dependencies = "deny"
 unused_workspace_package_fields = "deny"
 
+# What the wheel and the npm package ship: smaller and faster, about 3.4 times the build time.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+
 # Optimised so the memory tests' 1 GiB files run in CI time; debug assertions and overflow checks stay on.
 # No LTO: after an edit it would optimise again every codegen unit that inlined from the changed one.
 [profile.test]
