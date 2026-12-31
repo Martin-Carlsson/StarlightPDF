@@ -71,7 +71,9 @@ impl Clip {
         };
         let within = area.intersect(cover.area);
         let mut mask = Plane::new(&job.planes, within, 0_u8)?;
-        if !job.planes.measuring() {
+        if job.planes.measuring() {
+            job.planes.once(within.work(1, 1));
+        } else {
             for row in within.top..within.bottom {
                 job.spend(visited(within))?;
                 let covered = track(Some(cover), row, 0);
@@ -101,6 +103,17 @@ pub(crate) struct Composite {
     pub clip: Clip,
     /// The soft mask.
     pub soft: Option<Soft>,
+}
+
+impl Composite {
+    /// The work of a pixel.
+    fn work(&self) -> u64 {
+        if self.blend == blend::Mode::Normal {
+            MARK_WORK
+        } else {
+            BLEND_WORK
+        }
+    }
 }
 
 /// A transparency group to begin.
@@ -398,23 +411,8 @@ impl Surface {
     ///
     /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) if its size overflows or the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     pub(crate) fn begin(&mut self, job: &Job<'_>, group: Group) -> Result<(), PdfError> {
-        self.reach(job, group.area)?;
-        let parent = self.layers.last();
-        let around = parent.map_or(self.area, |layer| layer.pixels.area);
-        let area = group.area.intersect(around);
-        let shaped = parent.is_some_and(|layer| layer.knockout || layer.shape.is_some());
-        self.layers.push(Layer {
-            bound: None,
-            isolated: group.isolated,
-            knockout: group.knockout,
-            pixels: Plane::new(&job.planes, area, [0; 4])?,
-            shape: if shaped {
-                Some(Plane::new(&job.planes, area, 0)?)
-            } else {
-                None
-            },
-        });
-        Ok(())
+        job.planes.uncounted();
+        self.open(job, group)
     }
 
     /// Lets the group begun last grow within `area` to what is painted in it.
@@ -438,7 +436,11 @@ impl Surface {
         (paint, washed): (&mut dyn Paint, Option<[u16; 3]>),
         how: &Composite,
     ) -> Result<(), PdfError> {
+        let each = how.work();
         if job.planes.measuring() {
+            // A row's runs are at most one in 17 columns and two more; a unit a pixel covers the rest.
+            let area = shape.area.intersect(how.clip.area);
+            job.planes.once(area.work(each.saturating_add(1), 32));
             return Ok(());
         }
         self.reach(job, shape.area.intersect(how.clip.area))?;
@@ -459,11 +461,6 @@ impl Surface {
         let blending = how.blend != blend::Mode::Normal && !top.isolated;
         let (mut samples, mut under, mut runs) = (Vec::new(), Vec::new(), Vec::new());
         let operation = job.objects.operation();
-        let each = if how.blend == blend::Mode::Normal {
-            MARK_WORK
-        } else {
-            BLEND_WORK
-        };
         for row in area.top..area.bottom {
             let cover = track(shape.cover, row, 0);
             let clip = track(mask, row, 0);
@@ -565,6 +562,7 @@ impl Surface {
     pub(crate) fn end(&mut self, job: &Job<'_>, how: &Composite) -> Result<(), PdfError> {
         if self.layers.len() > 1
             && let Some(mut group) = self.layers.pop()
+            && !job.planes.measuring()
         {
             // Nothing lands outside what it painted, often little of its area.
             let shape = Shape {
@@ -627,6 +625,31 @@ impl Surface {
             }],
             whole: job.page,
         })
+    }
+
+    /// Begins a group whose work is counted: one that measuring only supposes.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) if its size overflows or the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
+    pub(crate) fn open(&mut self, job: &Job<'_>, group: Group) -> Result<(), PdfError> {
+        self.reach(job, group.area)?;
+        let parent = self.layers.last();
+        let around = parent.map_or(self.area, |layer| layer.pixels.area);
+        let area = group.area.intersect(around);
+        let shaped = parent.is_some_and(|layer| layer.knockout || layer.shape.is_some());
+        self.layers.push(Layer {
+            bound: None,
+            isolated: group.isolated,
+            knockout: group.knockout,
+            pixels: Plane::new(&job.planes, area, [0; 4])?,
+            shape: if shaped {
+                Some(Plane::new(&job.planes, area, 0)?)
+            } else {
+                None
+            },
+        });
+        Ok(())
     }
 
     /// The premultiplied pixels of row `row`.
@@ -877,6 +900,7 @@ fn masked(
     let area = surface.area;
     let mut mask = Plane::new(&job.planes, area, 0_u8)?;
     if job.planes.measuring() {
+        job.planes.uncounted();
         return Ok(mask);
     }
     for row in area.top..area.bottom {

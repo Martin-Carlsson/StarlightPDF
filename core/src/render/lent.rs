@@ -37,6 +37,8 @@ pub(crate) struct Lent<'doc> {
     alive: u64,
     /// The items and their bytes.
     items: Vec<(Box<dyn Alive>, u64)>,
+    /// The most bytes alive, or asked for beside what was.
+    peak: u64,
     /// The count of items at which they are next swept.
     sweep: usize,
     /// What caches keep for reuse, which gives way when room is needed.
@@ -73,6 +75,7 @@ impl Lent<'_> {
     ///
     /// As [`Job::spend`]: [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) once work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
     pub(crate) fn give_way(&mut self, job: &Job<'_>) -> Result<(), PdfError> {
+        job.planes.uncounted();
         job.objects.drop_containers();
         self.yielding.retain(|entries| entries.strong_count() > 0);
         for entries in self.yielding.iter().filter_map(Weak::upgrade) {
@@ -95,6 +98,11 @@ impl Lent<'_> {
             let (_, bytes) = self.items.swap_remove(place);
             self.alive = self.alive.saturating_sub(bytes);
         }
+    }
+
+    /// The most bytes alive at once, or asked for beside what was.
+    pub(crate) const fn peak(&self) -> u64 {
+        self.peak
     }
 
     /// Recounts what is alive, now, as something held was given up.
@@ -145,6 +153,7 @@ impl Lent<'_> {
     ///
     /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) if they do not fit, else as [`Job::spend`]: [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) once work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
     pub(crate) fn within(&mut self, job: &Job<'_>, bytes: u64, kept: u64) -> Result<(), PdfError> {
+        self.peak = self.peak.max(self.alive.saturating_add(bytes));
         let mut limit = kept;
         if self.alive.saturating_add(bytes) > limit {
             self.swept(job)?;
@@ -152,6 +161,7 @@ impl Lent<'_> {
             if self.alive.saturating_add(bytes) > limit {
                 // What is kept for reuse is made again instead; the object streams kept and what
                 // the save's changes hold leave their room.
+                job.planes.uncounted();
                 let (before, held) = (job.objects.containers(), job.objects.holding());
                 job.objects.drop_containers();
                 for entries in self.yielding.iter().filter_map(Weak::upgrade) {

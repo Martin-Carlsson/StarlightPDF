@@ -189,6 +189,7 @@ impl Spaces {
         }
         let mut held = self.held.entries_mut();
         if held.bytes.saturating_add(size) > CACHE {
+            job.planes.uncounted();
             self.curves.entries_mut().clear();
             self.functions.entries_mut().clear();
             self.profiles.entries_mut().clear();

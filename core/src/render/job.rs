@@ -16,7 +16,7 @@ use crate::store::{Bounds, CACHES, Objects, Pacing};
 use crate::work;
 use crate::{ErrorCode, PdfError};
 
-/// Bytes the planes of a band take.
+/// The most bytes the planes of a band take, unless a row alone takes more.
 pub(crate) const BAND: u64 = 0x50_0000;
 
 /// The most rows of a band.
