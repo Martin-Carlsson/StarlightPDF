@@ -759,8 +759,8 @@ class Deploy(unittest.TestCase):
             "pull_request": False,
         }.items():
             with self.subTest(event=event):
-                matrix = areas(event, "core/src/lib.rs")["matrix"]
-                self.assertEqual('"area":"javascript-worker-safari"' in matrix, runs)
+                browsers = areas(event, "core/src/lib.rs")["browsers"]
+                self.assertEqual('"area":"javascript-worker-safari"' in browsers, runs)
 
     def test_nightly(self) -> None:
         """Nightly: checks every area, tags, then deploys; a failure opens an issue."""
@@ -769,13 +769,15 @@ class Deploy(unittest.TestCase):
         self.assertIn('"area":"core"', out["matrix"])
         tagged = {"changes": out, "tag": {"tagged": "true"}}
         results = simulate("schedule", MAIN, tagged)
-        self.assertEqual(ran(results), "changes check ci deploy tag")
+        self.assertEqual(ran(results), "browser changes check ci deploy package tag")
         results = simulate("schedule", MAIN, {"changes": out})
-        self.assertEqual(ran(results), "changes check ci tag")
+        self.assertEqual(ran(results), "browser changes check ci package tag")
         after = {
-            "check": "changes check ci issue",
-            "tag": "changes check ci issue tag",
-            "deploy": "changes check ci deploy issue tag",
+            "check": "browser changes check ci issue package",
+            "package": "changes check ci issue package",
+            "browser": "browser changes check ci issue package",
+            "tag": "browser changes check ci issue package tag",
+            "deploy": "browser changes check ci deploy issue package tag",
         }
         for (failing, want), how in itertools.product(after.items(), ENDS):
             with self.subTest(failing=failing, how=how):

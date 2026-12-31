@@ -1,7 +1,6 @@
 """Builds the npm package's files from bindings/javascript into OUT/package.
 
-Usage: wasm-package.py OUT [--main]: both WebAssembly modules and the compiled
-library; given --main, without the entry starlightpdf/without-rendering. OUT is
+Usage: wasm-package.py OUT: both WebAssembly modules and the compiled library. OUT is
 target/NAME.
 """
 
@@ -32,7 +31,7 @@ def module(directory: Path, *features: str) -> None:
     lib.run("wasm-bindgen --target web --out-dir", directory, WASM)
 
 
-def build(out: Path, *, main: bool) -> None:
+def build(out: Path) -> None:
     """Build the package's files into `out`."""
     package = out / "package"
     # Without rendering, for starlightpdf/without-rendering; both builds write the
@@ -41,8 +40,7 @@ def build(out: Path, *, main: bool) -> None:
     if out.exists():
         shutil.rmtree(out)
     module(package / "wasm")
-    if not main:
-        module(without / "wasm", "--no-default-features")
+    module(without / "wasm", "--no-default-features")
     for name in ("bindings/javascript/package.json", "LICENSE"):
         shutil.copy(name, package)
     lib.run(
@@ -54,17 +52,14 @@ def build(out: Path, *, main: bool) -> None:
     (out / "tsconfig.json").write_text(TSCONFIG, encoding="utf-8", newline="\n")
     lib.run("npx --offline -y -p typescript@7.1.2 tsc -p", out)
     # The same API over the other module: every URL in it is relative.
-    if not main:
-        for path in (*package.glob("*.js"), package / "index.d.ts"):
-            shutil.copy(path, without)
+    for path in (*package.glob("*.js"), package / "index.d.ts"):
+        shutil.copy(path, without)
 
 
 os.chdir(lib.ROOT)
 match sys.argv[1:]:
     case [target]:
-        build(Path(target), main=False)
-    case [target, "--main"]:
-        build(Path(target), main=True)
+        build(Path(target))
     case _:
-        sys.stderr.write("usage: python3 ci/wasm-package.py OUT [--main]\n")
+        sys.stderr.write("usage: python3 ci/wasm-package.py OUT\n")
         sys.exit(2)
