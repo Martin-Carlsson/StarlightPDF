@@ -75,7 +75,7 @@ class Verdict(NamedTuple):
 def merge() -> None:
     """Label and squash-merge the pull request if every condition holds.
 
-    Else name each failed one and exit 1.
+    Else name each failed one, also in a comment on it, and exit 1.
     """
     url = pull_request()
     if not url:
@@ -99,6 +99,11 @@ def merge() -> None:
     }
     failed = report(found, holds=False)
     if failed:
+        # A code block: an @name in a line notifies nobody.
+        rows = split(failed.replace("\r", " "))
+        items = "".join(f"\n    {row}" for row in rows)
+        body = f"`hook.py merge` did not merge {head}:\n{items}"
+        attempt("gh", "pr", "comment", url, "--body", body, quiet=True)
         stop(f"not merged\n{failed}".removesuffix("\n"))
     output("gh", "pr", "edit", url, "--add-label", "auto-merged")
     merged = subprocess.run(  # noqa: S603 arguments are the hook's
