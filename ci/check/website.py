@@ -16,6 +16,11 @@ import lib
 # unless the tool's.
 FIRST = "tool-(compress|crop|details|marks|panels|sheets|split).test.mts"
 SECOND = "tool-(console|desk|files|keep|redact|signed).test.mts"
+# Cargo's defaults: with the release's settings the slowest part would pass 10 minutes.
+DEFAULTS = {
+    "CARGO_PROFILE_RELEASE_CODEGEN_UNITS": "16",
+    "CARGO_PROFILE_RELEASE_LTO": "false",
+}
 
 
 def parts(name: str) -> tuple[str, ...]:
@@ -79,7 +84,8 @@ def main() -> None:
         sys.exit(2)
     lib.need("wasm-bindgen", "website")
     lib.need_node_24()
-    lib.run("python3 ci/wasm-package.py target/website")
+    env = {} if part == "deploy" else DEFAULTS
+    lib.run("python3 ci/wasm-package.py target/website", env=env)
     # pnpm (MIT): installs the website's packages; blocks install scripts.
     lib.run(
         "npx --offline -y pnpm@12.30.1 install --frozen-lockfile --offline",
