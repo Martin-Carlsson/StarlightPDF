@@ -27,6 +27,8 @@ import { spans } from "./conformance/text.mjs";
  * @property {(path: string) => Promise<Source | string>} file A source over the file at `path`, or the outcome.
  * @property {(position: string) => Promise<void>} announce Prints `position` before its case runs.
  * @property {(line: string) => Promise<void>} [digest] Takes each line of a `save.tsv` save's SHA-256; without it none is made.
+ * @typedef {{ fields?: [operation: string, args: string[], expected: string], index: number, position: string }} Case A case, by its index among those chosen; malformed without `fields`.
+ * @typedef {[index: number, line: string]} Failure A line on the case at `index`.
  * @typedef {(api: Api, document: Document, given: Map<string, string>, close: () => Promise<void>) => Promise<string>} Read
  * @typedef {{ needs: string[], read: Read, takes: string[] }} Family
  * @typedef {{ high: number, left: number, low: number, right: number }} Area An axis-aligned area between two x and two y.
@@ -1926,9 +1928,107 @@ async function check(api, environment, operation, args, expected) {
   return actual === expected ? undefined : `${operation}: expected '${expected}', got '${actual}'`;
 }
 
+/** How many parts the whole suite runs in at once. */
+export const PARTS = 4;
+
 /**
- * Runs every case of the named suites, or only those `only` names by file, `file:line` or path, announcing each position first;
- * one line per bad case or disagreeing pair, by `file:line`.
+ * The cases of `suites`, or only those `only` names by file, `file:line` or path, and the lines on those malformed or
+ * disagreeing with an earlier one.
+ * @param {readonly (readonly [string, string])[]} suites
+ * @param {string} [only]
+ */
+function choose(suites, only) {
+  /** @type {Case[]} */
+  const cases = [];
+  /** @type {Failure[]} */
+  const failures = [];
+  /** @type {Map<string, readonly [string, string]>} */
+  const first = new Map();
+  for (const [name, text] of suites) {
+    const lines = text.split("\n");
+    if (lines.at(-1) === "") {
+      lines.pop();
+    }
+    for (const [number, raw] of lines.entries()) {
+      const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
+      const position = `${name}:${number + 1}`;
+      if (line.startsWith("#") || (only !== undefined && ![name, position, line.split("\t")[1]].includes(only))) {
+        continue;
+      }
+      const index = cases.length;
+      const [operation, ...args] = line.split("\t");
+      const expected = args.pop();
+      if (operation === undefined || expected === undefined) {
+        cases.push({ index, position });
+        failures.push([index, `${position}: malformed line '${line}'`]);
+        continue;
+      }
+      cases.push({ fields: [operation, args, expected], index, position });
+      const key = [operation.replace(/_(?:bytes|file)$/u, ""), ...args].join("\t");
+      const earlier = first.get(key);
+      if (earlier === undefined) {
+        first.set(key, [position, expected]);
+      } else if (earlier[1] !== expected) {
+        failures.push([index, `${position}: expects '${expected}', ${earlier[0]} expects '${earlier[1]}'`]);
+      }
+    }
+  }
+  return { cases, failures };
+}
+
+/**
+ * Deals the cases of `suites`, or only those `only` names by file, `file:line` or path, in turn to `count` parts, which
+ * `start` runs at once, none without a case; one line per bad case or disagreeing pair, by `file:line`.
+ * @param {number} count
+ * @param {readonly (readonly [string, string])[]} suites
+ * @param {string | undefined} only
+ * @param {(cases: Case[], part: number) => Promise<Failure[]>} start
+ * @returns {Promise<string[]>}
+ */
+export async function deal(count, suites, only, start) {
+  const { cases, failures } = choose(suites, only);
+  if (cases.length === 0) {
+    return [only === undefined ? "no cases" : `no case matches ${only}`];
+  }
+  const parts = Array.from({ length: Math.min(count, cases.length) }, (_, part) =>
+    cases.filter(({ index }) => index % count === part),
+  );
+  const found = await Promise.all(parts.map(start));
+  // The sort is stable: a case's disagreement stays before its failure.
+  return [...failures, ...found.flat()].sort(([a], [b]) => a - b).map(([, line]) => line);
+}
+
+/**
+ * Runs `cases` in order, announcing each position first; a line per failing case.
+ * @param {Api} api
+ * @param {Environment} environment
+ * @param {readonly Case[]} cases
+ * @returns {Promise<Failure[]>}
+ */
+export async function runPart(api, environment, cases) {
+  files = environment;
+  /** @type {Failure[]} */
+  const failures = [];
+  for (const { fields, index, position } of cases) {
+    await environment.announce(position);
+    if (fields === undefined) {
+      continue;
+    }
+    const [operation, args, expected] = fields;
+    digesting =
+      environment.digest === undefined || !position.startsWith("save.tsv:")
+        ? undefined
+        : { position, args: args.join("\t"), count: 0, digest: environment.digest };
+    const failure = await check(api, environment, operation, args, expected);
+    if (failure !== undefined) {
+      failures.push([index, `${position}: ${failure}`]);
+    }
+  }
+  return failures;
+}
+
+/**
+ * Runs the cases of `suites`, or only those `only` names, in one part; its lines are {@link deal}'s.
  * @param {Api} api
  * @param {Environment} environment
  * @param {readonly (readonly [string, string])[]} suites
@@ -1936,50 +2036,5 @@ async function check(api, environment, operation, args, expected) {
  * @returns {Promise<string[]>}
  */
 export async function run(api, environment, suites, only) {
-  files = environment;
-  /** @type {string[]} */
-  const failures = [];
-  /** @type {Map<string, readonly [string, string]>} */
-  const first = new Map();
-  let found = false;
-  for (const [name, text] of suites) {
-    const lines = text.split("\n");
-    if (lines.at(-1) === "") {
-      lines.pop();
-    }
-    for (const [index, raw] of lines.entries()) {
-      const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
-      const position = `${name}:${index + 1}`;
-      if (line.startsWith("#") || (only !== undefined && ![name, position, line.split("\t")[1]].includes(only))) {
-        continue;
-      }
-      found = true;
-      await environment.announce(position);
-      const [operation, ...rest] = line.split("\t");
-      const expected = rest.pop();
-      if (operation === undefined || expected === undefined) {
-        failures.push(`${position}: malformed line '${line}'`);
-        continue;
-      }
-      const key = [operation.replace(/_(?:bytes|file)$/u, ""), ...rest].join("\t");
-      const earlier = first.get(key);
-      if (earlier === undefined) {
-        first.set(key, [position, expected]);
-      } else if (earlier[1] !== expected) {
-        failures.push(`${position}: expects '${expected}', ${earlier[0]} expects '${earlier[1]}'`);
-      }
-      digesting =
-        environment.digest === undefined || name !== "save.tsv"
-          ? undefined
-          : { position, args: rest.join("\t"), count: 0, digest: environment.digest };
-      const failure = await check(api, environment, operation, rest, expected);
-      if (failure !== undefined) {
-        failures.push(`${position}: ${failure}`);
-      }
-    }
-  }
-  if (!found) {
-    failures.push(only === undefined ? "no cases" : `no case matches ${only}`);
-  }
-  return failures;
+  return deal(1, suites, only, async (cases) => runPart(api, environment, cases));
 }
