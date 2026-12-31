@@ -1,20 +1,23 @@
 // The conformance suite's files and its Node.js environment, shared by the conformance tests.
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { Worker } from "node:worker_threads";
 import type { Api } from "./api.mts";
-import { corpus, ROOT } from "./harness.mts";
-import type { Environment } from "./runner.mjs";
+import { corpus, ROOT } from "./files.mts";
+import { deal, type Environment, type Failure, PARTS } from "./runner.mjs";
 
 const DIR = join(ROOT, "tests", "conformance");
 
-/** Every suite file's name. */
-export async function names(): Promise<string[]> {
-  return (await readdir(DIR)).filter((name) => name.endsWith(".tsv")).sort();
+/** What a browser reports of the suite run in parts: the failures and each part's WebAssembly instances. */
+export interface Parted {
+  readonly failures: readonly string[];
+  readonly instances: readonly number[];
 }
 
 /** Every suite, named. */
 export async function suites(): Promise<(readonly [string, string])[]> {
-  return Promise.all((await names()).map(async (name) => [name, await readFile(join(DIR, name), "utf8")] as const));
+  const names = (await readdir(DIR)).filter((name) => name.endsWith(".tsv")).sort();
+  return Promise.all(names.map(async (name) => [name, await readFile(join(DIR, name), "utf8")] as const));
 }
 
 /**
@@ -68,11 +71,31 @@ export const FAILURES: readonly string[] = [
   "b.tsv:5: page_count_bytes: expected '2', got '1'",
 ];
 
-/** Runs `suites`, or only the cases `only` names, in worker threads that load the package from `loader`; the failures. */
+/**
+ * Runs `suites`, or only the cases `only` names, in parts, each in a worker thread that loads the package from `loader`;
+ * the failures. The digests go to the file `digests` names.
+ */
 export async function inParts(
-  _loader: string,
-  _suites: readonly (readonly [string, string])[],
-  _only?: string,
+  loader: string,
+  suites: readonly (readonly [string, string])[],
+  only?: string,
+  digests?: string,
 ): Promise<string[]> {
-  throw new Error("not implemented");
+  return deal(PARTS, suites, only, async (cases, part) => {
+    const done = Promise.withResolvers<Failure[]>();
+    const thread = new Worker(new URL("part.mts", import.meta.url), { workerData: { cases, digests, loader } });
+    thread.on("message", (message: string | Failure[]) => {
+      if (typeof message === "string") {
+        console.error(message);
+        thread.postMessage(null);
+      } else {
+        done.resolve(message);
+      }
+    });
+    thread.on("error", done.reject);
+    thread.on("exit", () => {
+      done.reject(new Error(`part ${part + 1} of the suite ended without its result`));
+    });
+    return done.promise;
+  });
 }

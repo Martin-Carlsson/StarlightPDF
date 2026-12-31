@@ -1,6 +1,6 @@
 // The conformance suite in Node.js, and its runner.
 import { deepEqual, ok } from "node:assert/strict";
-import { appendFile, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
@@ -10,17 +10,15 @@ import { run } from "./runner.mjs";
 
 // With STARLIGHTPDF_DIGESTS, the SHA-256 of each save.tsv save unencrypted or by cipher=Rc4 is appended to the file it names.
 test("conformance passes in Node.js", async () => {
-  const { api } = await installed();
-  const digests = process.env["STARLIGHTPDF_DIGESTS"];
-  const environment =
-    digests === undefined ? node(api) : { ...node(api), digest: async (line: string) => appendFile(digests, line) };
-  deepEqual(await run(api, environment, await suites(), process.env["STARLIGHTPDF_CASE"]), []);
+  const { loader } = await installed();
+  const { STARLIGHTPDF_CASE: only, STARLIGHTPDF_DIGESTS: digests } = process.env;
+  deepEqual(await inParts(loader, await suites(), only, digests), []);
 });
 
 // Save, render and redact cases that need rendering pass on CapabilityMissing with the document unchanged.
 test("conformance passes in Node.js without rendering", async () => {
-  const { api } = await withoutRendering(await installed());
-  deepEqual(await run(api, node(api), await suites(), process.env["STARLIGHTPDF_CASE"]), []);
+  const { loader } = await withoutRendering(await installed());
+  deepEqual(await inParts(loader, await suites(), process.env["STARLIGHTPDF_CASE"]), []);
 });
 
 test("the conformance runner reports as the other runners do", async (context) => {
