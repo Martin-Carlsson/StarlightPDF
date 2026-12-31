@@ -43,6 +43,9 @@ const LENGTH_EXTRA: [u8; 29] = [
     0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
 ];
 
+/// The longest match (RFC 1951, 3.2.5).
+const MATCH: usize = 258;
+
 /// The error operation name.
 const OPERATION: &str = "inflate";
 
@@ -176,12 +179,11 @@ impl<P: Pull> Bits<P> {
     /// [`ErrorCode::Malformed`] for a code not in `table` or if the input ends or is damaged; from the input, [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     fn decode(&mut self, table: &Huffman) -> Result<u16, PdfError> {
         self.refill();
-        let slot = usize::try_from(self.value & 0x1FF).unwrap_or_default();
-        let entry = table.fast.get(slot).copied().unwrap_or_default();
-        let width = u32::from(entry >> 9_u8);
-        if width != 0 && width <= self.count {
+        if let Some((symbol, width)) = table.lookup(self.value)
+            && width <= self.count
+        {
             self.skip(width);
-            return Ok(entry & 0x1FF);
+            return Ok(symbol);
         }
         let mut code = 0_u16;
         let mut first = 0_u16;
@@ -325,6 +327,13 @@ impl Huffman {
             .ok_or_else(malformed)
     }
 
+    /// The symbol and length of the code `value` begins with, where the fast table resolves it.
+    fn lookup(&self, value: u64) -> Option<(u16, u32)> {
+        let entry = *self.fast.get(usize::try_from(value & 0x1FF).ok()?)?;
+        let width = u32::from(entry >> 9_u8);
+        (width != 0).then_some((entry & 0x1FF, width))
+    }
+
     /// The code for `lengths`, and whether it is complete; `None` when over-subscribed.
     fn new(lengths: &[u8]) -> Option<(Self, bool)> {
         let mut counts = [0_u16; 16];
@@ -445,15 +454,17 @@ impl<'work, P: Pull> Inflate<'work, P> {
         Ok(())
     }
 
-    /// Decodes literals into `out` up to the first other symbol, which it then acts on; `made`
-    /// counts the literals, also when it fails.
+    /// Decodes into `out` what [`fast`](Self::fast) does, then literals up to the first other
+    /// symbol, which it then acts on; `made` counts the bytes, also when it fails.
     ///
     /// # Errors
     ///
     /// [`ErrorCode::Malformed`] for an invalid code, length or distance or if the input ends or is damaged; from the input, [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     fn codes(&mut self, out: &mut [u8], made: &mut usize) -> Result<(), PdfError> {
+        let start = self.fast(out)?;
+        *made = start;
         let mut other = None;
-        for slot in &mut *out {
+        for slot in out.get_mut(start..).unwrap_or_default() {
             let symbol = self.bits.decode(&self.literal)?;
             let Ok(byte) = u8::try_from(symbol) else {
                 other = Some(symbol);
@@ -462,7 +473,7 @@ impl<'work, P: Pull> Inflate<'work, P> {
             *slot = byte;
             *made = made.wrapping_add(1);
         }
-        self.keep(out.get(..*made).unwrap_or_default());
+        self.keep(out.get(start..*made).unwrap_or_default());
         other.map_or(Ok(()), |symbol| self.symbol(symbol))
     }
 
@@ -591,6 +602,44 @@ impl<'work, P: Pull> Inflate<'work, P> {
         };
     }
 
+    /// Decodes literals and matches into `out` while the longest match fits and its codes are
+    /// buffered; the count. Stops before a symbol that is invalid or not in the fast tables.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] only for a match outside the window, which it stops before.
+    fn fast(&mut self, out: &mut [u8]) -> Result<usize, PdfError> {
+        let mut made = 0_usize;
+        let mut kept = 0_usize;
+        while out.len().saturating_sub(made) >= MATCH
+            && self.bits.end.saturating_sub(self.bits.position) >= 8
+        {
+            // At least 57 bits; a match in the fast tables takes at most 36.
+            self.bits.refill();
+            let Some((symbol, width)) = self.literal.lookup(self.bits.value) else {
+                break;
+            };
+            let rest = out.get_mut(made..).unwrap_or_default();
+            if let (Ok(byte), Some(slot)) = (u8::try_from(symbol), rest.first_mut()) {
+                *slot = byte;
+                self.bits.skip(width);
+                made = made.wrapping_add(1);
+                continue;
+            }
+            self.keep(out.get(kept..made).unwrap_or_default());
+            kept = made;
+            let Some((distance, length, used)) = self.matched(symbol, width) else {
+                break;
+            };
+            self.bits.skip(used);
+            let to = out.get_mut(made..).unwrap_or_default();
+            made = made.wrapping_add(self.copy(to, distance, length)?);
+            kept = made;
+        }
+        self.keep(out.get(kept..made).unwrap_or_default());
+        Ok(made)
+    }
+
     /// Decodes into `buf` until it is full or the stream ends; `filled` counts the bytes, also
     /// when it fails.
     ///
@@ -660,6 +709,20 @@ impl<'work, P: Pull> Inflate<'work, P> {
                 .saturating_add(u64::try_from(run).unwrap_or(u64::MAX));
             rest = tail;
         }
+    }
+
+    /// The distance, length and bits of the next match, whose length code is `symbol` in `width`
+    /// bits; `None` if it is invalid or not in the fast table.
+    fn matched(&self, symbol: u16, width: u32) -> Option<(u16, u16, u32)> {
+        let value = self.bits.value;
+        let index = usize::from(symbol).checked_sub(257)?;
+        let (more, after) = extra(value, width, *LENGTH_EXTRA.get(index)?);
+        let length = LENGTH_BASE.get(index)?.wrapping_add(more);
+        let (code, taken) = self.distance.lookup(value.wrapping_shr(after))?;
+        let slot = usize::from(code);
+        let (further, used) = extra(value, after.wrapping_add(taken), *DISTANCE_EXTRA.get(slot)?);
+        let distance = DISTANCE_BASE.get(slot)?.wrapping_add(further);
+        (u64::from(distance) <= self.written).then_some((distance, length, used))
     }
 
     /// A decoder of the zlib stream read from `inner`.
@@ -830,6 +893,14 @@ enum State {
     Stored(u16),
     /// At the Adler-32.
     Trailer,
+}
+
+/// The `count` bits of `value` past its first `used`, and the bits then used.
+fn extra(value: u64, used: u32, count: u8) -> (u16, u32) {
+    let width = u32::from(count);
+    let mask = 1_u64.wrapping_shl(width).wrapping_sub(1);
+    let bits = u16::try_from(value.wrapping_shr(used) & mask).unwrap_or_default();
+    (bits, used.wrapping_add(width))
 }
 
 /// The error for any defect in the stream.
