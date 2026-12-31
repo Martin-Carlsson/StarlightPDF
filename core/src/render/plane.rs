@@ -107,6 +107,8 @@ impl<T> Drop for Plane<T> {
 pub(crate) struct Planes {
     /// The bytes now and at most.
     count: Rc<Cell<(u64, u64)>>,
+    /// The work that is taken again in each band, times the rows it is over.
+    crossed: Rc<Cell<u64>>,
     /// Whether planes only count.
     measure: bool,
     /// The operation that renders, which errors name.
@@ -114,6 +116,19 @@ pub(crate) struct Planes {
 }
 
 impl Planes {
+    /// Counts what takes about `units` of work again in each band it crosses, over `rows`: a path's
+    /// segment its columns, an image whose decoder is not kept its bytes.
+    pub(crate) fn cross(&self, units: u64, rows: u64) {
+        let more = units.saturating_mul(rows);
+        self.crossed.set(self.crossed.get().saturating_add(more));
+    }
+
+    /// The work that what [`Self::cross`] counted takes again, times its rows; the most a `u64` holds
+    /// where some is [`Self::uncounted`].
+    pub(crate) fn crossed(&self) -> u64 {
+        self.crossed.get()
+    }
+
     /// Counts `size` until the plane is dropped.
     fn hold(&self, size: u64) {
         let (now, peak) = self.count.get();
@@ -130,6 +145,7 @@ impl Planes {
     pub(crate) fn new(measure: bool, operation: &'static str) -> Self {
         Self {
             count: Rc::new(Cell::new((0, 0))),
+            crossed: Rc::new(Cell::new(0)),
             measure,
             operation,
         }
@@ -143,6 +159,11 @@ impl Planes {
     /// The most bytes per row alive at once.
     pub(crate) fn peak(&self) -> u64 {
         self.count.get().1
+    }
+
+    /// Notes that bands take work again that is not counted.
+    pub(crate) fn uncounted(&self) {
+        self.crossed.set(u64::MAX);
     }
 }
 

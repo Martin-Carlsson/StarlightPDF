@@ -176,6 +176,10 @@ impl Ramp {
         ends: [Fixed; 2],
     ) -> Result<Self, PdfError> {
         job.spend(RAMP_WORK)?;
+        if job.planes.measuring() {
+            // Each band works its colours out again.
+            job.planes.uncounted();
+        }
         let values = vec![Fixed::default(); function.outputs()];
         Ok(Self {
             colours: vec![None; RAMP],

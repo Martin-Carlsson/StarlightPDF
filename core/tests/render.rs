@@ -264,6 +264,88 @@ fn a_cropped_page_renders_the_area_inside_its_crop_box() -> Outcome {
     Ok(())
 }
 
+/// A JBIG2 scan under an explicit mask of its size renders under the default limits (ISO 32000-2:2020, 8.9.6.3).
+///
+/// Both of 5104 x 6600 pixels, 8.4 MB decoded together (ITU-T T.88, 6.2, 7.4.6, 7.4.8), at 84 pixels an inch.
+///
+/// # Errors
+///
+/// If a call fails.
+#[cfg(feature = "rendering")]
+#[test]
+fn a_jbig2_scan_under_a_mask_of_its_size_renders() -> Outcome {
+    let side: &[u8] = &[0, 0, 0x13, 0xF0, 0, 0, 0x19, 0xC8];
+    // The page, then one generic region: arithmetic coding, template 0, its four AT pixels and two bytes of data.
+    let data = [
+        &[0, 0, 0, 0, 48, 0, 1, 0, 0, 0, 19][..],
+        side,
+        &[0; 11],
+        &[0, 0, 0, 1, 38, 0, 1, 0, 0, 0, 28],
+        side,
+        &[0; 10],
+        &[3, 0xFF, 0xFD, 0xFF, 2, 0xFE, 0xFE, 0xFE, 0xFF, 0xAC],
+    ]
+    .concat();
+    let image = |entries: &str| {
+        let shared = "/Type /XObject /Subtype /Image /Width 5104 /Height 6600 /BitsPerComponent 1 /Filter /JBIG2Decode";
+        pdf::stream(&format!("{shared} {entries}"), &data)
+    };
+    renders(
+        "/XObject << /I 5 0 R >>",
+        "612 0 0 792 0 0 cm /I Do",
+        vec![
+            image("/ColorSpace /DeviceGray /Mask 6 0 R"),
+            image("/ImageMask true"),
+        ],
+        84,
+    )
+}
+
+/// A page filled 80 times with a gradient whose colours each take 300 operators renders at 72 pixels an inch under the
+/// default limits (ISO 32000-2:2020, 7.10.5, 8.7.4.5.3).
+///
+/// # Errors
+///
+/// If a call fails.
+#[cfg(feature = "rendering")]
+#[test]
+fn a_page_of_many_heavy_gradients_renders() -> Outcome {
+    let shading =
+        "<< /ShadingType 2 /ColorSpace /DeviceGray /Coords [0 0 612 0] /Function 6 0 R >>";
+    let function = pdf::stream(
+        "/FunctionType 4 /Domain [0 1] /Range [0 1]",
+        format!("{{ {}}}", "dup mul sqrt ".repeat(100)).as_bytes(),
+    );
+    renders(
+        "/Shading << /S 5 0 R >>",
+        &"/S sh\n".repeat(80),
+        vec![shading.as_bytes().to_vec(), function],
+        72,
+    )
+}
+
+/// A page of three tiling patterns, each cell of 240 points painted 395 times, renders at 100 pixels an inch under the
+/// default limits (ISO 32000-2:2020, 8.7.3).
+///
+/// # Errors
+///
+/// If a call fails.
+#[cfg(feature = "rendering")]
+#[test]
+fn a_page_of_three_heavy_tiling_patterns_renders() -> Outcome {
+    let pattern = pdf::stream(
+        "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 240 240] /XStep 240 /YStep 240 \
+         /Resources << >>",
+        "0 0 240 240 re f\n".repeat(395).as_bytes(),
+    );
+    renders(
+        "/Pattern << /A 5 0 R /B 6 0 R /C 7 0 R >>",
+        "/Pattern cs /A scn 0 0 204 792 re f /B scn 204 0 204 792 re f /C scn 408 0 204 792 re f",
+        vec![pattern; 3],
+        100,
+    )
+}
+
 /// A page scaled by 2 renders at 72 pixels an inch as the original at 144: 400 x 200 pixels, the square at 40..140
 /// across and 60..160 down, drawn through the handle that scaled it.
 ///
@@ -783,6 +865,35 @@ fn rendered(shown: &Page, options: &RenderOptions) -> Result<Vec<u8>, PdfError> 
     let sink = Sink::in_memory(&MemorySinkOptions::default())?;
     shown.render(&sink, None, options)?;
     sink.take_bytes()
+}
+
+/// Renders strictly, under the default limits, a page of 612 x 792 points of `content` with `resources`, `objects`
+/// numbered from 5 (ISO 32000-2:2020, 7.5).
+///
+/// # Errors
+///
+/// If opening or rendering fails.
+#[cfg(feature = "rendering")]
+fn renders(resources: &str, content: &str, objects: Vec<Vec<u8>>, resolution: u32) -> Outcome {
+    let mut all = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << {resources} >> /Contents 4 0 R >>"
+        )
+        .into_bytes(),
+        pdf::stream("", content.as_bytes()),
+    ];
+    all.extend(objects);
+    let mut bytes = BytesSourceOptions::default();
+    bytes.bytes = Arc::new(pdf::file("1.7", " \n", &all));
+    let mut open = OpenOptions::default();
+    open.strict = true;
+    let document = Document::open(&Source::from_bytes(&bytes)?, None, &open)?;
+    let mut options = RenderOptions::default();
+    options.resolution = Some(resolution);
+    let _png: Vec<u8> = rendered(&document.page(&PageOptions::default())?, &options)?;
+    Ok(())
 }
 
 /// The marker segments of a JPEG, those after a scan included, up to a closing EOI (ITU-T T.81, B.1.1).

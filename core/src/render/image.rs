@@ -302,7 +302,17 @@ impl Header {
                 }));
             }
             Coding::Fax | Coding::Jbig2 | Coding::Jpx => {
+                // What it decodes to at most: a bit a pixel, or for JPX five components of 16.
+                let [width, height] = self.size().map(u64::from);
+                let most = if self.coding == Coding::Jpx {
+                    width.saturating_mul(height).saturating_mul(10)
+                } else {
+                    width.div_ceil(8).saturating_mul(height)
+                };
                 if job.planes.measuring() {
+                    if images.decoded.crowd(most) {
+                        job.planes.uncounted();
+                    }
                     return Ok(None);
                 }
                 let key = stream.id().map(|id| Key {
@@ -314,13 +324,6 @@ impl Header {
                 let found = if let Some(entry) = key.and_then(|known| images.decoded.get(known)) {
                     entry.result
                 } else {
-                    // What it decodes to at most: a bit a pixel, or for JPX five components of 16.
-                    let [width, height] = self.size().map(u64::from);
-                    let most = if self.coding == Coding::Jpx {
-                        width.saturating_mul(height).saturating_mul(10)
-                    } else {
-                        width.div_ceil(8).saturating_mul(height)
-                    };
                     images.decoded.trim(most);
                     let again = || data::coded(job, stream).map(|found| found.data);
                     let made =
@@ -843,6 +846,14 @@ where
         // Neither may be inline.
         Coding::Jbig2 | Coding::Jpx => return Err(job.objects.malformed()),
     };
+    if let Some(layout) = source
+        .as_ref()
+        .map(|found| found.layout)
+        .or(header.declared)
+    {
+        let height = u64::try_from(view.area.height()).unwrap_or(u64::MAX);
+        job.planes.cross(layout.whole(), height);
+    }
     let masks = Masks {
         inside: 0,
         key: if role == Role::Colour {
@@ -1071,10 +1082,19 @@ where
     let mut raster = blank(job, view, drawn.role)?;
     raster.masked = drawn.masked;
     if job.planes.measuring() {
-        if let Some(cursors) = cache.filter(|_cursors| !view.placed.rising()) {
+        if let Some(cursors) = cache {
             for part in [drawn.main, drawn.veil].into_iter().flatten() {
-                if part.source.stream.is_some() {
-                    cursors.expect(&part.source.layout);
+                if part.source.stream.is_none() {
+                    continue;
+                }
+                let whole = part.source.layout.whole();
+                if !view.placed.rising() {
+                    cursors.expect(whole);
+                    continue;
+                }
+                if cursors.crowd(&part.source) {
+                    let height = u64::try_from(view.area.height()).unwrap_or(u64::MAX);
+                    job.planes.cross(whole, height);
                 }
             }
         }
@@ -1297,4 +1317,9 @@ fn subsidiary<'doc>(
     };
     let samples = shared(job, owner, &header, source.layout)?;
     Ok(Some(Part { samples, source }))
+}
+
+/// Whether the pass that measures met a turned image, whose decoding starts again.
+pub(crate) const fn turned(images: &Images<'_>) -> bool {
+    images.cursors.is_turned()
 }

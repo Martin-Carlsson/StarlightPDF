@@ -229,6 +229,28 @@ impl Path {
         self.push(job, Event::Close)
     }
 
+    /// Counts the segment by `points` in the pass that measures: past what is held, as if it began
+    /// at the path's top left corner.
+    fn cross(&self, job: &Job<'_>, points: &[Point]) {
+        if !job.planes.measuring() {
+            return;
+        }
+        let [left, top, _, _] = self.extent.unwrap_or_default();
+        let corner = Point {
+            across: left,
+            down: top,
+        };
+        let mut last = self.points.last().copied().unwrap_or(corner);
+        let (mut columns, mut rows) = (0_u64, 0_u64);
+        for &point in points {
+            let far = |from: Fixed, to: Fixed| from.floor().abs_diff(to.floor());
+            columns = columns.saturating_add(far(last.across, point.across));
+            rows = rows.saturating_add(far(last.down, point.down));
+            last = point;
+        }
+        job.planes.cross(columns, rows);
+    }
+
     /// Adds a cubic Bezier curve.
     ///
     /// # Errors
@@ -240,6 +262,7 @@ impl Path {
             self.move_to(job, first)?;
         }
         self.open = true;
+        self.cross(job, &points);
         for point in points {
             self.reach(point);
         }
@@ -303,6 +326,7 @@ impl Path {
             return self.move_to(job, point);
         }
         self.open = true;
+        self.cross(job, &[point]);
         self.reach(point);
         self.push(job, Event::Line(point))
     }
