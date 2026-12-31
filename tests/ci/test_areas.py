@@ -222,7 +222,13 @@ class AreasTest(unittest.TestCase):
                 "licenses",
                 "website",
             },
-            "ci/wasm-package.py": {*JAVASCRIPT, "licenses", "ruff", "website"},
+            "ci/wasm-package.py": {
+                *JAVASCRIPT,
+                "ci-deploy",
+                "licenses",
+                "ruff",
+                "website",
+            },
             "ci/licenses.py": {"licenses", "ruff"},
             "tests/ci/test_areas.py": {"licenses", "ruff"},
             "bindings/python/starlightpdf/__init__.pyi": {"licenses", "python", "ruff"},
@@ -343,6 +349,7 @@ class AreasTest(unittest.TestCase):
             "ci/fuzz.py": {*FUZZ, "ci-fuzz", "licenses", "ruff"},
             "ci/javascript-package.py": {
                 *JAVASCRIPT,
+                "ci-deploy",
                 "core",
                 "docs-javascript",
                 "licenses",

@@ -9,9 +9,10 @@ import { after } from "node:test";
 import { pathToFileURL } from "node:url";
 import type { Api } from "./api.mts";
 import { BROWSER, launch, named } from "./browsers.mts";
+import { ROOT } from "./files.mts";
+import { sha256 } from "./runner.mjs";
 
-/** The repository root. */
-export const ROOT = resolve(import.meta.dirname, "..", "..", "..");
+export { corpus, ROOT } from "./files.mts";
 
 /** A corpus file of three pages (tests/conformance/page_count.tsv). */
 export const NESTED = "tests/corpus/page-count/nested-tree.pdf";
@@ -38,6 +39,8 @@ export interface Installed {
   readonly api: Api;
   /** The directory it is installed in, beside `node_modules`. */
   readonly dir: string;
+  /** The URL of a module that exports them as `api`. */
+  readonly loader: string;
   /** Its own directory. */
   readonly pkg: string;
 }
@@ -127,7 +130,7 @@ function withoutRust(): Record<string, string | undefined> {
   return env;
 }
 
-/** Installs the one tarball in target/javascript offline, without Rust or install scripts. */
+/** Installs the one tarball in target/javascript, whose SHA-256 it prints, offline, without Rust or install scripts. */
 async function install(): Promise<Installed> {
   const out = join(ROOT, "target", "javascript");
   const tarballs = (await readdir(out)).filter((name) => /^starlightpdf-.+\.tgz$/u.test(name));
@@ -135,6 +138,7 @@ async function install(): Promise<Installed> {
   if (tarball === undefined || tarballs.length !== 1) {
     throw new Error(`${out}: expected one starlightpdf-*.tgz, found ${tarballs.length}`);
   }
+  console.error(`package sha256 ${await sha256(await readFile(join(out, tarball)))}`);
   const dir = await mkdtemp(join(tmpdir(), "starlightpdf-"));
   temporary.push(dir);
   await writeFile(join(dir, "package.json"), JSON.stringify({ private: true, type: "module" }));
@@ -154,19 +158,19 @@ async function install(): Promise<Installed> {
     withoutRust(),
   );
   await writeFile(join(dir, "load.mjs"), 'export * as api from "starlightpdf";\n');
-  const loaded: { readonly api: Api } = await import(pathToFileURL(join(dir, "load.mjs")).href);
-  return { api: loaded.api, dir, pkg: join(dir, "node_modules", "starlightpdf") };
+  // What browser.mjs's `frame` opens.
+  const frame = page(`import { outcome } from ${JSON.stringify(`${HERE}/browser.mjs`)};
+Object.assign(globalThis, { outcome });`);
+  await writeFile(join(dir, "frame.html"), frame);
+  const loader = pathToFileURL(join(dir, "load.mjs")).href;
+  const loaded: { readonly api: Api } = await import(loader);
+  return { api: loaded.api, dir, loader, pkg: join(dir, "node_modules", "starlightpdf") };
 }
 
 /** The package, installed once per test file. */
 export async function installed(): Promise<Installed> {
   installing ??= install();
   return installing;
-}
-
-/** The bytes of the repository file at `path`. */
-export async function corpus(path: string): Promise<Uint8Array> {
-  return new Uint8Array(await readFile(join(ROOT, path)));
 }
 
 /**
@@ -281,24 +285,29 @@ ${module}
 `;
 }
 
-/** The entry `starlightpdf/without-rendering` as installed: loaded in this process, and its file. */
-export async function withoutRendering(installed: Installed): Promise<{ readonly api: Api; readonly url: string }> {
-  const loader = join(installed.dir, "load-without.mjs");
+/** The entry `starlightpdf/without-rendering` as installed: loaded in this process, the URL of a module that exports it as `api`, and its file. */
+export async function withoutRendering(
+  installed: Installed,
+): Promise<{ readonly api: Api; readonly loader: string; readonly url: string }> {
+  const file = join(installed.dir, "load-without.mjs");
   await writeFile(
-    loader,
+    file,
     [
       'export * as api from "starlightpdf/without-rendering";',
       'export const url = import.meta.resolve("starlightpdf/without-rendering");',
       "",
     ].join("\n"),
   );
-  const loaded: { readonly api: Api; readonly url: string } = await import(pathToFileURL(loader).href);
+  const loader = pathToFileURL(file).href;
+  const loaded: { readonly api: Api; readonly url: string } = await import(loader);
   const at = loaded.url.lastIndexOf("/node_modules/starlightpdf/");
-  return { api: loaded.api, url: loaded.url.slice(at) };
+  return { api: loaded.api, loader, url: loaded.url.slice(at) };
 }
 
 /** A page that runs `name` of browser.mjs with `args`, loading the package at `entry` as static files. */
 export function scenario(name: string, args: unknown = null, entry = "/node_modules/starlightpdf/index.js"): string {
+  // Escaped, as a suite could hold markup that ends the script.
+  const given = JSON.stringify(args).replaceAll("<", "\\u003c");
   return page(`import { main } from ${JSON.stringify(`${HERE}/browser.mjs`)};
-await main(${JSON.stringify(name)}, ${JSON.stringify(entry)}, ${JSON.stringify(args)});`);
+await main(${JSON.stringify(name)}, ${JSON.stringify(entry)}, ${given});`);
 }

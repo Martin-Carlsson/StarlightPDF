@@ -31,6 +31,8 @@ ERROR = "fatal: unable to access stub: Connection timed out"
 CHECKOUTS = {
     ("ci.yml", "changes"): (GITHUB_SHA, "FETCH_HEAD"),
     ("ci.yml", "check"): (GITHUB_SHA, "FETCH_HEAD"),
+    ("ci.yml", "package"): (GITHUB_SHA, "FETCH_HEAD"),
+    ("ci.yml", "browser"): (GITHUB_SHA, "FETCH_HEAD"),
     ("ci.yml", "ci"): (GITHUB_SHA, "FETCH_HEAD"),
     ("ci.yml", "deploy"): (GITHUB_SHA, "FETCH_HEAD"),
     ("release.yml", "check"): (GITHUB_SHA, GITHUB_SHA),

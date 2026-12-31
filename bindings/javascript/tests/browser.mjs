@@ -1,9 +1,9 @@
 // The browser side of the tests: scenarios on a page or, through `worker`, in a worker.
-import { run } from "./runner.mjs";
+import { deal, PARTS, runPart } from "./runner.mjs";
 
 /**
  * @import { Api, SplitOptions } from "./api.mts"
- * @import { Environment } from "./runner.mjs"
+ * @import { Case, Environment, Failure } from "./runner.mjs"
  * @typedef {{ ok: unknown } | { error: string }} Outcome
  * @typedef {{ make: () => BlobPart, size: number }} Piece
  * @typedef {{ decoded: number, file: Layout }} Virtual
@@ -65,12 +65,13 @@ async function read(path) {
 
 /**
  * A File in the origin private file system with the bytes of `path`; for a file the server lacks,
- * one whose entry is removed, so reading it fails.
+ * one whose entry is removed, so reading it fails. Each `part` has files of its own, as all share the file system.
  * @param {string} path
+ * @param {number} part
  */
-async function stored(path) {
+async function stored(path, part) {
   const root = await navigator.storage.getDirectory();
-  const name = path.replaceAll("/", "_");
+  const name = `${part}_${path.replaceAll("/", "_")}`;
   const handle = await root.getFileHandle(name, { create: true });
   const writable = await handle.createWritable();
   const response = await fetch(`/repo/${path}`);
@@ -86,15 +87,16 @@ async function stored(path) {
 /**
  * Case files over HTTP; `*_file` cases through a File in the origin private file system; positions to the test server.
  * @param {Api} api
+ * @param {number} part
  * @returns {Environment}
  */
-function environment(api) {
+function environment(api, part) {
   return {
     announce: async (position) => {
       await fetch("/case", { body: position, method: "POST" });
     },
     bytes: read,
-    file: async (path) => api.Source.fromBlob(await stored(path)),
+    file: async (path) => api.Source.fromBlob(await stored(path, part)),
   };
 }
 
@@ -493,7 +495,7 @@ async function broken(entry) {
  */
 async function missing(entry) {
   const api = await load(entry);
-  const file = await stored("tests/corpus/header/missing.pdf");
+  const file = await stored("tests/corpus/header/missing.pdf", 0);
   const error = await api.Source.fromBlob(file)
     .then(async (source) => api.Document.open(source))
     .then(
@@ -563,20 +565,35 @@ async function truthy(entry) {
 }
 
 /**
- * Runs the suites `names`, or only the case at `only`; the failures and how many WebAssembly instances this thread made.
+ * Runs the `cases` of `part`; its failures and how many WebAssembly instances this realm made.
  * @param {string} entry
- * @param {[string[], string | null]} args
+ * @param {[Case[], number]} args
  */
-async function conformance(entry, [names, only]) {
+async function conformance(entry, [cases, part]) {
   const instances = record();
   const api = await load(entry);
-  const suites = await Promise.all(
-    names.map(async (name) => {
-      const text = await (await fetch(`/repo/tests/conformance/${name}`)).text();
-      return /** @type {const} */ ([name, text]);
-    }),
-  );
-  return { failures: await run(api, environment(api), suites, only ?? undefined), instances: instances.length };
+  return { failures: await runPart(api, environment(api, part), cases), instances: instances.length };
+}
+
+/**
+ * Runs the suites, or only the cases `only` names, in parts, each `conformance` in a realm of its own that `start` makes;
+ * the failures and each part's instances.
+ * @param {(entry: string, args: [string, unknown]) => Promise<unknown>} start
+ * @returns {(entry: string, args: [[string, string][], string | null]) => Promise<unknown>}
+ */
+function parted(start) {
+  return async (entry, [suites, only]) => {
+    /** @type {number[]} */
+    const instances = [];
+    const failures = await deal(PARTS, suites, only ?? undefined, async (...args) => {
+      const made = /** @type {{ failures: Failure[], instances: number }} */ (
+        await start(entry, ["conformance", args])
+      );
+      instances[args[1]] = made.instances;
+      return made.failures;
+    });
+    return { failures, instances };
+  };
 }
 
 /** Most bytes of Blobs Chrome keeps until it has sized its Blob storage, in its first seconds. */
@@ -709,6 +726,34 @@ async function slices(entry, path) {
 }
 
 /**
+ * The value of `result`, or its error thrown.
+ * @param {Outcome} result
+ */
+function value(result) {
+  if ("error" in result) {
+    throw new Error(result.error);
+  }
+  return result.ok;
+}
+
+/**
+ * Runs `scenario` with `args` on this main thread, in an iframe: a realm that loads its own copy of the package.
+ * @param {string} entry
+ * @param {[string, unknown]} args
+ */
+async function frame(entry, [scenario, args]) {
+  const made = document.createElement("iframe");
+  made.src = "/frame.html";
+  const loaded = new Promise((done) => {
+    made.addEventListener("load", done);
+  });
+  document.body.append(made);
+  await loaded;
+  const realm = /** @type {Window & { outcome: typeof outcome }} */ (made.contentWindow);
+  return value(await realm.outcome(scenario, entry, args));
+}
+
+/**
  * Runs `scenario` with `args` in a module worker this page starts.
  * @param {string} entry
  * @param {[string, unknown]} args
@@ -725,11 +770,7 @@ async function worker(entry, [scenario, args]) {
       done.reject(new Error(`the worker failed: ${event.message}`));
     });
     started.postMessage({ args, entry, scenario });
-    const result = await done.promise;
-    if ("error" in result) {
-      throw new Error(result.error);
-    }
-    return result.ok;
+    return value(await done.promise);
   } finally {
     started.terminate();
   }
@@ -739,6 +780,7 @@ async function worker(entry, [scenario, args]) {
 const NAMED = [
   ["broken", broken],
   ["conformance", conformance],
+  ["frames", parted(frame)],
   ["joining", joining],
   ["lazy", lazy],
   ["memory", memory],
@@ -748,6 +790,7 @@ const NAMED = [
   ["truthy", truthy],
   ["unisolated", unisolated],
   ["worker", worker],
+  ["workers", parted(worker)],
 ];
 const SCENARIOS = new Map(NAMED);
 

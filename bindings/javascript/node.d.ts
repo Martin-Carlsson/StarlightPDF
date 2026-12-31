@@ -41,6 +41,10 @@ declare module "node:child_process" {
   ): ChildProcess;
 }
 
+declare module "node:events" {
+  export function once(emitter: MessagePort, event: "message"): Promise<unknown[]>;
+}
+
 declare module "node:fs" {
   export function existsSync(path: string): boolean;
   export function realpathSync(path: string): string;
@@ -104,6 +108,19 @@ declare module "node:test" {
 
 declare module "node:url" {
   export function pathToFileURL(path: string): URL;
+}
+
+declare module "node:worker_threads" {
+  /** Null outside a worker thread, where nothing here reads it. */
+  export const parentPort: MessagePort;
+  export const workerData: any;
+  export class Worker {
+    constructor(file: URL, options: { workerData: unknown });
+    on(event: "error", listener: (error: Error) => void): this;
+    on(event: "exit", listener: () => void): this;
+    on(event: "message", listener: (message: any) => void): this;
+    postMessage(message: unknown): void;
+  }
 }
 
 declare module "node:zlib" {
