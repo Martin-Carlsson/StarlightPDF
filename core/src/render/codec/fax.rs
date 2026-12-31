@@ -142,6 +142,16 @@ impl Decoder for Given<'_> {
     }
 }
 
+/// What decoding an image takes at most.
+pub(crate) struct Most {
+    /// The bytes held.
+    pub bytes: u64,
+    /// The columns decoded.
+    pub columns: u32,
+    /// The work.
+    pub work: u64,
+}
+
 /// Decodes from row 0 under the settings, `true` on the second pass: whether sound, and the rows.
 type Pass<'pass> = dyn FnMut(&DecodeSettings, bool) -> Result<(bool, u32), PdfError> + 'pass;
 
@@ -318,6 +328,48 @@ fn integer(job: &Job<'_>, parameters: &Object, key: &[u8], default: i64) -> Resu
         | Object::Stream(..)
         | Object::String(_) => Err(job.objects.malformed()),
     }
+}
+
+/// The most that [`decode`] takes under `parameters` for an image of `size`, reading its data and
+/// opening it again, one read taking at most `stored`; `None` where a parameter must be resolved or
+/// it fails.
+pub(crate) fn most(parameters: &Object, size: [u32; 2], stored: u64) -> Option<Most> {
+    let mut listed = data::pairs(parameters).into_iter().flatten();
+    if listed.any(|pair| matches!(pair.1, Object::Reference(_))) {
+        return None;
+    }
+    let columns = match *data::stored(parameters, b"Columns") {
+        Object::Null => 1728,
+        Object::Integer(value) => u32::try_from(value)
+            .ok()
+            .filter(|found| *found <= COLUMNS)?,
+        Object::Array(_)
+        | Object::Boolean(_)
+        | Object::Dictionary(_)
+        | Object::Name(_)
+        | Object::Real(_)
+        | Object::Reference(_)
+        | Object::Stream(..)
+        | Object::String(_) => return None,
+    };
+    let [_, height] = size;
+    let output = u64::from(columns.div_ceil(8)).saturating_mul(u64::from(height));
+    // Two passes, each two units a bit, and two reads, each a unit a byte beside `stored`.
+    let work = output
+        .saturating_mul(2)
+        .saturating_add(stored.saturating_mul(36));
+    // Each parameter read takes a unit an entry and the work of copying it, under its size.
+    let read = data::size(parameters).saturating_mul(8);
+    // The data, twice while it grows, the samples and the changes.
+    let bytes = output
+        .saturating_add(stored.saturating_mul(4))
+        .saturating_add(u64::from(columns).saturating_mul(CHANGE))
+        .saturating_add(BASE);
+    Some(Most {
+        bytes,
+        columns,
+        work: work.saturating_add(read),
+    })
 }
 
 /// The settings of `data` under `parameters` for an image of `size`, and a byte of white.

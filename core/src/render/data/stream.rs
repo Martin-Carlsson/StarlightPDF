@@ -478,6 +478,7 @@ pub(crate) fn open<'doc>(
         }));
     };
     if streams.opened.len() >= OPENED {
+        job.planes.uncounted();
         streams.opened.clear();
     }
     let _new: bool = streams.opened.insert(key);
@@ -509,6 +510,7 @@ pub(crate) fn open<'doc>(
     // Each entry counts its bookkeeping too, so that many empty streams are bounded as well.
     let size = bytes.len().saturating_add(ENTRY);
     if streams.size.saturating_add(size) > job::STREAMS {
+        job.planes.uncounted();
         streams.held.clear();
         streams.size = 0;
     }

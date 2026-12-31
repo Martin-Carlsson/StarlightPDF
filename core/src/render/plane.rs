@@ -109,16 +109,41 @@ pub(crate) struct Planes {
     count: Rc<Cell<(u64, u64)>>,
     /// Whether planes only count.
     measure: bool,
+    /// The most work the bands may take beside what measuring takes: once, and once a band times the
+    /// rows it is over; `u64::MAX` where not known.
+    most: Rc<Cell<(u64, u64)>>,
     /// The operation that renders, which errors name.
     operation: &'static str,
+    /// The bytes the bands may hold beside what measuring holds.
+    room: Rc<Cell<u64>>,
 }
 
 impl Planes {
+    /// Counts `units` that each band on some of `rows` rows takes again.
+    pub(crate) fn again(&self, units: u64, rows: u64) {
+        let (once, crossed) = self.most.get();
+        // At most `rows` / n + 2 bands of n rows meet them.
+        self.most.set((
+            once.saturating_add(units.saturating_mul(2)),
+            crossed.saturating_add(units.saturating_mul(rows)),
+        ));
+    }
+
+    /// The bytes the bands may hold beside what measuring held.
+    pub(crate) fn beside(&self) -> u64 {
+        self.room.get()
+    }
+
     /// Counts `size` until the plane is dropped.
     fn hold(&self, size: u64) {
         let (now, peak) = self.count.get();
         let next = now.saturating_add(size);
         self.count.set((next, peak.max(next)));
+    }
+
+    /// Counts `bytes` that the bands may hold beside what measuring holds.
+    pub(crate) fn holds(&self, bytes: u64) {
+        self.room.set(self.room.get().saturating_add(bytes));
     }
 
     /// Whether planes only count.
@@ -131,8 +156,16 @@ impl Planes {
         Self {
             count: Rc::new(Cell::new((0, 0))),
             measure,
+            most: Rc::new(Cell::new((0, 0))),
             operation,
+            room: Rc::new(Cell::new(0)),
         }
+    }
+
+    /// Counts `units` that the bands take once in all.
+    pub(crate) fn once(&self, units: u64) {
+        let (once, crossed) = self.most.get();
+        self.most.set((once.saturating_add(units), crossed));
     }
 
     /// The operation that renders.
@@ -143,6 +176,18 @@ impl Planes {
     /// The most bytes per row alive at once.
     pub(crate) fn peak(&self) -> u64 {
         self.count.get().1
+    }
+
+    /// The most that bands of `rows` rows take beside what measuring took: once in all, and again
+    /// from band to band.
+    pub(crate) fn repeated(&self, rows: u64) -> (u64, u64) {
+        let (once, crossed) = self.most.get();
+        (once, crossed.div_ceil(rows.max(1)))
+    }
+
+    /// Notes work of the bands that is not counted, as that of making again what a cache dropped.
+    pub(crate) fn uncounted(&self) {
+        self.most.set((u64::MAX, u64::MAX));
     }
 }
 

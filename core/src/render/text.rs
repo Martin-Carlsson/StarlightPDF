@@ -391,7 +391,7 @@ fn knockout(run: &mut Run<'_, '_>, text: &mut Block, touched: Area) -> Result<()
         isolated: false,
         knockout: true,
     };
-    run.surface.begin(job, group)?;
+    run.surface.open(job, group)?;
     run.surface.bound(within);
     // While measuring, all a band may grow it to.
     run.surface.grow(job, within)?;
@@ -424,6 +424,7 @@ fn mark(
     // Decided before anything is culled, else pixels would depend on the bands.
     let knocks = run.state.text.knockout && marking.paints() && marking.transparent(run);
     if knocks && !text.seen && job.planes.measuring() {
+        job.planes.uncounted();
         let found = &mut run.caches.knocks;
         found.all |= found.found.len() >= KNOCKS;
         if !found.all {
@@ -588,6 +589,7 @@ pub(crate) fn set_font(
         if let Some(key) = direct.filter(|given| given.len() <= NAME) {
             let mut fonts = run.scope.fonts.borrow_mut();
             if fonts.len() >= DIRECT_FONTS {
+                run.job.planes.uncounted();
                 fonts.clear();
             }
             fonts.push((key.to_vec(), Rc::clone(&made)));
@@ -613,6 +615,7 @@ fn show(run: &mut Run<'_, '_>, text: &mut Block, bytes: &[u8]) -> Result<(), Pdf
     }
     let marking = Marking::of(run, shown.procedures().is_some());
     if marking.clips && text.clip.is_none() {
+        job.planes.uncounted();
         let area = run.surface.area().intersect(run.state.clip.area);
         if !job.planes.measuring() {
             let pixels = area.width().saturating_mul(area.height());

@@ -57,6 +57,15 @@ impl Area {
     pub(crate) fn width(self) -> usize {
         usize::try_from(self.right.saturating_sub(self.left)).unwrap_or(0)
     }
+
+    /// The work of `pixel` a pixel and `row` a row.
+    pub(crate) fn work(self, pixel: u64, row: u64) -> u64 {
+        let side = |pixels: usize| u64::try_from(pixels).unwrap_or(u64::MAX);
+        side(self.width())
+            .saturating_mul(pixel)
+            .saturating_add(row)
+            .saturating_mul(side(self.height()))
+    }
 }
 
 /// An affine map: x' = a x + c y + e, y' = b x + d y + f.

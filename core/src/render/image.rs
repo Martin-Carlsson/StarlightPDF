@@ -36,6 +36,9 @@ const MISSIZED: &str = "an image's data is not of its Width and Height";
 /// Work of a pixel of an image.
 const PIXEL_WORK: u64 = 3;
 
+/// The most work of a row's reads beside its bytes.
+const ROW_WORK: u64 = 128;
+
 /// What the predictors before a JPEG may hold, in windows: each of its scans has its own.
 const SCAN_ROWS: u64 = 1;
 
@@ -729,7 +732,12 @@ pub(crate) fn draw(run: &mut Run<'_, '_>, image: &Resolved) -> Result<(), PdfErr
     let Some(view) = View::new(run) else {
         return Ok(());
     };
-    let made = stored(run, &view, image);
+    let mut counted = false;
+    let made = stored(run, &view, image, &mut counted);
+    // However it ended, the bands may decode it again.
+    if !counted {
+        job.planes.uncounted();
+    }
     job.tolerate(made, "8.9.5", UNUSABLE)?
         .flatten()
         .map_or(Ok(()), |raster| raster.paint(run))
@@ -749,10 +757,107 @@ pub(crate) fn draw_inline(
     let Some(view) = View::new(run) else {
         return Ok(());
     };
+    job.planes.uncounted();
     let made = inline(run, &view, dictionary, &mut *data);
     job.tolerate(made, "8.9.5", UNUSABLE)?
         .flatten()
         .map_or(Ok(()), |raster| raster.paint(run))
+}
+
+/// Counts, in the pass that measures, the most `drawn` takes in the bands, of the image `XObject`
+/// `stream` with `header`, reading its stored data once at most `stored_work`; `None` where not
+/// known.
+fn expected(
+    job: &Job<'_>,
+    view: &View,
+    (stream, header, drawn): (&Resolved, &Header, &Drawn<'_>),
+    stored_work: Option<u64>,
+    images: &mut Images<'_>,
+) -> Option<()> {
+    let Some(part) = drawn.main.as_ref() else {
+        return expected_held(job, view, (stream, header, drawn), stored_work, images);
+    };
+    if view.area.is_empty() {
+        return Some(());
+    }
+    if drawn.veil.is_some() || !view.placed.rising() {
+        return None;
+    }
+    let work = part.samples.known_work()?;
+    let decoded = part.source.most(stored_work?)?;
+    if !images.cursors.keeps(part.source.id()?, part.source.kept()?) {
+        return None;
+    }
+    expected_samples(job, view, (part.size(), decoded), work);
+    Some(())
+}
+
+/// [`expected`] of an image that the bands decode once and hold: one of `CCITTFaxDecode`, as the
+/// others tell only in their data what they decode to.
+fn expected_held(
+    job: &Job<'_>,
+    view: &View,
+    (stream, header, drawn): (&Resolved, &Header, &Drawn<'_>),
+    stored_work: Option<u64>,
+    images: &mut Images<'_>,
+) -> Option<()> {
+    let owner = stream.value();
+    let space = header.space.as_deref();
+    // Measuring does not read these, which the bands then resolve.
+    let decode = data::stored(owner, b"Decode");
+    let mut read = [data::stored(owner, b"Intent"), decode]
+        .into_iter()
+        .chain(data::items(decode).unwrap_or_default());
+    if header.coding != Coding::Fax
+        || stream.id().is_none()
+        || drawn.veil.is_some()
+        || !view.placed.rising()
+        || read.any(|value| matches!(*value, Object::Reference(_)))
+        || (header.role == Role::Colour && space?.components() != 1)
+    {
+        return None;
+    }
+    let [width, height] = header.size();
+    let fax = codec::fax::most(&header.parameters, [width, height], stored_work?)?;
+    // Room is made for its declared size too.
+    let declared = u64::from(width.div_ceil(8)).saturating_mul(u64::from(height));
+    if !images.decoded.keeps(fax.bytes.max(declared)) {
+        return None;
+    }
+    job.planes.holds(fax.bytes);
+    job.planes.once(fax.work);
+    if view.area.is_empty() {
+        return Some(());
+    }
+    let [each, band] = samples::known_work(space, 1)?;
+    // Each band reads the entries above, warns and has a row's room and a table of two.
+    let begun = data::size(owner)
+        .saturating_mul(4)
+        .saturating_add(ROW_WORK)
+        .saturating_add(u64::from(fax.columns.div_ceil(8)))
+        .saturating_add(band);
+    let size = [width.min(fax.columns), height];
+    // Rows held are read for nothing.
+    expected_samples(job, view, (size, 0), [each, begun]);
+    Some(())
+}
+
+/// Counts the most that the bands take to sample an image of `size`, whose every row `decoded`
+/// reads: `each` a texel and `band` a band.
+fn expected_samples(
+    job: &Job<'_>,
+    view: &View,
+    (size, decoded): ([u32; 2], u64),
+    [each, band]: [u64; 2],
+) {
+    let [once, again, cut] = view.placed.most(view.area, size, each);
+    job.planes.once(view.area.work(PIXEL_WORK, 0));
+    job.planes.once(once);
+    job.planes
+        .again(again.saturating_add(band), view.area.work(0, 1));
+    // A band that begins within rows read at once decodes from the start.
+    job.planes
+        .once(decoded.saturating_mul(cut.saturating_add(1)));
 }
 
 /// The space `given` an image's dictionary names where it has its data's `colours`, which they
@@ -1245,7 +1350,8 @@ fn stages(job: &Job<'_>, owner: &Object, most: u64) -> Result<u64, PdfError> {
     Ok(count)
 }
 
-/// An image `XObject` on the band's pixels.
+/// An image `XObject` on the band's pixels; `counted` once the pass that measures has counted the
+/// most it takes in the bands.
 ///
 /// # Errors
 ///
@@ -1256,6 +1362,7 @@ fn stored(
     run: &mut Run<'_, '_>,
     view: &View,
     image: &Resolved,
+    counted: &mut bool,
 ) -> Result<Option<Raster>, PdfError> {
     let job = run.job;
     let owner = image.value();
@@ -1267,6 +1374,7 @@ fn stored(
     run.caches.images.decoded.offer(job);
     let opened = data::coded(job, image)?;
     let header = Header::read(run, owner, opened.image, role)?;
+    let stored_work = opened.most;
     let from = header.source(job, &run.caches.images, view, (image, opened.data))?;
     if from.is_none() && !job.planes.measuring() {
         return Ok(None);
@@ -1275,7 +1383,10 @@ fn stored(
     let Some(drawn) = prepared(run, (owner, &header), from, masks)? else {
         return Ok(None);
     };
-    rastered(job, view, drawn, Some(&mut run.caches.images.cursors)).map(Some)
+    let images = &mut run.caches.images;
+    *counted = job.planes.measuring()
+        && expected(job, view, (image, &header, &drawn), stored_work, images).is_some();
+    rastered(job, view, drawn, Some(&mut images.cursors)).map(Some)
 }
 
 /// The mask image `mask` of `role`; `None` as [`Header::source`] gives it.
@@ -1300,6 +1411,8 @@ fn subsidiary<'doc>(
     let header = Header::read(run, owner, opened.image, role)?;
     let from = header.source(job, &run.caches.images, view, (mask, opened.data))?;
     let Some(source) = from else {
+        // Measuring does not count its decoding.
+        job.planes.uncounted();
         return Ok(None);
     };
     let samples = shared(job, owner, &header, source.layout)?;

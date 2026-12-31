@@ -64,7 +64,7 @@ impl Known {
 
     /// Keeps `found`, which `work` copies, as what `key` refers to: a small one held, a larger one
     /// while something else holds it.
-    fn keep(&mut self, key: (u32, u16), found: &Resolved, work: u64) {
+    fn keep(&mut self, job: &Job<'_>, key: (u32, u16), (found, work): (&Resolved, u64)) {
         if work > KNOWN {
             if self.alive.len() >= self.sweep {
                 self.alive
@@ -81,6 +81,7 @@ impl Known {
             return;
         }
         if self.size.saturating_add(work) > KNOWN_ALL {
+            job.planes.uncounted();
             self.held.clear();
             self.size = 0;
         }
@@ -236,7 +237,7 @@ pub(crate) fn resolved(job: &Job<'_>, value: Object) -> Result<Resolved, PdfErro
         read => read?,
     };
     let (found, work) = held(job, object, id)?;
-    job.known.borrow_mut().keep(key, &found, work);
+    job.known.borrow_mut().keep(job, key, (&found, work));
     Ok(found)
 }
 

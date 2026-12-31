@@ -447,6 +447,7 @@ pub(crate) fn visible(run: &mut Run<'_, '_>, membership: &Resolved) -> Result<bo
     if let Some(key) = number {
         let known = &mut run.caches.layers.known;
         if known.len() >= KNOWN {
+            job.planes.uncounted();
             known.clear();
         }
         let _none: Option<bool> = known.insert(key, shown);

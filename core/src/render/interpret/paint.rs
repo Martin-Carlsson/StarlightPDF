@@ -415,6 +415,7 @@ fn patterned(
     (how, which): (&Composite, Which),
 ) -> Result<(), PdfError> {
     let job = run.job;
+    job.planes.uncounted();
     let pattern = data::followed(job, &found.pattern)?;
     let kind = data::entry(job, pattern.value(), b"PatternType")?;
     match *kind.value() {

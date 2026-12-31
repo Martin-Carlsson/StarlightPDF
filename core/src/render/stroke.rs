@@ -30,7 +30,7 @@ const HALVINGS: u8 = 8;
 const ONE: Fixed = Fixed::from_i64(1);
 
 /// Work of a straight piece.
-const PIECE_WORK: u64 = 48;
+pub(crate) const PIECE_WORK: u64 = 48;
 
 /// The share of a curve whose chord gives a wide pen its direction at either end.
 const TIP: Fixed = Fixed::from_bits(1 << 24_u32);
@@ -208,6 +208,13 @@ pub(crate) struct Pen {
 }
 
 impl Pen {
+    /// Whether it draws neither dashes nor arcs.
+    pub(crate) const fn is_plain(&self) -> bool {
+        self.dashes.is_none()
+            && !matches!(self.cap, Cap::Round)
+            && !matches!(self.join, Join::Round)
+    }
+
     /// The margin outside which a piece without a join covers nothing.
     fn margin(&self) -> Fixed {
         self.radius.times(TWO).plus(TWO)

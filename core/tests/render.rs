@@ -264,6 +264,209 @@ fn a_cropped_page_renders_the_area_inside_its_crop_box() -> Outcome {
     Ok(())
 }
 
+/// A JBIG2 scan under an explicit mask of its size renders under the default limits (ISO 32000-2:2020, 8.9.6.3).
+///
+/// Both of 5104 x 6600 pixels, 8.4 MB decoded together (ITU-T T.88, 6.2, 7.4.6, 7.4.8), at 84 pixels an inch.
+///
+/// # Errors
+///
+/// If a call fails.
+#[cfg(feature = "rendering")]
+#[test]
+fn a_jbig2_scan_under_a_mask_of_its_size_renders() -> Outcome {
+    let side: &[u8] = &[0, 0, 0x13, 0xF0, 0, 0, 0x19, 0xC8];
+    // The page, then one generic region: arithmetic coding, template 0, its four AT pixels and two bytes of data.
+    let data = [
+        &[0, 0, 0, 0, 48, 0, 1, 0, 0, 0, 19][..],
+        side,
+        &[0; 11],
+        &[0, 0, 0, 1, 38, 0, 1, 0, 0, 0, 28],
+        side,
+        &[0; 10],
+        &[3, 0xFF, 0xFD, 0xFF, 2, 0xFE, 0xFE, 0xFE, 0xFF, 0xAC],
+    ]
+    .concat();
+    let image = |entries: &str| {
+        let shared = "/Type /XObject /Subtype /Image /Width 5104 /Height 6600 /BitsPerComponent 1 /Filter /JBIG2Decode";
+        pdf::stream(&format!("{shared} {entries}"), &data)
+    };
+    renders(
+        "/XObject << /I 5 0 R >>",
+        "612 0 0 792 0 0 cm /I Do",
+        vec![
+            image("/ColorSpace /DeviceGray /Mask 6 0 R"),
+            image("/ImageMask true"),
+        ],
+        84,
+    )
+}
+
+/// A page of 8 fax images whose mask is a damaged object renders under the default limits (ISO 32000-2:2020, 7.4.6,
+/// 8.9.6.3).
+///
+/// Of 8000 x 8000 pixels, more decoded than is kept, at 150 pixels an inch: smaller bands would decode them more often
+/// than the work left allows.
+///
+/// # Errors
+///
+/// If a call fails.
+#[cfg(feature = "rendering")]
+#[test]
+fn a_page_of_fax_images_with_a_damaged_mask_renders() -> Outcome {
+    // Nothing but its end (ITU-T T.6, 2.4.1.1).
+    let image = |_index: u8| {
+        pdf::stream(
+            "/Type /XObject /Subtype /Image /Width 8000 /Height 8000 /ColorSpace /DeviceGray /BitsPerComponent 1 \
+             /Filter /CCITTFaxDecode /DecodeParms << /K -1 /Columns 8000 >> /Mask 5 0 R",
+            &[0, 0x10, 0x01],
+        )
+    };
+    let mut objects = vec![b"<< /A ] >>".to_vec()];
+    objects.extend((0..8).map(image));
+    renders_as(
+        false,
+        "/XObject << /A 6 0 R /B 7 0 R /C 8 0 R /D 9 0 R /E 10 0 R /F 11 0 R /G 12 0 R /H 13 0 R >>",
+        "612 0 0 792 0 0 cm /A Do /B Do /C Do /D Do /E Do /F Do /G Do /H Do",
+        objects,
+        150,
+    )
+}
+
+/// A page of text whose glyphs' outlines are read again in each band renders under the default limits (ISO 32000-2:2020,
+/// 9.9).
+///
+/// At 200 pixels an inch, off the page: 61 empty glyphs of about 65,000 steps (Adobe TN 5177, 4), shown in 35 rounds
+/// between larger ones, 30 of 1,056 curves and 2 of 10,230, so that a cache of outlines keeps them from round to round
+/// while the page is first read but not after.
+///
+/// # Errors
+///
+/// If a call fails.
+#[cfg(feature = "rendering")]
+#[test]
+fn a_page_of_glyphs_read_again_in_each_band_renders() -> Outcome {
+    // From 0 0 rmoveto, hvcurveto of 48 zeros, 12 curves, then endchar.
+    let curves = |dozens: usize| {
+        let dozen = [&[139; 48][..], &[31]].concat();
+        [&[139, 139, 21], dozen.repeat(dozens).as_slice(), &[14]].concat()
+    };
+    // Glyph 0, those that call subroutine 0, the larger ones.
+    let mut glyphs = vec![vec![14]];
+    glyphs.extend(vec![vec![32, 29, 14]; 61]);
+    glyphs.extend(vec![curves(88); 30]);
+    glyphs.extend(vec![curves(853); 2]);
+    // 24 hints of 0 0 hstem, 1,330 times, then return.
+    let steps = [[&[139; 48][..], &[1]].concat().repeat(1330), vec![11]].concat();
+    // The header, the Name INDEX, the Top DICT's, the String INDEX, the subroutines and the charstrings, at the
+    // offset the Top DICT gives (Adobe TN 5176, 2, 5 to 9 and 16).
+    let (names, strings) = (index(&[b"A".to_vec()]), index(&[]));
+    let subroutines = index(&[steps]);
+    let top = |offset: usize| index(&[[&[29][..], &four(offset), &[17]].concat()]);
+    let before = [&[1, 0, 4, 4][..], &names].concat();
+    let after = [strings, subroutines].concat();
+    let offset = [before.len(), top(0).len(), after.len()].iter().sum();
+    let program = [before, top(offset), after, index(&glyphs)].concat();
+    let codes = |numbers: &[u8]| {
+        numbers
+            .iter()
+            .fold(String::new(), |all, glyph| format!("{all}{glyph:04x}"))
+    };
+    let empty = codes(&(1..=61).collect::<Vec<u8>>());
+    let mut large = (62_u8..92).cycle();
+    let mut next = |count: usize| codes(&large.by_ref().take(count).collect::<Vec<u8>>());
+    let mut shown = next(10);
+    let mut last = next(2);
+    shown.push_str(&last);
+    for _ in 0..34_u8 {
+        shown.extend([empty.as_str(), &next(4), &last, &next(4)]);
+        last = next(2);
+        shown.push_str(&last);
+    }
+    shown.extend([empty.as_str(), "005c005d"]);
+    renders(
+        "/Font << /F 5 0 R >>",
+        &format!("0 0 1 1 re W n BT /F 1 Tf 9000 9000 Td <{shown}> Tj ET"),
+        vec![
+            b"<< /Type /Font /Subtype /Type0 /BaseFont /A /Encoding /Identity-H /DescendantFonts [6 0 R] >>".to_vec(),
+            b"<< /Type /Font /Subtype /CIDFontType0 /BaseFont /A /DW 0 /FontDescriptor 7 0 R \
+              /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> >>"
+                .to_vec(),
+            b"<< /Type /FontDescriptor /FontName /A /Flags 4 /FontBBox [0 0 1 1] /ItalicAngle 0 /Ascent 1 /Descent 0 \
+              /CapHeight 1 /StemV 1 /FontFile3 8 0 R >>"
+                .to_vec(),
+            pdf::stream("/Subtype /CIDFontType0C", &program),
+        ],
+        200,
+    )
+}
+
+/// A page filled 80 times with a gradient whose colours each take 300 operators renders at 72 pixels an inch under the
+/// default limits (ISO 32000-2:2020, 7.10.5, 8.7.4.5.3).
+///
+/// # Errors
+///
+/// If a call fails.
+#[cfg(feature = "rendering")]
+#[test]
+fn a_page_of_many_heavy_gradients_renders() -> Outcome {
+    let shading =
+        "<< /ShadingType 2 /ColorSpace /DeviceGray /Coords [0 0 612 0] /Function 6 0 R >>";
+    let function = pdf::stream(
+        "/FunctionType 4 /Domain [0 1] /Range [0 1]",
+        format!("{{ {}}}", "dup mul sqrt ".repeat(100)).as_bytes(),
+    );
+    renders(
+        "/Shading << /S 5 0 R >>",
+        &"/S sh\n".repeat(80),
+        vec![shading.as_bytes().to_vec(), function],
+        72,
+    )
+}
+
+/// A page of 36 images that each band decodes again renders under the default limits (ISO 32000-2:2020, 8.9.5).
+///
+/// Of 1000 x 1000 pixels, at 300 pixels an inch: smaller bands would repeat more than the work left.
+///
+/// # Errors
+///
+/// If a call fails.
+#[cfg(feature = "rendering")]
+#[test]
+fn a_page_of_many_images_decoded_in_each_band_renders() -> Outcome {
+    let image = pdf::stream(
+        "/Type /XObject /Subtype /Image /Width 1000 /Height 1000 /ColorSpace /DeviceRGB /BitsPerComponent 8",
+        &[1, 2, 3].repeat(1_000_000),
+    );
+    renders(
+        "/XObject << /I 5 0 R >>",
+        &"q 20 0 0 700 0 0 cm /I Do Q 1 0 0 1 0 1 cm\n".repeat(36),
+        vec![image],
+        300,
+    )
+}
+
+/// A page of three tiling patterns, each cell of 240 points painted 395 times, renders at 100 pixels an inch under the
+/// default limits (ISO 32000-2:2020, 8.7.3).
+///
+/// # Errors
+///
+/// If a call fails.
+#[cfg(feature = "rendering")]
+#[test]
+fn a_page_of_three_heavy_tiling_patterns_renders() -> Outcome {
+    let pattern = pdf::stream(
+        "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 240 240] /XStep 240 /YStep 240 \
+         /Resources << >>",
+        "0 0 240 240 re f\n".repeat(395).as_bytes(),
+    );
+    renders(
+        "/Pattern << /A 5 0 R /B 6 0 R /C 7 0 R >>",
+        "/Pattern cs /A scn 0 0 204 792 re f /B scn 204 0 204 792 re f /C scn 408 0 204 792 re f",
+        vec![pattern; 3],
+        100,
+    )
+}
+
 /// A page scaled by 2 renders at 72 pixels an inch as the original at 144: 400 x 200 pixels, the square at 40..140
 /// across and 60..160 down, drawn through the handle that scaled it.
 ///
@@ -410,6 +613,31 @@ fn density(file: &[u8]) -> Result<Option<(u64, u64)>, Box<dyn Error>> {
         rest = tail.get(size.saturating_add(4)..).ok_or("a short chunk")?;
     }
     Ok(None)
+}
+
+/// The low four bytes of `value`, the highest first.
+#[cfg(feature = "rendering")]
+fn four(value: usize) -> [u8; 4] {
+    [24_u32, 16, 8, 0].map(|shift| u8::try_from((value >> shift) & 0xFF).unwrap_or_default())
+}
+
+/// The INDEX of `items`, its offsets of four bytes (Adobe TN 5176, 5).
+#[cfg(feature = "rendering")]
+fn index(items: &[Vec<u8>]) -> Vec<u8> {
+    let [_, _, high, low] = four(items.len());
+    let mut found = vec![high, low];
+    if items.is_empty() {
+        return found;
+    }
+    found.push(4);
+    let mut offset = 1_usize;
+    found.extend(four(offset));
+    for item in items {
+        offset = offset.saturating_add(item.len());
+        found.extend(four(offset));
+    }
+    found.extend(items.concat());
+    found
 }
 
 /// The number `bytes` give, most significant first.
@@ -783,6 +1011,51 @@ fn rendered(shown: &Page, options: &RenderOptions) -> Result<Vec<u8>, PdfError> 
     let sink = Sink::in_memory(&MemorySinkOptions::default())?;
     shown.render(&sink, None, options)?;
     sink.take_bytes()
+}
+
+/// Renders strictly, under the default limits, a page of 612 x 792 points of `content` with `resources`, `objects`
+/// numbered from 5 (ISO 32000-2:2020, 7.5).
+///
+/// # Errors
+///
+/// If opening or rendering fails.
+#[cfg(feature = "rendering")]
+fn renders(resources: &str, content: &str, objects: Vec<Vec<u8>>, resolution: u32) -> Outcome {
+    renders_as(true, resources, content, objects, resolution)
+}
+
+/// As [`renders`], strictly where `strict`.
+///
+/// # Errors
+///
+/// If opening or rendering fails.
+#[cfg(feature = "rendering")]
+fn renders_as(
+    strict: bool,
+    resources: &str,
+    content: &str,
+    objects: Vec<Vec<u8>>,
+    resolution: u32,
+) -> Outcome {
+    let mut all = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << {resources} >> /Contents 4 0 R >>"
+        )
+        .into_bytes(),
+        pdf::stream("", content.as_bytes()),
+    ];
+    all.extend(objects);
+    let mut bytes = BytesSourceOptions::default();
+    bytes.bytes = Arc::new(pdf::file("1.7", " \n", &all));
+    let mut open = OpenOptions::default();
+    open.strict = strict;
+    let document = Document::open(&Source::from_bytes(&bytes)?, None, &open)?;
+    let mut options = RenderOptions::default();
+    options.resolution = Some(resolution);
+    let _png: Vec<u8> = rendered(&document.page(&PageOptions::default())?, &options)?;
+    Ok(())
 }
 
 /// The marker segments of a JPEG, those after a scan included, up to a closing EOI (ITU-T T.81, B.1.1).
