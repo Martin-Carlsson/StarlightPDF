@@ -3,6 +3,9 @@ engineStrict: true
 ignoreScripts: true
 minimumReleaseAge: 1440
 minimumReleaseAgeStrict: true
+# miniflare pins a version with advisories.
+overrides:
+  ws@8.23.1: 8.23.4
 strictDepBuilds: true
 strictPeerDependencies: true
 trustPolicy: no-downgrade
