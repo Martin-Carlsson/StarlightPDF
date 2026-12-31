@@ -1,6 +1,10 @@
 # Runs on: linux macos windows
-"""Lints, documents, installs and tests the Python binding."""
+"""Lints, documents, installs and tests the Python binding.
 
+Given STARLIGHTPDF_WHEEL, the path of a wheel CI built, it installs that one instead.
+"""
+
+import os
 import tempfile
 from pathlib import Path
 
@@ -19,7 +23,8 @@ lib.run(
 )
 with tempfile.TemporaryDirectory() as tmp:
     venv = lib.venv(Path(tmp, "venv"))
-    lib.run("python3 -m pip install --no-index ./bindings/python", python=venv)
+    wheel = os.environ.get("STARLIGHTPDF_WHEEL") or "./bindings/python"
+    lib.run("python3 -m pip install --no-index", wheel, python=venv)
     lib.run(
         "python3 -W error -X dev -bb ci/unit.py -s bindings/python/tests", python=venv
     )
