@@ -301,6 +301,37 @@ fn a_jbig2_scan_under_a_mask_of_its_size_renders() -> Outcome {
     )
 }
 
+/// A page of 8 fax images whose mask is a damaged object renders under the default limits (ISO 32000-2:2020, 7.4.6,
+/// 8.9.6.3).
+///
+/// Of 8000 x 8000 pixels, more decoded than is kept, at 150 pixels an inch: smaller bands would decode them more often
+/// than the work left allows.
+///
+/// # Errors
+///
+/// If a call fails.
+#[cfg(feature = "rendering")]
+#[test]
+fn a_page_of_fax_images_with_a_damaged_mask_renders() -> Outcome {
+    // Nothing but its end (ITU-T T.6, 2.4.1.1).
+    let image = |_index: u8| {
+        pdf::stream(
+            "/Type /XObject /Subtype /Image /Width 8000 /Height 8000 /ColorSpace /DeviceGray /BitsPerComponent 1 \
+             /Filter /CCITTFaxDecode /DecodeParms << /K -1 /Columns 8000 >> /Mask 5 0 R",
+            &[0, 0x10, 0x01],
+        )
+    };
+    let mut objects = vec![b"<< /A ] >>".to_vec()];
+    objects.extend((0..8).map(image));
+    renders_as(
+        false,
+        "/XObject << /A 6 0 R /B 7 0 R /C 8 0 R /D 9 0 R /E 10 0 R /F 11 0 R /G 12 0 R /H 13 0 R >>",
+        "612 0 0 792 0 0 cm /A Do /B Do /C Do /D Do /E Do /F Do /G Do /H Do",
+        objects,
+        150,
+    )
+}
+
 /// A page of text whose glyphs' outlines are read again in each band renders under the default limits (ISO 32000-2:2020,
 /// 9.9).
 ///
@@ -990,6 +1021,22 @@ fn rendered(shown: &Page, options: &RenderOptions) -> Result<Vec<u8>, PdfError> 
 /// If opening or rendering fails.
 #[cfg(feature = "rendering")]
 fn renders(resources: &str, content: &str, objects: Vec<Vec<u8>>, resolution: u32) -> Outcome {
+    renders_as(true, resources, content, objects, resolution)
+}
+
+/// As [`renders`], strictly where `strict`.
+///
+/// # Errors
+///
+/// If opening or rendering fails.
+#[cfg(feature = "rendering")]
+fn renders_as(
+    strict: bool,
+    resources: &str,
+    content: &str,
+    objects: Vec<Vec<u8>>,
+    resolution: u32,
+) -> Outcome {
     let mut all = vec![
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
@@ -1003,7 +1050,7 @@ fn renders(resources: &str, content: &str, objects: Vec<Vec<u8>>, resolution: u3
     let mut bytes = BytesSourceOptions::default();
     bytes.bytes = Arc::new(pdf::file("1.7", " \n", &all));
     let mut open = OpenOptions::default();
-    open.strict = true;
+    open.strict = strict;
     let document = Document::open(&Source::from_bytes(&bytes)?, None, &open)?;
     let mut options = RenderOptions::default();
     options.resolution = Some(resolution);

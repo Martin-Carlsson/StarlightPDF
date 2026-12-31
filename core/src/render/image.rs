@@ -732,7 +732,12 @@ pub(crate) fn draw(run: &mut Run<'_, '_>, image: &Resolved) -> Result<(), PdfErr
     let Some(view) = View::new(run) else {
         return Ok(());
     };
-    let made = stored(run, &view, image);
+    let mut counted = false;
+    let made = stored(run, &view, image, &mut counted);
+    // However it ended, the bands may decode it again.
+    if !counted {
+        job.planes.uncounted();
+    }
     job.tolerate(made, "8.9.5", UNUSABLE)?
         .flatten()
         .map_or(Ok(()), |raster| raster.paint(run))
@@ -1345,7 +1350,8 @@ fn stages(job: &Job<'_>, owner: &Object, most: u64) -> Result<u64, PdfError> {
     Ok(count)
 }
 
-/// An image `XObject` on the band's pixels.
+/// An image `XObject` on the band's pixels; `counted` once the pass that measures has counted the
+/// most it takes in the bands.
 ///
 /// # Errors
 ///
@@ -1356,6 +1362,7 @@ fn stored(
     run: &mut Run<'_, '_>,
     view: &View,
     image: &Resolved,
+    counted: &mut bool,
 ) -> Result<Option<Raster>, PdfError> {
     let job = run.job;
     let owner = image.value();
@@ -1377,11 +1384,8 @@ fn stored(
         return Ok(None);
     };
     let images = &mut run.caches.images;
-    if job.planes.measuring()
-        && expected(job, view, (image, &header, &drawn), stored_work, images).is_none()
-    {
-        job.planes.uncounted();
-    }
+    *counted = job.planes.measuring()
+        && expected(job, view, (image, &header, &drawn), stored_work, images).is_some();
     rastered(job, view, drawn, Some(&mut images.cursors)).map(Some)
 }
 
