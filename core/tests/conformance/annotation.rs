@@ -13,7 +13,9 @@ use starlightpdf::page::Page;
 use crate::decode::Image;
 use crate::redact::{Area, KINDS, joined, listing, places, rendered, same, shown};
 use crate::render::{is_code, matched, pixels};
-use crate::{Case, Failure, OPEN, decimal, failed, integer, lookup, name, open, parse, round};
+use crate::{
+    Case, Failure, OPEN, decimal, failed, integer, lookup, name, open, parse, policy, round,
+};
 use crate::{save_bytes, source, twice};
 
 /// The keys of an annotation case besides those of open.
@@ -477,7 +479,11 @@ fn strictly(bytes: Vec<u8>, case: &Case) -> Result<Document, PdfError> {
     let mut options = OpenOptions::default();
     options.strict = true;
     options.password.clone_from(&case.password);
-    Document::open(&Source::from_bytes(&given)?, None, &options)
+    Document::open(
+        &Source::from_bytes(&given)?,
+        policy(None)?.as_ref(),
+        &options,
+    )
 }
 
 /// The clauses of `document`'s warnings, `;`-joined, or `none`, after reading every annotation of page `index` and

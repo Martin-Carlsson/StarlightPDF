@@ -9,7 +9,7 @@ import { ROOT } from "./harness.mts";
 const NOT_TAKEN = new Map([
   ["OpenOptions", ["private_key"]],
   ["ReadAtSourceOptions", ["forward_only"]],
-  ["ResourcePolicyOptions", ["cache_limit", "concurrency", "temporary_directory", "temporary_quota", "work_limit"]],
+  ["ResourcePolicyOptions", ["concurrency", "temporary_directory", "temporary_quota", "work_limit"]],
   ["SplitOptions", ["level", "max_bytes"]],
 ]);
 

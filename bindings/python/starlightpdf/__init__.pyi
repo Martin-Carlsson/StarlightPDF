@@ -272,6 +272,7 @@ class ResourcePolicy:
     def __new__(
         cls,
         *,
+        cache_limit: int | None = None,
         decoded_limit: int | None = None,
         depth_limit: int | None = None,
         memory_budget: int | None = None,

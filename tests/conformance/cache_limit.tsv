@@ -1,0 +1,6 @@
+# operation	arguments	expected
+# 7.5.7, 7.5.8: a limit on what is kept changes no result; the catalog, page tree and page are in one object stream
+object_bytes	tests/corpus/objects/object-stream.pdf	cache_limit=1	id=5 0	[1 (two) /Three]
+object_file	tests/corpus/objects/object-stream.pdf	cache_limit=1	id=5 0	[1 (two) /Three]
+page_id_bytes	tests/corpus/objects/object-stream.pdf	cache_limit=1	index=0	counted	4 0
+page_id_file	tests/corpus/objects/object-stream.pdf	cache_limit=1	index=0	counted	4 0

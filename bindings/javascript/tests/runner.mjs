@@ -37,6 +37,7 @@ import { spans } from "./conformance/text.mjs";
 
 /** Each limit's argument and option name. @type {[string, string][]} */
 const LIMITS = [
+  ["cache_limit", "cacheLimit"],
   ["decoded_limit", "decodedLimit"],
   ["depth_limit", "depthLimit"],
   ["memory_budget", "memoryBudget"],
@@ -789,7 +790,7 @@ const VALUES = new Map(
     ["starts", listOf(upTo(U32), ",", true)],
     ["usage", oneOf(USAGES)],
     ["version", version],
-    ...["decoded_limit", "do", "memory_budget", "object_limit"].map(
+    ...["cache_limit", "decoded_limit", "do", "memory_budget", "object_limit"].map(
       (key) => /** @type {[string, (text: string) => unknown]} */ ([key, integer]),
     ),
     ...["image_quality", "quality"].map((key) => /** @type {[string, (text: string) => unknown]} */ ([key, upTo(U8)])),

@@ -523,6 +523,27 @@ fn page_count_over_alternating_object_streams_reads_linearly() {
     assert_eq!(found.map_err(|error| error.code()), Ok(PAGES), "pages");
 }
 
+/// Counting [`PAGES`] pages in [`STREAMS`] object streams, consecutive `Kids` in different streams, under a
+/// `cache_limit` of 1 succeeds (ISO 32000-2:2020, 7.5.7, 7.7.3.2).
+///
+/// # Panics
+///
+/// If the count fails or is not [`PAGES`].
+#[test]
+fn page_count_over_alternating_object_streams_succeeds_under_a_cache_limit_of_1() {
+    let mut options = ResourcePolicyOptions::default();
+    options.cache_limit = Some(1);
+    let count = ResourcePolicy::new(&options).and_then(|policy| {
+        served_under(
+            pages(PAGES, STREAMS).unwrap_or_default(),
+            Some(&policy),
+            Document::page_count,
+        )
+        .2
+    });
+    assert_eq!(count.map_err(|error| error.code()), Ok(PAGES), "pages");
+}
+
 /// `count` pages, objects 3 on, each named once in the root's `Kids`, page `n` in object stream
 /// `n` modulo `streams`, so consecutive `Kids` are in different streams (ISO 32000-2:2020,
 /// 7.5.7, 7.7.3.2).

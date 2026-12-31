@@ -12,7 +12,7 @@ use crate::normalize::nfkc;
 use crate::overlay::Overlay;
 #[cfg(feature = "rendering")]
 use crate::render;
-use crate::store::{Held, Store};
+use crate::store::{Call, Held, Store};
 use crate::{ErrorCode, PdfError};
 
 /// Work per byte a regular expression's search reads, beside 1 per 256 bytes of its compiled size.
@@ -198,6 +198,8 @@ impl Hits {
     /// [`ErrorCode::CapabilityMissing`] without rendering built in, [`ErrorCode::DocumentClosed`], and for a page as [`Page::blocks`](crate::page::Page::blocks): [`ErrorCode::BudgetExceeded`], [`ErrorCode::InvalidArgument`] for a page the document no longer has, [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`] also past the work limit, whatever the pattern, [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     pub fn next(&self) -> Result<Option<Hit>, PdfError> {
         self.overlay.ensure_open(SEARCH)?;
+        // One for every page searched.
+        let _call = Call::default();
         let mut search = self.search.lock().unwrap_or_else(PoisonError::into_inner);
         loop {
             if let Some(hit) = search.found.hits.pop_front() {

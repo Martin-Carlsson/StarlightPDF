@@ -7,7 +7,6 @@ use starlightpdf::drawing::EditTextOptions;
 use starlightpdf::edit::ApplyRedactionsOptions;
 use starlightpdf::extract::{BlockUnit, BlocksOptions, TextOptions};
 use starlightpdf::input::Source;
-use starlightpdf::limits::ResourcePolicy;
 use starlightpdf::page::Page;
 
 use crate::annotation;
@@ -16,7 +15,8 @@ use crate::redact::{self, Area, DEPTH, content_tokens, contents, is_operator, is
 use crate::render::{self, is_code};
 use crate::{
     Case, Failure, OPEN, Object, blocks, entry, failed, fonts, from_bytes, hex, integer, kid,
-    object_at, open, parse, parse_object, reopen, resolve, save_bytes, search, string_bytes, text,
+    object_at, open, parse, parse_object, policy, reopen, resolve, save_bytes, search,
+    string_bytes, text,
 };
 
 /// The subset tag of the corpus files' own fonts, which a read leaves as it is.
@@ -458,12 +458,7 @@ struct Sequence {
 pub(crate) fn begun(relative: &str, request: &Request) -> Result<Document, Failure> {
     let blank = relative == "-";
     let document = if blank {
-        let policy = request
-            .opening
-            .policy
-            .as_ref()
-            .map(ResourcePolicy::new)
-            .transpose()?;
+        let policy = policy(request.opening.policy.as_ref())?;
         let created = Document::create(policy.as_ref(), &CreateOptions::default())?;
         for _ in 0..request.pages.unwrap_or(1) {
             drop(created.insert_blank_page(&request.page)?);

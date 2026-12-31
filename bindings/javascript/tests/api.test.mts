@@ -117,6 +117,17 @@ test("a failing ResourcePolicy.create names ResourcePolicy.create", async () => 
   equal(error.operation, "ResourcePolicy.create");
 });
 
+test("a cacheLimit of 0 fails InvalidArgument", async () => {
+  const { api } = await installed();
+  ok((await api.ResourcePolicy.create({ cacheLimit: 1 })) instanceof api.ResourcePolicy);
+  const error: unknown = await api.ResourcePolicy.create({ cacheLimit: 0 }).then(
+    () => undefined,
+    (reason: unknown) => reason,
+  );
+  ok(error instanceof api.PdfError, String(error));
+  equal(error.code, "InvalidArgument");
+});
+
 test("await using closes a document: later calls on it, its pages and its cursors fail DocumentClosed", async () => {
   const { api } = await installed();
   const [closed, page] = await (async () => {

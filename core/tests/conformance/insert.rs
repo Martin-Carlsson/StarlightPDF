@@ -11,7 +11,7 @@ use starlightpdf::objects::ObjectId;
 use starlightpdf::page::{Boundary, BoundaryOptions};
 
 use crate::{
-    Case, Failure, Object, entry, failed, integer, object_at, reopen, resolve, source,
+    Case, Failure, Object, entry, failed, integer, object_at, policy, reopen, resolve, source,
     stream_bytes, string_bytes, text, tokens, twice,
 };
 
@@ -242,27 +242,28 @@ fn inherited(document: &Document, page: &Object, key: &str) -> Result<Option<Obj
 /// The failure of the first call that fails, or a case failure if the source cannot be read, two
 /// saves differ, a failed insert changed the target or the result cannot be described.
 fn inserted(file: bool, relative: &str, request: &Request) -> Result<String, Failure> {
-    let policy = request
-        .policy
-        .as_ref()
-        .map(ResourcePolicy::new)
-        .transpose()?;
+    let limits = policy(request.policy.as_ref())?;
     let itself = request.from == "itself";
     let mut case = Case::default();
     if itself {
         request.password.clone_into(&mut case.password);
     }
     let target = if relative == "-" {
-        Document::create(policy.as_ref(), &CreateOptions::default())?
+        Document::create(limits.as_ref(), &CreateOptions::default())?
     } else {
-        opened(relative, file, &case.password, policy.as_ref())?
+        opened(relative, file, &case.password, limits.as_ref())?
     };
     let changed = target.has_changes()?;
     let count = target.page_count()?;
     let outcome = if itself {
         target.insert_pages(&target, &request.options)
     } else {
-        let from = opened(&request.from, file, &request.password, None)?;
+        let from = opened(
+            &request.from,
+            file,
+            &request.password,
+            policy(None)?.as_ref(),
+        )?;
         target.insert_pages(&from, &request.options)
     };
     if let Err(error) = outcome {

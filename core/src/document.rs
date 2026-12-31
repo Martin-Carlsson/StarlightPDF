@@ -301,7 +301,7 @@ impl Document {
         #[cfg(not(feature = "rendering"))]
         {
             let _: Option<&dyn Progress> = progress;
-            let objects = self.store.objects(APPLY);
+            let (_call, objects) = self.store.call(APPLY);
             let overlay = &*self.overlay;
             let mut all = if pages.is_none() {
                 Some(part::Leaves::new(objects, overlay)?)
@@ -378,7 +378,7 @@ impl Document {
         /// The operation.
         const CATALOG: &str = "Document::catalog";
         self.overlay.ensure_open(CATALOG)?;
-        let objects = self.store.objects(CATALOG);
+        let (_call, objects) = self.store.call(CATALOG);
         if !self.overlay.is_changed() {
             return objects.catalog();
         }
@@ -491,7 +491,7 @@ impl Document {
         #[cfg(feature = "conversion")]
         {
             let _in_use = sink.take(CONVERT)?;
-            let objects = self.store.objects(CONVERT);
+            let (_call, objects) = self.store.call(CONVERT);
             let title = if format == OutputFormat::Html {
                 self.info(objects)
                     .and_then(|(.., info)| self.overlay.entry(objects, &info, b"Title"))
@@ -767,7 +767,7 @@ impl Document {
         let [width, height] = A4;
         let grid = Grid::new(options, [height, width])
             .ok_or_else(|| PdfError::new(ErrorCode::InvalidArgument, IMPOSE))?;
-        let objects = self.store.objects(IMPOSE);
+        let (_call, objects) = self.store.call(IMPOSE);
         let reading = Reading::new(&self.overlay);
         if !options.allow_loss {
             part::refuse(objects, &self.overlay, (self.part, false))?;
@@ -844,7 +844,7 @@ impl Document {
         /// The operation.
         const INFO: &str = "Document::info_dictionary";
         self.overlay.ensure_open(INFO)?;
-        let objects = self.store.objects(INFO);
+        let (_call, objects) = self.store.call(INFO);
         let info = self.info(objects)?.2;
         let mut values = Vec::new();
         for (key, date) in INFO_KEYS {
@@ -895,7 +895,7 @@ impl Document {
         {
             return Err(invalid());
         }
-        let objects = self.store.objects(INSERT);
+        let (_call, objects) = self.store.call(INSERT);
         let overlay = &*self.overlay;
         let Some(Object::Reference(named)) = overlay.catalog(objects)?.1.take(b"Pages") else {
             return Err(objects.malformed());
@@ -1070,7 +1070,7 @@ impl Document {
         /// The operation.
         const OBJECT: &str = "Document::object";
         self.overlay.ensure_open(OBJECT)?;
-        let objects = self.store.objects(OBJECT);
+        let (_call, objects) = self.store.call(OBJECT);
         let id = options.id;
         let Some((generation, found)) = self.overlay.get(objects, id.number)? else {
             return objects.object(id);
@@ -1171,7 +1171,7 @@ impl Document {
         /// The operation.
         const COUNT: &str = "Document::page_count";
         self.overlay.ensure_open(COUNT)?;
-        let objects = self.store.objects(COUNT);
+        let (_call, objects) = self.store.call(COUNT);
         u32::try_from(page::tree::pages(objects, &self.overlay)?)
             .map_err(|_error| objects.malformed())
     }
@@ -1207,7 +1207,7 @@ impl Document {
         {
             let _in_use = sink.take(signatures::PREPARE)?;
             self.overlay.ensure_open(signatures::PREPARE)?;
-            let objects = self.store.objects(signatures::PREPARE);
+            let (_call, objects) = self.store.call(signatures::PREPARE);
             let refused = self.overlay.redacted() || self.unkept(objects);
             let encrypted = objects.security().is_some() && !self.part;
             // Told no less done than before, by the digest after the write too.
@@ -1374,7 +1374,7 @@ impl Document {
         /// The operation.
         const SAVE: &str = "Document::save";
         let _in_use = sink.take(SAVE)?;
-        let objects = self.store.objects(SAVE);
+        let (_call, objects) = self.store.call(SAVE);
         let encrypted = objects.security().is_some() && !self.part;
         let unkept = self.unkept(objects);
         // Image and colour work and subsetting need the renderer's decoders.
@@ -1564,7 +1564,7 @@ impl Document {
             };
             changes.push((key, bytes.map(Object::String)));
         }
-        let objects = self.store.objects(SET);
+        let (_call, objects) = self.store.call(SET);
         let (mut trailer, id, mut info) = self.info(objects)?;
         for (key, value) in changes {
             info.set(key, value);
@@ -1785,7 +1785,7 @@ impl Document {
         {
             return Err(invalid());
         }
-        let objects = self.store.objects(SPLIT);
+        let (_call, objects) = self.store.call(SPLIT);
         let reading = Reading::new(&self.overlay);
         if !options.allow_loss {
             part::refuse(objects, &self.overlay, (self.part, false))?;
@@ -1841,7 +1841,7 @@ impl Document {
         /// The operation.
         const STREAM_DATA: &str = "Document::stream_data";
         let _in_use = sink.take(STREAM_DATA)?;
-        let objects = self.store.objects(STREAM_DATA);
+        let (_call, objects) = self.store.call(STREAM_DATA);
         let id = options.id;
         let written = match self
             .overlay
@@ -1929,7 +1929,7 @@ impl Document {
         /// The operation.
         const VERSION: &str = "Document::version";
         self.overlay.ensure_open(VERSION)?;
-        let objects = self.store.objects(VERSION);
+        let (_call, objects) = self.store.call(VERSION);
         let header = objects.version();
         // A file without a catalog opens; its header tells.
         let catalog = match self.overlay.catalog(objects) {
@@ -2052,6 +2052,7 @@ impl Documents {
             return Ok(None);
         };
         let source = parts.source.clone();
+        let (_call, objects) = source.store.call("Documents::next");
         let mut part = Part::new((&parts.reading, &source.store), &parts.pages, range)?;
         part.prepare(parts.allow_loss)?;
         let (catalog, next) = (part.catalog()?, part.next());
@@ -2059,7 +2060,6 @@ impl Documents {
         let sparse = u64::from(range.1.saturating_sub(range.0)).saturating_mul(SPARSE)
             < u64::from(parts.pages.count());
         drop(parts);
-        let objects = source.store.objects("Documents::next");
         let info = Object::Dictionary(source.overlay.trailer(objects)?).take(b"Info");
         let held = source.store.hold(0, "Documents::next")?;
         let overlay = Overlay::with_view(Box::new(part), next, held);

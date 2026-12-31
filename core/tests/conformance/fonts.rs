@@ -5,12 +5,12 @@ use alloc::collections::BTreeSet;
 use starlightpdf::document::{CreateOptions, Document};
 use starlightpdf::fonts::{AddFontOptions, Font};
 use starlightpdf::input::Source;
-use starlightpdf::limits::{ResourcePolicy, ResourcePolicyOptions};
+use starlightpdf::limits::ResourcePolicyOptions;
 use starlightpdf::objects::ObjectId;
 use starlightpdf::{ErrorCode, PdfError};
 
 use crate::{
-    Failure, Object, entry, failed, from_bytes, integer, kid, object_at, render, resolve,
+    Failure, Object, entry, failed, from_bytes, integer, kid, object_at, policy, render, resolve,
     set_limit, stream_bytes, text, unhex,
 };
 
@@ -93,8 +93,8 @@ fn added(document: &Document, request: &Request<'_>) -> Result<String, Failure> 
 /// failing otherwise; a library error is returned as its code.
 pub(crate) fn call(relative: &str, args: &[&str], expected: &str) -> Result<String, String> {
     let request = Request::of(relative, args).ok_or("add_font: bad arguments")?;
-    let document = ResourcePolicy::new(&request.policy)
-        .and_then(|policy| Document::create(Some(&policy), &CreateOptions::default()))
+    let document = policy(Some(&request.policy))
+        .and_then(|limits| Document::create(limits.as_ref(), &CreateOptions::default()))
         .map_err(|error| format!("add_font: {} before the font", error.code().name()))?;
     let error = match added(&document, &request) {
         Err(Failure::Case(why)) => return Err(format!("add_font: {why}")),

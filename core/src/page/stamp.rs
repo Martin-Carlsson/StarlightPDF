@@ -156,7 +156,7 @@ pub(crate) fn stamp(
     progress: Option<&dyn Progress>,
     options: &StampOptions,
 ) -> Result<(), PdfError> {
-    let objects = store.objects(STAMP);
+    let (_call, objects) = store.call(STAMP);
     let invalid = || PdfError::new(ErrorCode::InvalidArgument, STAMP);
     let content = Content::new((objects, overlay), image, options)?;
     let [Some(margin), Some(degrees)] = [options.margin, options.degrees].map(fixed) else {

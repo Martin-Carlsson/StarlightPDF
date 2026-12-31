@@ -6,11 +6,11 @@ use std::collections::HashMap;
 use starlightpdf::PdfError;
 use starlightpdf::arrange::InsertPagesOptions;
 use starlightpdf::document::{CloseOptions, CreateOptions, Document, PageOptions, SaveOptions};
-use starlightpdf::limits::ResourcePolicy;
 use starlightpdf::navigation::{AddBookmarkOptions, Bookmark, BookmarkInfo};
 
 use crate::{
-    Case, Failure, Object, entry, failed, integer, number, open, reopen, resolve, source, twice,
+    Case, Failure, Object, entry, failed, integer, number, open, policy, reopen, resolve, source,
+    twice,
 };
 
 /// The calls `closed=` names.
@@ -259,12 +259,7 @@ fn parsed(args: &[&str]) -> Option<Request> {
 /// add changed `has_changes`.
 fn performed(file: bool, relative: &str, request: &Request) -> Result<String, Failure> {
     let mut document = if relative == "-" {
-        let policy = request
-            .case
-            .policy
-            .as_ref()
-            .map(ResourcePolicy::new)
-            .transpose()?;
+        let policy = policy(request.case.policy.as_ref())?;
         Document::create(policy.as_ref(), &CreateOptions::default())?
     } else {
         open(
