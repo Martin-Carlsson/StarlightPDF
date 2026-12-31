@@ -160,6 +160,9 @@ pub(crate) struct Bounds {
     /// counts its room, [`CACHES`] more in all, as a render's job keeps. A render's are
     /// [`CONTAINER`] and [`CONTAINERS`].
     pub kept: Option<usize>,
+    /// The most bytes an object read took.
+    #[cfg(feature = "rendering")]
+    pub largest: Cell<u64>,
     /// Whether a [`Leads`] gives back what [`Self::ends`] holds, which is then charged to the
     /// memory budget.
     #[cfg(feature = "rendering")]
@@ -326,7 +329,7 @@ pub(crate) struct Decoded {
     decoders: usize,
     /// The object streams evicted, at most [`LAZY`]: a save does not keep them again.
     evicted: BTreeSet<u32>,
-    /// How often an object stream was given up with a decoder held: lists of them purge when it
+    /// How often an object stream was given up or not kept: lists of decoders held purge when it
     /// moved.
     given_up: u64,
     /// The object streams not kept, too long or damaged, whose members are read as outside
@@ -345,10 +348,9 @@ pub(crate) struct Decoded {
 impl Decoded {
     /// Gives up the object streams kept.
     fn clear(&mut self) {
-        let resumed = self.streams.values().filter(|found| found.resumed).count();
         self.given_up = self
             .given_up
-            .saturating_add(u64::try_from(resumed).unwrap_or(u64::MAX));
+            .saturating_add(u64::try_from(self.streams.len()).unwrap_or(u64::MAX));
         self.streams.clear();
         self.order.clear();
         self.bytes = self.decoders.saturating_mul(DECODER);
@@ -399,7 +401,7 @@ impl Decoded {
     fn gone(&mut self, gone: &Container) {
         let held = if gone.resumed { DECODER } else { 0 };
         self.bytes = self.bytes.saturating_sub(gone.bytes().saturating_sub(held));
-        self.given_up = self.given_up.saturating_add(u64::from(gone.resumed));
+        self.given_up = self.given_up.saturating_add(1);
     }
 
     /// Object stream `number`, where kept as `data` with a decoder held.
@@ -415,6 +417,7 @@ impl Decoded {
             self.lazy.clear();
         }
         let _new = self.lazy.insert(number);
+        self.given_up = self.given_up.saturating_add(1);
     }
 
     /// Gives up the object streams kept and those read as outside renders, when the store was
@@ -983,6 +986,7 @@ impl<'store> Objects<'store> {
                 let mut kept = bounds.containers.borrow_mut();
                 if kept.starved.insert(number) {
                     kept.crowded = true;
+                    kept.given_up = kept.given_up.saturating_add(1);
                 } else {
                     kept.not_kept(number);
                 }
@@ -1684,6 +1688,11 @@ impl<'store> Objects<'store> {
             .checked_sub(bytes)
             .ok_or_else(|| PdfError::new(ErrorCode::LimitExceeded, self.operation))?;
         bounds.held.set(left);
+        #[cfg(feature = "rendering")]
+        {
+            let taken = share(self.decoded_limit(), bounds.room.get()).saturating_sub(left);
+            bounds.largest.set(bounds.largest.get().max(taken));
+        }
         Ok(())
     }
 
@@ -3714,6 +3723,16 @@ impl<'store> Objects<'store> {
         if let Some(bounds) = self.bounds {
             bounds.room.set(Some(room));
         }
+    }
+
+    /// Whether every object stream read is kept, and every object read fits in the least room reads
+    /// are told of, so that reading them again gives none up.
+    #[cfg(feature = "rendering")]
+    pub(crate) fn settled(self) -> bool {
+        self.bounds.is_some_and(|bounds| {
+            bounds.containers.borrow().given_up == 0
+                && bounds.largest.get() <= share(self.decoded_limit(), Some(CACHES))
+        })
     }
 
     /// One more than the highest object number the cross-reference sections declare or the

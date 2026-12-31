@@ -107,26 +107,24 @@ impl<T> Drop for Plane<T> {
 pub(crate) struct Planes {
     /// The bytes now and at most.
     count: Rc<Cell<(u64, u64)>>,
-    /// The work that is taken again in each band, times the rows it is over.
-    crossed: Rc<Cell<u64>>,
     /// Whether planes only count.
     measure: bool,
+    /// The most work the bands may take beside what measuring takes: once, and once a band times the
+    /// rows it is over; `u64::MAX` where not known.
+    most: Rc<Cell<(u64, u64)>>,
     /// The operation that renders, which errors name.
     operation: &'static str,
 }
 
 impl Planes {
-    /// Counts what takes about `units` of work again in each band it crosses, over `rows`: a path's
-    /// segment its columns, an image whose decoder is not kept its bytes.
-    pub(crate) fn cross(&self, units: u64, rows: u64) {
-        let more = units.saturating_mul(rows);
-        self.crossed.set(self.crossed.get().saturating_add(more));
-    }
-
-    /// The work that what [`Self::cross`] counted takes again, times its rows; the most a `u64` holds
-    /// where some is [`Self::uncounted`].
-    pub(crate) fn crossed(&self) -> u64 {
-        self.crossed.get()
+    /// Counts `units` that each band on some of `rows` rows takes again.
+    pub(crate) fn again(&self, units: u64, rows: u64) {
+        let (once, crossed) = self.most.get();
+        // At most `rows` / n + 2 bands of n rows meet them.
+        self.most.set((
+            once.saturating_add(units.saturating_mul(2)),
+            crossed.saturating_add(units.saturating_mul(rows)),
+        ));
     }
 
     /// Counts `size` until the plane is dropped.
@@ -145,10 +143,16 @@ impl Planes {
     pub(crate) fn new(measure: bool, operation: &'static str) -> Self {
         Self {
             count: Rc::new(Cell::new((0, 0))),
-            crossed: Rc::new(Cell::new(0)),
             measure,
+            most: Rc::new(Cell::new((0, 0))),
             operation,
         }
+    }
+
+    /// Counts `units` that the bands take once in all.
+    pub(crate) fn once(&self, units: u64) {
+        let (once, crossed) = self.most.get();
+        self.most.set((once.saturating_add(units), crossed));
     }
 
     /// The operation that renders.
@@ -161,9 +165,16 @@ impl Planes {
         self.count.get().1
     }
 
-    /// Notes that bands take work again that is not counted.
+    /// The most that bands of `rows` rows take beside what measuring took: once in all, and again
+    /// from band to band.
+    pub(crate) fn repeated(&self, rows: u64) -> (u64, u64) {
+        let (once, crossed) = self.most.get();
+        (once, crossed.div_ceil(rows.max(1)))
+    }
+
+    /// Notes work of the bands that is not counted, as that of making again what a cache dropped.
     pub(crate) fn uncounted(&self) {
-        self.crossed.set(u64::MAX);
+        self.most.set((u64::MAX, u64::MAX));
     }
 }
 

@@ -151,6 +151,40 @@ impl Placed {
         self.bounds
     }
 
+    /// The most that sampling an upright image of `size` over `area` takes, a texel taking `each`:
+    /// once in all, again in each band, and how often a band ends within rows of texels read at once.
+    pub(super) fn most(&self, area: Area, size: [u32; 2], each: u64) -> [u64; 3] {
+        let ([first, second], [width, height]) = (self.axes, size);
+        let (horizontal, vertical) = (
+            Scale::new(self, first, width, 1),
+            Scale::new(self, second, height, 1),
+        );
+        let count = |scale: &Scale, axis| {
+            let (low, last) = scale.reached(axis, area);
+            last.abs_diff(low).saturating_add(1)
+        };
+        let columns = count(&horizontal, first);
+        let read = columns
+            .saturating_mul(horizontal.length().saturating_add(1))
+            .saturating_add(1);
+        let row = read
+            .saturating_mul(each)
+            .saturating_add(read >> 3_u32)
+            .saturating_add(columns.saturating_mul(SUM_WORK));
+        let line = vertical
+            .length()
+            .saturating_add(1)
+            .saturating_mul(row)
+            .saturating_add(VISIT_WORK)
+            .saturating_add(1);
+        let cut = if vertical.single() {
+            0
+        } else {
+            area.work(0, 1).saturating_sub(count(&vertical, second))
+        };
+        [area.work(0, line), columns, cut]
+    }
+
     /// The unit square under `matrix`; `None` where that is singular. An upright one thinner
     /// than a pixel keeps one.
     pub(super) fn new(matrix: &Matrix) -> Option<Self> {

@@ -1,7 +1,6 @@
 //! Decoders kept open across bands and images held decoded (ISO 32000-2:2020, 7.4, 8.9.5).
 
 use alloc::rc::Rc;
-use core::cell::Cell;
 use core::ops::Range;
 
 use crate::objects::ObjectId;
@@ -187,8 +186,8 @@ impl<'data> Cursor<'data> {
 /// The decoders kept open, and the swaths held of turned images.
 #[derive(Default)]
 pub(super) struct Cursors<'doc> {
-    /// The bytes the decoders of the upright images drawn hold, as the pass that measures met them.
-    met: u64,
+    /// The bytes of the decoders the pass that measures met, and their images.
+    met: (u64, Vec<ObjectId>),
     /// The decoders, the least recent first.
     open: Yielding<Vec<Kept<'doc>>>,
     /// The swaths, the least recent first.
@@ -204,14 +203,6 @@ impl<'doc> Cursors<'doc> {
         self.swaths.retain(|swath| swath.until > top);
     }
 
-    /// Counts the decoder of `source`, which the pass that measures meets: whether those met may be
-    /// too many to be kept open, so that they start again in each band.
-    pub(super) fn crowd(&mut self, source: &Source<'_>) -> bool {
-        let size = source.fresh.as_ref().and_then(|cursor| cursor.size);
-        self.met = self.met.saturating_add(size.unwrap_or(0));
-        self.met > CURSORS
-    }
-
     /// The bytes the decoders kept open hold.
     fn decoders(&self) -> u64 {
         self.open
@@ -221,9 +212,9 @@ impl<'doc> Cursors<'doc> {
             .fold(0, u64::saturating_add)
     }
 
-    /// Counts a turned image of `whole` decoded bytes, which the pass that measures meets.
-    pub(super) const fn expect(&mut self, whole: u64) {
-        self.turned = self.turned.saturating_add(whole);
+    /// Counts a turned image of `layout`, which the pass that measures meets.
+    pub(super) fn expect(&mut self, layout: &Layout) {
+        self.turned = self.turned.saturating_add(layout.whole());
     }
 
     /// Holds of what `from` gives the texels of `window`, for the page rows above `until`.
@@ -266,9 +257,16 @@ impl<'doc> Cursors<'doc> {
         Ok(made)
     }
 
-    /// Whether the pass that measures met a turned image.
-    pub(super) const fn is_turned(&self) -> bool {
-        self.turned > 0
+    /// Counts the decoder of the upright image `id`, which the pass that measures meets: whether the
+    /// bands keep it open.
+    pub(super) fn keeps(&mut self, id: ObjectId, size: u64) -> bool {
+        let (ref mut held, ref mut met) = self.met;
+        *held = held.saturating_add(size);
+        if *held > CURSORS || met.contains(&id) {
+            return false;
+        }
+        met.push(id);
+        true
     }
 
     /// The layout of the stream `id`, where a decoder of it is open or a swath is held.
@@ -457,21 +455,9 @@ pub(super) struct Decoding {
 pub(super) struct Decodings {
     /// Them, the least recent first.
     held: Yielding<Vec<Decoding>>,
-    /// The bytes of those the pass that measures met.
-    met: Cell<u64>,
 }
 
 impl Decodings {
-    /// Counts an image that decodes to `most` bytes, which the pass that measures meets: whether
-    /// those met may be too many to be held, so that each band decodes them again.
-    pub(super) fn crowd(&self, most: u64) -> bool {
-        let before = self.met.get();
-        let total = before.saturating_add(most).saturating_add(STAGE);
-        self.met.set(total);
-        // One alone is held whatever its size.
-        before > 0 && total > DECODED
-    }
-
     /// What is held of the image `key`.
     pub(super) fn get(&self, key: Key) -> Option<Decoding> {
         let mut held = self.held.entries_mut();
@@ -815,6 +801,11 @@ impl<'data> Source<'data> {
     /// The stream's object.
     pub(super) fn id(&self) -> Option<ObjectId> {
         self.stream.as_ref()?.0.id()
+    }
+
+    /// The bytes its decoder, just begun, holds while kept open.
+    pub(super) fn kept(&self) -> Option<u64> {
+        self.fresh.as_ref()?.size
     }
 
     /// The decoder to read from row `first` on: one kept, else one at the start.

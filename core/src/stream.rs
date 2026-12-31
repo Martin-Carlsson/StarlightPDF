@@ -23,6 +23,11 @@ use crate::{ErrorCode, PdfError};
 /// Filters one stream may chain.
 pub(crate) const FILTERS: usize = 16;
 
+/// The most work a byte of deflated data takes, that of what it inflates to aside: a block may take
+/// 10 bits (RFC 1951, 3.2.6).
+#[cfg(feature = "rendering")]
+const INFLATE_WORK: u64 = 207;
+
 /// Bytes discarded or read at a time.
 const STEP: usize = 4096;
 
@@ -160,6 +165,9 @@ pub(crate) struct Opened<'store> {
     pub held: u64,
     /// The image filter left and its parameters.
     pub image: Option<(Vec<u8>, Object)>,
+    /// The most work reading its stored data takes, beside what a byte of `data` does; `None` where
+    /// not known.
+    pub most: Option<u64>,
 }
 
 /// A filter's integer parameter by key, or the default given.
@@ -601,8 +609,17 @@ pub(crate) fn opened<'store>(
         Data::Produced(ref producer) => producer.held(),
         Data::Bytes(_) | Data::Stored(_) => 0,
     };
-    let stored = as_stored(store, &data)?;
+    let (stored, length) = if let Data::Stored(id) = data {
+        let (stored, length, _) = stored_data(store, id)?.ok_or_else(|| store.malformed())?;
+        (stored, length.filter(|_| store.security().is_none()))
+    } else {
+        (as_stored(store, &data)?, None)
+    };
     let mut found = undone(store, overlay, &entries, (stored, number))?;
+    found.most = found.most.zip(length).map(|(each, bytes)| {
+        // A unit in 4 bytes and 32 a read, which the first and the last add.
+        bytes.saturating_mul(each).saturating_add(0x200)
+    });
     found.held = found.held.saturating_add(held);
     Ok(found)
 }
@@ -871,9 +888,19 @@ pub(crate) fn undone<'data>(
 ) -> Result<Opened<'data>, PdfError> {
     let mut listed = filters(store, overlay, entries)?;
     let image = image_filter(store, &mut listed)?;
+    let most = match *listed.as_slice() {
+        [] => Some(1),
+        [(ref name, _)] if name == b"FlateDecode" => Some(INFLATE_WORK),
+        _ => None,
+    };
     // What its predictors' rows hold counts while it is read.
     let (data, held) = staged(store, overlay, limited(store, stored), listed, number)?;
-    Ok(Opened { data, held, image })
+    Ok(Opened {
+        data,
+        held,
+        image,
+        most,
+    })
 }
 
 /// Writes the data of stream `id` to `sink`, decoded when `decode`; a missing object or one that

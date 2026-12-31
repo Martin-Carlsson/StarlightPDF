@@ -301,6 +301,74 @@ fn a_jbig2_scan_under_a_mask_of_its_size_renders() -> Outcome {
     )
 }
 
+/// A page of text whose glyphs' outlines are read again in each band renders under the default limits (ISO 32000-2:2020,
+/// 9.9).
+///
+/// At 200 pixels an inch, off the page: 61 empty glyphs of about 65,000 steps (Adobe TN 5177, 4), shown in 35 rounds
+/// between larger ones, 30 of 1,056 curves and 2 of 10,230, so that a cache of outlines keeps them from round to round
+/// while the page is first read but not after.
+///
+/// # Errors
+///
+/// If a call fails.
+#[cfg(feature = "rendering")]
+#[test]
+fn a_page_of_glyphs_read_again_in_each_band_renders() -> Outcome {
+    // From 0 0 rmoveto, hvcurveto of 48 zeros, 12 curves, then endchar.
+    let curves = |dozens: usize| {
+        let dozen = [&[139; 48][..], &[31]].concat();
+        [&[139, 139, 21], dozen.repeat(dozens).as_slice(), &[14]].concat()
+    };
+    // Glyph 0, those that call subroutine 0, the larger ones.
+    let mut glyphs = vec![vec![14]];
+    glyphs.extend(vec![vec![32, 29, 14]; 61]);
+    glyphs.extend(vec![curves(88); 30]);
+    glyphs.extend(vec![curves(853); 2]);
+    // 24 hints of 0 0 hstem, 1,330 times, then return.
+    let steps = [[&[139; 48][..], &[1]].concat().repeat(1330), vec![11]].concat();
+    // The header, the Name INDEX, the Top DICT's, the String INDEX, the subroutines and the charstrings, at the
+    // offset the Top DICT gives (Adobe TN 5176, 2, 5 to 9 and 16).
+    let (names, strings) = (index(&[b"A".to_vec()]), index(&[]));
+    let subroutines = index(&[steps]);
+    let top = |offset: usize| index(&[[&[29][..], &four(offset), &[17]].concat()]);
+    let before = [&[1, 0, 4, 4][..], &names].concat();
+    let after = [strings, subroutines].concat();
+    let offset = [before.len(), top(0).len(), after.len()].iter().sum();
+    let program = [before, top(offset), after, index(&glyphs)].concat();
+    let codes = |numbers: &[u8]| {
+        numbers
+            .iter()
+            .fold(String::new(), |all, glyph| format!("{all}{glyph:04x}"))
+    };
+    let empty = codes(&(1..=61).collect::<Vec<u8>>());
+    let mut large = (62_u8..92).cycle();
+    let mut next = |count: usize| codes(&large.by_ref().take(count).collect::<Vec<u8>>());
+    let mut shown = next(10);
+    let mut last = next(2);
+    shown.push_str(&last);
+    for _ in 0..34_u8 {
+        shown.extend([empty.as_str(), &next(4), &last, &next(4)]);
+        last = next(2);
+        shown.push_str(&last);
+    }
+    shown.extend([empty.as_str(), "005c005d"]);
+    renders(
+        "/Font << /F 5 0 R >>",
+        &format!("0 0 1 1 re W n BT /F 1 Tf 9000 9000 Td <{shown}> Tj ET"),
+        vec![
+            b"<< /Type /Font /Subtype /Type0 /BaseFont /A /Encoding /Identity-H /DescendantFonts [6 0 R] >>".to_vec(),
+            b"<< /Type /Font /Subtype /CIDFontType0 /BaseFont /A /DW 0 /FontDescriptor 7 0 R \
+              /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> >>"
+                .to_vec(),
+            b"<< /Type /FontDescriptor /FontName /A /Flags 4 /FontBBox [0 0 1 1] /ItalicAngle 0 /Ascent 1 /Descent 0 \
+              /CapHeight 1 /StemV 1 /FontFile3 8 0 R >>"
+                .to_vec(),
+            pdf::stream("/Subtype /CIDFontType0C", &program),
+        ],
+        200,
+    )
+}
+
 /// A page filled 80 times with a gradient whose colours each take 300 operators renders at 72 pixels an inch under the
 /// default limits (ISO 32000-2:2020, 7.10.5, 8.7.4.5.3).
 ///
@@ -321,6 +389,28 @@ fn a_page_of_many_heavy_gradients_renders() -> Outcome {
         &"/S sh\n".repeat(80),
         vec![shading.as_bytes().to_vec(), function],
         72,
+    )
+}
+
+/// A page of 36 images that each band decodes again renders under the default limits (ISO 32000-2:2020, 8.9.5).
+///
+/// Of 1000 x 1000 pixels, at 300 pixels an inch: smaller bands would repeat more than the work left.
+///
+/// # Errors
+///
+/// If a call fails.
+#[cfg(feature = "rendering")]
+#[test]
+fn a_page_of_many_images_decoded_in_each_band_renders() -> Outcome {
+    let image = pdf::stream(
+        "/Type /XObject /Subtype /Image /Width 1000 /Height 1000 /ColorSpace /DeviceRGB /BitsPerComponent 8",
+        &[1, 2, 3].repeat(1_000_000),
+    );
+    renders(
+        "/XObject << /I 5 0 R >>",
+        &"q 20 0 0 700 0 0 cm /I Do Q 1 0 0 1 0 1 cm\n".repeat(36),
+        vec![image],
+        300,
     )
 }
 
@@ -492,6 +582,31 @@ fn density(file: &[u8]) -> Result<Option<(u64, u64)>, Box<dyn Error>> {
         rest = tail.get(size.saturating_add(4)..).ok_or("a short chunk")?;
     }
     Ok(None)
+}
+
+/// The low four bytes of `value`, the highest first.
+#[cfg(feature = "rendering")]
+fn four(value: usize) -> [u8; 4] {
+    [24_u32, 16, 8, 0].map(|shift| u8::try_from((value >> shift) & 0xFF).unwrap_or_default())
+}
+
+/// The INDEX of `items`, its offsets of four bytes (Adobe TN 5176, 5).
+#[cfg(feature = "rendering")]
+fn index(items: &[Vec<u8>]) -> Vec<u8> {
+    let [_, _, high, low] = four(items.len());
+    let mut found = vec![high, low];
+    if items.is_empty() {
+        return found;
+    }
+    found.push(4);
+    let mut offset = 1_usize;
+    found.extend(four(offset));
+    for item in items {
+        offset = offset.saturating_add(item.len());
+        found.extend(four(offset));
+    }
+    found.extend(items.concat());
+    found
 }
 
 /// The number `bytes` give, most significant first.

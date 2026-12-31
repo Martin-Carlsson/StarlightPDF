@@ -5,13 +5,13 @@ use core::cell::RefCell;
 
 use crate::PdfError;
 use crate::render::allocate;
-use crate::render::coverage::{Coverage, Rule};
+use crate::render::coverage::{self, Coverage, Rule};
 use crate::render::fixed::{Fixed, quotient, saturated};
 use crate::render::geometry::{Area, Matrix, Point};
 use crate::render::job::Job;
 use crate::render::math;
 use crate::render::plane::Plane;
-use crate::render::stroke::{self, Pen, Stroker, Style};
+use crate::render::stroke::{self, PIECE_WORK, Pen, Stroker, Style};
 
 /// Work of finding the pieces of a curve.
 const CURVE_WORK: u64 = 24;
@@ -229,28 +229,6 @@ impl Path {
         self.push(job, Event::Close)
     }
 
-    /// Counts the segment by `points` in the pass that measures: past what is held, as if it began
-    /// at the path's top left corner.
-    fn cross(&self, job: &Job<'_>, points: &[Point]) {
-        if !job.planes.measuring() {
-            return;
-        }
-        let [left, top, _, _] = self.extent.unwrap_or_default();
-        let corner = Point {
-            across: left,
-            down: top,
-        };
-        let mut last = self.points.last().copied().unwrap_or(corner);
-        let (mut columns, mut rows) = (0_u64, 0_u64);
-        for &point in points {
-            let far = |from: Fixed, to: Fixed| from.floor().abs_diff(to.floor());
-            columns = columns.saturating_add(far(last.across, point.across));
-            rows = rows.saturating_add(far(last.down, point.down));
-            last = point;
-        }
-        job.planes.cross(columns, rows);
-    }
-
     /// Adds a cubic Bezier curve.
     ///
     /// # Errors
@@ -262,7 +240,6 @@ impl Path {
             self.move_to(job, first)?;
         }
         self.open = true;
-        self.cross(job, &points);
         for point in points {
             self.reach(point);
         }
@@ -291,6 +268,35 @@ impl Path {
         Ok(())
     }
 
+    /// Counts, in the pass that measures, the most that stroking `area` with `pen` takes.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::legs`].
+    fn expect_stroke(&self, job: &Job<'_>, pen: &Pen, area: Area) -> Result<(), PdfError> {
+        if !pen.is_plain() || self.verbs.iter().any(|verb| matches!(verb, Verb::Curve)) {
+            job.planes.uncounted();
+            return Ok(());
+        }
+        // Corners stray from the line by less, a sharp one's inner side the most.
+        let stray = pen
+            .spill()
+            .floor()
+            .unsigned_abs()
+            .saturating_add(1)
+            .saturating_mul(6);
+        self.legs(|leg, ends| {
+            // Two sides and a corner; where a subpath ends, two corners, two sides and four caps.
+            let edges = if ends { 40_u64 } else { 6 };
+            let reach = travelled(leg).map(|far| {
+                far.saturating_mul(2)
+                    .saturating_add(edges.saturating_mul(stray))
+            });
+            job.planes.again(PIECE_WORK, area.work(0, 1));
+            coverage::expect(job, area, edges, reach);
+        })
+    }
+
     /// What `rule` fills within `area`.
     ///
     /// # Errors
@@ -308,12 +314,55 @@ impl Path {
             held.fill.end(job)?;
             return held.fill.cover.mask(job, rule, within);
         }
+        if job.planes.measuring() {
+            self.legs(|leg, _ends| {
+                let pieces = if let [start, first, second, end] = *leg {
+                    job.planes.again(CURVE_WORK, within.work(0, 1));
+                    let found = Curve::new(start, [first, second, end]).pieces();
+                    u64::try_from(found).unwrap_or(u64::MAX)
+                } else {
+                    1
+                };
+                coverage::expect(job, within, pieces, travelled(leg));
+            })?;
+        }
         let mut filler = Filler::new(job, within)?;
         if !filler.cover.idle(job) {
             self.each(|event| filler.event(job, event))?;
             filler.end(job)?;
         }
         filler.cover.finish(job, rule)
+    }
+
+    /// Calls `feed` with the points of each segment as filling takes them, the lines that close
+    /// subpaths too, and whether it is one of those.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::each`]: none, as `feed` has none.
+    fn legs<Feed>(&self, mut feed: Feed) -> Result<(), PdfError>
+    where
+        Feed: FnMut(&[Point], bool),
+    {
+        let (mut current, mut start) = (Point::default(), Point::default());
+        self.each(|event| {
+            match event {
+                Event::Close | Event::Move(_) => feed(&[current, start], true),
+                Event::Curve([first, second, end]) => feed(&[current, first, second, end], false),
+                Event::Line(point) => feed(&[current, point], false),
+            }
+            current = match event {
+                Event::Close => start,
+                Event::Curve([_, _, point]) | Event::Line(point) => point,
+                Event::Move(point) => {
+                    start = point;
+                    point
+                }
+            };
+            Ok(())
+        })?;
+        feed(&[current, start], true);
+        Ok(())
     }
 
     /// Adds a line.
@@ -326,7 +375,6 @@ impl Path {
             return self.move_to(job, point);
         }
         self.open = true;
-        self.cross(job, &[point]);
         self.reach(point);
         self.push(job, Event::Line(point))
     }
@@ -377,6 +425,7 @@ impl Path {
             fill: Filler::new(job, self.area)?,
             stroke: Stroker::new(job, pen, self.area)?,
         };
+        job.planes.uncounted();
         self.each(|event| streamed.event(job, event))?;
         self.streamed = Some(RefCell::new(streamed));
         (self.points, self.verbs) = (Vec::new(), Vec::new());
@@ -450,6 +499,9 @@ impl Path {
         }
         let pen = Pen::new(job, style, matrix)?;
         let within = area.intersect(self.touched(pen.spill()));
+        if job.planes.measuring() {
+            self.expect_stroke(job, &pen, within)?;
+        }
         let mut stroker = Stroker::new(job, pen, within)?;
         if !stroker.idle(job) {
             self.each(|event| stroker.event(job, event))?;
@@ -506,4 +558,18 @@ enum Verb {
     Line,
     /// The start of a subpath.
     Move,
+}
+
+/// The columns and the rows that going from point to point crosses at most.
+fn travelled(points: &[Point]) -> [u64; 2] {
+    let far = |from: Fixed, to: Fixed| from.floor().abs_diff(to.floor()).saturating_add(1);
+    points.array_windows().fold(
+        [0; 2],
+        |[across, down]: [u64; 2], &[from, to]: &[Point; 2]| {
+            [
+                across.saturating_add(far(from.across, to.across)),
+                down.saturating_add(far(from.down, to.down)),
+            ]
+        },
+    )
 }

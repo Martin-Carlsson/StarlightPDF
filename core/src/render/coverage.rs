@@ -142,6 +142,9 @@ impl Coverage {
         let mut mask = Plane::new(&job.planes, within, 0_u8)?;
         // Its rows' runs count beside it.
         mask.counts(Spans::bytes(within.width()));
+        if job.planes.measuring() {
+            job.planes.once(within.work(1, 1));
+        }
         if job.planes.measuring() || within.is_empty() {
             return Ok(mask);
         }
@@ -489,6 +492,26 @@ fn deposit(cells: &mut [i64], ends: [i64; 2], drop: i32) {
         (at, given) = (stop, total);
         column = column.saturating_add(1);
     }
+}
+
+/// Counts, in the pass that measures, the most that `edges` over `area` take, which reach `across`
+/// columns and `down` rows in all.
+pub(crate) fn expect(job: &Job<'_>, area: Area, edges: u64, [across, down]: [u64; 2]) {
+    let wide = |count: usize| u64::try_from(count).unwrap_or(u64::MAX);
+    let [width, height] = [area.width(), area.height()].map(wide);
+    // An edge crosses the area once, a curve's together three times, as it turns at most twice.
+    let most = edges.saturating_mul(3);
+    let columns = across.min(width.saturating_mul(most));
+    let rows = down
+        .min(height.saturating_mul(most))
+        .saturating_add(edges.saturating_mul(2));
+    // Found among the row's runs, which move.
+    let each = (width >> 4_u32)
+        .saturating_add(wide(RUNS))
+        .saturating_add(2);
+    job.planes.again(edges.saturating_mul(EDGE_WORK), height);
+    job.planes.again(columns, rows.min(height));
+    job.planes.once(rows.saturating_mul(each));
 }
 
 /// How much of `drop` lies in the first `past` of `wide`, rounded to the nearest.

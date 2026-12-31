@@ -410,6 +410,14 @@ impl Samples {
         })
     }
 
+    /// The most work a texel takes, its colour converted; `None` where not known.
+    pub(super) fn known_work(&self) -> Option<u64> {
+        self.colours
+            .as_ref()
+            .is_none_or(|colours| colours.how.space.is_direct())
+            .then(|| self.work().saturating_add(1))
+    }
+
     /// The layout.
     pub(super) const fn layout(&self) -> Layout {
         self.layout

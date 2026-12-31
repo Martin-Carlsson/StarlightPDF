@@ -176,10 +176,6 @@ impl Ramp {
         ends: [Fixed; 2],
     ) -> Result<Self, PdfError> {
         job.spend(RAMP_WORK)?;
-        if job.planes.measuring() {
-            // Each band works its colours out again.
-            job.planes.uncounted();
-        }
         let values = vec![Fixed::default(); function.outputs()];
         Ok(Self {
             colours: vec![None; RAMP],
@@ -278,6 +274,7 @@ pub(crate) fn operator(run: &mut Run<'_, '_>, shading: &Resolved) -> Result<(), 
     if run.locked_color {
         return job.warn("8.7.3.3", "sh where colour may not be given");
     }
+    job.planes.uncounted();
     let how = paint::composite(run, paint::Which::Fill);
     let shape = Shape {
         area: run.surface.area().intersect(how.clip.area),

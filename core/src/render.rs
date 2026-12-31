@@ -81,6 +81,9 @@ const REPEAT_WORK: u64 = 10;
 /// The highest resolution.
 const RESOLUTION: u32 = 4800;
 
+/// The bytes smaller bands need free: more than the bands and the object streams keep.
+const ROOM: u64 = 0x200_0000;
+
 /// The most pixels of a side.
 const SIDE: u32 = 0x1_0000;
 
@@ -184,25 +187,39 @@ fn device(shown: &Display, scale: i128) -> Option<Matrix> {
     })
 }
 
-/// The rows of a smaller band than one of `rows`, as measuring spent `replayed` of the work `ready`:
-/// a quarter, but more where what the bands repeat would take too much.
-fn finer(job: &Job<'_>, frame: &Frame, rows: u32, (ready, replayed): (u64, u64)) -> u32 {
+/// The rows of a smaller band than one of `rows`, down to a quarter, as measuring spent `replayed`
+/// and left `left` of the work: `rows` unless what the bands take is sure to be within it.
+fn finer(job: &Job<'_>, frame: &Frame, rows: u32, (left, replayed): (u64, u64)) -> u32 {
     let height = u64::from(frame.height);
-    let times = |units: u64, each: u64| units.checked_div(each).unwrap_or(u64::MAX);
-    let pixels = height.saturating_mul(u64::from(frame.width));
-    // Twice, as a stroke has two sides and a byte is decoded and read; measuring does neither.
-    let crossed = times(job.planes.crossed().saturating_mul(2), height);
-    let more =
-        times(pixels.saturating_mul(REPEAT_WORK), replayed).min(times(ready >> 7_u32, crossed));
-    // Past what all replays may take, none is given back.
-    let bands = height
-        .div_ceil(u64::from(rows.max(1)))
-        .saturating_add(more)
-        .min(times(work_limit(job.objects, 0), replayed));
-    u32::try_from(height.div_ceil(bands.max(1)))
+    let bands = |of: u32| height.div_ceil(u64::from(of.max(1)));
+    let (_, crossed) = job.planes.repeated(height);
+    let more = height
+        .saturating_mul(u64::from(frame.width))
+        .saturating_mul(REPEAT_WORK)
+        .checked_div(replayed.saturating_add(crossed))
+        .unwrap_or(u64::MAX);
+    let fine = u32::try_from(height.div_ceil(bands(rows).saturating_add(more)))
         .unwrap_or(rows)
         .max(rows >> 2_u32)
-        .clamp(1, rows.max(1))
+        .clamp(1, rows.max(1));
+    // Each band is given back `replayed`: where no cache dropped anything while measuring, it reads
+    // anew at most what measuring did. Seven times as much is spare.
+    let replays = bands(fine).saturating_mul(replayed);
+    let (once, again) = job.planes.repeated(u64::from(fine));
+    let most = once
+        .saturating_add(again)
+        .saturating_add(replays.saturating_mul(7));
+    // With less room, what is kept for the next band may give way.
+    let room = job.lent.borrow().peak().saturating_add(ROOM);
+    if most <= left
+        && replays <= work_limit(job.objects, 0)
+        && room <= job.objects.spare()
+        && job.objects.settled()
+    {
+        fine
+    } else {
+        rows
+    }
 }
 
 /// Warns of what is wrong in the boxes and display entries `shown` gives (7.7.3.3).
@@ -399,17 +416,12 @@ fn painted(
     flawed(&job, &shown)?;
     let dictionary = data::made(&job, value, Some(target.id))?;
     let mut caches = Caches::default();
-    let rows = measure(&job, &mut caches, &dictionary, &sized)?;
+    let most = measure(&job, &mut caches, &dictionary, &sized)?;
     // Each band may replay what measuring spent; all replays, at most the content's part of the
     // limit again, the pixels' allowance left out.
     let replayed = ready.saturating_sub(bounds.work.get());
     let mut replays = work_limit(objects, 0);
-    // Smaller bands only where all that each repeats was counted; a turned image is held for the more of them.
-    let fine = if job.planes.crossed() == u64::MAX || image::turned(&caches.images) {
-        rows
-    } else {
-        finer(&job, &sized, rows, (ready, replayed))
-    };
+    let rows = finer(&job, &sized, most, (bounds.work.get(), replayed));
     job.planes = Planes::new(false, OPERATION);
     let settings = Settings {
         density: sized.density,
@@ -423,21 +435,17 @@ fn painted(
     let whole = job.area;
     let mut top = 0_u32;
     while top < sized.height {
-        let refund = replayed.min(replays);
-        replays = replays.saturating_sub(refund);
-        let left = bounds.work.get().saturating_add(refund);
-        bounds.work.set(left);
-        job.pace.checkpoint.set(left.saturating_sub(WORK_STEP));
-        // Measuring does not see all that bands repeat, so a page of much work gets no more small ones.
-        let heavy = ready.saturating_sub(left) > ready >> 2_u32;
-        let bottom = top
-            .saturating_add(if heavy { rows } else { fine })
-            .min(sized.height);
+        let bottom = top.saturating_add(rows).min(sized.height);
         job.area = Area {
             bottom: i32::try_from(bottom).unwrap_or(i32::MAX),
             top: i32::try_from(top).unwrap_or(i32::MAX),
             ..whole
         };
+        let refund = replayed.min(replays);
+        replays = replays.saturating_sub(refund);
+        let left = bounds.work.get().saturating_add(refund);
+        bounds.work.set(left);
+        job.pace.checkpoint.set(left.saturating_sub(WORK_STEP));
         let mut surface = Surface::new(&job, job.area, None)?;
         if !sized.empty {
             interpret::page(&job, &mut caches, &mut surface, &dictionary)?;

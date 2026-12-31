@@ -3,7 +3,7 @@
 //! A small cell is drawn once, over one period of the lattice and on its grid, and then sampled at
 //! the pixel centres; a large one is drawn tile by tile in a group.
 
-use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
 
 use crate::PdfError;
@@ -235,14 +235,10 @@ impl Paint for Repeated {
 pub(crate) struct Tiles {
     /// The cells.
     cells: BTreeMap<Key, Rc<Cell>>,
-    /// Bytes of the cells the pass that measures met.
-    expected: u64,
     /// Bytes they take.
     held: u64,
     /// How many tilings are being drawn, one within the other.
     level: u32,
-    /// Those cells, until they are too many to be held.
-    met: BTreeSet<Key>,
     /// The numbers of the tiles, which begin alike wherever they are.
     numbers: BTreeMap<Origin, u64>,
     /// Bytes of the cells being drawn.
@@ -303,21 +299,7 @@ fn drawn(run: &mut Run<'_, '_>, pattern: &Pattern, grid: &Grid) -> Result<Rc<Cel
         .saturating_add(CELL_SIZE);
     let mut pixels = Vec::new();
     let mut rows = grid.height;
-    if measuring {
-        let tiles = &mut run.caches.tiles;
-        let more = key.clone().map_or(
-            u64::MAX,
-            |found| {
-                if tiles.met.insert(found) { bytes } else { 0 }
-            },
-        );
-        tiles.expected = tiles.expected.saturating_add(more);
-        // Each band draws again what is not held.
-        if tiles.expected > CACHE {
-            tiles.met.clear();
-            job.planes.uncounted();
-        }
-    } else {
+    if !measuring {
         job.spend(bytes >> 3_u32)?;
         run.caches.tiles.make_room(bytes);
         pixels = allocate::room(

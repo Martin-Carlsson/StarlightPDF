@@ -36,6 +36,9 @@ const MISSIZED: &str = "an image's data is not of its Width and Height";
 /// Work of a pixel of an image.
 const PIXEL_WORK: u64 = 3;
 
+/// The most work of a row's reads beside its bytes.
+const ROW_WORK: u64 = 128;
+
 /// What the predictors before a JPEG may hold, in windows: each of its scans has its own.
 const SCAN_ROWS: u64 = 1;
 
@@ -302,17 +305,8 @@ impl Header {
                 }));
             }
             Coding::Fax | Coding::Jbig2 | Coding::Jpx => {
-                // What it decodes to at most: a bit a pixel, or for JPX five components of 16.
-                let [width, height] = self.size().map(u64::from);
-                let most = if self.coding == Coding::Jpx {
-                    width.saturating_mul(height).saturating_mul(10)
-                } else {
-                    width.div_ceil(8).saturating_mul(height)
-                };
                 if job.planes.measuring() {
-                    if images.decoded.crowd(most) {
-                        job.planes.uncounted();
-                    }
+                    job.planes.uncounted();
                     return Ok(None);
                 }
                 let key = stream.id().map(|id| Key {
@@ -324,6 +318,13 @@ impl Header {
                 let found = if let Some(entry) = key.and_then(|known| images.decoded.get(known)) {
                     entry.result
                 } else {
+                    // What it decodes to at most: a bit a pixel, or for JPX five components of 16.
+                    let [width, height] = self.size().map(u64::from);
+                    let most = if self.coding == Coding::Jpx {
+                        width.saturating_mul(height).saturating_mul(10)
+                    } else {
+                        width.div_ceil(8).saturating_mul(height)
+                    };
                     images.decoded.trim(most);
                     let again = || data::coded(job, stream).map(|found| found.data);
                     let made =
@@ -745,10 +746,46 @@ pub(crate) fn draw_inline(
     let Some(view) = View::new(run) else {
         return Ok(());
     };
+    job.planes.uncounted();
     let made = inline(run, &view, dictionary, &mut *data);
     job.tolerate(made, "8.9.5", UNUSABLE)?
         .flatten()
         .map_or(Ok(()), |raster| raster.paint(run))
+}
+
+/// Counts, in the pass that measures, the most `drawn` takes in the bands, reading its stored data
+/// at most `stored_work`; `None` where not known.
+fn expected(
+    job: &Job<'_>,
+    view: &View,
+    (drawn, stored_work): (&Drawn<'_>, Option<u64>),
+    cursors: &mut Cursors<'_>,
+) -> Option<()> {
+    let part = drawn.main.as_ref()?;
+    if drawn.veil.is_some() || !view.placed.rising() {
+        return None;
+    }
+    let each = part.samples.known_work()?;
+    let [once, again, cut] = view.placed.most(view.area, part.size(), each);
+    if !cursors.keeps(part.source.id()?, part.source.kept()?) {
+        return None;
+    }
+    let (layout, area) = (part.source.layout, view.area);
+    let whole = layout.whole();
+    // Each byte counted as decoded and as read, each row's reads, and a row's room.
+    let decoded = whole
+        .saturating_mul(3)
+        .saturating_add(u64::from(layout.height).saturating_mul(ROW_WORK))
+        .saturating_add(u64::try_from(layout.stride).ok()?)
+        .saturating_add(ROW_WORK)
+        .saturating_add(stored_work?);
+    job.planes.once(area.work(PIXEL_WORK, 0));
+    job.planes.once(once);
+    job.planes.again(again, area.work(0, 1));
+    // A band that begins within rows read at once decodes from the start.
+    job.planes
+        .once(decoded.saturating_mul(cut.saturating_add(1)));
+    Some(())
 }
 
 /// The space `given` an image's dictionary names where it has its data's `colours`, which they
@@ -846,14 +883,6 @@ where
         // Neither may be inline.
         Coding::Jbig2 | Coding::Jpx => return Err(job.objects.malformed()),
     };
-    if let Some(layout) = source
-        .as_ref()
-        .map(|found| found.layout)
-        .or(header.declared)
-    {
-        let height = u64::try_from(view.area.height()).unwrap_or(u64::MAX);
-        job.planes.cross(layout.whole(), height);
-    }
     let masks = Masks {
         inside: 0,
         key: if role == Role::Colour {
@@ -1082,19 +1111,10 @@ where
     let mut raster = blank(job, view, drawn.role)?;
     raster.masked = drawn.masked;
     if job.planes.measuring() {
-        if let Some(cursors) = cache {
+        if let Some(cursors) = cache.filter(|_cursors| !view.placed.rising()) {
             for part in [drawn.main, drawn.veil].into_iter().flatten() {
-                if part.source.stream.is_none() {
-                    continue;
-                }
-                let whole = part.source.layout.whole();
-                if !view.placed.rising() {
-                    cursors.expect(whole);
-                    continue;
-                }
-                if cursors.crowd(&part.source) {
-                    let height = u64::try_from(view.area.height()).unwrap_or(u64::MAX);
-                    job.planes.cross(whole, height);
+                if part.source.stream.is_some() {
+                    cursors.expect(&part.source.layout);
                 }
             }
         }
@@ -1280,6 +1300,7 @@ fn stored(
     run.caches.images.decoded.offer(job);
     let opened = data::coded(job, image)?;
     let header = Header::read(run, owner, opened.image, role)?;
+    let stored_work = opened.most.filter(|_most| header.coding == Coding::Plain);
     let from = header.source(job, &run.caches.images, view, (image, opened.data))?;
     if from.is_none() && !job.planes.measuring() {
         return Ok(None);
@@ -1288,7 +1309,14 @@ fn stored(
     let Some(drawn) = prepared(run, (owner, &header), from, masks)? else {
         return Ok(None);
     };
-    rastered(job, view, drawn, Some(&mut run.caches.images.cursors)).map(Some)
+    let cursors = &mut run.caches.images.cursors;
+    if job.planes.measuring()
+        && !view.area.is_empty()
+        && expected(job, view, (&drawn, stored_work), cursors).is_none()
+    {
+        job.planes.uncounted();
+    }
+    rastered(job, view, drawn, Some(cursors)).map(Some)
 }
 
 /// The mask image `mask` of `role`; `None` as [`Header::source`] gives it.
@@ -1317,9 +1345,4 @@ fn subsidiary<'doc>(
     };
     let samples = shared(job, owner, &header, source.layout)?;
     Ok(Some(Part { samples, source }))
-}
-
-/// Whether the pass that measures met a turned image, whose decoding starts again.
-pub(crate) const fn turned(images: &Images<'_>) -> bool {
-    images.cursors.is_turned()
 }

@@ -105,7 +105,7 @@ impl Cache {
         if key.is_some() {
             let held = picking.as_ref().map_or(0, Vec::capacity);
             size = size.saturating_add(u64::try_from(held).unwrap_or(u64::MAX));
-            self.programs.entries_mut().trim(size, most(job));
+            self.programs.entries_mut().trim(job, size);
         }
         if let Some(embedded) = made.as_ref() {
             job.lend(embedded, size)?;
@@ -163,6 +163,7 @@ impl Cache {
             && size <= OUTLINES
         {
             if self.outlines_held.saturating_add(size) > OUTLINES {
+                job.planes.uncounted();
                 // The least recently used go until half the room is free.
                 job.spend(u64::try_from(self.outlines.len()).unwrap_or(u64::MAX))?;
                 let mut ages: Vec<_> = self
@@ -223,11 +224,12 @@ impl<K, T: Clone> Kept<K, T> {
         self.entries.push((key, value, size));
     }
 
-    /// Drops the least recent until `size` more fit in `most`, and one more entry.
-    fn trim(&mut self, size: u64, most: u64) {
-        while (self.held.saturating_add(size) > most || self.entries.len() >= ENTRIES)
+    /// Drops the least recent until `size` more fit in what fonts may hold, and one more entry.
+    fn trim(&mut self, job: &Job<'_>, size: u64) {
+        while (self.held.saturating_add(size) > most(job) || self.entries.len() >= ENTRIES)
             && !self.entries.is_empty()
         {
+            job.planes.uncounted();
             let dropped = self.entries.remove(0);
             self.held = self.held.saturating_sub(dropped.2);
         }
@@ -303,7 +305,7 @@ pub(in crate::render::text) fn load(
     let cache = &mut run.caches.fonts.loaded;
     let held = key.filter(|_number| lasting);
     if held.is_some() {
-        cache.tables.entries_mut().trim(size, most(job));
+        cache.tables.entries_mut().trim(job, size);
     }
     let tables = Rc::new(made);
     job.lend(&tables, size)?;

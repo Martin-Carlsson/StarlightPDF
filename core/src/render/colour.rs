@@ -743,6 +743,11 @@ impl Space {
         }
     }
 
+    /// Whether each colour converts in a unit of work.
+    pub(crate) const fn is_direct(&self) -> bool {
+        self.direct
+    }
+
     /// Whether painting in it marks the page (8.6.6.4).
     pub(crate) const fn marks(&self) -> bool {
         self.marks
@@ -1061,10 +1066,13 @@ pub(crate) fn resolve(
         let size = space.bytes(spaces);
         spaces.make_room(job, size);
         spaces.resolved.offer(job);
-        let _old: Option<(Rc<Space>, Defaults)> = spaces
+        let old = spaces
             .resolved
             .entries_mut()
             .insert(number, (Rc::clone(&space), defaults));
+        if old.is_some() {
+            job.planes.uncounted();
+        }
     }
     Ok(space)
 }
