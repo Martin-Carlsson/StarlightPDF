@@ -47,6 +47,8 @@ import reduce
 import repair
 import replace_seeds
 import rfc3454
+import rgb8
+import runs
 import salvage
 import save
 import search
@@ -110,6 +112,8 @@ def main() -> None:
         repair.files(),
         replace_seeds.files(),
         rfc3454.files(),
+        rgb8.files(),
+        runs.files(),
         salvage.files(),
         save.files(),
         search.files(),
