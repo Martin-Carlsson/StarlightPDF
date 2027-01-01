@@ -2,7 +2,7 @@
 
 /// A PDF `version` file of `objects`, numbered from 1, the first the catalog, behind a cross-reference table whose
 /// entries end in `eol`: `" \n"` or `"\r\n"` (ISO 32000-2:2020, 7.5).
-#[must_use]
+#[must_use = "it has no effect but its result"]
 pub fn file<T>(version: &str, eol: &str, objects: &[T]) -> Vec<u8>
 where
     T: AsRef<[u8]>,
@@ -11,7 +11,7 @@ where
 }
 
 /// [`file()`] and the offsets of its objects, then of its table.
-#[must_use]
+#[must_use = "it has no effect but its result"]
 pub fn laid<T>(version: &str, eol: &str, objects: &[T]) -> (Vec<u8>, Vec<usize>)
 where
     T: AsRef<[u8]>,
@@ -39,7 +39,7 @@ where
 
 /// A PDF 1.7 file of `objects`, numbered from 1, the first the catalog, then of `members`, all in one
 /// object stream, each `apart` bytes after the last (ISO 32000-2:2020, 7.5.7, 7.5.8).
-#[must_use]
+#[must_use = "it has no effect but its result"]
 pub fn packed(objects: &[String], members: &[String], apart: usize) -> Vec<u8> {
     let first = objects.len().saturating_add(1);
     let holder = objects
@@ -89,7 +89,7 @@ pub fn packed(objects: &[String], members: &[String], apart: usize) -> Vec<u8> {
 }
 
 /// A stream object of `data` with `entries` beside its Length (ISO 32000-2:2020, 7.3.8).
-#[must_use]
+#[must_use = "it has no effect but its result"]
 pub fn stream(entries: &str, data: &[u8]) -> Vec<u8> {
     [
         format!("<< {entries} /Length {} >>\nstream\n", data.len()).as_bytes(),

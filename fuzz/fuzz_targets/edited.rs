@@ -41,9 +41,10 @@ pub(crate) fn add(document: &Document) -> Result<(), PdfError> {
 
 /// `data` up to its first line feed, as text, and what follows it.
 pub(crate) fn line(data: &[u8]) -> (String, &[u8]) {
-    let mut parts = data.splitn(2, |&byte| byte == b'\n');
-    let first = String::from_utf8_lossy(parts.next().unwrap_or_default()).into_owned();
-    (first, parts.next().unwrap_or_default())
+    let (first, rest) = data
+        .split_once(|&byte| byte == b'\n')
+        .unwrap_or((data, &[]));
+    (String::from_utf8_lossy(first).into_owned(), rest)
 }
 
 /// A file of `count` pages, 200 by 200, each of `content`, a stream between form feeds.

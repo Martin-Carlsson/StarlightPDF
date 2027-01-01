@@ -100,7 +100,7 @@ impl Stage {
     }
 
     /// Whether nothing is staged.
-    pub(crate) fn is_empty(&self) -> bool {
+    pub(crate) const fn is_empty(&self) -> bool {
         self.objects.is_empty()
     }
 

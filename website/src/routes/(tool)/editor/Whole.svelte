@@ -30,12 +30,12 @@ const now = steady(() => value);
   bind:value={
     () => (typed?.was === now() ? typed.text : now()),
     (next) => {
-  if (next === null || wholeProblem(next, min, max) !== undefined) {
-    typed = { text: next, was: now() };
-  } else {
-    typed = null;
-    onChange(next);
-  }
-}
+      if (next === null || wholeProblem(next, min, max) !== undefined) {
+        typed = { text: next, was: now() };
+      } else {
+        typed = null;
+        onChange(next);
+      }
+    }
   }
 />

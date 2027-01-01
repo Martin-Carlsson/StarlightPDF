@@ -21,7 +21,7 @@ from typing import cast
 import lib
 
 # For cargo-fuzz only, pinned by date, as ci/setup.py installs.
-NIGHTLY = "nightly-2026-12-22"
+NIGHTLY = "nightly-2027-01-01"
 TABLE = "ci/fuzz-areas.txt"
 CORPUS = Path("tests/corpus")
 ROW = re.compile(r"[^ ]+ [^ :]+(:[1-9][0-9]*/[1-9][0-9]*)?( [^ ]+ [0-9]+)+")

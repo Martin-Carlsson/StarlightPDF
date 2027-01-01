@@ -594,8 +594,8 @@ fn channels(
         let known = given
             .map(|space| space.components())
             .or_else(|| made?.colours);
-        let extra = known.map_or_else(
-            || count == 2 || count == 5 || (inside > 0 && count == 4),
+        let extra = known.map_or(
+            count == 2 || count == 5 || (inside > 0 && count == 4),
             |wanted| wanted < count,
         );
         alpha = extra.then(|| count.saturating_sub(1));

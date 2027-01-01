@@ -10,13 +10,13 @@ import {
 } from "@mdsvex/render/html-cursor";
 import check from "@phosphor-icons/core/regular/check.svg?raw";
 import copy from "@phosphor-icons/core/regular/copy.svg?raw";
-import { type ShjLanguage, type ShjToken, tokenize } from "@speed-highlight/core";
+import { type ShjBuiltinLanguage, type ShjToken, tokenize } from "@speed-highlight/core";
 import { icon } from "../../icon.ts";
 import type { Block, Heading, Rendered } from "./types.ts";
 import { MARKERS } from "./unmarked.server.ts";
 
 /** Fence languages: their tab label and highlighter grammar. */
-const LANGUAGES: ReadonlyMap<string, readonly [label: string, grammar: ShjLanguage]> = new Map([
+const LANGUAGES: ReadonlyMap<string, readonly [label: string, grammar: ShjBuiltinLanguage]> = new Map([
   ["rust", ["Rust", "rs"]],
   ["ts", ["JavaScript", "ts"]],
   ["python", ["Python", "py"]],
@@ -37,7 +37,7 @@ const TEMPLATE = "code_template";
 
 const COPY = `<button type="button" class="copy" data-copy aria-label="Copy code">${icon(copy)}${icon(check)}</button>`;
 
-async function highlight(code: string, grammar: ShjLanguage): Promise<string> {
+async function highlight(code: string, grammar: ShjBuiltinLanguage): Promise<string> {
   const parts: string[] = [];
   await tokenize(code, grammar, (text: string, token?: ShjToken) => {
     if (token === undefined) {

@@ -57,8 +57,7 @@ impl<'der> Reader<'der> {
         let (&tag, mut after) = self.rest.split_first()?;
         if tag & 0x1F == 0x1F {
             // High tag number form: more octets while bit 8 is set (8.1.2.4.2).
-            let more = after.iter().position(|&octet| octet & 0x80 == 0)?;
-            after = after.get(more.checked_add(1)?..)?;
+            (_, after) = after.split_once(|&octet| octet & 0x80 == 0)?;
         }
         let (&first, after_length) = after.split_first()?;
         let (length, contents_on) = if first < 0x80 {
