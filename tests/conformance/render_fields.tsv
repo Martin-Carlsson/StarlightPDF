@@ -35,8 +35,8 @@ render_bytes	tests/corpus/forms/no-ap-unreadable.pdf	read=warnings	ISO 32000-2:2
 render_bytes	tests/corpus/forms/no-ap-xfa.pdf	200x100 25,35=ffffff 35,50=ffffff
 render_bytes	tests/corpus/forms/no-ap-xfa.pdf	read=warnings	ISO 32000-2:2020, 12.7.9
 # 12.5.5: Shown's AP, a green block, wins over its V, as Stateless's empty one; Unset, without V, Empty, of an empty one,
-#   and Hidden (12.5.3) draw nothing, their yellow background neither; no warning
-render_bytes	tests/corpus/forms/no-ap-as-today.pdf	200x300 25,25=00ff00 35,40=00ff00 65,40=00ff00 100,40=00ff00 25,75=ffffff 35,90=ffffff 25,125=ffffff 35,140=ffffff 25,175=ffffff 35,190=ffffff 25,225=ffffff 35,240=ffffff
+#   Hollow, at row 280, of an empty text stream, and Hidden (12.5.3) draw nothing, their yellow background neither; no warning
+render_bytes	tests/corpus/forms/no-ap-as-today.pdf	200x300 25,25=00ff00 35,40=00ff00 65,40=00ff00 100,40=00ff00 25,75=ffffff 35,90=ffffff 25,125=ffffff 35,140=ffffff 25,175=ffffff 35,190=ffffff 25,225=ffffff 35,240=ffffff 25,267=ffffff 35,280=ffffff 100,280=ffffff
 render_bytes	tests/corpus/forms/no-ap-as-today.pdf	read=warnings	none
 # 12.7.4.3: 500 fields of 20 by 25, first and last probed, of a font given directly in DR: a centred Z of 20 points, 16 wide
 #   and high, and white between two; of one DR lacks: the stem of a centred I of 100 points, clipped. Both are within the

@@ -1195,7 +1195,7 @@ def no_ap_as_today() -> bytes:
     Each is 160 by 40 at x 20, DA red, on yellow: Shown, of value ZZZZ, its AP a green
     block, at y 240; Stateless, of value Z, its AP an empty dictionary, at 190; Unset,
     without V or AP, at 140; Empty, its V the empty string, at 90; Hidden, of value Z,
-    its flag Hidden set, at 40.
+    its flag Hidden set, at 40; Hollow, its V an empty text stream, 30 high at 5.
     """
     objects = Objects()
     doc = Form(objects, 1)
@@ -1220,6 +1220,9 @@ def no_ap_as_today() -> bytes:
         f"{TX} /T (Hidden) {RED} /V (Z) {YELLOW} >>"
     )
     fields.append(doc.on(page, hidden))
+    empty = objects.add(stream("<< ", b""))
+    hollow = f"{TX} /T (Hollow) {RED} /V {empty} 0 R {YELLOW}"
+    fields.append(doc.on(page, widget("20 5 180 35", hollow)))
     return doc.finish(f"/Fields [{refs(fields)}] {entries}", [box(200, 300)])
 
 
