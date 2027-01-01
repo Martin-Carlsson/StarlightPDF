@@ -54,10 +54,10 @@ struct Found<'held> {
     operation: &'static str,
     /// Notes where the characters come from, where asked.
     recorder: Option<Recorder>,
+    /// Vertical writing and text in a Type 3 font without `Widths` fail, not left out.
+    refuses: bool,
     /// The characters' styles, where read.
     styles: Option<Styles>,
-    /// The error for text in a font that writes downwards.
-    vertical: ErrorCode,
 }
 
 impl Found<'_> {
@@ -242,9 +242,12 @@ pub(crate) struct Styles {
 
 /// Adds a block for each code of `bytes` at `text`'s matrix, moving past it (9.4.3, 9.4.4).
 ///
+/// Unless `found` refuses it, vertical writing (9.7.4.3), with a warning, and text in a Type 3 font
+/// without `Widths` (9.6.4), warned of when loaded, are left out, as is what follows on the line.
+///
 /// # Errors
 ///
-/// `found`'s own for a font that writes downwards; [`ErrorCode::Unsupported`] for a Type 3 font's code without a width, under strict also where `render` fails and for a font it cannot read; [`ErrorCode::Malformed`] for a damaged object or, under strict, a deviation, [`ErrorCode::Io`] when the file cannot be read, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] or [`ErrorCode::StaleHandle`] as `Job::spend`.
+/// [`ErrorCode::NotImplemented`] for vertical writing `found` refuses; [`ErrorCode::Unsupported`] for a Type 3 font's code without a width not left out, under strict also for vertical writing, where `render` fails and for a font it cannot read; [`ErrorCode::Malformed`] for a damaged object or, under strict, a deviation, [`ErrorCode::Io`] when the file cannot be read, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] or [`ErrorCode::StaleHandle`] as `Job::spend`.
 fn codes(
     run: &mut Run<'_, '_>,
     found: &mut Found<'_>,
@@ -262,7 +265,19 @@ fn codes(
         return Ok(());
     }
     if shown.is_vertical() {
-        return Err(PdfError::new(found.vertical, found.operation));
+        if found.refuses {
+            return Err(PdfError::new(ErrorCode::NotImplemented, found.operation));
+        }
+        if job.objects.strict() {
+            return Err(job.unsupported());
+        }
+        job.warn("9.7.4.3", "vertical writing is not read")?;
+        text.lose();
+        return Ok(());
+    }
+    if shown.is_widthless() && !found.refuses {
+        text.lose();
+        return Ok(());
     }
     if !shown.is_readable() {
         return Err(job.unsupported());
@@ -398,7 +413,7 @@ fn form(
 ///
 /// # Errors
 ///
-/// [`ErrorCode::Unsupported`] for a Type 3 font's code without a width and for text in a font that writes downwards, under strict also where `render` fails on text and for text in a font it cannot read; [`ErrorCode::Malformed`] for a damaged page or, under strict, a deviation, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
+/// [`ErrorCode::Unsupported`] for a Type 3 font's code without a width in `Widths` that are given, under strict also for vertical writing, where `render` fails on text and for text in a font it cannot read; [`ErrorCode::Malformed`] for a damaged page or, under strict, a deviation, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 pub(crate) fn list(
     target: &Subject<'_>,
     unit: BlockUnit,
@@ -541,11 +556,11 @@ pub(crate) fn real(number: Fixed) -> f64 {
 ///
 /// # Errors
 ///
-/// As [`list`], but `vertical` for text in a font that writes downwards, and those of `then`.
+/// As [`list`], where `refuses` also [`ErrorCode::NotImplemented`] for vertical writing and [`ErrorCode::Unsupported`] for text in a Type 3 font without `Widths`, and those of `then`.
 pub(crate) fn recorded<T, F>(
     target: &Subject<'_>,
     (bounds, pace): (&Bounds, &Pace<'_>),
-    (held, vertical): (&mut Held, ErrorCode),
+    (held, refuses): (&mut Held, bool),
     then: F,
 ) -> Result<T, PdfError>
 where
@@ -558,8 +573,8 @@ where
         held,
         operation: pace.operation,
         recorder: Some(Recorder::default()),
+        refuses,
         styles: None,
-        vertical,
     };
     within(target, (bounds, pace), &mut found, |run, walked| {
         let origins = walked.recorder.take().unwrap_or_default().finish();
@@ -750,8 +765,8 @@ where
         held,
         operation: pace.operation,
         recorder: None,
+        refuses: false,
         styles: styled.then(Styles::default),
-        vertical: ErrorCode::Unsupported,
     };
     within(target, (bounds, pace), &mut found, |run, walked| {
         let blocks = mem::take(&mut walked.blocks);

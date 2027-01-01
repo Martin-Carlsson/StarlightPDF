@@ -79,7 +79,7 @@ pub(crate) fn apply(
     let made = recorded(
         target,
         (&bounds, &pace),
-        (held, ErrorCode::NotImplemented),
+        (held, true),
         |run, glyphs, origins, kept| {
             changed(
                 run,
@@ -345,7 +345,7 @@ fn replaced<'request>(
         let found = recorded(
             &target,
             (&bounds, &pace),
-            (&mut held, ErrorCode::Unsupported),
+            (&mut held, false),
             |run, glyphs, origins, own| {
                 let job = run.job;
                 let template = grouped.then_some(text);

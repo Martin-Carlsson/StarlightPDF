@@ -32,7 +32,7 @@ const READS = [
 ].flat();
 const [CODE_A, CODE_0, DIGITS] = [0x41, 0x30, 10];
 /** What a line starts with that is not in Helvetica with WinAnsiEncoding, and the font it is in. */
-const FONTS: Readonly<Record<string, string>> = { "&": "J", "^": "U", "~": "H" };
+const FONTS: Readonly<Record<string, string>> = { "!": "T", "%": "D", "&": "J", "^": "U", "~": "H" };
 
 function stream(content: string): string {
   return `<< /Length ${content.length} >>\nstream\n${content}\nendstream`;
@@ -54,10 +54,11 @@ function lineOf([text, x, y, angle = 0, size = 10]: Line): string {
 /**
  * A PDF with `pages` of lines (ISO 32000-2:2020, 7.5 and 9.6.2.2) and `entries` in its catalog. After `~` letters are in
  * the font H, after `^` codes of two bytes in one that does not tell what they read as, after `&` codes in one whose
- * predefined CMap the library does not have (9.7.5.2).
+ * predefined CMap the library does not have (9.7.5.2), after `%` codes of ASCII in two bytes. The DW2 of these three is
+ * malformed: one number, not two (9.7.4.3). After `!` codes are in a Type 3 font without Widths (9.6.4), which has 41.
  */
 function pdfOf(pages: readonly (readonly Line[] | Sheet)[], entries = ""): string {
-  const first = 9;
+  const first = 13;
   const digits = Array.from({ length: DIGITS }, (_, digit) => [CODE_0 + digit, `003${digit}`] as const);
   const maps = [...READS.map((text, at) => [CODE_A + at, text] as const), ...digits];
   const objects = [
@@ -71,11 +72,18 @@ ${maps.length} beginbfchar ${maps.map(([code, text]) => `<${hexOf(code)}> <${tex
 endcmap CMapName currentdict /CMap defineresource pop end end`),
     "<< /Type /Font /Subtype /Type0 /BaseFont /SLTest /Encoding /Identity-H /DescendantFonts [8 0 R] >>",
     "<< /Type /Font /Subtype /Type0 /BaseFont /SLTest /Encoding /90ms-RKSJ-H /DescendantFonts [8 0 R] >>",
-    "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /SLTest /CIDSystemInfo << /Registry (Test) /Ordering (Test) /Supplement 0 >> /DW 500 /FontDescriptor << /Type /FontDescriptor /FontName /SLTest /Flags 4 /FontBBox [0 0 1000 1000] /ItalicAngle 0 /Ascent 800 /Descent 0 /CapHeight 800 /StemV 80 >> >>",
+    "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /SLTest /CIDSystemInfo << /Registry (Test) /Ordering (Test) /Supplement 0 >> /DW 500 /DW2 [880] /FontDescriptor << /Type /FontDescriptor /FontName /SLTest /Flags 4 /FontBBox [0 0 1000 1000] /ItalicAngle 0 /Ascent 800 /Descent 0 /CapHeight 800 /StemV 80 >> >>",
+    "<< /Type /Font /Subtype /Type0 /BaseFont /SLTest /Encoding /Identity-H /DescendantFonts [8 0 R] /ToUnicode 10 0 R >>",
+    stream(`/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /D def /CMapType 2 def
+1 begincodespacerange <0000> <FFFF> endcodespacerange
+1 beginbfrange <0020> <007E> <0020> endbfrange
+endcmap CMapName currentdict /CMap defineresource pop end end`),
+    "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] /FirstChar 65 /LastChar 65 /Encoding << /Differences [65 /A] >> /CharProcs << /A 12 0 R >> /Resources << >> >>",
+    stream("1000 0 0 0 1000 1000 d1 0 0 1000 1000 re f"),
     ...pages.flatMap((page, index) => {
       const { entries: more = "/MediaBox [0 0 300 400]", lines } = "lines" in page ? page : { lines: page };
       return [
-        `<< /Type /Page /Parent 2 0 R ${more} /Resources << /Font << /F 3 0 R /H 4 0 R /U 6 0 R /J 7 0 R >> >> /Contents ${
+        `<< /Type /Page /Parent 2 0 R ${more} /Resources << /Font << /F 3 0 R /H 4 0 R /U 6 0 R /J 7 0 R /D 9 0 R /T 11 0 R >> >> /Contents ${
           first + 1 + 2 * index
         } 0 R >>`,
         stream(lines.map(lineOf).join("\n")),

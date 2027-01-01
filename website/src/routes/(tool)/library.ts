@@ -76,6 +76,20 @@ export async function outcomeOf<T>(promise: Promise<T>): Promise<{ value: T } | 
   }
 }
 
+/** The library's warning of text that it leaves out on a page on which it redacts nothing (ISO 32000-2:2020, 9.6.4). */
+export const WIDTHLESS = "a Type 3 font has no Widths";
+/** The library's warnings of text that it leaves out (ISO 32000-2:2020, 9.6.4 and 9.7.4.3), with which it edits none of the page's. */
+export const UNREAD: ReadonlySet<string> = new Set([WIDTHLESS, "vertical writing is not read"]);
+
+/** Throws if what was read of `pdf` has text that is `UNREAD`. */
+export async function refuseUnread(pdf: Document): Promise<void> {
+  for await (const { message } of pdf.warnings()) {
+    if (UNREAD.has(message)) {
+      throw new Error(`${UNSUPPORTED} (${message})`);
+    }
+  }
+}
+
 async function toBlob(sink: Sink, type: string): Promise<Blob> {
   const bytes = await sink.takeBytes();
   // A copy, as the type of a Blob's parts excludes shared memory.

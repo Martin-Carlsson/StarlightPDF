@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import { add, FIND, FOUND, find, type Line, pdfOf, WORDS } from "./text-pdf.mts";
-import { inTray, LIMIT, onTool, type ToolPage } from "./tool.mts";
+import { corpus, inTray, LIMIT, onTool, type ToolPage } from "./tool.mts";
 
 const NONE = "No matches";
 const ONE = "1 match on 1 page in 1 file";
@@ -122,6 +122,58 @@ it("text that cannot be read is told of: in the panel, before redacting, and wit
     assert.equal(text, "plain words\n\nplain\n\uFFFD\uFFFD\n");
     const saved = `${STATUS}.startsWith("Saved without all text of odd.pdf, with unreadable characters in odd.pdf: odd.txt")`;
     assert.equal(await page.settled(saved, true), true);
+  });
+});
+
+it("vertical text and text in a Type 3 font without widths are told of as missing, but not a malformed DW2", {
+  timeout: LIMIT,
+}, async () => {
+  await onTool(async (page) => {
+    // Each of the first two has such a string between fox and quick (tests/corpus-generators/lost.py); "%" has the DW2.
+    await page.choose(corpus("blocks", "vertical-lost.pdf"), corpus("blocks", "type3-widths-lost.pdf"));
+    await page.run('await until("the files", () => document.querySelectorAll(".tray").length === 2);');
+    await add(page, { "whole.pdf": [[["%0066006F0078", 50, 300]]] });
+    assert.equal(...(await find(page, "fox", "3 matches on 3 pages in 3 files")));
+    const told =
+      "Text on 2 pages cannot be read, so it was not searched: vertical-lost.pdf, page 1; type3-widths-lost.pdf, page 1 (";
+    const said = `${HINTS}.some((hint) => hint.startsWith(${JSON.stringify(told)}))`;
+    assert.equal(await page.settled(said, true), true);
+    await page.click("Redact matches");
+    const warned = `${DIALOG}.includes("Text on 2 pages cannot be read: matches in it stay.")`;
+    assert.equal(await page.settled(warned, true), true);
+    await page.click("Cancel");
+    await page.run('navigator.clipboard.write = async ([item]) => { await item.getType("text/plain"); };');
+    await page.click("Copy text");
+    const copied = "Text of 3 files copied, without all text of vertical-lost.pdf and type3-widths-lost.pdf";
+    assert.equal(await page.settled(STATUS, copied), copied);
+  });
+});
+
+it("matches go though another page of the file has text in a Type 3 font without widths, which is told of", {
+  timeout: LIMIT,
+}, async () => {
+  await onTool(async (page) => {
+    await add(page, {
+      "mixed.pdf": [
+        [["a secret", 50, 300]],
+        [
+          ["a secret", 50, 300],
+          ["!41", 50, 200],
+        ],
+      ],
+    });
+    await page.click("Find");
+    await page.fill(FIND, "secret");
+    await page.click("Redact matches");
+    await page.run(`(await until("the key", () => document.querySelector("[role=alertdialog] [data-variant=destructive]"))).click();
+await until("the end", () => !document.querySelector("[role=alertdialog], .display-cancel"));`);
+    // The library redacts nothing on the second page. Not strictly, as that refuses its font.
+    const bytes = (await page.download("Download mixed.pdf")).join(",");
+    const left = await page.run(`const { Document, Source } = globalThis.starlightpdf;
+const pdf = await Document.open(await Source.fromBytes(new Uint8Array([${bytes}])));
+${WORDS}`);
+    assert.deepEqual(left, [["a"], ["a", "secret"]]);
+    assert.equal(await page.settled(`(${TOAST} + ${HINTS}.join()).includes("mixed.pdf, page 2")`, true), true);
   });
 });
 

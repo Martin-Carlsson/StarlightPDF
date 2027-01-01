@@ -5,22 +5,29 @@ import { desk } from "../../desk/desk.svelte.ts";
 import type { DeskFile, PageRef } from "../../desk/file.ts";
 import { openSource, type PdfSource } from "../../desk/source.ts";
 import type { Job } from "../../job.svelte.ts";
-import { plainly } from "../../library.ts";
+import { plainly, UNREAD, WIDTHLESS } from "../../library.ts";
 import { hasGaps, type Match, matchesOf, type PageText, textOf, wantedBy } from "./text.ts";
 
 /** In milliseconds: how often what is found shows while pages are read. */
 const SHOWN = 250;
 
-/** What the library tolerates without leaving text out: how a font looks (ISO 32000-2:2020, 9.6 to 9.8), and spare operators. */
+/** What the library tolerates without leaving text out, unless it is `UNREAD`: how a font looks (ISO 32000-2:2020, 9.6 to 9.8), and spare operators. */
 const HARMLESS = /, 9\.(?:6|7\.[1-4]|8)(?!\d)|BT within|ET without|too many operands/u;
 const UNTOLD = "a font does not tell what its characters are";
 
 /** What the library left out of the text of the page `index`, which it has just read; null if nothing. */
 async function lostOf(pdf: Document, index: number, dropped: number): Promise<string | null> {
   const warnings = await Array.fromAsync(pdf.warnings());
-  const lost = warnings.find(({ clause, message, page }) => page === index && !HARMLESS.test(`${clause} ${message}`));
+  const lost = warnings
+    .filter(
+      ({ clause, message, page }) => page === index && (UNREAD.has(message) || !HARMLESS.test(`${clause} ${message}`)),
+    )
+    .map(({ message }) => message);
+  if (lost.includes(WIDTHLESS)) {
+    return WIDTHLESS;
+  }
   // Past its limit it does not tell.
-  return lost?.message ?? ((await pdf.droppedWarnings()) > dropped ? "it has more problems than are listed" : null);
+  return lost[0] ?? ((await pdf.droppedWarnings()) > dropped ? "it has more problems than are listed" : null);
 }
 
 /** The text of each page of a PDF read, by its index; if it cannot be read, why. */
@@ -70,6 +77,8 @@ class Finder {
             : [{ file, index, page, matches, text }];
         }),
   );
+  /** Those of `found` on which the library redacts nothing. */
+  readonly fixed: readonly Found[] = $derived(this.found.filter(({ text }) => text.lost === WIDTHLESS));
   readonly count: number = $derived(this.found.reduce((sum, { matches }) => sum + matches.length, 0));
   readonly files: readonly DeskFile[] = $derived([...new Set(this.found.map(({ file }) => file))]);
   /** The pages still to read. */

@@ -64,6 +64,11 @@ impl Block {
         self.line
     }
 
+    /// Leaves out what follows until its place is set, as how far a string goes is not known.
+    pub(crate) const fn lose(&mut self) {
+        self.lost = true;
+    }
+
     /// The text matrix.
     pub(crate) const fn matrix(&self) -> Matrix {
         self.matrix
@@ -626,13 +631,18 @@ fn show(run: &mut Run<'_, '_>, text: &mut Block, bytes: &[u8]) -> Result<(), Pdf
     if skipped(job, text, &shown)? {
         return Ok(());
     }
+    // Warned of when loaded (9.6.4); at size 0 no width moves what follows.
+    if shown.is_widthless() && run.state.text.size != Fixed::default() {
+        text.lose();
+        return Ok(());
+    }
     if !shown.is_readable() {
         let space = scaled(&run.state.text, [Fixed::default(); 2]);
         if marking.draws() && !flat(&space.then(&text.matrix).then(&run.state.matrix)) {
             return Err(job.unsupported());
         }
         // How far it goes is in the CMap.
-        text.lost = true;
+        text.lose();
         return Ok(());
     }
     let (vertical, divisor) = (shown.is_vertical(), shown.divisor());
@@ -700,7 +710,7 @@ pub(crate) fn skipped(job: &Job<'_>, text: &mut Block, shown: &Font) -> Result<b
     }
     if !text.lost {
         job.warn("9.7.5.2", "a predefined CMap is not supplied")?;
-        text.lost = true;
+        text.lose();
     }
     Ok(true)
 }

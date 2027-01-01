@@ -1,7 +1,9 @@
 # operation	arguments	expected
 # replace_text as replace_text.tsv says. A page search or edit_text fails on fails the call with the same code
-# search: second-page-fails.pdf of search.tsv, whose page 1 is in a vertical font; where search has no such page, nothing fails
-replace_text	tests/corpus/search/second-page-fails.pdf	query=A	replacement=A	Unsupported
+# search: second-page-fails.pdf of search.tsv, whose page 1 is in a vertical font, left out, but failing under strict; where search has
+#   no such page, nothing fails
+replace_text	tests/corpus/search/second-page-fails.pdf	query=A	replacement=A	1
+replace_text	tests/corpus/search/second-page-fails.pdf	strict	query=A	replacement=A	Unsupported
 replace_text	tests/corpus/search/second-page-fails.pdf	query=A	replacement=A	pages=0	1
 # ISO 32000-2:2020, 9.6.2.1: text-widths-absent.pdf's font lacks Widths: Malformed under strict, as text.tsv has it
 replace_text	tests/corpus/redact/text-widths-absent.pdf	strict	query=A	replacement=A	Malformed

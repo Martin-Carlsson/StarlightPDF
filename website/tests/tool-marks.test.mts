@@ -5,7 +5,7 @@ import { it } from "node:test";
 import { add, type Line } from "./text-pdf.mts";
 import { corpus, fileName, LIMIT, onTool, type Point, pageOf, raw, type ToolPage } from "./tool.mts";
 
-type Tool = "Draw" | "Hand" | "Highlight" | "Link" | "Note" | "Redact" | "Rotate right" | "Text" | "Undo";
+type Tool = "Draw" | "Edit text" | "Hand" | "Highlight" | "Link" | "Note" | "Redact" | "Rotate right" | "Text" | "Undo";
 
 const BOARD = 'document.querySelector("svg[role=group]")';
 const SAID = 'document.querySelector(".editor-said").textContent';
@@ -659,6 +659,29 @@ await until("the page", () => document.querySelector(".tray [role=option]"));`);
     await use(page, "Highlight");
     await page.sweep(BOARD, { x: 0.2, y: 0.2 }, { x: 0.8, y: 0.8 });
     assert.equal(await page.settled(SAID, "The page has no text to mark."), "The page has no text to mark.");
+  });
+});
+
+it("says that the text of a page with vertical text, or in a Type 3 font without widths, cannot be read", {
+  timeout: LIMIT,
+}, async () => {
+  const unread = '"The text of the page cannot be read: "';
+  const hinted = `[...document.querySelectorAll("[role=dialog] .hint")].some((hint) => hint.textContent.startsWith(${unread}))`;
+  const key = '[...document.querySelectorAll("button")].find((found) => nameOf(found) === "Mark a word")';
+  const told = `document.getElementById(${key}?.getAttribute("aria-describedby"))?.textContent.trim().startsWith(${unread})`;
+  await onTool(async (page) => {
+    for (const path of [corpus("blocks", "vertical-lost.pdf"), corpus("blocks", "type3-widths-lost.pdf")]) {
+      const name = fileName(path);
+      await page.choose(path);
+      await page.run(`await until("the page", () => ${pageOf(name, 1)});`);
+      await page.doubleClick(pageOf(name, 1));
+      await use(page, "Edit text");
+      assert.equal(await page.settled(hinted, true), true, name);
+      await use(page, "Highlight");
+      assert.equal(await page.settled(told, true), true, name);
+      await page.click("Close");
+      await page.run('await until("the files", () => !document.querySelector("[role=dialog]"));');
+    }
   });
 });
 

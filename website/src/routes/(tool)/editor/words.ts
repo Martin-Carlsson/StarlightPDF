@@ -1,7 +1,7 @@
 // The words of a page, for marking them. Places are in points from the top-left of the page as its PDF displays it.
 import type { ResizeBox } from "@ui-sdk/core";
 import { openSource, type PdfSource } from "../desk/source.ts";
-import { plainly } from "../library.ts";
+import { plainly, refuseUnread } from "../library.ts";
 import { boundsOf, type Point, shared } from "./geometry.ts";
 
 interface Word extends ResizeBox {
@@ -67,6 +67,7 @@ export async function readWords(source: PdfSource, index: number): Promise<PageW
     try {
       const page = await pdf.page({ index });
       const words = await Array.fromAsync(page.blocks({ unit: "Word" }));
+      await refuseUnread(pdf);
       return words.length === 0
         ? NO_WORDS
         : { why: null, words: turned(words, await Array.fromAsync(page.blocks({ unit: "Character" }))) };

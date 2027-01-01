@@ -3,7 +3,7 @@
 import type { ResizeBox } from "@ui-sdk/core";
 import type { Block, Document, Page, TextSpan } from "starlightpdf";
 import { openSource, type PdfSource } from "../desk/source.ts";
-import { failedWith, loadLibrary, plainly } from "../library.ts";
+import { failedWith, loadLibrary, plainly, refuseUnread } from "../library.ts";
 import { named } from "../tools/characters.ts";
 import { type AddedFont, plainName, type RetypeContent } from "./edits.ts";
 
@@ -48,6 +48,7 @@ export async function readText(source: PdfSource, index: number): Promise<PageTe
         box: { height, width, x, y },
         text,
       }));
+      await refuseUnread(pdf);
       return paragraphs.length === 0
         ? NO_TEXT
         : { paragraphs, spans: await Array.fromAsync(page.text({ readingOrder: true })), why: null };
