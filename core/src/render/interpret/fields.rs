@@ -47,9 +47,9 @@ struct Valued<'doc> {
     kind: FieldKind,
     /// Its object's number, where indirect.
     number: Option<u32>,
-    /// Whether its value cannot be read or is a password.
+    /// Whether its value cannot be read, is of the wrong type or is a password.
     unshown: bool,
-    /// Its value, empty where it cannot be read.
+    /// Its value, empty where it cannot be read or is of the wrong type.
     value: String,
 }
 
@@ -198,6 +198,40 @@ fn rectangle(job: &Job<'_>, widget: &Object) -> Result<Option<[Fixed; 4]>, PdfEr
     readable(job, data::numbers(job, widget, b"Rect")).map(Option::flatten)
 }
 
+/// Whether `given` is null, an empty array or a value of a text or choice field of `kind`; true for
+/// other kinds (ISO 32000-2:2020, 12.7.5.3, 12.7.5.4).
+///
+/// # Errors
+///
+/// As [`data::resolve`]: [`ErrorCode::Malformed`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Unsupported`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
+fn typed(job: &Job<'_>, kind: FieldKind, given: &Object) -> Result<bool, PdfError> {
+    if !matches!(
+        kind,
+        FieldKind::Text | FieldKind::Dropdown | FieldKind::List
+    ) {
+        return Ok(true);
+    }
+    Ok(match *given {
+        Object::Null | Object::String(_) => true,
+        Object::Stream(..) => kind == FieldKind::Text,
+        Object::Array(ref items) if kind == FieldKind::Text => items.is_empty(),
+        Object::Array(ref items) => {
+            for item in items {
+                if !matches!(*data::resolve(job, item)?.value(), Object::String(_)) {
+                    return Ok(false);
+                }
+            }
+            true
+        }
+        Object::Boolean(_)
+        | Object::Dictionary(_)
+        | Object::Integer(_)
+        | Object::Name(_)
+        | Object::Real(_)
+        | Object::Reference(_) => false,
+    })
+}
+
 /// The field of `widget`, itself where it has a name or no parent, else its parent, and its value.
 ///
 /// None without a value, for a push button or signature, or a checkbox or radio button whose value
@@ -241,9 +275,12 @@ fn valued<'doc>(
         Some(found) => found,
     };
     let mut charge = objects.memory();
-    let text = field
-        .looked(&read, b"V")
-        .and_then(|given| forms::value((objects, &*job.overlay), &given, Some(&mut charge)));
+    let text = field.looked(&read, b"V").and_then(|given| {
+        if !typed(job, kind, &given)? {
+            return Err(job.objects.malformed());
+        }
+        forms::value((objects, &*job.overlay), &given, Some(&mut charge))
+    });
     let (value, unshown) = match readable(job, text)? {
         Some(found) if !found.is_empty() => {
             (found, kind == FieldKind::Text && flags & PASSWORD != 0)
