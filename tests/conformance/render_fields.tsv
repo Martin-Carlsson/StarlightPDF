@@ -1,0 +1,32 @@
+# operation	path	argument…	expected
+# render_bytes: as render.tsv describes.
+# Fields without an appearance stream, on pages where a pixel is a point. Glyphs of SLBox are squares: at 30 points, 24 wide
+#   and high, 3 from each end of their 30 point advance. Each probe holds wherever the standard lets the text stand:
+#   any 24 high glyph inside a 40 high widget covers its rows 16 to 23, and padding of up to 4 points is allowed for.
+# ISO 32000-2:2020, 12.7.4.3: Left, Centre and Right, by Q, red by DA, at rows 40, 90 and 140. 12.5.4, 12.5.6.19: Framed,
+#   blue, at 190: the border of BC, BS W wide and inside Rect, and the background of BG around the value; outside Rect,
+#   nothing. 12.5.5: Long, at 240, 240 points of text in a Rect that ends at 120: nothing where its fifth glyph would
+#   stand. 12.7.5.3: Streamed, at 290, its V a text stream
+render_bytes	tests/corpus/forms/no-ap-text.pdf	strict	200x400 35,40=ff0000 60,40=ffffff 100,40=ffffff 165,40=ffffff 35,90=ffffff 86,90=ffffff 90,90=ff0000 100,90=ff0000 109,90=ff0000 113,90=ffffff 165,90=ffffff 35,140=ffffff 100,140=ffffff 139,140=ffffff 165,140=ff0000 100,190=0000ff 60,190=ffff00 140,190=ffff00 22,190=00ff00 177,190=00ff00 100,172=00ff00 100,207=00ff00 17,190=ffffff 182,190=ffffff 100,167=ffffff 100,212=ffffff 35,240=ff0000 65,240=ff0000 158,240=ffffff 35,290=ff0000 100,290=ffffff
+# 12.7.3: Form, at row 40, takes the form's DA, red, and Q, right. 12.7.4.1: Named, at 90, takes V, DA, blue, and Q,
+#   centred, of its parent, before the form's; the widget of Inner, at 140, its Q, left, and the V and DA of Inner's parent.
+#   12.7.5.3: Multi, from 170, 80 high: ZZZZ ZZZZ, 270 points wide, wraps at the space; from the top, its first line covers
+#   rows 10 to 23 and its second, 30 to 36 points below, 46 to 53. 12.7.4.3: Tall, at 290, and Short, at 342, DA of size 0,
+#   so the size follows the height of Rect, 60 and 24: the glyph, inside it and over half as high, and as wide, is 30 to 60
+#   wide in Tall and at most 24 in Short: 14 points from the centre is in the one, not the other, and 32 in neither
+render_bytes	tests/corpus/forms/no-ap-inherited.pdf	strict	200x500 35,40=ffffff 100,40=ffffff 165,40=ff0000 35,90=ffffff 100,90=0000ff 165,90=ffffff 35,140=0000ff 100,140=ffffff 165,140=ffffff 35,186=ff0000 125,186=ff0000 165,186=ffffff 35,220=ff0000 125,220=ff0000 165,220=ffffff 67,290=ffffff 86,290=0000ff 100,290=0000ff 113,290=0000ff 132,290=ffffff 86,342=ffffff 100,342=0000ff 113,342=ffffff
+# 12.7.4.3: a DA font DR lacks: the value, I of 100 points, in another face: its stem at the centre of a 120 high widget, in
+#   the DA's red; one warning
+render_bytes	tests/corpus/forms/no-ap-missing-font.pdf	200x200 100,100=ff0000 60,100=ffffff 140,100=ffffff
+render_bytes	tests/corpus/forms/no-ap-missing-font.pdf	read=warnings	ISO 32000-2:2020, 12.7.4.3
+# A value that cannot be drawn leaves the field out, its yellow background too, with a warning a field, in the order of
+#   Annots: Comb and Rich (12.7.5.3), Plain, without DA (12.7.4.3), Check and Size, of two widgets (12.7.5.2)
+render_bytes	tests/corpus/forms/no-ap-undrawable.pdf	200x300 25,25=ffffff 35,40=ffffff 25,75=ffffff 35,90=ffffff 25,125=ffffff 35,140=ffffff 25,175=ffffff 40,190=ffffff 25,225=ffffff 40,240=ffffff 105,225=ffffff 120,240=ffffff
+render_bytes	tests/corpus/forms/no-ap-undrawable.pdf	read=warnings	ISO 32000-2:2020, 12.7.5.3;ISO 32000-2:2020, 12.7.5.3;ISO 32000-2:2020, 12.7.4.3;ISO 32000-2:2020, 12.7.5.2;ISO 32000-2:2020, 12.7.5.2
+# 12.7.9: a field of a form with XFA
+render_bytes	tests/corpus/forms/no-ap-xfa.pdf	200x100 25,35=ffffff 35,50=ffffff
+render_bytes	tests/corpus/forms/no-ap-xfa.pdf	read=warnings	ISO 32000-2:2020, 12.7.9
+# 12.5.5: Shown's AP, a green block, wins over its V, as Stateless's empty one; Unset, without V, Empty, of an empty one,
+#   and Hidden (12.5.3) draw nothing, their yellow background neither; no warning
+render_bytes	tests/corpus/forms/no-ap-as-today.pdf	200x300 25,25=00ff00 35,40=00ff00 65,40=00ff00 100,40=00ff00 25,75=ffffff 35,90=ffffff 25,125=ffffff 35,140=ffffff 25,175=ffffff 35,190=ffffff 25,225=ffffff 35,240=ffffff
+render_bytes	tests/corpus/forms/no-ap-as-today.pdf	read=warnings	none
