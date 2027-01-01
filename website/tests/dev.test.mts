@@ -478,7 +478,7 @@ async function keep(page: ToolPage): Promise<void> {
   await page.choose(corpus("encryption", "r4-aes-128.pdf"));
   await page.fill("Password", "user");
   await page.press("enter");
-  await page.run('await until("a write", () => document.querySelector(".kept"));');
+  await page.remembered();
   await page.reload();
   await tap(page, "Enter password for r4-aes-128.pdf");
   await page.fill("Password", "user");
