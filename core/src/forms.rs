@@ -1050,6 +1050,24 @@ type Picked = (Object, Vec<(String, String)>, Vec<usize>);
 /// A reference: where it stands, and its object's number and generation.
 type Place = (Entry, u32, u16);
 
+/// A field [`walk`] reaches.
+pub(crate) struct Reached<'walk> {
+    /// Its dictionary.
+    pub field: &'walk Object,
+    /// Its object.
+    pub id: ObjectId,
+    /// Its `Kids`, where an array.
+    pub kids: Option<&'walk [Object]>,
+    /// The kind its inherited `FT` and `Ff` give, where known.
+    pub kind: Option<FieldKind>,
+    /// Its parent's place.
+    pub parent: Option<usize>,
+    /// How many were reached before it.
+    pub place: usize,
+    /// Whether none of its `Kids` has a `T`.
+    pub terminal: bool,
+}
+
 /// What reads the end of a chain of references, for [`led`].
 trait Reading<T> {
     /// What it makes of `found`.
@@ -1433,13 +1451,7 @@ fn bounded<T>(
     operation: &'static str,
     read: impl FnOnce(Objects<'_>) -> Result<T, PdfError>,
 ) -> Result<T, PdfError> {
-    let unbounded = store.objects(operation);
-    let bounds = Bounds::lookups();
-    bounds.work.set(work_limit(unbounded, 0));
-    let objects = unbounded.unchecked().within(&bounds);
-    let found = read(objects);
-    objects.keep_unpacked();
-    found
+    limited(store.objects(operation), read)
 }
 
 /// Removes `widgets`, each with its parent, from their fields, and fields left without widgets
@@ -1756,6 +1768,23 @@ fn left(objects: Objects<'_>) -> u64 {
     objects.work().map_or(u64::MAX, Meter::left)
 }
 
+/// [`bounded`]'s `read` of the objects `unbounded`.
+///
+/// # Errors
+///
+/// As [`bounded`].
+pub(crate) fn limited<T>(
+    unbounded: Objects<'_>,
+    read: impl FnOnce(Objects<'_>) -> Result<T, PdfError>,
+) -> Result<T, PdfError> {
+    let bounds = Bounds::lookups();
+    bounds.work.set(work_limit(unbounded, 0));
+    let objects = unbounded.unchecked().within(&bounds);
+    let found = read(objects);
+    objects.keep_unpacked();
+    found
+}
+
 /// The terminal fields of the document of `store` and `overlay`, as [`read`] lists them, [`bounded`].
 ///
 /// # Errors
@@ -1895,89 +1924,31 @@ fn picked(
     Ok((stored, listed, selected))
 }
 
-/// The field tree of the document of `objects` and `overlay`, each field once, in tree order,
-/// taken from the memory budget of `store`.
+/// The field tree of the document of `objects` and `overlay`, as [`walk`] reaches it, taken from
+/// the memory budget of `store`.
 ///
-/// From the form's `Fields`, a field is terminal when none of its `Kids` has a `T`. A field reached
-/// again, and a terminal field without a known `FT`, inherited, each record a deviation and are
-/// left out (ISO 32000-2:2020, 12.7.3, 12.7.4.1, 12.7.4.2).
+/// A terminal field without a known `FT`, inherited, records a deviation and is left out
+/// (ISO 32000-2:2020, 12.7.4.1).
 ///
 /// # Errors
 ///
-/// [`ErrorCode::Malformed`] for those under strict or a damaged object, [`ErrorCode::LimitExceeded`] for nesting past the depth limit, past a limit or out of work; reading, [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Unsupported`], [`ErrorCode::StaleHandle`].
+/// [`ErrorCode::Malformed`] for those under strict; as [`walk`].
 fn read(objects: Objects<'_>, overlay: &Overlay, store: &Arc<Store>) -> Result<Form, PdfError> {
     let operation = objects.operation();
     let listed = kept(objects, overlay);
-    let top = if let Object::Array(items) =
-        overlay.entry(objects, &acro_form(objects, overlay)?, b"Fields")?
-    {
-        items
-    } else {
-        Vec::new()
-    };
     let (mut nodes, mut terminals, mut held) = (Vec::new(), Vec::new(), store.hold(0, operation)?);
-    let (mut seen, mut charge) = (BTreeSet::new(), objects.memory());
-    let depth = usize::try_from(objects.depth_limit()).unwrap_or(usize::MAX);
-    // Each level's kids left, their parent's place, and the `FT` and `Ff` they inherit.
-    let mut stack = vec![(top.into_iter(), None, Object::Null, Object::Null)];
-    while let Some(level) = stack.last_mut() {
-        let Some(item) = level.0.next() else {
-            drop(stack.pop());
-            continue;
-        };
-        spend(objects, 1)?;
-        let Object::Reference(id) = item else {
-            continue;
-        };
-        if seen.contains(&id.number) {
-            objects.deviation("12.7.4.1", CYCLE, Some(id.number), None)?;
-            continue;
-        }
-        charge.take(mapped::<u32, ()>(1), operation)?;
-        let _new: bool = seen.insert(id.number);
-        let field = overlay.resolve(objects, id)?;
-        if !matches!(field, Object::Dictionary(_)) {
-            continue;
-        }
-        let given = |key: &[u8], inherited: &Object| {
-            field.get(key).map_or_else(
-                || Ok(inherited.clone()),
-                |found| overlay.direct(objects, found),
-            )
-        };
-        let (named, flags, parent) = (given(b"FT", &level.2)?, given(b"Ff", &level.3)?, level.1);
-        let kids = if let Object::Array(items) = overlay.entry(objects, &field, b"Kids")? {
-            items
-        } else {
-            Vec::new()
-        };
-        let mut holds_fields = false;
-        for kid in &kids {
-            spend(objects, 1)?;
-            if let Object::Reference(found) = *kid
-                && overlay.resolve(objects, found)?.get(b"T").is_some()
-            {
-                holds_fields = true;
-                break;
-            }
-        }
+    let form = acro_form(objects, overlay)?;
+    walk((objects, overlay), &form, false, &mut |reached| {
         held.reserve(&mut nodes, 1, operation)?;
-        let place = nodes.len();
-        nodes.push((id, parent));
-        if holds_fields {
-            if stack.len() > depth {
-                return Err(PdfError::new(ErrorCode::LimitExceeded, operation));
-            }
-            let spare = OBJECT_SPARE.saturating_mul(2);
-            charge.reserve_as(&mut stack, 1, (spare, operation, ErrorCode::BudgetExceeded))?;
-            stack.push((kids.into_iter(), Some(place), named, flags));
-        } else if kind(&named, bits(&flags)).is_some() {
+        nodes.push((reached.id, reached.parent));
+        if reached.terminal && reached.kind.is_some() {
             held.reserve(&mut terminals, 1, operation)?;
-            terminals.push(place);
+            terminals.push(reached.place);
+            Ok(())
         } else {
-            objects.deviation("12.7.4.1", UNTYPED, Some(id.number), None)?;
+            typed(objects, reached)
         }
-    }
+    })?;
     Ok(Form {
         kept: listed,
         nodes: (nodes, held),
@@ -2168,6 +2139,19 @@ fn toggled(
     Ok(())
 }
 
+/// Records a deviation where `reached` is a terminal field without a known `FT`
+/// (ISO 32000-2:2020, 12.7.4.1).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for one under strict.
+pub(crate) fn typed(objects: Objects<'_>, reached: &Reached<'_>) -> Result<(), PdfError> {
+    if reached.terminal && reached.kind.is_none() {
+        objects.deviation("12.7.4.1", UNTYPED, Some(reached.id.number), None)?;
+    }
+    Ok(())
+}
+
 /// The unsigned signature field `name`: its object and dictionary (ISO 32000-2:2020, 12.7.5.5).
 ///
 /// The terminal field of that fully qualified name in the document of `store` and `overlay`, as
@@ -2237,4 +2221,96 @@ fn value(objects: Objects<'_>, overlay: &Overlay, given: Object) -> Result<Strin
         | Object::Real(_)
         | Object::Reference(_) => String::new(),
     })
+}
+
+/// Gives `each` the fields of the document of `objects` and `overlay` whose form is `form`, each
+/// once, in tree order.
+///
+/// From the form's `Fields`, a field is terminal when none of its `Kids` has a `T`. A field reached
+/// again is left out and records a deviation, unless `quiet` and not strict (ISO 32000-2:2020,
+/// 12.7.3, 12.7.4.1, 12.7.4.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for such a field under strict or a damaged object, [`ErrorCode::LimitExceeded`] for nesting past the depth limit, past a limit or out of work; as `each`; reading, [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Unsupported`], [`ErrorCode::StaleHandle`].
+pub(crate) fn walk(
+    (objects, overlay): (Objects<'_>, &Overlay),
+    form: &Object,
+    quiet: bool,
+    each: &mut dyn FnMut(&Reached<'_>) -> Result<(), PdfError>,
+) -> Result<(), PdfError> {
+    let operation = objects.operation();
+    let top = if let Object::Array(items) = overlay.entry(objects, form, b"Fields")? {
+        items
+    } else {
+        Vec::new()
+    };
+    let (mut place, mut seen, mut charge) = (0_usize, BTreeSet::new(), objects.memory());
+    let depth = usize::try_from(objects.depth_limit()).unwrap_or(usize::MAX);
+    // Each level's kids left, their parent's place, and the `FT` and `Ff` they inherit.
+    let mut stack = vec![(top.into_iter(), None, Object::Null, Object::Null)];
+    while let Some(level) = stack.last_mut() {
+        let Some(item) = level.0.next() else {
+            drop(stack.pop());
+            continue;
+        };
+        spend(objects, 1)?;
+        let Object::Reference(id) = item else {
+            continue;
+        };
+        if seen.contains(&id.number) {
+            if !quiet || objects.strict() {
+                objects.deviation("12.7.4.1", CYCLE, Some(id.number), None)?;
+            }
+            continue;
+        }
+        charge.take(mapped::<u32, ()>(1), operation)?;
+        let _new: bool = seen.insert(id.number);
+        let field = overlay.resolve(objects, id)?;
+        if !matches!(field, Object::Dictionary(_)) {
+            continue;
+        }
+        let given = |key: &[u8], inherited: &Object| {
+            field.get(key).map_or_else(
+                || Ok(inherited.clone()),
+                |found| overlay.direct(objects, found),
+            )
+        };
+        let (named, flags, parent) = (given(b"FT", &level.2)?, given(b"Ff", &level.3)?, level.1);
+        let kids = if let Object::Array(items) = overlay.entry(objects, &field, b"Kids")? {
+            Some(items)
+        } else {
+            None
+        };
+        let mut holds_fields = false;
+        for kid in kids.iter().flatten() {
+            spend(objects, 1)?;
+            if let Object::Reference(found) = *kid
+                && overlay.resolve(objects, found)?.get(b"T").is_some()
+            {
+                holds_fields = true;
+                break;
+            }
+        }
+        each(&Reached {
+            field: &field,
+            id,
+            kids: kids.as_deref(),
+            kind: kind(&named, bits(&flags)),
+            parent,
+            place,
+            terminal: !holds_fields,
+        })?;
+        if holds_fields {
+            if stack.len() > depth {
+                return Err(PdfError::new(ErrorCode::LimitExceeded, operation));
+            }
+            let spare = OBJECT_SPARE.saturating_mul(2);
+            charge.reserve_as(&mut stack, 1, (spare, operation, ErrorCode::BudgetExceeded))?;
+            let below = kids.unwrap_or_default().into_iter();
+            stack.push((below, Some(place), named, flags));
+        }
+        place = place.saturating_add(1);
+    }
+    Ok(())
 }

@@ -15,6 +15,7 @@ use crate::arrange::{
 use crate::attachments::{
     AddAttachmentOptions, Attachment, Attachments, Collection, SetCollectionOptions,
 };
+use crate::carry::{self, Tree};
 use crate::compliance::{
     Deviations, Elements, OutputIntent, SetLanguageOptions, SetOutputIntentOptions, Standard,
     TagOptions, ValidateOptions,
@@ -770,7 +771,7 @@ impl Document {
         let (_call, objects) = self.store.call(IMPOSE);
         let reading = Reading::new(&self.overlay);
         if !options.allow_loss {
-            part::refuse(objects, &self.overlay, (self.part, false))?;
+            part::refuse(objects, &self.overlay, (self.part, false, false))?;
         }
         let pages = Arc::new(Pages::read(objects, &self.overlay, &self.store)?);
         reading.fresh(IMPOSE)?;
@@ -984,14 +985,17 @@ impl Document {
     /// them. `from` is read as it is now, and later changing or closing it changes nothing here
     /// (ISO 32000-2:2020, 7.7.3, 7.8.3, 12.3.2).
     ///
-    /// What [`Document::split`] refuses to lose, and a link, `IRT` or `Popup` to a page not
-    /// inserted or its annotation, fail with [`ErrorCode::LossRefused`] unless `allow_loss`,
-    /// which leaves them out as split does. From this document, which keeps them, its encryption,
-    /// bookmarks, document actions, open action, and embedded file and JavaScript name trees do
-    /// not fail; the rest of what split refuses does, form fields even when the pages inserted hold
-    /// none. Its copies use its optional content groups. A page or `index` past the last fails with
-    /// [`ErrorCode::InvalidArgument`]. A failure changes nothing.
+    /// Form fields come along as [`Document::split`] keeps them, drawn as in `from`; each further
+    /// mention of a page has its own. A top-level one named as one here gets `+` and the lowest
+    /// free number after its name (ISO 32000-2:2020, 12.7.4.2).
     ///
+    /// What [`Document::split`] refuses to lose, fields where this document has an XFA form, and a
+    /// link, `IRT` or `Popup` to a page not inserted or its annotation, fail with
+    /// [`ErrorCode::LossRefused`] unless `allow_loss`, which leaves them out as split does, but
+    /// adds the fields. From this document, which keeps them, its encryption, bookmarks, document
+    /// actions, open action, and embedded file and JavaScript name trees do not fail; the rest of
+    /// what split refuses does. Its copies use its optional content groups. A page or `index` past
+    /// the last fails with [`ErrorCode::InvalidArgument`]. A failure changes nothing.
     /// # Errors
     ///
     /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::LossRefused`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
@@ -1751,20 +1755,20 @@ impl Document {
     /// their inherited attributes made their own and their resources cut to those they use, under
     /// a page tree of its own, with the info dictionary, output intents and layers; links between
     /// its pages lead to them (ISO 32000-2:2020, 7.7.3, 7.8.3, 8.11.4, 12.3.2, 14.3.3, 14.11.5).
+    /// It keeps the form fields with a widget on its pages, with those widgets alone; one of all
+    /// pages keeps every field (ISO 32000-2:2020, 12.7).
     ///
-    /// Encryption, form fields, an XFA form, a structure tree, bookmarks, attachments, document
-    /// scripts, threads, associated files, any other catalog entry a part neither keeps nor
-    /// rewrites, a link or a page's or annotation's `GoTo` action to a page in another part, and
-    /// an annotation's `IRT` or `Popup` to that page's annotation fail with
-    /// [`ErrorCode::LossRefused`] unless `allow_loss`, which leaves them out, such an action
-    /// giving way to its next one; such a link keeps its appearance. So does an open
-    /// action other than a destination or a `GoTo` action without a next one; one to a page in
-    /// another part is view state, left out. A `count` of 0 and `starts` empty, not
-    /// ascending or past the last page fail with [`ErrorCode::InvalidArgument`];
-    /// [`SplitBy::Bookmarks`] and [`SplitBy::Size`] with [`ErrorCode::NotImplemented`].
-    /// The parts read this document: after its next edit, they and the returned [`Documents`]
-    /// fail with [`ErrorCode::StaleHandle`].
-    ///
+    /// Encryption, an XFA form, a structure tree, bookmarks, attachments, document scripts,
+    /// threads, associated files, any other catalog entry a part neither keeps nor rewrites, a
+    /// signed field a part would keep, a link or a page's or annotation's `GoTo` action to a page
+    /// in another part, and an annotation's `IRT` or `Popup` to that page's annotation fail with
+    /// [`ErrorCode::LossRefused`] unless `allow_loss`, which leaves them out, such an action giving
+    /// way to its next one; such a link keeps its appearance. So does an open action other than a
+    /// destination or a `GoTo` action without a next one; one to a page in another part is view
+    /// state, left out. A `count` of 0 and `starts` empty, not ascending or past the last page fail
+    /// with [`ErrorCode::InvalidArgument`]; [`SplitBy::Bookmarks`] and [`SplitBy::Size`] with
+    /// [`ErrorCode::NotImplemented`]. The parts read this document: after its next edit, they and
+    /// the returned [`Documents`] fail with [`ErrorCode::StaleHandle`].
     /// # Errors
     ///
     /// [`ErrorCode::NotImplemented`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::LossRefused`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
@@ -1788,7 +1792,7 @@ impl Document {
         let (_call, objects) = self.store.call(SPLIT);
         let reading = Reading::new(&self.overlay);
         if !options.allow_loss {
-            part::refuse(objects, &self.overlay, (self.part, false))?;
+            part::refuse(objects, &self.overlay, (self.part, false, true))?;
         }
         // Counted as read, as counting first would walk the page tree twice (7.7.3.2).
         let pages = Pages::read(objects, &self.overlay, &self.store)?;
@@ -1796,10 +1800,18 @@ impl Document {
         if starts.last().is_some_and(|&last| last >= pages.count()) {
             return Err(invalid());
         }
+        let form = Tree::read((objects, &self.overlay, &self.store), None)?
+            .map(|tree| {
+                let owners = pages.owners(objects, &self.overlay, &self.store)?;
+                carry::Source::new(Arc::new(tree), &owners.0, &self.store, SPLIT)
+            })
+            .transpose()?;
+        reading.fresh(SPLIT)?;
         Ok(Documents {
             parts: Arc::new(Mutex::new(Parts {
                 allow_loss: options.allow_loss,
                 count,
+                form,
                 next: 0,
                 pages: Arc::new(pages),
                 reading,
@@ -2054,8 +2066,8 @@ impl Documents {
         let source = parts.source.clone();
         let (_call, objects) = source.store.call("Documents::next");
         let mut part = Part::new((&parts.reading, &source.store), &parts.pages, range)?;
-        part.prepare(parts.allow_loss)?;
-        let (catalog, next) = (part.catalog()?, part.next());
+        part.prepare(parts.form.as_ref(), parts.allow_loss)?;
+        let (mut catalog, next, form) = (part.catalog()?, part.next(), part.form());
         parts.next = parts.next.saturating_add(1);
         let sparse = u64::from(range.1.saturating_sub(range.0)).saturating_mul(SPARSE)
             < u64::from(parts.pages.count());
@@ -2063,6 +2075,11 @@ impl Documents {
         let info = Object::Dictionary(source.overlay.trailer(objects)?).take(b"Info");
         let held = source.store.hold(0, "Documents::next")?;
         let overlay = Overlay::with_view(Box::new(part), next, held);
+        if let Some(fields) = form {
+            overlay.pay(&fields, None, "Documents::next")?;
+            let added = overlay.add(fields, "Documents::next")?;
+            catalog.push((b"AcroForm".to_vec(), Object::Reference(added)));
+        }
         let root = overlay.add(Object::Dictionary(catalog), "Documents::next")?;
         let mut trailer = vec![(b"Root".to_vec(), Object::Reference(root))];
         trailer.extend(info.map(|found| (b"Info".to_vec(), found)));
@@ -2171,6 +2188,8 @@ struct Parts {
     allow_loss: bool,
     /// Pages per part; 0 for parts at `starts`.
     count: u32,
+    /// The document's form fields; none without any.
+    form: Option<carry::Source>,
     /// The next part's index.
     next: u32,
     /// The document's pages.

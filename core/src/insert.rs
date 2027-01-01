@@ -9,6 +9,8 @@ use core::mem;
 use std::sync::Mutex;
 
 use crate::arrange::InsertPagesOptions;
+use crate::carry::fit::{Copy, Fit, Taken, Target};
+use crate::carry::{self, Carried, Tree};
 use crate::document::{Placed, place};
 use crate::limits::{Charge, mapped};
 use crate::objects::ObjectId;
@@ -32,6 +34,215 @@ const OPERATION: &str = "Document::insert_pages";
 
 /// What an insert adds to the target: objects by number and the kids its node takes.
 type Added = (Vec<(ObjectId, Object)>, Vec<Object>);
+
+/// The form fields of a document inserted, for the document that gets them.
+struct Fields<'doc> {
+    /// Leave out what cannot be kept.
+    allow_loss: bool,
+    /// The fonts their `DA`s name.
+    fonts: Taken<'doc>,
+    /// The objects of the document that gets them.
+    objects: Objects<'doc>,
+    /// Its changes.
+    overlay: &'doc Overlay,
+    /// Its state.
+    store: &'doc Arc<Store>,
+    /// The fields.
+    tree: Arc<Tree>,
+}
+
+impl<'doc> Fields<'doc> {
+    /// Adds to the document's form what `copies`, one per mention of pages, keep of the fields of
+    /// the source of `import`, later copies' objects numbered from `next`, each new or changed
+    /// object into `added`, its growth taken from `charge`; gives `import` the first and returns
+    /// the others (ISO 32000-2:2020, 12.7.3).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LossRefused`] without `allow_loss` for a form with `XFA`, [`ErrorCode::LimitExceeded`] past the last object number, [`ErrorCode::BudgetExceeded`] past the memory budget; as [`Target::read`], [`Fit::new`], [`Copy::rename`] and [`Import::written`].
+    fn carry(
+        self,
+        (import, from): (&mut Import, Objects<'doc>),
+        copies: Vec<Carried>,
+        next: &mut u32,
+        (added, charge): (&mut Added, &mut Charge<'_>),
+    ) -> Result<Vec<Copy>, PdfError> {
+        let source = Arc::clone(&import.source);
+        let mut target = if copies.first().is_some_and(|first| !first.is_empty()) {
+            Some(Target::read((self.objects, self.overlay), self.allow_loss)?)
+        } else {
+            None
+        };
+        let (mut fit, fonts) = match target.as_mut().and_then(Target::fonts) {
+            Some((form, taken)) => Fit::new(
+                (from, &source, &self.tree),
+                (self.objects, self.overlay, form),
+                (self.fonts, taken),
+                self.store,
+            )?,
+            None => (Fit::none(self.store, OPERATION)?, Dictionary::new()),
+        };
+        // Once, as each top-level field may take one (7.3.10).
+        for default in fit
+            .defaults()
+            .filter(|value| !matches!(**value, Object::Integer(_)))
+        {
+            let id = fresh(next)?;
+            let shared = import.moved(from, mem::replace(default, Object::Reference(id)))?;
+            add(added, charge, (id, shared))?;
+        }
+        let (mut listed, mut order) = (Vec::new(), Vec::new());
+        let (mut first, mut later) = (None, Vec::new());
+        for carried in copies {
+            let mut copy = Copy::new(carried, self.store, OPERATION)?;
+            if let Some(form) = target.as_mut() {
+                copy.rename((from, &source), &mut form.tops)?;
+            }
+            if first.is_some() {
+                copy.renumber(import.base, &mut || fresh(next), OPERATION)?;
+            }
+            for (items, all) in [
+                (copy.carried.fields().collect(), &mut listed),
+                (copy.carried.order(), &mut order),
+            ] {
+                let moved = repointed(import.shift(from, Object::Array(items))?, &|number| {
+                    copy.numbers.get(&number).copied()
+                });
+                if let Object::Array(found) = moved {
+                    charge.reserve(all, found.len(), OPERATION)?;
+                    all.extend(found);
+                }
+            }
+            if first.is_some() {
+                charge.reserve(&mut later, 1, OPERATION)?;
+                later.push(copy);
+            } else {
+                first = Some(copy);
+            }
+        }
+        if let Some(links) = import.links.as_mut() {
+            links.form = first.map(|copy| (copy, fit));
+        }
+        for at in 0..later.len() {
+            import.swap(&mut later, at);
+            import.fields(from, added, charge)?;
+            import.swap(&mut later, at);
+        }
+        if let Some(form) = target {
+            let own = import.moved(from, Object::Dictionary(self.tree.form()))?;
+            let gained = import.moved(from, Object::Dictionary(fonts))?;
+            let reading = (self.objects, self.overlay);
+            let changed = form.with(reading, &own, (gained, listed, order), fresh(next)?)?;
+            for object in changed {
+                add(added, charge, object)?;
+            }
+        }
+        Ok(later)
+    }
+
+    /// What each mention of the pages `indices`, `wanted` sorted and each once, keeps: the first
+    /// mentions of all, the second of those with one, and so on. `pages` are the source's and
+    /// `owners` a [`part::Owners`] of them.
+    ///
+    /// # Errors
+    ///
+    /// As [`carry::Source::carried`].
+    fn copies(
+        &self,
+        (pages, owners): (&Pages, &[(u32, u32)]),
+        (indices, wanted): (&[u32], &[u32]),
+        charge: &mut Charge<'_>,
+    ) -> Result<Vec<Carried>, PdfError> {
+        let form = carry::Source::new(Arc::clone(&self.tree), owners, self.store, OPERATION)?;
+        let whole = u32::try_from(wanted.len()).is_ok_and(|count| count == pages.count());
+        let (mut left, mut made) = (Vec::new(), Vec::new());
+        charge.reserve(&mut left, wanted.len(), OPERATION)?;
+        left.extend(wanted.iter().map(|&page| (page, 0_usize)));
+        for index in indices {
+            if let Some(page) = wanted
+                .binary_search(index)
+                .ok()
+                .and_then(|at| left.get_mut(at))
+            {
+                page.1 = page.1.saturating_add(1);
+            }
+        }
+        while !left.is_empty() {
+            let runs = left.iter().map(|page| page.0..page.0.saturating_add(1));
+            let flags = (whole && made.is_empty(), self.allow_loss);
+            charge.reserve(&mut made, 1, OPERATION)?;
+            made.push(form.carried(self.store, runs, flags, OPERATION)?);
+            left.retain(|page| page.1 > made.len());
+        }
+        Ok(made)
+    }
+
+    /// What a document with all pages, which list the objects `listed` of the form, keeps.
+    ///
+    /// # Errors
+    ///
+    /// As [`Carried::new`].
+    fn kept(&self, listed: &[u32]) -> Result<Carried, PdfError> {
+        let flags = (true, self.allow_loss);
+        Carried::new((&self.tree, self.store), listed, flags, OPERATION)
+    }
+
+    /// The form fields of the document of `from` and `source`, for that of `objects`, `overlay` and
+    /// `store`; none without any. All are lost where that has a catalog that is no object, which
+    /// gets no form (ISO 32000-2:2020, 7.5.5).
+    ///
+    /// # Errors
+    ///
+    /// As [`Tree::read`].
+    fn read(
+        (from, source): (Objects<'doc>, &Overlay),
+        (objects, overlay, store): (Objects<'doc>, &'doc Overlay, &'doc Arc<Store>),
+        allow_loss: bool,
+    ) -> Result<Option<Self>, PdfError> {
+        let mut fonts = Taken::new(from);
+        let Some(mut tree) = Tree::read((from, source, store), Some(&mut fonts))? else {
+            return Ok(None);
+        };
+        if overlay.catalog(objects)?.0.is_none() {
+            tree.lose();
+        }
+        Ok(Some(Self {
+            allow_loss,
+            fonts,
+            objects,
+            overlay,
+            store,
+            tree: Arc::new(tree),
+        }))
+    }
+
+    /// The objects of the form that the pages of the document of `from` and `source` list as
+    /// annotations, ascending, each once.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::BudgetExceeded`] past the memory budget; as [`Leaves::next`].
+    fn widgets(&self, from: Objects<'_>, source: &Overlay) -> Result<Vec<u32>, PdfError> {
+        let (mut found, mut charge) = (Vec::new(), self.objects.memory());
+        let mut leaves = Leaves::new(from, source)?;
+        while let Some(id) = leaves.next(from, source)? {
+            let page = source.resolve(from, id)?;
+            if let Object::Array(items) = source.entry(from, &page, b"Annots")? {
+                for item in items {
+                    if let Object::Reference(annotation) = item
+                        && self.tree.holds(annotation.number)
+                    {
+                        charge.reserve(&mut found, 1, OPERATION)?;
+                        found.push(annotation.number);
+                    }
+                }
+            }
+        }
+        found.sort_unstable();
+        found.dedup();
+        Ok(found)
+    }
+}
 
 /// Another document's objects as a document its pages were inserted into numbers them.
 ///
@@ -63,6 +274,31 @@ impl Import {
     /// One past its highest number.
     pub(crate) const fn end(&self) -> u32 {
         self.end
+    }
+
+    /// Adds to `added` each field its links keep that no page lists as its widget, renumbered, its
+    /// growth taken from `charge`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::BudgetExceeded`] past the memory budget; as [`Self::written`].
+    fn fields(
+        &self,
+        from: Objects<'_>,
+        added: &mut Added,
+        charge: &mut Charge<'_>,
+    ) -> Result<(), PdfError> {
+        let form = self.links.as_ref().and_then(|links| links.form.as_ref());
+        for (local, alone) in form.iter().flat_map(|kept| kept.0.carried.objects()) {
+            if alone
+                && let Some(made) = self.renumbered(self.base.saturating_add(local))
+                && let Some((_, field)) = self.written(from, local)?
+            {
+                let moved = repointed(field, &|number| self.renumbered(number));
+                add(added, charge, (made, moved))?;
+            }
+        }
+        Ok(())
     }
 
     /// Its objects, read as `asking` reads.
@@ -116,16 +352,19 @@ impl Import {
     ) -> Result<Option<(u16, Object)>, PdfError> {
         let from = self.from(objects);
         let local = number.saturating_sub(self.base);
-        let found = read(from, &self.source, local).map_err(|mut error| {
+        self.written(from, local).map_err(|mut error| {
             if error.object_number == Some(local) {
                 error.object_number = Some(number);
             }
             error
-        });
-        let Some((generation, object)) = found? else {
-            return Ok(None);
-        };
-        Ok(Some((generation, self.moved(from, object)?)))
+        })
+    }
+
+    /// The new number of the field or widget numbered `number` here, where the form fields kept
+    /// have some.
+    fn renumbered(&self, number: u32) -> Option<ObjectId> {
+        let form = self.links.as_ref()?.form.as_ref()?;
+        form.0.numbers.get(&number).copied()
     }
 
     /// `object` with each reference moved by the base, one past its numbers null, one to a group
@@ -209,6 +448,47 @@ impl Import {
             })
             .collect()
     }
+
+    /// Swaps the form fields its links keep with those of `later` at `at`, where any.
+    fn swap(&mut self, later: &mut [Copy], at: usize) {
+        if let Some(copy) = later.get_mut(at)
+            && let Some(form) = self.links.as_mut().and_then(|links| links.form.as_mut())
+        {
+            mem::swap(copy, &mut form.0);
+        }
+    }
+
+    /// Object `local` of it, as numbered here, and its generation; `None` when free or missing. A
+    /// form field or widget it keeps is fitted to the target's form, under its parent
+    /// (ISO 32000-2:2020, 12.7.4.1).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::object`].
+    fn written(&self, from: Objects<'_>, local: u32) -> Result<Option<(u16, Object)>, PdfError> {
+        let raw = || read(from, &self.source, local);
+        let Some((links, form)) = self.links.as_ref().and_then(|links| {
+            let form = links.form.as_ref()?;
+            form.0.carried.keeps(local).then_some((links, form))
+        }) else {
+            return raw()?
+                .map(|(generation, object)| Ok((generation, self.moved(from, object)?)))
+                .transpose();
+        };
+        let reading = (from, &*self.source);
+        let Some((generation, object)) = form.0.carried.object(reading, local, raw)? else {
+            return Ok(None);
+        };
+        let missing = form.1.missing(reading, &form.0, (local, &object))?;
+        let fitted = form.1.fitted(reading, &form.0, (local, object))?;
+        let mut field = clean(links, from, fitted)?;
+        form.0.carried.adopt(local, &mut field);
+        let mut moved = self.shift(from, field)?;
+        for (key, value) in missing {
+            moved.set(&key, Some(value));
+        }
+        Ok(Some((generation, moved)))
+    }
 }
 
 /// The links of a document whose pages another inserts.
@@ -218,6 +498,9 @@ pub(crate) struct Inserted {
     catalog: Object,
     /// Its `Dests`, once read.
     dests: Mutex<Option<Arc<Named>>>,
+    /// The form fields it keeps, those of the first mention of its pages once inserted, and how
+    /// they fit the target's form; none where it has none.
+    form: Option<(Copy, Fit)>,
     /// Its page tree, when not all pages are inserted.
     kept: Option<Kept>,
     /// The destinations the strings its inserted pages name, once read.
@@ -242,6 +525,7 @@ impl Inserted {
         let mut links = Self {
             catalog,
             dests: Mutex::new(None),
+            form: None,
             kept,
             resolved: None,
             source: Arc::clone(source),
@@ -265,6 +549,12 @@ impl Links for Inserted {
         self.kept
             .as_ref()
             .is_some_and(|kept| kept.foreign.binary_search(&number).is_ok())
+    }
+
+    fn gone(&self, number: u32) -> bool {
+        self.form
+            .as_ref()
+            .is_some_and(|form| form.0.carried.gone(number))
     }
 
     fn is_page(&self, number: u32) -> bool {
@@ -303,6 +593,56 @@ struct Kept {
     /// The page tree nodes, ascending, and what the four take of the budget of the document the
     /// pages are inserted into.
     nodes: (Box<[u32]>, Held),
+}
+
+impl Kept {
+    /// The page tree of the document of `pages` but the pages at `wanted`, sorted, `ids` theirs, and
+    /// the annotations of `owners`, a [`part::Owners`], only others list.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::BudgetExceeded`] where they do not fit the budget of `store`'s document.
+    fn new(
+        (pages, owners): (&Pages, &[(u32, u32)]),
+        (wanted, ids): (&[u32], &[Option<ObjectId>]),
+        store: &Arc<Store>,
+    ) -> Result<Self, PdfError> {
+        let all = pages.others(wanted).count();
+        let nodes = pages.others(wanted).filter(|other| other.1).count();
+        let foreign = lone(owners, wanted).count();
+        let held = store.hold(
+            u64::try_from(
+                all.saturating_add(ids.len())
+                    .saturating_add(foreign)
+                    .saturating_mul(size_of::<u32>()),
+            )
+            .unwrap_or(u64::MAX),
+            OPERATION,
+        )?;
+        // Reserved whole, so no growth holds more than `held` charges.
+        let (mut left, mut tree, mut inserted, mut alone) = (
+            room(all.saturating_sub(nodes), OPERATION)?,
+            room(nodes, OPERATION)?,
+            room(ids.len(), OPERATION)?,
+            room(foreign, OPERATION)?,
+        );
+        alone.extend(lone(owners, wanted));
+        for (number, node) in pages.others(wanted) {
+            if node {
+                tree.push(number);
+            } else {
+                left.push(number);
+            }
+        }
+        inserted.extend(ids.iter().flatten().map(|id| id.number));
+        inserted.sort_unstable();
+        Ok(Self {
+            foreign: alone.into_boxed_slice(),
+            inserted: inserted.into_boxed_slice(),
+            left: left.into_boxed_slice(),
+            nodes: (tree.into_boxed_slice(), held),
+        })
+    }
 }
 
 /// Where inserted pages go: the target's page tree nodes from the root down to their parent, the
@@ -381,11 +721,27 @@ impl Produce for Stored {
     }
 }
 
+/// Adds `object` to `added`, taken from `charge`.
+///
+/// # Errors
+///
+/// [`ErrorCode::BudgetExceeded`] past the memory budget.
+fn add(
+    added: &mut Added,
+    charge: &mut Charge<'_>,
+    object: (ObjectId, Object),
+) -> Result<(), PdfError> {
+    charge.reserve(&mut added.0, 1, OPERATION)?;
+    charge.take(object.1.held(), OPERATION)?;
+    added.0.push(object);
+    Ok(())
+}
+
 /// The `Annots` of `page` of the source of `import` for `copy`, another copy of it, if an array.
 ///
 /// An annotation is on one page only, so each is written anew, numbered from `next` into `added`,
 /// its growth taken from `charge`, and refers to the copies of those beside it, as a pop-up to
-/// its parent (ISO 32000-2:2020, 12.5.2, 12.5.6.14).
+/// its parent (ISO 32000-2:2020, 12.5.2, 12.5.6.14). A form field's widget has its number there.
 ///
 /// # Errors
 ///
@@ -402,8 +758,12 @@ fn annotations(
     let mut renumbered = BTreeMap::new();
     for item in &items {
         if let Object::Reference(annotation) = *item {
-            let _first =
-                renumbered.insert(import.base.saturating_add(annotation.number), fresh(next)?);
+            let number = import.base.saturating_add(annotation.number);
+            let made = match import.renumbered(number) {
+                Some(found) => found,
+                None => fresh(next)?,
+            };
+            let _first = renumbered.insert(number, made);
         }
     }
     let mut list = Vec::new();
@@ -415,12 +775,18 @@ fn annotations(
                         .get(&import.base.saturating_add(annotation.number))
                         .ok_or_else(|| from.malformed())?,
                 ),
-                import.source.resolve(from, annotation)?,
+                import
+                    .written(from, annotation.number)?
+                    .filter(|found| found.0 == annotation.generation)
+                    .map_or(Object::Null, |found| found.1),
             )
         } else {
-            (None, item)
+            (None, import.moved(from, item)?)
         };
-        let mut copied = repointed(import.moved(from, written)?, &renumbered);
+        let mut copied = repointed(written, &|number| {
+            let made = renumbered.get(&number).copied();
+            made.or_else(|| import.renumbered(number))
+        });
         if copied.get(b"P").is_some() {
             copied.set(b"P", Some(Object::Reference(copy)));
         }
@@ -533,17 +899,17 @@ fn fresh(next: &mut u32) -> Result<ObjectId, PdfError> {
 /// The source's page tree grafted whole under `parent` in the target, its root as numbered there;
 /// whether its every `Count` was found right.
 ///
-/// The root counts `total` pages and gives each inheritable attribute of `given`, which the
-/// target's nodes above give, neutral where it gives none; named destinations are made explicit
-/// (ISO 32000-2:2020, 7.7.3.4, 12.3.2.4).
+/// Its form fields, `fields`, are carried. The root counts `total` pages and gives each inheritable
+/// attribute of `given`, which the target's nodes above give, neutral where it gives none; named
+/// destinations are made explicit (ISO 32000-2:2020, 7.7.3.4, 12.3.2.4).
 ///
 /// # Errors
 ///
 /// [`ErrorCode::Malformed`] for a catalog without a `Pages` reference to a dictionary; as [`Inserted::new`] and [`Import::moved`].
 fn grafted(
-    (import, from): (&mut Import, Objects<'_>),
+    (import, from, fields): (&mut Import, Objects<'_>, Option<Fields<'_>>),
     (total, given, parent): (u64, &[&[u8]], Object),
-    added: &mut Added,
+    (added, charge): (&mut Added, &mut Charge<'_>),
 ) -> Result<bool, PdfError> {
     let source = Arc::clone(&import.source);
     let catalog = source.catalog(from)?.1;
@@ -566,6 +932,14 @@ fn grafted(
             .as_mut()
             .map_or(Ok(None), |found| found.next(from, &source))
     })?);
+    if let Some(carried) = fields {
+        let mut kept = carried.kept(&[])?;
+        if kept.partial() {
+            kept = carried.kept(&carried.widgets(from, &source)?)?;
+        }
+        let mut next = import.end;
+        let _first = carried.carry((import, from), vec![kept], &mut next, (added, charge))?;
+    }
     // A dictionary, as counting its pages found.
     let mut node = source.resolve(from, root)?;
     for &key in given {
@@ -624,6 +998,45 @@ fn groups(
     Ok((numbers.into_boxed_slice(), held))
 }
 
+/// `added` and the nodes of `placed` with its kids, which hold `count` pages.
+///
+/// The document is that of `objects` and `overlay`; the new nodes are numbered from `first`, the
+/// first under `above`. Their growth is taken from `charge` (ISO 32000-2:2020, 7.7.3.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::BudgetExceeded`] past the memory budget; as [`kids`].
+fn grown(
+    (objects, overlay): (Objects<'_>, &Overlay),
+    (mut placed, count): (Place, u64),
+    (first, above): (u32, ObjectId),
+    (added, charge): (Added, &mut Charge<'_>),
+) -> Result<Vec<(ObjectId, Object)>, PdfError> {
+    let (mut changed, added_kids) = added;
+    charge.reserve(&mut changed, placed.nodes(), OPERATION)?;
+    let kids_added = chained(
+        added_kids,
+        (first, placed.chain, above),
+        count,
+        &mut changed,
+    );
+    if let Some(deepest) = placed.path.last_mut() {
+        let mut items = kids(objects, overlay, &deepest.1)?;
+        let at = placed.position.min(items.len());
+        drop(items.splice(at..at, kids_added));
+        deepest.1.set(b"Kids", Some(Object::Array(items)));
+    }
+    for ((id, mut node), under) in placed.path.into_iter().zip(placed.totals) {
+        let pages = under
+            .checked_add(count)
+            .and_then(|pages| i64::try_from(pages).ok())
+            .ok_or_else(|| objects.malformed())?;
+        node.set(b"Count", Some(Object::Integer(pages)));
+        changed.push((id, node));
+    }
+    Ok(changed)
+}
+
 /// Inserts pages of the document of `from` and `source`, a part of a split when `part`, into that
 /// of `objects` and `overlay`, as [`Document::insert_pages`](crate::document::Document::insert_pages)
 /// describes.
@@ -663,8 +1076,13 @@ pub(crate) fn insert(
     }
     let itself = Arc::ptr_eq(overlay, from_overlay);
     if !options.allow_loss {
-        part::refuse(from, &source, (part, itself))?;
+        part::refuse(from, &source, (part, itself, true))?;
     }
+    let fields = Fields::read(
+        (from, &source),
+        (objects, overlay, store),
+        options.allow_loss,
+    )?;
     // The new nodes first, then the source's objects.
     let made = overlay.next();
     let base = made
@@ -707,7 +1125,7 @@ pub(crate) fn insert(
         inserted(
             (&mut import, from, store),
             (indices, &given, parent),
-            (options.allow_loss, part),
+            (options.allow_loss, part, fields),
             (&mut added, &mut charge),
         )?;
         true
@@ -717,25 +1135,18 @@ pub(crate) fn insert(
                 .0
                 .extend(lowered((objects, overlay), &mut placed.path)?);
         }
-        grafted((&mut import, from), (total, &given, parent), &mut added)?
+        grafted(
+            (&mut import, from, fields),
+            (total, &given, parent),
+            (&mut added, &mut charge),
+        )?
     };
-    let (mut changed, added_kids) = added;
-    charge.reserve(&mut changed, placed.nodes(), OPERATION)?;
-    let kids_added = chained(added_kids, (made, placed.chain, above), count, &mut changed);
-    if let Some(deepest) = placed.path.last_mut() {
-        let mut items = kids(objects, overlay, &deepest.1)?;
-        let at = placed.position.min(items.len());
-        drop(items.splice(at..at, kids_added));
-        deepest.1.set(b"Kids", Some(Object::Array(items)));
-    }
-    for ((id, mut node), under) in placed.path.into_iter().zip(placed.totals) {
-        let pages = under
-            .checked_add(count)
-            .and_then(|pages| i64::try_from(pages).ok())
-            .ok_or_else(|| objects.malformed())?;
-        node.set(b"Count", Some(Object::Integer(pages)));
-        changed.push((id, node));
-    }
+    let changed = grown(
+        (objects, overlay),
+        (placed, count),
+        (made, above),
+        (added, &mut charge),
+    )?;
     let after = reading.import(Arc::new(import), length, changed, OPERATION)?;
     if let Some(found) = right.filter(|_| counts_right) {
         overlay.keep_count((after, rebuilt), found.saturating_add(count));
@@ -758,56 +1169,23 @@ pub(crate) fn insert(
 fn inserted(
     (import, from, store): (&mut Import, Objects<'_>, &Arc<Store>),
     (indices, given, parent): (&[u32], &[&[u8]], Object),
-    (allow_loss, part): (bool, bool),
+    (allow_loss, part, fields): (bool, bool, Option<Fields<'_>>),
     (added, charge): (&mut Added, &mut Charge<'_>),
 ) -> Result<(), PdfError> {
     let source = Arc::clone(&import.source);
     // Read for this insert only: it grows with the source (4 bytes per object).
     let pages = Pages::read(from, &source, store)?;
     let (wanted, ids) = wanted((from, &source), &pages, indices, charge)?;
-    let all = pages.others(&wanted).count();
-    let nodes = pages.others(&wanted).filter(|other| other.1).count();
     let annotated = pages.annotated();
     let owners = annotated
         .then(|| pages.owners(from, &source, store))
         .transpose()?;
     let listed = owners.as_deref().map_or(&[][..], |found| &found.0);
-    let foreign = lone(listed, &wanted).count();
-    let held = store.hold(
-        u64::try_from(
-            all.saturating_add(ids.len())
-                .saturating_add(foreign)
-                .saturating_mul(size_of::<u32>()),
-        )
-        .unwrap_or(u64::MAX),
-        OPERATION,
-    )?;
-    // Reserved whole, so no growth holds more than `held` charges.
-    let (mut left, mut tree, mut inserted, mut alone) = (
-        room(all.saturating_sub(nodes), OPERATION)?,
-        room(nodes, OPERATION)?,
-        room(ids.len(), OPERATION)?,
-        room(foreign, OPERATION)?,
-    );
-    alone.extend(lone(listed, &wanted));
-    for (number, node) in pages.others(&wanted) {
-        if node {
-            tree.push(number);
-        } else {
-            left.push(number);
-        }
-    }
-    inserted.extend(ids.iter().flatten().map(|id| id.number));
-    inserted.sort_unstable();
+    let kept = Kept::new((&pages, listed), (&wanted, &ids), store)?;
     let mut each = ids.iter().flatten().filter(|_| annotated);
     let links = Inserted::new(
         (from, &source, source.catalog(from)?.1),
-        Some(Kept {
-            foreign: alone.into_boxed_slice(),
-            inserted: inserted.into_boxed_slice(),
-            left: left.into_boxed_slice(),
-            nodes: (tree.into_boxed_slice(), held),
-        }),
+        Some(kept),
         &mut || Ok(each.next().copied()),
     )?;
     if annotated && !allow_loss {
@@ -818,9 +1196,21 @@ fn inserted(
     }
     import.links = Some(links);
     let mut next = import.end;
+    let mut later = match fields {
+        Some(carried) => {
+            let copies = carried.copies((&pages, listed), (indices, &wanted), charge)?;
+            carried.carry(
+                (import, from),
+                copies,
+                &mut next,
+                (&mut *added, &mut *charge),
+            )?
+        }
+        None => Vec::new(),
+    };
     let mut placed = Vec::new();
     charge.reserve(&mut placed, wanted.len(), OPERATION)?;
-    placed.resize(wanted.len(), false);
+    placed.resize(wanted.len(), 0_usize);
     charge.reserve(&mut added.0, indices.len(), OPERATION)?;
     charge.reserve(&mut added.1, indices.len(), OPERATION)?;
     let mut copies = BTreeMap::new();
@@ -829,22 +1219,28 @@ fn inserted(
         let id = at
             .and_then(|found| ids.get(found).copied().flatten())
             .ok_or_else(|| from.malformed())?;
+        // How many mentions of the page came before.
+        let before = at
+            .and_then(|found| placed.get_mut(found))
+            .map_or(0, |count| mem::replace(count, count.saturating_add(1)));
+        let earlier = before.checked_sub(1);
+        if let Some(copy) = earlier {
+            import.swap(&mut later, copy);
+        }
         let (page, mut moved) = own(
             (import, from, &pages),
             (source.resolve(from, id)?, given, part),
             (indices.len(), &mut copies, &mut next),
             (&mut *added, &mut *charge),
         )?;
-        let first = at
-            .and_then(|found| placed.get_mut(found))
-            .is_some_and(|done| !mem::replace(done, true));
-        let number = if first {
+        let number = if earlier.is_none() {
             ObjectId {
                 generation: id.generation,
                 number: import.base.saturating_add(id.number),
             }
         } else {
             let copy = fresh(&mut next)?;
+            moved = repointed(moved, &|number| import.renumbered(number));
             if let Some(list) = annotations(
                 (import, from),
                 (&page, copy),
@@ -855,6 +1251,9 @@ fn inserted(
             }
             copy
         };
+        if let Some(copy) = earlier {
+            import.swap(&mut later, copy);
+        }
         moved.set(b"Parent", Some(parent.clone()));
         // Annotations may have taken the room.
         charge.reserve(&mut added.0, 1, OPERATION)?;
@@ -1085,12 +1484,10 @@ fn read(
     )))
 }
 
-/// `object` with each reference to a key of `renumbered` to its value.
-fn repointed(object: Object, renumbered: &BTreeMap<u32, ObjectId>) -> Object {
+/// `object` with each reference to an object `renumbered` gives another to that.
+fn repointed(object: Object, renumbered: &dyn Fn(u32) -> Option<ObjectId>) -> Object {
     match object {
-        Object::Reference(id) => {
-            Object::Reference(renumbered.get(&id.number).copied().unwrap_or(id))
-        }
+        Object::Reference(id) => Object::Reference(renumbered(id.number).unwrap_or(id)),
         Object::Array(items) => Object::Array(
             items
                 .into_iter()

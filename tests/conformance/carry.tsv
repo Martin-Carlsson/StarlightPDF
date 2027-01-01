@@ -1,0 +1,241 @@
+# operation	path	argument…	expected
+# fields_bytes, fields_file: the steps, reads and results fields.tsv describes.
+# Without rendering, set= on a Text, Dropdown or List field must fail CapabilityMissing, and so must render=; the case
+#   then gives its expected value.
+# Form fields of pages split off or inserted, by the items of #486's definition of done. carry-source.pdf: pages 1 and 2
+#   hold a widget each of Both and a kid each of Group; page 1 Name, Sign, Act and Total; page 2 Far and Sum; page 3
+#   none; Loose has no widget, Stray's is on no page. carry-target.pdf: Name and Group.zed. insert/target.pdf: no form.
+# Item 1. ISO 32000-2:2020, 12.7.3, 12.7.4.1: each field with a widget on a copied page, in the source's order, of the
+#   name, kind, value and flags the source, read first, gives it
+fields_bytes	tests/corpus/forms/carry-source.pdf	show=kind,value,required,read_only	Name kind=Text value=Ada required=true read_only=false | Both kind=Text value=Two required=false read_only=false | Group.one kind=Text value=Shared required=false read_only=true | Group.two kind=Text value=Shared required=false read_only=true | Far kind=Text value=FARVALUE required=false read_only=false | Loose kind=Text value=LOOSEVALUE required=false read_only=false | Stray kind=Text value=STRAYVALUE required=false read_only=false | Sign kind=Signature value= required=false read_only=false | Act kind=Button value= required=false read_only=false | Total kind=Text value=0 required=false read_only=false | Sum kind=Text value=7 required=false read_only=false
+fields_file	tests/corpus/forms/carry-source.pdf	show=kind,value,required,read_only	Name kind=Text value=Ada required=true read_only=false | Both kind=Text value=Two required=false read_only=false | Group.one kind=Text value=Shared required=false read_only=true | Group.two kind=Text value=Shared required=false read_only=true | Far kind=Text value=FARVALUE required=false read_only=false | Loose kind=Text value=LOOSEVALUE required=false read_only=false | Stray kind=Text value=STRAYVALUE required=false read_only=false | Sign kind=Signature value= required=false read_only=false | Act kind=Button value= required=false read_only=false | Total kind=Text value=0 required=false read_only=false | Sum kind=Text value=7 required=false read_only=false
+fields_bytes	tests/corpus/forms/carry-source.pdf	by=Pages	count=1	part=0	show=kind,value,required,read_only	Name kind=Text value=Ada required=true read_only=false | Both kind=Text value=Two required=false read_only=false | Group.one kind=Text value=Shared required=false read_only=true | Sign kind=Signature value= required=false read_only=false | Act kind=Button value= required=false read_only=false | Total kind=Text value=0 required=false read_only=false
+fields_file	tests/corpus/forms/carry-source.pdf	by=Pages	count=1	part=0	show=kind,value,required,read_only	Name kind=Text value=Ada required=true read_only=false | Both kind=Text value=Two required=false read_only=false | Group.one kind=Text value=Shared required=false read_only=true | Sign kind=Signature value= required=false read_only=false | Act kind=Button value= required=false read_only=false | Total kind=Text value=0 required=false read_only=false
+fields_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-source.pdf	pages=0	show=kind,value,required,read_only	Name kind=Text value=Ada required=true read_only=false | Both kind=Text value=Two required=false read_only=false | Group.one kind=Text value=Shared required=false read_only=true | Sign kind=Signature value= required=false read_only=false | Act kind=Button value= required=false read_only=false | Total kind=Text value=0 required=false read_only=false
+fields_file	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-source.pdf	pages=0	show=kind,value,required,read_only	Name kind=Text value=Ada required=true read_only=false | Both kind=Text value=Two required=false read_only=false | Group.one kind=Text value=Shared required=false read_only=true | Sign kind=Signature value= required=false read_only=false | Act kind=Button value= required=false read_only=false | Total kind=Text value=0 required=false read_only=false
+# Item 2. 12.7.3: copied pages without a field give no form, and leave a target's as it was
+fields_bytes	tests/corpus/forms/carry-source.pdf	by=Pages	count=1	part=2	object=AcroForm	null
+fields_file	tests/corpus/forms/carry-source.pdf	by=Pages	count=1	part=2	object=AcroForm	null
+fields_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-source.pdf	pages=2	object=AcroForm	null
+fields_file	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-source.pdf	pages=2	object=AcroForm	null
+fields_bytes	tests/corpus/forms/carry-target.pdf	from=tests/corpus/forms/carry-source.pdf	pages=2	Name | Group.zed
+fields_file	tests/corpus/forms/carry-target.pdf	from=tests/corpus/forms/carry-source.pdf	pages=2	Name | Group.zed
+fields_bytes	tests/corpus/forms/carry-target.pdf	from=tests/corpus/forms/carry-source.pdf	pages=2	object=AcroForm/NeedAppearances	null
+fields_file	tests/corpus/forms/carry-target.pdf	from=tests/corpus/forms/carry-source.pdf	pages=2	object=AcroForm/NeedAppearances	null
+# Item 3. 12.7.4.1: of Both, only the widget on a copied page; of Group, only the kid there, and the DV it inherits
+fields_bytes	tests/corpus/forms/carry-source.pdf	by=Pages	count=1	part=0	object=AcroForm/Fields/1/Kids	[<<>>]
+fields_file	tests/corpus/forms/carry-source.pdf	by=Pages	count=1	part=0	object=AcroForm/Fields/1/Kids	[<<>>]
+fields_bytes	tests/corpus/forms/carry-source.pdf	by=Pages	count=1	part=1	show=page,rect	Both page=0 rect=20,10,160,40 | Group.two page=0 rect=20,80,160,20 | Far page=0 rect=20,120,160,20 | Sum page=0 rect=20,160,160,20
+fields_file	tests/corpus/forms/carry-source.pdf	by=Pages	count=1	part=1	show=page,rect	Both page=0 rect=20,10,160,40 | Group.two page=0 rect=20,80,160,20 | Far page=0 rect=20,120,160,20 | Sum page=0 rect=20,160,160,20
+fields_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-source.pdf	pages=1	show=page,rect	Both page=2 rect=20,10,160,40 | Group.two page=2 rect=20,80,160,20 | Far page=2 rect=20,120,160,20 | Sum page=2 rect=20,160,160,20
+fields_file	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-source.pdf	pages=1	show=page,rect	Both page=2 rect=20,10,160,40 | Group.two page=2 rect=20,80,160,20 | Far page=2 rect=20,120,160,20 | Sum page=2 rect=20,160,160,20
+fields_bytes	tests/corpus/forms/carry-source.pdf	by=Pages	count=1	part=1	object=AcroForm/Fields/1/Kids	[<<two>>]
+fields_file	tests/corpus/forms/carry-source.pdf	by=Pages	count=1	part=1	object=AcroForm/Fields/1/Kids	[<<two>>]
+fields_bytes	tests/corpus/forms/carry-source.pdf	by=Pages	count=1	part=1	object=AcroForm/Fields/1/DV	(Before)
+fields_file	tests/corpus/forms/carry-source.pdf	by=Pages	count=1	part=1	object=AcroForm/Fields/1/DV	(Before)
+# 12.5.6.19, 12.7.4.1: a widget's Parent is its field as carried, renamed too
+fields_bytes	tests/corpus/forms/carry-source.pdf	by=Pages	count=1	part=0	object=Pages/Kids/0/Annots/1/Parent	<<Both>>
+fields_file	tests/corpus/forms/carry-source.pdf	by=Pages	count=1	part=0	object=Pages/Kids/0/Annots/1/Parent	<<Both>>
+fields_bytes	tests/corpus/forms/carry-target.pdf	from=tests/corpus/forms/carry-source.pdf	pages=0	object=AcroForm/Fields/4/Kids/0/Parent	<<Group+1>>
+fields_file	tests/corpus/forms/carry-target.pdf	from=tests/corpus/forms/carry-source.pdf	pages=0	object=AcroForm/Fields/4/Kids/0/Parent	<<Group+1>>
+# 12.7.4.1: the saved bytes hold the value of a field carried, not that of Far, which Act's action names, Loose or Stray
+fields_bytes	tests/corpus/forms/carry-source.pdf	by=Pages	count=1	part=0	holds=Ada	present
+fields_file	tests/corpus/forms/carry-source.pdf	by=Pages	count=1	part=0	holds=Ada	present
+fields_bytes	tests/corpus/forms/carry-source.pdf	by=Pages	count=1	part=0	holds=FARVALUE	absent
+fields_file	tests/corpus/forms/carry-source.pdf	by=Pages	count=1	part=0	holds=FARVALUE	absent
+fields_bytes	tests/corpus/forms/carry-source.pdf	by=Pages	count=1	part=0	holds=LOOSEVALUE	absent
+fields_file	tests/corpus/forms/carry-source.pdf	by=Pages	count=1	part=0	holds=LOOSEVALUE	absent
+fields_bytes	tests/corpus/forms/carry-source.pdf	by=Pages	count=1	part=0	holds=STRAYVALUE	absent
+fields_file	tests/corpus/forms/carry-source.pdf	by=Pages	count=1	part=0	holds=STRAYVALUE	absent
+fields_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-source.pdf	pages=0	holds=FARVALUE	absent
+fields_file	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-source.pdf	pages=0	holds=FARVALUE	absent
+fields_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-source.pdf	pages=0	holds=LOOSEVALUE	absent
+fields_file	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-source.pdf	pages=0	holds=LOOSEVALUE	absent
+# But every page copied carries every field
+fields_bytes	tests/corpus/forms/carry-source.pdf	by=Pages	count=3	part=0	show=value	Name value=Ada | Both value=Two | Group.one value=Shared | Group.two value=Shared | Far value=FARVALUE | Loose value=LOOSEVALUE | Stray value=STRAYVALUE | Sign value= | Act value= | Total value=0 | Sum value=7
+fields_file	tests/corpus/forms/carry-source.pdf	by=Pages	count=3	part=0	show=value	Name value=Ada | Both value=Two | Group.one value=Shared | Group.two value=Shared | Far value=FARVALUE | Loose value=LOOSEVALUE | Stray value=STRAYVALUE | Sign value= | Act value= | Total value=0 | Sum value=7
+fields_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-source.pdf	show=value	Name value=Ada | Both value=Two | Group.one value=Shared | Group.two value=Shared | Far value=FARVALUE | Loose value=LOOSEVALUE | Stray value=STRAYVALUE | Sign value= | Act value= | Total value=0 | Sum value=7
+fields_file	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-source.pdf	show=value	Name value=Ada | Both value=Two | Group.one value=Shared | Group.two value=Shared | Far value=FARVALUE | Loose value=LOOSEVALUE | Stray value=STRAYVALUE | Sign value= | Act value= | Total value=0 | Sum value=7
+# Item 4. 12.7.4.3: Name, without a DA or Q, is centred, red, in the source's SLBox, whose glyph, 16 points high, fills
+#   the widget's middle; also where the target's /Box is SLBar, whose glyph, 6 points high, stays below it
+fields_bytes	tests/corpus/forms/carry-source.pdf	by=Pages	count=1	part=0	set=Name=A	render=0	200x200 30,30=ffffff 100,30=ff0000 170,30=ffffff
+fields_file	tests/corpus/forms/carry-source.pdf	by=Pages	count=1	part=0	set=Name=A	render=0	200x200 30,30=ffffff 100,30=ff0000 170,30=ffffff
+fields_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-source.pdf	pages=0	set=Name=A	render=2	200x200 30,30=ffffff 100,30=ff0000 170,30=ffffff
+fields_file	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-source.pdf	pages=0	set=Name=A	render=2	200x200 30,30=ffffff 100,30=ff0000 170,30=ffffff
+fields_bytes	tests/corpus/forms/carry-target.pdf	from=tests/corpus/forms/carry-source.pdf	pages=0	saved	set=Name+1=A	render=1	200x200 30,30=ffffff 100,30=ff0000 170,30=ffffff
+fields_file	tests/corpus/forms/carry-target.pdf	from=tests/corpus/forms/carry-source.pdf	pages=0	saved	set=Name+1=A	render=1	200x200 30,30=ffffff 100,30=ff0000 170,30=ffffff
+# 12.7.3: and where the target's form has neither DA nor DR
+fields_bytes	tests/corpus/split/form-fields.pdf	from=tests/corpus/forms/carry-source.pdf	pages=0	set=Name+1=A	render=2	200x200 30,30=ffffff 100,30=ff0000 170,30=ffffff
+fields_file	tests/corpus/split/form-fields.pdf	from=tests/corpus/forms/carry-source.pdf	pages=0	set=Name+1=A	render=2	200x200 30,30=ffffff 100,30=ff0000 170,30=ffffff
+# 12.7.4.3: Total's own DA, magenta, names /Box too
+fields_bytes	tests/corpus/forms/carry-target.pdf	from=tests/corpus/forms/carry-source.pdf	pages=0	set=Total=A	render=1	200x200 30,160=ffffff 100,160=ff00ff 170,160=ffffff
+fields_file	tests/corpus/forms/carry-target.pdf	from=tests/corpus/forms/carry-source.pdf	pages=0	set=Total=A	render=1	200x200 30,160=ffffff 100,160=ff00ff 170,160=ffffff
+# 12.7.4.3: the target's Name draws as before the insert, first row: SLBar, blue, right
+fields_bytes	tests/corpus/forms/carry-target.pdf	set=Name=A	render=0	200x200 100,35=ffffff 170,30=ffffff 170,35=0000ff
+fields_file	tests/corpus/forms/carry-target.pdf	set=Name=A	render=0	200x200 100,35=ffffff 170,30=ffffff 170,35=0000ff
+fields_bytes	tests/corpus/forms/carry-target.pdf	from=tests/corpus/forms/carry-source.pdf	pages=0	set=Name=A	render=0	200x200 100,35=ffffff 170,30=ffffff 170,35=0000ff
+fields_file	tests/corpus/forms/carry-target.pdf	from=tests/corpus/forms/carry-source.pdf	pages=0	set=Name=A	render=0	200x200 100,35=ffffff 170,30=ffffff 170,35=0000ff
+# 12.7.4.3: a source form without Q is left aligned, whatever the target's Q
+fields_bytes	tests/corpus/forms/carry-target.pdf	from=tests/corpus/forms/text.pdf	pages=0	set=Left=A	render=1	200x400 30,40=ff0000 100,40=ffffff 170,40=ffffff
+fields_file	tests/corpus/forms/carry-target.pdf	from=tests/corpus/forms/text.pdf	pages=0	set=Left=A	render=1	200x400 30,40=ff0000 100,40=ffffff 170,40=ffffff
+# 12.7.4.3: a field without a DA in the source, or whose DA font the source's DR lacks, takes neither from the target,
+#   nor the target's from the source: set_value fails as it did
+fields_bytes	tests/corpus/forms/carry-target.pdf	from=tests/corpus/split/form-fields.pdf	set=Name+1=A	Unsupported
+fields_file	tests/corpus/forms/carry-target.pdf	from=tests/corpus/split/form-fields.pdf	set=Name+1=A	Unsupported
+fields_bytes	tests/corpus/forms/carry-target.pdf	from=tests/corpus/forms/unsupported.pdf	set=Gone=A	Unsupported
+fields_file	tests/corpus/forms/carry-target.pdf	from=tests/corpus/forms/unsupported.pdf	set=Gone=A	Unsupported
+fields_bytes	tests/corpus/forms/unsupported.pdf	from=tests/corpus/forms/carry-target.pdf	set=Gone=A	Unsupported
+fields_file	tests/corpus/forms/unsupported.pdf	from=tests/corpus/forms/carry-target.pdf	set=Gone=A	Unsupported
+# Item 5. 12.7.4.2: a top-level field named as one of the target gains +1, or the next free number; each keeps its value
+fields_bytes	tests/corpus/forms/carry-target.pdf	from=tests/corpus/forms/carry-source.pdf	pages=0	show=value	Name value=Bob | Group.zed value=Zed | Name+1 value=Ada | Both value=Two | Group+1.one value=Shared | Sign value= | Act value= | Total value=0
+fields_file	tests/corpus/forms/carry-target.pdf	from=tests/corpus/forms/carry-source.pdf	pages=0	show=value	Name value=Bob | Group.zed value=Zed | Name+1 value=Ada | Both value=Two | Group+1.one value=Shared | Sign value= | Act value= | Total value=0
+fields_bytes	tests/corpus/split/form-fields.pdf	from=tests/corpus/split/form-fields.pdf	from=tests/corpus/split/form-fields.pdf	show=value	Name value=Ada | Name+1 value=Ada | Name+2 value=Ada
+fields_file	tests/corpus/split/form-fields.pdf	from=tests/corpus/split/form-fields.pdf	from=tests/corpus/split/form-fields.pdf	show=value	Name value=Ada | Name+1 value=Ada | Name+2 value=Ada
+fields_bytes	tests/corpus/split/form-fields.pdf	from=itself	from=itself	Name | Name+1 | Name+2 | Name+1+1
+fields_file	tests/corpus/split/form-fields.pdf	from=itself	from=itself	Name | Name+1 | Name+2 | Name+1+1
+# 12.7.4.1: a page listed again is as another insert of it: fields of its own, renamed, of that page's widgets only
+fields_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/split/form-fields.pdf	pages=0,0	show=value	Name value=Ada | Name+1 value=Ada
+fields_file	tests/corpus/insert/target.pdf	from=tests/corpus/split/form-fields.pdf	pages=0,0	show=value	Name value=Ada | Name+1 value=Ada
+fields_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/forms/delete.pdf	pages=0,1,0	A | Total | Sum | Group.x | Group.y | A+1 | Total+1 | Group+1.x | Group+1.y
+fields_file	tests/corpus/insert/target.pdf	from=tests/corpus/forms/delete.pdf	pages=0,1,0	A | Total | Sum | Group.x | Group.y | A+1 | Total+1 | Group+1.x | Group+1.y
+fields_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/forms/delete.pdf	pages=0,1,0	object=AcroForm/Fields/4/Kids	[<<>>]
+fields_file	tests/corpus/insert/target.pdf	from=tests/corpus/forms/delete.pdf	pages=0,1,0	object=AcroForm/Fields/4/Kids	[<<>>]
+fields_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/forms/delete.pdf	pages=0,1,0	object=AcroForm/CO	[<<Total>> <<Sum>> <<Total+1>>]
+fields_file	tests/corpus/insert/target.pdf	from=tests/corpus/forms/delete.pdf	pages=0,1,0	object=AcroForm/CO	[<<Total>> <<Sum>> <<Total+1>>]
+# Item 6. 12.7.3: CO, in the source Sum, Total, Name, of the fields carried, after the target's; NeedAppearances, true
+fields_bytes	tests/corpus/forms/carry-source.pdf	by=Pages	count=1	part=0	object=AcroForm/CO	[<<Total>> <<Name>>]
+fields_file	tests/corpus/forms/carry-source.pdf	by=Pages	count=1	part=0	object=AcroForm/CO	[<<Total>> <<Name>>]
+fields_bytes	tests/corpus/forms/carry-target.pdf	from=tests/corpus/forms/carry-source.pdf	pages=0	object=AcroForm/CO	[<<Name>> <<Total>> <<Name+1>>]
+fields_file	tests/corpus/forms/carry-target.pdf	from=tests/corpus/forms/carry-source.pdf	pages=0	object=AcroForm/CO	[<<Name>> <<Total>> <<Name+1>>]
+fields_bytes	tests/corpus/forms/carry-source.pdf	by=Pages	count=1	part=0	object=AcroForm/NeedAppearances	true
+fields_file	tests/corpus/forms/carry-source.pdf	by=Pages	count=1	part=0	object=AcroForm/NeedAppearances	true
+fields_bytes	tests/corpus/forms/carry-target.pdf	from=tests/corpus/forms/carry-source.pdf	pages=0	object=AcroForm/NeedAppearances	true
+fields_file	tests/corpus/forms/carry-target.pdf	from=tests/corpus/forms/carry-source.pdf	pages=0	object=AcroForm/NeedAppearances	true
+# Item 7. 12.7.9: an XFA form is refused, or left out and the fields carried
+fields_bytes	tests/corpus/forms/xfa-field.pdf	by=Pages	count=1	part=0	LossRefused
+fields_file	tests/corpus/forms/xfa-field.pdf	by=Pages	count=1	part=0	LossRefused
+fields_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/forms/xfa-field.pdf	LossRefused
+fields_file	tests/corpus/insert/target.pdf	from=tests/corpus/forms/xfa-field.pdf	LossRefused
+fields_bytes	tests/corpus/forms/xfa-field.pdf	by=Pages	count=1	allow_loss	part=0	Name | Check
+fields_file	tests/corpus/forms/xfa-field.pdf	by=Pages	count=1	allow_loss	part=0	Name | Check
+fields_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/forms/xfa-field.pdf	allow_loss	Name | Check
+fields_file	tests/corpus/insert/target.pdf	from=tests/corpus/forms/xfa-field.pdf	allow_loss	Name | Check
+fields_bytes	tests/corpus/forms/xfa-field.pdf	by=Pages	count=1	allow_loss	part=0	holds=/XFA	absent
+fields_file	tests/corpus/forms/xfa-field.pdf	by=Pages	count=1	allow_loss	part=0	holds=/XFA	absent
+fields_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/forms/xfa-field.pdf	allow_loss	holds=/XFA	absent
+fields_file	tests/corpus/insert/target.pdf	from=tests/corpus/forms/xfa-field.pdf	allow_loss	holds=/XFA	absent
+# 12.7.9: fields into a target with XFA are refused, or carried and its XFA kept; a page without one is not
+fields_bytes	tests/corpus/forms/xfa-field.pdf	from=tests/corpus/split/form-fields.pdf	LossRefused
+fields_file	tests/corpus/forms/xfa-field.pdf	from=tests/corpus/split/form-fields.pdf	LossRefused
+fields_bytes	tests/corpus/forms/xfa-field.pdf	from=tests/corpus/split/form-fields.pdf	allow_loss	Name | Check | Name+1
+fields_file	tests/corpus/forms/xfa-field.pdf	from=tests/corpus/split/form-fields.pdf	allow_loss	Name | Check | Name+1
+fields_bytes	tests/corpus/forms/xfa-field.pdf	from=tests/corpus/split/form-fields.pdf	allow_loss	object=AcroForm/XFA	<<>>
+fields_file	tests/corpus/forms/xfa-field.pdf	from=tests/corpus/split/form-fields.pdf	allow_loss	object=AcroForm/XFA	<<>>
+fields_bytes	tests/corpus/forms/xfa-field.pdf	from=tests/corpus/forms/carry-source.pdf	pages=2	Name | Check
+fields_file	tests/corpus/forms/xfa-field.pdf	from=tests/corpus/forms/carry-source.pdf	pages=2	Name | Check
+# 12.7.5.5: a signed signature field on a copied page is refused: of its own V, of its parent's V, and of a V that is a
+#   reference, though to null; a part or page without one is not
+fields_bytes	tests/corpus/forms/carry-signed.pdf	by=Ranges	starts=0,1	part=0	LossRefused
+fields_file	tests/corpus/forms/carry-signed.pdf	by=Ranges	starts=0,1	part=0	LossRefused
+fields_bytes	tests/corpus/forms/carry-signed.pdf	by=Ranges	starts=1,2	part=0	LossRefused
+fields_file	tests/corpus/forms/carry-signed.pdf	by=Ranges	starts=1,2	part=0	LossRefused
+fields_bytes	tests/corpus/forms/carry-signed.pdf	by=Ranges	starts=2,3	part=0	LossRefused
+fields_file	tests/corpus/forms/carry-signed.pdf	by=Ranges	starts=2,3	part=0	LossRefused
+fields_bytes	tests/corpus/forms/carry-signed.pdf	by=Ranges	starts=3	part=0	Other
+fields_file	tests/corpus/forms/carry-signed.pdf	by=Ranges	starts=3	part=0	Other
+fields_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-signed.pdf	pages=0	LossRefused
+fields_file	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-signed.pdf	pages=0	LossRefused
+fields_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-signed.pdf	pages=1	LossRefused
+fields_file	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-signed.pdf	pages=1	LossRefused
+fields_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-signed.pdf	pages=2	LossRefused
+fields_file	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-signed.pdf	pages=2	LossRefused
+fields_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-signed.pdf	pages=3	Other
+fields_file	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-signed.pdf	pages=3	Other
+# Or left out, its appearance, green at y 60 to 100, kept, and no signature for a save to break (12.8.1)
+fields_bytes	tests/corpus/forms/carry-signed.pdf	by=Ranges	starts=0,1	allow_loss	part=0	saved	show=value	Name value=Ada
+fields_file	tests/corpus/forms/carry-signed.pdf	by=Ranges	starts=0,1	allow_loss	part=0	saved	show=value	Name value=Ada
+fields_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-signed.pdf	pages=0	allow_loss	saved	show=value	Name value=Ada
+fields_file	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-signed.pdf	pages=0	allow_loss	saved	show=value	Name value=Ada
+fields_bytes	tests/corpus/forms/carry-signed.pdf	by=Ranges	starts=0,1	allow_loss	part=0	render=0	200x200 100,80=00ff00
+fields_file	tests/corpus/forms/carry-signed.pdf	by=Ranges	starts=0,1	allow_loss	part=0	render=0	200x200 100,80=00ff00
+fields_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-signed.pdf	pages=0	allow_loss	render=2	200x200 100,80=00ff00
+fields_file	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-signed.pdf	pages=0	allow_loss	render=2	200x200 100,80=00ff00
+fields_bytes	tests/corpus/forms/carry-signed.pdf	by=Ranges	starts=1,2	allow_loss	part=0	object=AcroForm	null
+fields_file	tests/corpus/forms/carry-signed.pdf	by=Ranges	starts=1,2	allow_loss	part=0	object=AcroForm	null
+# 12.7.5.5: so is one on no page where every page is copied
+fields_bytes	tests/corpus/forms/carry-signed-unplaced.pdf	by=Pages	count=1	part=0	LossRefused
+fields_file	tests/corpus/forms/carry-signed-unplaced.pdf	by=Pages	count=1	part=0	LossRefused
+fields_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-signed-unplaced.pdf	LossRefused
+fields_file	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-signed-unplaced.pdf	LossRefused
+fields_bytes	tests/corpus/forms/carry-signed-unplaced.pdf	by=Pages	count=1	allow_loss	part=0	Name
+fields_file	tests/corpus/forms/carry-signed-unplaced.pdf	by=Pages	count=1	allow_loss	part=0	Name
+# Item 8. 12.6.4.11, 12.7.5.2.2: Act's action is carried, its T null where Far is not; item 1 lists Act and Sign
+fields_bytes	tests/corpus/forms/carry-source.pdf	by=Pages	count=1	part=0	object=AcroForm/Fields/4/A/S	/Hide
+fields_file	tests/corpus/forms/carry-source.pdf	by=Pages	count=1	part=0	object=AcroForm/Fields/4/A/S	/Hide
+fields_bytes	tests/corpus/forms/carry-source.pdf	by=Pages	count=1	part=0	object=AcroForm/Fields/4/A/T	null
+fields_file	tests/corpus/forms/carry-source.pdf	by=Pages	count=1	part=0	object=AcroForm/Fields/4/A/T	null
+fields_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-source.pdf	object=AcroForm/Fields/7/A/T	<<Far>>
+fields_file	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-source.pdf	object=AcroForm/Fields/7/A/T	<<Far>>
+# 12.7.5.2.4: a radio group keeps its value where its on button is on a page not copied
+fields_bytes	tests/corpus/forms/carry-options.pdf	by=Pages	count=1	part=0	show=value,choices	Own value=b choices=a | Place value=1 choices=0 | Poll.Kept value=b choices=a
+fields_file	tests/corpus/forms/carry-options.pdf	by=Pages	count=1	part=0	show=value,choices	Own value=b choices=a | Place value=1 choices=0 | Poll.Kept value=b choices=a
+fields_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-options.pdf	pages=0	show=value,choices	Own value=b choices=a | Place value=1 choices=0 | Poll.Kept value=b choices=a
+fields_file	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-options.pdf	pages=0	show=value,choices	Own value=b choices=a | Place value=1 choices=0 | Poll.Kept value=b choices=a
+# 12.7.5.2.4: Opt, an entry for each widget in Kids, loses those of the widgets left out, also where it is inherited
+#   (Poll.Kept); but not where the on states, 0 and 1, name its entries by position (Place)
+fields_bytes	tests/corpus/forms/carry-options.pdf	by=Pages	count=1	part=0	object=AcroForm/Fields/0/Opt	[(One)]
+fields_file	tests/corpus/forms/carry-options.pdf	by=Pages	count=1	part=0	object=AcroForm/Fields/0/Opt	[(One)]
+fields_bytes	tests/corpus/forms/carry-options.pdf	by=Pages	count=1	part=1	object=AcroForm/Fields/0/Opt	[(Two)]
+fields_file	tests/corpus/forms/carry-options.pdf	by=Pages	count=1	part=1	object=AcroForm/Fields/0/Opt	[(Two)]
+fields_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-options.pdf	pages=1	object=AcroForm/Fields/0/Opt	[(Two)]
+fields_file	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-options.pdf	pages=1	object=AcroForm/Fields/0/Opt	[(Two)]
+fields_bytes	tests/corpus/forms/carry-options.pdf	by=Pages	count=1	part=1	object=AcroForm/Fields/2/Kids/0/Opt	[(Two)]
+fields_file	tests/corpus/forms/carry-options.pdf	by=Pages	count=1	part=1	object=AcroForm/Fields/2/Kids/0/Opt	[(Two)]
+fields_bytes	tests/corpus/forms/carry-options.pdf	by=Pages	count=1	part=1	object=AcroForm/Fields/1/Opt	[(One) (Two)]
+fields_file	tests/corpus/forms/carry-options.pdf	by=Pages	count=1	part=1	object=AcroForm/Fields/1/Opt	[(One) (Two)]
+# Item 9. 12.7.4.1: a field reached again is left out, as by Document::fields, with a warning on the source, whose
+#   warnings its parts share; the result has no loop; strict fails
+fields_bytes	tests/corpus/forms/loop.pdf	by=Pages	count=1	part=0	a.b | d
+fields_file	tests/corpus/forms/loop.pdf	by=Pages	count=1	part=0	a.b | d
+fields_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/forms/loop.pdf	a.b | d
+fields_file	tests/corpus/insert/target.pdf	from=tests/corpus/forms/loop.pdf	a.b | d
+fields_bytes	tests/corpus/forms/loop.pdf	by=Pages	count=1	part=0	warnings	ISO 32000-2:2020, 12.7.4.1
+fields_file	tests/corpus/forms/loop.pdf	by=Pages	count=1	part=0	warnings	ISO 32000-2:2020, 12.7.4.1
+fields_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/forms/loop.pdf	warnings=from	ISO 32000-2:2020, 12.7.4.1
+fields_file	tests/corpus/insert/target.pdf	from=tests/corpus/forms/loop.pdf	warnings=from	ISO 32000-2:2020, 12.7.4.1
+fields_bytes	tests/corpus/forms/loop.pdf	by=Pages	count=1	part=0	saved	warnings	none
+fields_file	tests/corpus/forms/loop.pdf	by=Pages	count=1	part=0	saved	warnings	none
+fields_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/forms/loop.pdf	warnings	none
+fields_file	tests/corpus/insert/target.pdf	from=tests/corpus/forms/loop.pdf	warnings	none
+fields_bytes	tests/corpus/forms/loop.pdf	strict	by=Pages	count=1	part=0	Malformed
+fields_file	tests/corpus/forms/loop.pdf	strict	by=Pages	count=1	part=0	Malformed
+fields_bytes	tests/corpus/insert/target.pdf	strict	from=tests/corpus/forms/loop.pdf	Malformed
+fields_file	tests/corpus/insert/target.pdf	strict	from=tests/corpus/forms/loop.pdf	Malformed
+# 12.7.4.1: fields nested past the depth limit, in the source or the target
+fields_bytes	tests/corpus/forms/deep.pdf	depth_limit=16	by=Pages	count=1	part=0	LimitExceeded
+fields_file	tests/corpus/forms/deep.pdf	depth_limit=16	by=Pages	count=1	part=0	LimitExceeded
+fields_bytes	tests/corpus/insert/target.pdf	depth_limit=16	from=tests/corpus/forms/deep.pdf	LimitExceeded
+fields_file	tests/corpus/insert/target.pdf	depth_limit=16	from=tests/corpus/forms/deep.pdf	LimitExceeded
+fields_bytes	tests/corpus/forms/deep.pdf	depth_limit=16	from=tests/corpus/split/form-fields.pdf	LimitExceeded
+fields_file	tests/corpus/forms/deep.pdf	depth_limit=16	from=tests/corpus/split/form-fields.pdf	LimitExceeded
+# 12.7.4.1: a field without an FT, which Document::fields leaves out, is carried without a warning, strict too
+fields_bytes	tests/corpus/forms/carry-untyped.pdf	strict	by=Pages	count=1	part=0	object=AcroForm/Fields	[<<Name>> <<Odd>>]
+fields_file	tests/corpus/forms/carry-untyped.pdf	strict	by=Pages	count=1	part=0	object=AcroForm/Fields	[<<Name>> <<Odd>>]
+fields_bytes	tests/corpus/insert/target.pdf	strict	from=tests/corpus/forms/carry-untyped.pdf	object=AcroForm/Fields	[<<Name>> <<Odd>>]
+fields_file	tests/corpus/insert/target.pdf	strict	from=tests/corpus/forms/carry-untyped.pdf	object=AcroForm/Fields	[<<Name>> <<Odd>>]
+# Item 10. 12.7.3, 7.5.6: saved, reopened strict and split again, directly or after the save, the fields are the same
+fields_bytes	tests/corpus/forms/carry-source.pdf	strict	by=Pages	count=2	part=0	saved	show=value	Name value=Ada | Both value=Two | Group.one value=Shared | Group.two value=Shared | Far value=FARVALUE | Sign value= | Act value= | Total value=0 | Sum value=7
+fields_file	tests/corpus/forms/carry-source.pdf	strict	by=Pages	count=2	part=0	saved	show=value	Name value=Ada | Both value=Two | Group.one value=Shared | Group.two value=Shared | Far value=FARVALUE | Sign value= | Act value= | Total value=0 | Sum value=7
+fields_bytes	tests/corpus/forms/carry-source.pdf	by=Pages	count=2	part=0	by=Pages	count=1	part=1	show=value	Both value=Two | Group.two value=Shared | Far value=FARVALUE | Sum value=7
+fields_file	tests/corpus/forms/carry-source.pdf	by=Pages	count=2	part=0	by=Pages	count=1	part=1	show=value	Both value=Two | Group.two value=Shared | Far value=FARVALUE | Sum value=7
+fields_bytes	tests/corpus/forms/carry-source.pdf	strict	by=Pages	count=2	part=0	saved	by=Pages	count=1	part=1	show=value	Both value=Two | Group.two value=Shared | Far value=FARVALUE | Sum value=7
+fields_file	tests/corpus/forms/carry-source.pdf	strict	by=Pages	count=2	part=0	saved	by=Pages	count=1	part=1	show=value	Both value=Two | Group.two value=Shared | Far value=FARVALUE | Sum value=7
+fields_bytes	tests/corpus/forms/carry-target.pdf	strict	from=tests/corpus/forms/carry-source.pdf	pages=0	saved	show=value	Name value=Bob | Group.zed value=Zed | Name+1 value=Ada | Both value=Two | Group+1.one value=Shared | Sign value= | Act value= | Total value=0
+fields_file	tests/corpus/forms/carry-target.pdf	strict	from=tests/corpus/forms/carry-source.pdf	pages=0	saved	show=value	Name value=Bob | Group.zed value=Zed | Name+1 value=Ada | Both value=Two | Group+1.one value=Shared | Sign value= | Act value= | Total value=0
+fields_bytes	tests/corpus/forms/carry-target.pdf	from=tests/corpus/forms/carry-source.pdf	pages=0	by=Pages	count=1	part=1	show=value	Name+1 value=Ada | Both value=Two | Group+1.one value=Shared | Sign value= | Act value= | Total value=0
+fields_file	tests/corpus/forms/carry-target.pdf	from=tests/corpus/forms/carry-source.pdf	pages=0	by=Pages	count=1	part=1	show=value	Name+1 value=Ada | Both value=Two | Group+1.one value=Shared | Sign value= | Act value= | Total value=0
+fields_bytes	tests/corpus/forms/carry-target.pdf	strict	from=tests/corpus/forms/carry-source.pdf	pages=0	saved	by=Pages	count=1	part=1	show=value	Name+1 value=Ada | Both value=Two | Group+1.one value=Shared | Sign value= | Act value= | Total value=0
+fields_file	tests/corpus/forms/carry-target.pdf	strict	from=tests/corpus/forms/carry-source.pdf	pages=0	saved	by=Pages	count=1	part=1	show=value	Name+1 value=Ada | Both value=Two | Group+1.one value=Shared | Sign value= | Act value= | Total value=0
+# Item 11. 12.7.3: impose still refuses a form, also one whose fields are on no page (impose.tsv has one whose are)
+impose_bytes	tests/corpus/forms/chained.pdf	LossRefused
+impose_file	tests/corpus/forms/chained.pdf	LossRefused

@@ -1,0 +1,221 @@
+"""Corpus files of forms whose pages are split off or inserted elsewhere.
+
+ISO 32000-2:2020, 12.7.3, 12.7.4, 12.7.5 and 12.8.1. SLBar is SLBox with each square cut
+to its lowest 300 units; old appearances are green blocks.
+"""
+
+from forms import (
+    BTN,
+    PUSHBUTTON,
+    RADIO,
+    READ_ONLY,
+    REQUIRED,
+    TX,
+    Form,
+    Objects,
+    block,
+    box,
+    font,
+    painted,
+    refs,
+    resources,
+    script,
+    shows,
+    states,
+    widget,
+)
+
+# 100 1000 hsbw, 800 by 300 from the baseline, endchar (Adobe Type 1 Font Format 6).
+BAR = b"\xef\xfa\x7c\x0d\x8b\x04\xf9\xb4\x06\xf7\xc0\x07\xfd\xb4\x06\x09\x0e"
+SIG = "/FT /Sig"
+# A signature dictionary in form only: no signature is in it (12.8.1).
+SIGNATURE = (
+    "<< /Type /Sig /Filter /SLSign /SubFilter /ETSI.CAdES.detached "
+    "/ByteRange [0 0 0 0] /Contents <00> >>"
+)
+WIDE = "20 150 180 190"
+
+
+def source() -> bytes:
+    """Return a form over two of three pages of 200 by 200 (12.7.3).
+
+    DA SLBox as /Box, red at 20 points; Q 1; NeedAppearances; CO Sum, Total, Name.
+    Page 1: Name, required, at 20 150 180 190; Both's first widget at 20 100 180 140;
+    Group's kid one at 20 70 180 90, which inherits FT, Ff, V and DV; Sign, unsigned;
+    Act, a button that hides Far; Total, with a script and its own DA, magenta, at
+    20 20 180 60. Page 2: Both's second widget, Group's kid two, Far and Sum. On no
+    page: Loose, without a widget, and Stray, a widget no Annots lists.
+    """
+    objects = Objects()
+    doc = Form(objects, 3)
+    first, second, _ = doc.pages
+    entries = resources(objects)
+    old = block(objects, 160, 40)
+    name = doc.on(
+        first, widget(WIDE, f"{TX} /T (Name) /Ff {REQUIRED} /V (Ada) {shows(old)}")
+    )
+    both, group = objects.new(), objects.new()
+    pair = [
+        doc.on(page, widget(rect, f"/Parent {both} 0 R {shows(old)}"))
+        for page, rect in ((first, "20 100 180 140"), (second, WIDE))
+    ]
+    objects.put(both, f"<< {TX} /T (Both) /V (Two) /Kids [{refs(pair)}] >>")
+    kids = [
+        doc.on(page, widget(rect, f"/Parent {group} 0 R /T ({kid})"))
+        for page, rect, kid in (
+            (first, "20 70 180 90", "one"),
+            (second, "20 100 180 120", "two"),
+        )
+    ]
+    objects.put(
+        group,
+        f"<< {TX} /T (Group) /Ff {READ_ONLY} /V (Shared) /DV (Before) "
+        f"/Kids [{refs(kids)}] >>",
+    )
+    far = doc.on(second, widget("20 60 180 80", f"{TX} /T (Far) /V (FARVALUE)"))
+    loose = objects.add(f"<< {TX} /T (Loose) /V (LOOSEVALUE) >>")
+    stray = objects.add(widget(WIDE, f"{TX} /T (Stray) /V (STRAYVALUE)"))
+    sign = doc.on(first, widget("20 0 60 15", f"{SIG} /T (Sign)"))
+    act = doc.on(
+        first,
+        widget(
+            "100 0 140 15",
+            f"{BTN} /Ff {PUSHBUTTON} /T (Act) /A << /S /Hide /T {far} 0 R >>",
+        ),
+    )
+    sums = "/AA << /C " + script("event.value = 1;") + " >>"
+    total = doc.on(
+        first,
+        widget(
+            "20 20 180 60",
+            f"{TX} /T (Total) /V (0) /DA (/Box 20 Tf 1 0 1 rg) {sums} {shows(old)}",
+        ),
+    )
+    added = doc.on(second, widget("20 20 180 40", f"{TX} /T (Sum) /V (7) {sums}"))
+    fields = [name, both, group, far, loose, stray, sign, act, total, added]
+    return doc.finish(
+        f"/Fields [{refs(fields)}] /CO [{refs([added, total, name])}] "
+        f"/NeedAppearances true /Q 1 {entries}",
+        [box(200, 200)] * 3,
+    )
+
+
+def target() -> bytes:
+    """Return a form over one page of 200 by 200 whose names source() has (12.7.3).
+
+    DA SLBar as /Box, blue at 20 points, also /Gone; Q 2; CO Name. Name at 20 150 180
+    190; Group's kid zed at 20 100 180 120.
+    """
+    objects = Objects()
+    doc = Form(objects, 1)
+    (page,) = doc.pages
+    bar = font(objects, "SLBar", BAR)
+    old = block(objects, 160, 40)
+    name = doc.on(page, widget(WIDE, f"{TX} /T (Name) /V (Bob) {shows(old)}"))
+    group = objects.new()
+    kid = doc.on(page, widget("20 100 180 120", f"/Parent {group} 0 R /T (zed)"))
+    objects.put(group, f"<< {TX} /T (Group) /V (Zed) /Kids [{kid} 0 R] >>")
+    return doc.finish(
+        f"/Fields [{refs([name, group])}] /CO [{name} 0 R] /Q 2 "
+        "/DA (/Box 20 Tf 0 0 1 rg) "
+        f"/DR << /Font << /Box {bar} 0 R /Gone {bar} 0 R >> >>",
+        [box(200, 200)],
+    )
+
+
+def options() -> bytes:
+    """Return radio groups with a button on each of two pages (12.7.5.2.4).
+
+    Of Opt One and Two: Own, of on states a and b, b on; Place, of on states 0 and 1,
+    1 on; Poll's kid Kept, of on states a and b, b on, its Opt Poll's. The buttons of
+    each, 40 square, are at 20 150, 20 100 and 20 50.
+    """
+    objects = Objects()
+    doc = Form(objects, 2)
+    green = painted(objects, "0 1 0 rg 0 0 40 40 re f", 40, 40)
+    red = painted(objects, "1 0 0 rg 0 0 40 40 re f", 40, 40)
+    opt = "/Opt [(One) (Two)]"
+    own, place, kept, poll = (objects.new() for _ in range(4))
+    for field, y, on, entries in (
+        (own, 150, "ab", f"/T (Own) {opt}"),
+        (place, 100, "01", f"/T (Place) {opt}"),
+        (kept, 50, "ab", f"/Parent {poll} 0 R /T (Kept)"),
+    ):
+        buttons = [
+            doc.on(
+                page,
+                widget(
+                    f"20 {y} 60 {y + 40}",
+                    f"/Parent {field} 0 R /AS /{state if state == on[1] else 'Off'} "
+                    + states(state, green, red),
+                ),
+            )
+            for page, state in zip(doc.pages, on, strict=True)
+        ]
+        objects.put(
+            field,
+            f"<< {BTN} /Ff {RADIO} {entries} /V /{on[1]} /Kids [{refs(buttons)}] >>",
+        )
+    objects.put(poll, f"<< /T (Poll) {opt} /Kids [{kept} 0 R] >>")
+    return doc.finish(f"/Fields [{refs([own, place, poll])}]", [box(200, 200)] * 2)
+
+
+def signed() -> bytes:
+    """Return signed signature fields on three of four pages of 200 by 200 (12.8.1).
+
+    Page 1: Name and Signed, its appearance green, at 20 100 180 140. Page 2: Deed's
+    kid party, a signature field whose V is its parent's, which has no FT (12.7.4.1).
+    Page 3: Void, whose V is an object that is null. Page 4: Other.
+    """
+    objects = Objects()
+    doc = Form(objects, 4)
+    first, second, third, fourth = doc.pages
+    old = block(objects, 160, 40)
+    value, null = objects.add(SIGNATURE), objects.add("null")
+    name = doc.on(first, widget(WIDE, f"{TX} /T (Name) /V (Ada)"))
+    seal = doc.on(
+        first,
+        widget("20 100 180 140", f"{SIG} /T (Signed) /V {value} 0 R {shows(old)}"),
+    )
+    deed = objects.new()
+    party = doc.on(second, widget(WIDE, f"{SIG} /Parent {deed} 0 R /T (party)"))
+    objects.put(deed, f"<< /T (Deed) /V {value} 0 R /Kids [{party} 0 R] >>")
+    void = doc.on(third, widget(WIDE, f"{SIG} /T (Void) /V {null} 0 R"))
+    other = doc.on(fourth, widget(WIDE, f"{TX} /T (Other) /V (Bea)"))
+    return doc.finish(
+        f"/Fields [{refs([name, seal, deed, void, other])}]", [box(200, 200)] * 4
+    )
+
+
+def unplaced() -> bytes:
+    """Return Name on a page of 200 by 200 and Signed, signed, on none (12.8.1)."""
+    objects = Objects()
+    doc = Form(objects, 1)
+    (page,) = doc.pages
+    name = doc.on(page, widget(WIDE, f"{TX} /T (Name) /V (Ada)"))
+    seal = objects.add(f"<< {SIG} /T (Signed) /V {SIGNATURE} >>")
+    return doc.finish(f"/Fields [{refs([name, seal])}]", [box(200, 200)])
+
+
+def untyped() -> bytes:
+    """Return Name and Odd, a field without FT, on a page of 200 by 200 (12.7.4.1)."""
+    objects = Objects()
+    doc = Form(objects, 1)
+    (page,) = doc.pages
+    fields = [
+        doc.on(page, widget(WIDE, f"{TX} /T (Name) /V (Ada)")),
+        doc.on(page, widget("20 100 180 140", "/T (Odd) /V (Eve)")),
+    ]
+    return doc.finish(f"/Fields [{refs(fields)}]", [box(200, 200)])
+
+
+def files() -> dict[str, bytes]:
+    """Return each file by its path under tests/corpus."""
+    return {
+        "forms/carry-options.pdf": options(),
+        "forms/carry-signed-unplaced.pdf": unplaced(),
+        "forms/carry-signed.pdf": signed(),
+        "forms/carry-source.pdf": source(),
+        "forms/carry-target.pdf": target(),
+        "forms/carry-untyped.pdf": untyped(),
+    }

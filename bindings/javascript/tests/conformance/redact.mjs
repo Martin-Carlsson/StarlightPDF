@@ -317,7 +317,7 @@ function stored(saved) {
 }
 
 /** `present` when `needle` or its hex is in `saved`, a stream of it decoded or what it shows, else `absent`. @type {(saved: Uint8Array, needle: Uint8Array) => string} */
-function foundText(saved, needle) {
+export function foundText(saved, needle) {
   const lower = hex(needle);
   const forms = [needle, latin1(lower), latin1(lower.toUpperCase())];
   const placesFound = [saved, ...streams(saved).flatMap((stream) => [shownText(stream), stream])];

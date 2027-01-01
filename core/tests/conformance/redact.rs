@@ -610,7 +610,7 @@ fn find(haystack: &[u8], needle: &[u8], from: usize) -> Option<usize> {
 /// # Errors
 ///
 /// A case failure for a stream the runner cannot read or decode.
-fn found(saved: &[u8], needle: &[u8]) -> Result<String, Failure> {
+pub(crate) fn found(saved: &[u8], needle: &[u8]) -> Result<String, Failure> {
     let mut places = vec![saved.to_vec()];
     for stream in streams(saved)? {
         places.push(shown_text(&stream)?);

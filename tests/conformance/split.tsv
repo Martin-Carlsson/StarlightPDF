@@ -46,9 +46,9 @@ split_bytes	tests/corpus/encryption/r4-aes-128.pdf	password=user	by=Pages	count=
 split_file	tests/corpus/encryption/r4-aes-128.pdf	password=user	by=Pages	count=1	LossRefused
 split_bytes	tests/corpus/encryption/r4-aes-128.pdf	password=user	by=Pages	count=1	allow_loss	1
 split_file	tests/corpus/encryption/r4-aes-128.pdf	password=user	by=Pages	count=1	allow_loss	1
-# 12.7: form fields
-split_bytes	tests/corpus/split/form-fields.pdf	by=Pages	count=1	LossRefused
-split_file	tests/corpus/split/form-fields.pdf	by=Pages	count=1	LossRefused
+# 12.7.3: form fields, which parts keep with their pages (carry.tsv)
+split_bytes	tests/corpus/split/form-fields.pdf	by=Pages	count=1	1 1
+split_file	tests/corpus/split/form-fields.pdf	by=Pages	count=1	1 1
 split_bytes	tests/corpus/split/form-fields.pdf	by=Pages	count=1	allow_loss	1 1
 split_file	tests/corpus/split/form-fields.pdf	by=Pages	count=1	allow_loss	1 1
 # 12.7.9: a dynamic XFA form, its fields in XFA only

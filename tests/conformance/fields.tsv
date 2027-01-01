@@ -6,6 +6,10 @@
 #     code, followed by ' changed' when has_changes or the field's info differs from before the call;
 #   delete=<name>: Field::delete on that field;
 #   stale=info, stale=delete: that call on the handle of the field the last delete= deleted;
+#   from=<path>|itself [pages=I,…] [index=I] [allow_loss]: Document::insert_pages of that file, opened with the open
+#     options, or of the document itself; a failure must leave has_changes and the page count;
+#   by=<kind> [count=N] [starts=I,…] [allow_loss] part=N: Document::split; the document becomes part N, from 0, the
+#     parts after it not made;
 #   saved: a save with default options, twice, the bytes the same, reopened with the open options;
 #   then at most one read, else the names:
 #   (none): each field Document::fields lists, in order, by its name, joined by ' | '; - for none;
@@ -14,7 +18,10 @@
 #     validation_script, page (an index from 0, - for none), rect (x,y,width,height in page coordinates, each rounded
 #     to 4 fraction digits, trailing zeros and point dropped); text with each backslash as \\ and line feed as \n;
 #   warnings: the clauses of the document's warnings after reading each field's info, ;-joined, or none;
+#   warnings=from: those of the file the last from= opened, as the steps left them;
 #   count: how many fields Document::fields lists;
+#   holds=<text>: present when a save with default options holds the text's UTF-8 bytes or their hexadecimal, a stream
+#     of it decoded too, else absent;
 #   object=<path>: what the path, '/'-separated keys and array indices, reaches from the catalog: null, also past a
 #     missing last key; true or false; a number's shortest decimal; /Name; a string as (text), decoded as a text
 #     string (7.9.2.2) and escaped as above; an array as [item item]; a dictionary as <<text of its T>>, <<>>

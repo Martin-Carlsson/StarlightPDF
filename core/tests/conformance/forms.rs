@@ -1,4 +1,5 @@
-//! The `fields` cases: form fields listed, read, filled, deleted, saved and read back (ISO 32000-2:2020, 12.7).
+//! The `fields` cases: form fields listed, read, filled, deleted, inserted, split, saved and read back
+//! (ISO 32000-2:2020, 12.7).
 
 use starlightpdf::document::{Document, PageOptions, SaveOptions};
 use starlightpdf::forms::{DeleteFieldOptions, Field, FieldInfo, FieldKind, SetValueOptions};
@@ -7,12 +8,16 @@ use starlightpdf::rendering::RenderOptions;
 use starlightpdf::{ErrorCode, PdfError};
 
 use crate::decode::Image;
-use crate::redact::{annotations, joined};
+use crate::insert;
+use crate::redact::{annotations, found, joined};
 use crate::render::{is_code, matched, pixels};
 use crate::{
-    Case, Failure, Object, entry, failed, integer, number, open, reopen, resolve, source,
-    string_bytes, twice,
+    Case, Failure, Object, entry, failed, integer, number, open, parse, picked, reopen, resolve,
+    source, string_bytes, twice,
 };
+
+/// What follows a `from=`, up to its `=`.
+const INSERTING: [&str; 3] = ["allow_loss", "index=", "pages="];
 
 /// Most fields a case lists: past them the library missed a cycle.
 const MOST: usize = 10_000;
@@ -35,6 +40,9 @@ const PROPERTIES: [&str; 11] = [
     "rect",
 ];
 
+/// What follows a `by=`, up to its `=`.
+const SPLITTING: [&str; 4] = ["allow_loss", "count=", "part=", "starts="];
+
 /// What a fields case reads after its steps.
 #[derive(Default)]
 enum Read {
@@ -42,6 +50,8 @@ enum Read {
     Annotations(u32),
     /// `count`: how many fields `fields` lists.
     Count,
+    /// `holds=<text>`: whether a save holds the text.
+    Holds(String),
     /// Each field's name.
     #[default]
     Names,
@@ -51,6 +61,8 @@ enum Read {
     Render(u32),
     /// `show=<property>,…`: each field's name and those properties.
     Show(Vec<&'static str>),
+    /// `warnings=from`: the clauses of the warnings of the last `from=`.
+    Sourced,
     /// `warnings`: the clauses of the document's warnings after reading each field's info.
     Warnings,
 }
@@ -70,6 +82,10 @@ struct Request {
 enum Step {
     /// `delete=<name>`.
     Delete(String),
+    /// `from=` and what follows it.
+    Insert(Box<insert::Request>),
+    /// `by=` and what follows it: the document becomes that part.
+    Part(Box<Case>, u32),
     /// `saved`.
     Saved,
     /// `set=<name>=<value>`.
@@ -198,6 +214,26 @@ fn find(document: &Document, name: &str) -> Result<Field, Failure> {
     Err(Failure::Case(format!("no field {name}")))
 }
 
+/// `first` and the arguments of `rest` after it that are of `keys`, taken from `rest`.
+fn grouped<'args>(first: &'args str, rest: &mut &[&'args str], keys: &[&str]) -> Vec<&'args str> {
+    let mut group = vec![first];
+    while let Some((&arg, after)) = rest.split_first() {
+        let taken = keys.iter().any(|key| {
+            if key.ends_with('=') {
+                arg.starts_with(key)
+            } else {
+                arg == *key
+            }
+        });
+        if !taken {
+            break;
+        }
+        group.push(arg);
+        *rest = after;
+    }
+    group
+}
+
 /// Each field of `document` as `name`, its count or its warnings; [`MOST`] fields at most.
 ///
 /// # Errors
@@ -205,7 +241,7 @@ fn find(document: &Document, name: &str) -> Result<Field, Failure> {
 /// The failure of the first call that fails, or a case failure past [`MOST`] fields.
 fn listed(document: &Document, read: &Read) -> Result<String, Failure> {
     let fields = document.fields()?;
-    let mut found = Vec::new();
+    let mut lines = Vec::new();
     let mut count = 0_usize;
     while let Some(field) = fields.next()? {
         count = count.saturating_add(1);
@@ -213,30 +249,27 @@ fn listed(document: &Document, read: &Read) -> Result<String, Failure> {
             return Err(Failure::Case(format!("more than {MOST} fields")));
         }
         match *read {
-            Read::Names => found.push(field.info()?.name),
-            Read::Show(ref shown) => found.push(properties(&field.info()?, shown)),
+            Read::Names => lines.push(field.info()?.name),
+            Read::Show(ref shown) => lines.push(properties(&field.info()?, shown)),
             Read::Warnings => drop(field.info()?),
-            Read::Annotations(_) | Read::Count | Read::Object(_) | Read::Render(_) => {}
+            Read::Annotations(_)
+            | Read::Count
+            | Read::Holds(_)
+            | Read::Object(_)
+            | Read::Render(_)
+            | Read::Sourced => {}
         }
     }
     if matches!(*read, Read::Count) {
         return Ok(count.to_string());
     }
     if matches!(*read, Read::Warnings) {
-        let warnings = document.warnings()?;
-        while let Some(warning) = warnings.next()? {
-            found.push(warning.clause);
-        }
-        return Ok(if found.is_empty() {
-            String::from("none")
-        } else {
-            found.join(";")
-        });
+        return warned(document);
     }
-    Ok(if found.is_empty() {
+    Ok(if lines.is_empty() {
         String::from("-")
     } else {
-        found.join(" | ")
+        lines.join(" | ")
     })
 }
 
@@ -257,7 +290,9 @@ pub(crate) fn object(document: &Document, path: &str) -> Result<String, Failure>
 fn parsed(args: &[&str]) -> Option<Request> {
     let mut request = Request::default();
     let mut read = false;
-    for &arg in args {
+    let mut rest = args;
+    while let Some((&arg, after)) = rest.split_first() {
+        rest = after;
         if read {
             return None;
         }
@@ -280,12 +315,30 @@ fn parsed(args: &[&str]) -> Option<Request> {
                 request.steps.push(Step::Stale(call == "delete"));
             }
             ("saved", None) => request.steps.push(Step::Saved),
+            ("from", Some(_)) => {
+                let inserting = insert::parsed(&grouped(arg, &mut rest, &INSERTING))?;
+                request.steps.push(Step::Insert(Box::new(inserting)));
+            }
+            ("by", Some(_)) => {
+                let keys = ["allow_loss", "by", "count", "part", "starts"];
+                let case = parse("fields", &keys, &grouped(arg, &mut rest, &SPLITTING)).ok()?;
+                let index = case.part?;
+                request.steps.push(Step::Part(Box::new(case), index));
+            }
             ("count", None) => {
                 request.read = Read::Count;
                 read = true;
             }
             ("warnings", None) => {
                 request.read = Read::Warnings;
+                read = true;
+            }
+            ("warnings", Some("from")) => {
+                request.read = Read::Sourced;
+                read = true;
+            }
+            ("holds", Some(text)) if !text.is_empty() => {
+                request.read = Read::Holds(String::from(text));
                 read = true;
             }
             ("show", Some(list)) => {
@@ -334,6 +387,7 @@ fn performed(
         &request.case,
     )?;
     let mut deleted: Option<Field> = None;
+    let mut inserted: Option<Document> = None;
     for step in &request.steps {
         match *step {
             Step::Set(ref name, ref value) => {
@@ -372,6 +426,10 @@ fn performed(
                     drop(field.info()?);
                 }
             }
+            Step::Insert(ref inserting) => {
+                inserted = inserting.insert(&document, file, &request.case)?;
+            }
+            Step::Part(ref case, index) => document = picked(&document, case, index)?,
             Step::Saved => {
                 document = reopen(
                     twice(&document, &SaveOptions::default(), None, &request.case)?,
@@ -382,8 +440,15 @@ fn performed(
     }
     match request.read {
         Read::Annotations(index) => annotations(&document, index),
+        Read::Holds(ref text) => found(
+            &twice(&document, &SaveOptions::default(), None, &request.case)?,
+            text.as_bytes(),
+        ),
         Read::Object(ref path) => object(&document, path),
         Read::Render(index) => rendered(&document, index, expected),
+        Read::Sourced => warned(inserted.as_ref().ok_or_else(|| {
+            Failure::Case(String::from("warnings=from without a from= but itself"))
+        })?),
         Read::Count | Read::Names | Read::Show(_) | Read::Warnings => {
             listed(&document, &request.read)
         }
@@ -513,6 +578,24 @@ pub(crate) fn walk(document: &Document, path: &str) -> Result<Option<Object>, Fa
         value = next;
     }
     Ok(Some(value))
+}
+
+/// The clauses of the warnings of `document`, `;`-joined; `none` for none.
+///
+/// # Errors
+///
+/// The failure of the first call that fails.
+fn warned(document: &Document) -> Result<String, Failure> {
+    let mut clauses = Vec::new();
+    let warnings = document.warnings()?;
+    while let Some(warning) = warnings.next()? {
+        clauses.push(warning.clause);
+    }
+    Ok(if clauses.is_empty() {
+        String::from("none")
+    } else {
+        clauses.join(";")
+    })
 }
 
 /// Without rendering, `expected` once `failed` is `CapabilityMissing`.

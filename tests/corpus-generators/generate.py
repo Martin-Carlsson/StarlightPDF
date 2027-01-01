@@ -12,6 +12,7 @@ import zlib
 import annotate
 import blocks
 import bookmarks
+import carry
 import content
 import convert
 import damaged
@@ -77,6 +78,7 @@ def main() -> None:
         annotate.files(),
         blocks.files(),
         bookmarks.files(),
+        carry.files(),
         content.files(),
         convert.files(),
         damaged.files(),

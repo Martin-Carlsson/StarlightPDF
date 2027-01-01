@@ -4,9 +4,10 @@
 use alloc::collections::{BTreeSet, VecDeque};
 use alloc::sync::Arc;
 use core::fmt::{self, Debug, Formatter};
-use core::mem;
+use core::{iter, mem};
 use std::sync::{Mutex, PoisonError};
 
+use crate::carry::{Carried, Source};
 use crate::input;
 use crate::limits::reserved;
 use crate::object_stream::Sequences;
@@ -341,6 +342,9 @@ pub(crate) trait Links {
     /// Whether object `number` is an annotation only pages not kept list.
     fn foreign(&self, number: u32) -> bool;
 
+    /// Whether object `number` is a form field or widget not kept that no page kept lists.
+    fn gone(&self, number: u32) -> bool;
+
     /// Whether object `number` is a page of the document.
     fn is_page(&self, number: u32) -> bool;
 
@@ -669,10 +673,12 @@ impl Pages {
     ) -> Result<Self, PdfError> {
         let malformed = || objects.malformed();
         let limit = || PdfError::new(ErrorCode::LimitExceeded, objects.operation());
-        let catalog = overlay.catalog(objects)?.1;
+        let mut catalog = overlay.catalog(objects)?.1;
         let Some(Object::Reference(named)) = catalog.get(b"Pages") else {
             return Err(malformed());
         };
+        // Each part copies the catalog, and has a form of its own.
+        catalog.set(b"AcroForm", None);
         let top = tree::top(objects, overlay, named)?;
         let size = objects.slots(overlay.next().max(objects.size()))?;
         let held = store.hold(reserved::<u32>(size), objects.operation())?;
@@ -896,6 +902,8 @@ pub(crate) struct Part {
     end: u32,
     /// The part's first page.
     first: u32,
+    /// The form fields it keeps, once [`Part::prepare`] has found them; shared by snapshots.
+    form: Option<Arc<Carried>>,
     /// New nodes per level, the pages' parents first, the root last.
     levels: Vec<u32>,
     /// The part's pages, when [`Part::prepare`] has listed them, and what they take of the
@@ -941,6 +949,17 @@ impl Part {
             entries.push((b"OpenAction".to_vec(), kept));
         }
         Ok(entries)
+    }
+
+    /// The part's form: the fields it keeps and what the document's gives them; none without any
+    /// (ISO 32000-2:2020, 12.7.3).
+    pub(crate) fn form(&self) -> Option<Object> {
+        self.form.as_deref().and_then(Carried::form)
+    }
+
+    /// Whether object `number` is a form field or widget kept.
+    fn keeps(&self, number: u32) -> bool {
+        self.form.as_deref().is_some_and(|form| form.keeps(number))
     }
 
     /// The part's page label ranges, keys and dictionaries of a number tree's `Nums`: the range
@@ -1063,6 +1082,7 @@ impl Part {
             catalog: pages.catalog.clone(),
             end,
             first,
+            form: None,
             levels,
             listed: None,
             owners: None,
@@ -1218,7 +1238,8 @@ impl Part {
             .map(|at| at.saturating_sub(self.first))
     }
 
-    /// Lists the part's pages, when one of the document's has annotations or actions, and reads
+    /// Finds the fields of `form`, the document's, the part keeps, as [`Source::carried`] does,
+    /// lists the part's pages, when one of the document's has annotations or actions, and reads
     /// the destinations the strings its open action and its pages' links and actions name name,
     /// in one pass over the name tree; then, unless `allow_loss`, fails with
     /// [`ErrorCode::LossRefused`] when a link or a `GoTo` action of a page or an annotation leads
@@ -1227,9 +1248,19 @@ impl Part {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::LossRefused`] as above, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Malformed`] for a damaged page tree or a `Dests` name tree node reached twice, [`ErrorCode::LimitExceeded`] for either deeper than the depth limit; reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::StaleHandle`] for a part of a document since changed.
-    pub(crate) fn prepare(&mut self, allow_loss: bool) -> Result<(), PdfError> {
+    /// [`ErrorCode::LossRefused`] as above or for a signed field, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Malformed`] for a damaged page tree or a `Dests` name tree node reached twice, [`ErrorCode::LimitExceeded`] for either deeper than the depth limit; reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::StaleHandle`] for a part of a document since changed.
+    pub(crate) fn prepare(
+        &mut self,
+        form: Option<&Source>,
+        allow_loss: bool,
+    ) -> Result<(), PdfError> {
         let objects = self.store.objects(OPERATION);
+        if let Some(source) = form {
+            let run = self.first..self.end;
+            let flags = (run == (0..self.pages.count), allow_loss);
+            let kept = source.carried(&self.store, iter::once(run), flags, OPERATION)?;
+            self.form = Some(Arc::new(kept));
+        }
         let (mut keys, mut seen) = (Vec::new(), BTreeSet::new());
         let action = self.source.entry(objects, &self.catalog, b"OpenAction")?;
         if let Object::String(key) = action {
@@ -1332,6 +1363,10 @@ impl Links for Part {
         })
     }
 
+    fn gone(&self, number: u32) -> bool {
+        self.form.as_deref().is_some_and(|form| form.gone(number))
+    }
+
     fn is_page(&self, number: u32) -> bool {
         self.pages.page(number).is_some()
     }
@@ -1380,6 +1415,14 @@ impl View for Part {
         // What a page edited here draws the source does not hold.
         let cut =
             edited.is_none() && keys.is_none_or(|wanted| wanted.contains(&b"Resources".as_slice()));
+        // A widget changed or added here keeps its parent.
+        let parent = match edited {
+            Some((_, ref own)) if number >= self.base || self.keeps(number) => {
+                own.get(b"Parent").filter(|_| is_widget(own))
+            }
+            Some(_) | None => None,
+        };
+        let form = self.form.as_deref().filter(|_| edited.is_none());
         let found = match edited {
             Some(own) => Some(own),
             None => match self.locate(number) {
@@ -1400,21 +1443,33 @@ impl View for Part {
                 None if self.pages.tag(number) >= NODE => {
                     self.pages.resources(rebuilding, &self.source, number)?
                 }
-                None if self.outside(number) => self
+                None if self.outside(number) || self.gone(number) => self
                     .source
                     .generation(objects, number)?
                     .map(|generation| (generation, Object::Null)),
                 None if self.position(number).is_some() => {
                     self.raw(rebuilding, number, sequence)?
                 }
-                None => self.raw(objects, number, sequence)?,
+                None => match form {
+                    Some(fields) => fields.object((rebuilding, &self.source), number, || {
+                        self.raw(objects, number, sequence)
+                    })?,
+                    None => self.raw(objects, number, sequence)?,
+                },
             },
         };
         let Some((generation, read)) = found else {
             return Ok(None);
         };
         let Some(at) = self.position(number) else {
-            return Ok(Some((generation, clean(self, rebuilding, read)?)));
+            let mut cleaned = clean(self, rebuilding, read)?;
+            if parent.is_some() {
+                cleaned.set(b"Parent", parent);
+            }
+            if let Some(fields) = form {
+                fields.adopt(number, &mut cleaned);
+            }
+            return Ok(Some((generation, cleaned)));
         };
         let (mut page, holder) = self.page(rebuilding, read, at)?;
         let pages = usize::try_from(self.end.saturating_sub(self.first));
@@ -1451,10 +1506,11 @@ impl View for Part {
             && self.locate(number).is_none()
             && self.position(number).is_none()
             && !self.outside(number)
+            && !self.gone(number)
         {
             self.source.fresh(objects.operation())?;
             let next = self.source.referred(objects, id)?;
-            return Ok(next.filter(|found| !self.outside(found.number)));
+            return Ok(next.filter(|found| !self.outside(found.number) && !self.gone(found.number)));
         }
         let found = self.object(
             objects,
@@ -1484,6 +1540,7 @@ impl View for Part {
             catalog: self.catalog.clone(),
             end: self.end,
             first: self.first,
+            form: self.form.as_ref().map(Arc::clone),
             levels: self.levels.clone(),
             listed: self.listed.as_ref().map(Arc::clone),
             owners: self.owners.as_ref().map(Arc::clone),
@@ -1656,8 +1713,8 @@ pub(crate) fn carried(
     Ok(entries)
 }
 
-/// `object` without references to pages and page tree nodes not kept, nor an `IRT` or `Popup` to
-/// their annotations.
+/// `object` without references to pages, page tree nodes, form fields and widgets not kept, nor an
+/// `IRT` or `Popup` to their annotations.
 ///
 /// A `GoTo` action to a page outside it is its next action, or null without one
 /// (ISO 32000-2:2020, 12.5.6.2, 12.6.2, 12.6.4.2).
@@ -1671,7 +1728,7 @@ pub(crate) fn clean(
     object: Object,
 ) -> Result<Object, PdfError> {
     Ok(match object {
-        Object::Reference(id) if links.outside(id.number) => Object::Null,
+        Object::Reference(id) if links.outside(id.number) || links.gone(id.number) => Object::Null,
         Object::Array(items) => Object::Array(
             items
                 .into_iter()
@@ -1850,6 +1907,11 @@ pub(crate) fn gotos(
     Ok(false)
 }
 
+/// Whether `object` is a widget annotation (ISO 32000-2:2020, 12.5.6.19).
+fn is_widget(object: &Object) -> bool {
+    matches!(object.get(b"Subtype"), Some(Object::Name(kind)) if kind == b"Widget")
+}
+
 /// The kid of `kids` whose `Limits` hold `key`, searched by them, and its last key; the
 /// `Limits` read kept in `limits` (ISO 32000-2:2020, 7.9.6).
 ///
@@ -1944,7 +2006,7 @@ fn kind(
 }
 
 /// `entries` with a destination named or to a page kept made explicit, a link to one
-/// outside it without `Dest` and `A`, a widget without its field.
+/// outside it without `Dest` and `A`, a widget without its field, which one kept is given after.
 ///
 /// An `IRT` to an annotation of a page not kept goes with `RT`, a `Popup` to one alone
 /// (ISO 32000-2:2020, 12.3.2, 12.5.6.2, 12.5.6.5, 12.6.4.2, 12.7.4.1).
@@ -1974,7 +2036,7 @@ pub(crate) fn link(
     {
         object.set(b"Dest", Some(explicit));
     }
-    if matches!(object.get(b"Subtype"), Some(Object::Name(kind)) if kind == b"Widget") {
+    if is_widget(&object) {
         object.set(b"Parent", None);
     }
     if foreign(links, &object, b"IRT") {
@@ -2109,11 +2171,11 @@ const fn reference(number: u32) -> Object {
 /// Fails with [`ErrorCode::LossRefused`] when a part of the document of `objects` and `overlay`
 /// would lose its encryption, unless that is a `part`, or an entry of its catalog.
 ///
-/// Those entries: form fields or an XFA form, a structure tree, bookmarks, name trees but
-/// destinations, threads, associated files, document actions, an open action other than a
-/// destination or a `GoTo` action without a next one, or any other entry a part neither keeps nor
-/// rewrites (ISO 32000-2:2020, 7.6, 7.7.2, 7.7.4, 12.3.3, 12.4.3, 12.6.2, 12.6.3, 12.7, 14.7,
-/// 14.13). When `copies`, pages copied within that document, which keeps them, not its
+/// Those entries: an XFA form or, unless `fields` are kept, form fields, a structure tree,
+/// bookmarks, name trees but destinations, threads, associated files, document actions, an open
+/// action other than a destination or a `GoTo` action without a next one, or any other entry a part
+/// neither keeps nor rewrites (ISO 32000-2:2020, 7.6, 7.7.2, 7.7.4, 12.3.3, 12.4.3, 12.6.2, 12.6.3,
+/// 12.7, 14.7, 14.13). When `copies`, pages copied within that document, which keeps them, not its
 /// encryption, bookmarks, document actions, open action, or embedded file and JavaScript name
 /// trees.
 ///
@@ -2123,7 +2185,7 @@ const fn reference(number: u32) -> Object {
 pub(crate) fn refuse(
     objects: Objects<'_>,
     overlay: &Overlay,
-    (part, copies): (bool, bool),
+    (part, copies, fields): (bool, bool, bool),
 ) -> Result<(), PdfError> {
     let held = |object: &Object, key: &[u8]| {
         overlay
@@ -2154,10 +2216,12 @@ pub(crate) fn refuse(
             },
             b"AcroForm" => {
                 let form = overlay.direct(objects, value)?;
-                matches!(
-                    overlay.entry(objects, &form, b"Fields")?,
-                    Object::Array(items) if !items.is_empty()
-                ) || held(&form, b"XFA")?
+                !fields
+                    && matches!(
+                        overlay.entry(objects, &form, b"Fields")?,
+                        Object::Array(items) if !items.is_empty()
+                    )
+                    || held(&form, b"XFA")?
             }
             b"Names" => match overlay.direct(objects, value)? {
                 Object::Dictionary(trees) => {

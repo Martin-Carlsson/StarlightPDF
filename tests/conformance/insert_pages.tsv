@@ -66,9 +66,9 @@ insert_pages_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/split/bookma
 insert_pages_file	tests/corpus/insert/target.pdf	from=tests/corpus/split/bookmarks.pdf	LossRefused
 insert_pages_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/split/bookmarks.pdf	allow_loss	100x50 270 /X_Do>0.9_g;100x50 270 3_w_/X_Do>0.8_g;200x200 0 0_0_m_100_100_l_S;200x200 0 0_0_m_100_100_l_S
 insert_pages_file	tests/corpus/insert/target.pdf	from=tests/corpus/split/bookmarks.pdf	allow_loss	100x50 270 /X_Do>0.9_g;100x50 270 3_w_/X_Do>0.8_g;200x200 0 0_0_m_100_100_l_S;200x200 0 0_0_m_100_100_l_S
-# 12.7: form fields
-insert_pages_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/split/form-fields.pdf	LossRefused
-insert_pages_file	tests/corpus/insert/target.pdf	from=tests/corpus/split/form-fields.pdf	LossRefused
+# 12.7.3: form fields, which the target gains (carry.tsv)
+insert_pages_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/split/form-fields.pdf	100x50 270 /X_Do>0.9_g;100x50 270 3_w_/X_Do>0.8_g;200x200 0 0_0_m_100_100_l_S;200x200 0 0_0_m_100_100_l_S
+insert_pages_file	tests/corpus/insert/target.pdf	from=tests/corpus/split/form-fields.pdf	100x50 270 /X_Do>0.9_g;100x50 270 3_w_/X_Do>0.8_g;200x200 0 0_0_m_100_100_l_S;200x200 0 0_0_m_100_100_l_S
 insert_pages_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/split/form-fields.pdf	allow_loss	100x50 270 /X_Do>0.9_g;100x50 270 3_w_/X_Do>0.8_g;200x200 0 0_0_m_100_100_l_S;200x200 0 0_0_m_100_100_l_S
 insert_pages_file	tests/corpus/insert/target.pdf	from=tests/corpus/split/form-fields.pdf	allow_loss	100x50 270 /X_Do>0.9_g;100x50 270 3_w_/X_Do>0.8_g;200x200 0 0_0_m_100_100_l_S;200x200 0 0_0_m_100_100_l_S
 # 14.7: a structure tree
@@ -98,9 +98,10 @@ insert_pages_bytes	tests/corpus/encryption/r4-rc4-128.pdf	from=itself	password=u
 insert_pages_file	tests/corpus/encryption/r4-rc4-128.pdf	from=itself	password=user	612x792 0 BT_/F1_24_Tf_72_700_Td_(Secret_page)_Tj_ET;612x792 0 BT_/F1_24_Tf_72_700_Td_(Secret_page)_Tj_ET
 insert_pages_bytes	tests/corpus/encryption/r4-aes-128.pdf	from=itself	password=user	612x792 0 BT_/F1_24_Tf_72_700_Td_(Secret_page)_Tj_ET;612x792 0 BT_/F1_24_Tf_72_700_Td_(Secret_page)_Tj_ET
 insert_pages_file	tests/corpus/encryption/r4-aes-128.pdf	from=itself	password=user	612x792 0 BT_/F1_24_Tf_72_700_Td_(Secret_page)_Tj_ET;612x792 0 BT_/F1_24_Tf_72_700_Td_(Secret_page)_Tj_ET
-# 12.7, 14.7, 12.4.3: but its copies would lose their form fields, structure and beads
-insert_pages_bytes	tests/corpus/split/form-fields.pdf	from=itself	LossRefused
-insert_pages_file	tests/corpus/split/form-fields.pdf	from=itself	LossRefused
+# 12.7.3: its copies have form fields of their own (carry.tsv)
+insert_pages_bytes	tests/corpus/split/form-fields.pdf	from=itself	200x200 0 0_0_m_100_100_l_S;200x200 0 0_0_m_100_100_l_S;200x200 0 0_0_m_100_100_l_S;200x200 0 0_0_m_100_100_l_S
+insert_pages_file	tests/corpus/split/form-fields.pdf	from=itself	200x200 0 0_0_m_100_100_l_S;200x200 0 0_0_m_100_100_l_S;200x200 0 0_0_m_100_100_l_S;200x200 0 0_0_m_100_100_l_S
+# 14.7, 12.4.3: but would lose their structure and beads
 insert_pages_bytes	tests/corpus/split/structure-tree.pdf	from=itself	LossRefused
 insert_pages_file	tests/corpus/split/structure-tree.pdf	from=itself	LossRefused
 insert_pages_bytes	tests/corpus/split/threads.pdf	from=itself	LossRefused

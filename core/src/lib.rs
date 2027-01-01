@@ -140,6 +140,7 @@ mod ascii85;
 mod ascii_hex;
 pub mod attachments;
 mod bidi_class;
+mod carry;
 mod cms;
 pub mod compliance;
 mod crypto;
