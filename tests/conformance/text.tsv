@@ -62,10 +62,12 @@ text_file	tests/corpus/blocks/rtl-word.pdf	index=0	U+05E9+U+05DC+U+05D5+U+05DD [
 # ISO 32000-2:2020, 7.8.2: a page without text has no spans.
 text_bytes	tests/corpus/render/output-blank.pdf	index=0	none
 text_file	tests/corpus/render/output-blank.pdf	index=0	none
-# A page blocks fails on fails with the same code (blocks.tsv): Identity-V text, out of scope (9.7.4.3); under strict, a
-#   glyph no bundled face holds (9.6.2.2), and an embedded font without Widths (9.6.2.1).
-text_bytes	tests/corpus/render/text-type0-identity-vertical.pdf	index=0	Unsupported
-text_file	tests/corpus/render/text-type0-identity-vertical.pdf	index=0	Unsupported
+# Text blocks leaves out is left out (blocks.tsv): Identity-V text (9.7.4.3). A page blocks fails on fails with the same
+#   code, all under strict: that text, a glyph no bundled face holds (9.6.2.2), an embedded font without Widths (9.6.2.1).
+text_bytes	tests/corpus/render/text-type0-identity-vertical.pdf	index=0	none
+text_file	tests/corpus/render/text-type0-identity-vertical.pdf	index=0	none
+text_bytes	tests/corpus/render/text-type0-identity-vertical.pdf	strict	index=0	Unsupported
+text_file	tests/corpus/render/text-type0-identity-vertical.pdf	strict	index=0	Unsupported
 text_bytes	tests/corpus/render/fallback-missing-glyph.pdf	strict	index=0	Unsupported
 text_file	tests/corpus/render/fallback-missing-glyph.pdf	strict	index=0	Unsupported
 text_bytes	tests/corpus/redact/text-widths-absent.pdf	strict	index=0	Malformed

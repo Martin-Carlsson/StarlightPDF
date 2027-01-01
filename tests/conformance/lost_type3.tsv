@@ -1,0 +1,58 @@
+# operation	arguments	expected
+# render, blocks, text, search, convert_to and replace_text as the files of those names say. Without rendering, or
+#   conversion, every case passes on CapabilityMissing.
+# type3-widths-lost.pdf: a 200 by 200 page of one text object in 20 points: fox at 20, 100, A in a Type 3 font without
+#   Widths, jumps right after it, then 0 -40 Td and quick.
+# ISO 32000-2:2020, 9.6.4: Widths is required and nothing stands in for it, not even d1, so A is left out, and so is
+#   jumps, placed from its end, up to Td, which places quick from the line (9.4.2), with one warning. Under strict each
+#   call fails.
+# FOX's glyphs are boxes 2 narrower than their advance and 14 high from the baseline: f from 20 to 24 and x from 36 to 44,
+#   86 to 100 down, quick's q from 20 to 28, 126 to 140 down. White: 56,90, in A's square, 48 to 64 across and 82 to 98
+#   down, and, if A moved by 0, in u; 72,95, in m if A moved by 0, in u if by d1's 20.
+render_bytes	tests/corpus/blocks/type3-widths-lost.pdf	200x200 22,95=000000 40,95=000000 56,90=ffffff 72,95=ffffff 24,135=000000
+render_bytes	tests/corpus/blocks/type3-widths-lost.pdf	read=warnings	ISO 32000-2:2020, 9.6.4
+render_bytes	tests/corpus/blocks/type3-widths-lost.pdf	strict	Malformed
+# ISO 32000-2:2020, 9.2.4, 9.8: boxes as lost_vertical.tsv derives them for the same layout
+blocks_bytes	tests/corpus/blocks/type3-widths-lost.pdf	index=0	unit=Character	U+0066 20 84 6 20;U+006F 26 84 10 20;U+0078 36 84 10 20;U+0071 20 124 10 20;U+0075 30 124 10 20;U+0069 40 124 4 20;U+0063 44 124 8 20;U+006B 52 124 10 20
+blocks_file	tests/corpus/blocks/type3-widths-lost.pdf	index=0	unit=Character	U+0066 20 84 6 20;U+006F 26 84 10 20;U+0078 36 84 10 20;U+0071 20 124 10 20;U+0075 30 124 10 20;U+0069 40 124 4 20;U+0063 44 124 8 20;U+006B 52 124 10 20
+blocks_bytes	tests/corpus/blocks/type3-widths-lost.pdf	strict	index=0	unit=Character	Malformed
+blocks_file	tests/corpus/blocks/type3-widths-lost.pdf	strict	index=0	unit=Character	Malformed
+blocks_bytes	tests/corpus/blocks/type3-widths-lost.pdf	index=0	unit=Column	U+0066+U+006F+U+0078+U+0020+U+0071+U+0075+U+0069+U+0063+U+006B 20 84 42 60
+blocks_file	tests/corpus/blocks/type3-widths-lost.pdf	index=0	unit=Column	U+0066+U+006F+U+0078+U+0020+U+0071+U+0075+U+0069+U+0063+U+006B 20 84 42 60
+blocks_bytes	tests/corpus/blocks/type3-widths-lost.pdf	strict	index=0	unit=Column	Malformed
+blocks_file	tests/corpus/blocks/type3-widths-lost.pdf	strict	index=0	unit=Column	Malformed
+blocks_bytes	tests/corpus/blocks/type3-widths-lost.pdf	index=0	unit=Line	U+0066+U+006F+U+0078 20 84 26 20;U+0071+U+0075+U+0069+U+0063+U+006B 20 124 42 20
+blocks_file	tests/corpus/blocks/type3-widths-lost.pdf	index=0	unit=Line	U+0066+U+006F+U+0078 20 84 26 20;U+0071+U+0075+U+0069+U+0063+U+006B 20 124 42 20
+blocks_bytes	tests/corpus/blocks/type3-widths-lost.pdf	strict	index=0	unit=Line	Malformed
+blocks_file	tests/corpus/blocks/type3-widths-lost.pdf	strict	index=0	unit=Line	Malformed
+blocks_bytes	tests/corpus/blocks/type3-widths-lost.pdf	index=0	unit=Paragraph	U+0066+U+006F+U+0078 20 84 26 20;U+0071+U+0075+U+0069+U+0063+U+006B 20 124 42 20
+blocks_file	tests/corpus/blocks/type3-widths-lost.pdf	index=0	unit=Paragraph	U+0066+U+006F+U+0078 20 84 26 20;U+0071+U+0075+U+0069+U+0063+U+006B 20 124 42 20
+blocks_bytes	tests/corpus/blocks/type3-widths-lost.pdf	strict	index=0	unit=Paragraph	Malformed
+blocks_file	tests/corpus/blocks/type3-widths-lost.pdf	strict	index=0	unit=Paragraph	Malformed
+blocks_bytes	tests/corpus/blocks/type3-widths-lost.pdf	index=0	unit=Word	U+0066+U+006F+U+0078 20 84 26 20;U+0071+U+0075+U+0069+U+0063+U+006B 20 124 42 20
+blocks_file	tests/corpus/blocks/type3-widths-lost.pdf	index=0	unit=Word	U+0066+U+006F+U+0078 20 84 26 20;U+0071+U+0075+U+0069+U+0063+U+006B 20 124 42 20
+blocks_bytes	tests/corpus/blocks/type3-widths-lost.pdf	strict	index=0	unit=Word	Malformed
+blocks_file	tests/corpus/blocks/type3-widths-lost.pdf	strict	index=0	unit=Word	Malformed
+text_bytes	tests/corpus/blocks/type3-widths-lost.pdf	index=0	U+0066+U+006F+U+0078 [ABCDEF+SLFox-Regular] 20 [#000000] 1 20 84 26 20;U+0071+U+0075+U+0069+U+0063+U+006B [ABCDEF+SLFox-Regular] 20 [#000000] 1 20 124 42 20
+text_file	tests/corpus/blocks/type3-widths-lost.pdf	index=0	U+0066+U+006F+U+0078 [ABCDEF+SLFox-Regular] 20 [#000000] 1 20 84 26 20;U+0071+U+0075+U+0069+U+0063+U+006B [ABCDEF+SLFox-Regular] 20 [#000000] 1 20 124 42 20
+text_bytes	tests/corpus/blocks/type3-widths-lost.pdf	strict	index=0	Malformed
+text_file	tests/corpus/blocks/type3-widths-lost.pdf	strict	index=0	Malformed
+search_bytes	tests/corpus/blocks/type3-widths-lost.pdf	query=fox	0 U+0066+U+006F+U+0078 20 84 26 20
+search_file	tests/corpus/blocks/type3-widths-lost.pdf	query=fox	0 U+0066+U+006F+U+0078 20 84 26 20
+search_bytes	tests/corpus/blocks/type3-widths-lost.pdf	strict	query=fox	Malformed
+search_file	tests/corpus/blocks/type3-widths-lost.pdf	strict	query=fox	Malformed
+search_bytes	tests/corpus/blocks/type3-widths-lost.pdf	query=jumps	none
+search_file	tests/corpus/blocks/type3-widths-lost.pdf	query=jumps	none
+search_bytes	tests/corpus/blocks/type3-widths-lost.pdf	strict	query=jumps	Malformed
+search_file	tests/corpus/blocks/type3-widths-lost.pdf	strict	query=jumps	Malformed
+convert_to_bytes	tests/corpus/blocks/type3-widths-lost.pdf	format=Text	fox\n\nquick\n
+convert_to_file	tests/corpus/blocks/type3-widths-lost.pdf	format=Text	fox\n\nquick\n
+convert_to_bytes	tests/corpus/blocks/type3-widths-lost.pdf	strict	format=Text	Malformed
+convert_to_file	tests/corpus/blocks/type3-widths-lost.pdf	strict	format=Text	Malformed
+replace_text	tests/corpus/blocks/type3-widths-lost.pdf	query=fox	replacement=quick	1
+replace_text	tests/corpus/blocks/type3-widths-lost.pdf	strict	query=fox	replacement=quick	Malformed
+# ISO 32000-2:2020, 9.6.4: type3-widths-empty.pdf is the same with an empty Widths: only an absent one is tolerated
+render_bytes	tests/corpus/blocks/type3-widths-empty.pdf	Unsupported
+render_file	tests/corpus/blocks/type3-widths-empty.pdf	Unsupported
+blocks_bytes	tests/corpus/blocks/type3-widths-empty.pdf	index=0	Unsupported
+blocks_file	tests/corpus/blocks/type3-widths-empty.pdf	index=0	Unsupported

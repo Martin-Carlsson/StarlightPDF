@@ -38,6 +38,7 @@ import impose
 import insert
 import jpeg
 import kids
+import lost
 import malformed
 import masks
 import mesh
@@ -105,6 +106,7 @@ def main() -> None:
         insert.files(),
         jpeg.files(),
         kids.files(),
+        lost.files(),
         malformed.files(),
         masks.files(),
         mesh.files(),

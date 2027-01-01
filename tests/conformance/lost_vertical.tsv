@@ -1,0 +1,55 @@
+# operation	arguments	expected
+# blocks, text, search, convert_to and replace_text as the files of those names say. Without rendering, or conversion,
+#   every case passes on CapabilityMissing.
+# vertical-lost.pdf: a 200 by 200 page of one text object in 20 points: fox at 20, 100, a glyph of an embedded Identity-V
+#   font, jumps right after it, then 0 -40 Td and quick.
+# ISO 32000-2:2020, 9.7.4.3: vertical writing is not read, so its string is left out, and so is jumps, placed from its
+#   end, up to Td, which places quick from the line (9.4.2). Under strict each call fails.
+# ISO 32000-2:2020, 9.2.4, 9.8: the rest is where it is without that string. Ascent 800 and Descent -200 make each box 20
+#   high, its top 16 over the baseline: 200 - 116 = 84 and 124. Widths 300 500 500 make fox 6 + 10 + 10 = 26 wide, 500
+#   500 200 400 500 quick 10 + 10 + 4 + 8 + 10 = 42.
+# By extract.rs: 40 apart, over 1.5 x 20, two paragraphs; they overlap by 26, over half of 42, so one column, 42 by 60.
+blocks_bytes	tests/corpus/blocks/vertical-lost.pdf	index=0	unit=Character	U+0066 20 84 6 20;U+006F 26 84 10 20;U+0078 36 84 10 20;U+0071 20 124 10 20;U+0075 30 124 10 20;U+0069 40 124 4 20;U+0063 44 124 8 20;U+006B 52 124 10 20
+blocks_file	tests/corpus/blocks/vertical-lost.pdf	index=0	unit=Character	U+0066 20 84 6 20;U+006F 26 84 10 20;U+0078 36 84 10 20;U+0071 20 124 10 20;U+0075 30 124 10 20;U+0069 40 124 4 20;U+0063 44 124 8 20;U+006B 52 124 10 20
+blocks_bytes	tests/corpus/blocks/vertical-lost.pdf	strict	index=0	unit=Character	Unsupported
+blocks_file	tests/corpus/blocks/vertical-lost.pdf	strict	index=0	unit=Character	Unsupported
+blocks_bytes	tests/corpus/blocks/vertical-lost.pdf	index=0	unit=Column	U+0066+U+006F+U+0078+U+0020+U+0071+U+0075+U+0069+U+0063+U+006B 20 84 42 60
+blocks_file	tests/corpus/blocks/vertical-lost.pdf	index=0	unit=Column	U+0066+U+006F+U+0078+U+0020+U+0071+U+0075+U+0069+U+0063+U+006B 20 84 42 60
+blocks_bytes	tests/corpus/blocks/vertical-lost.pdf	strict	index=0	unit=Column	Unsupported
+blocks_file	tests/corpus/blocks/vertical-lost.pdf	strict	index=0	unit=Column	Unsupported
+blocks_bytes	tests/corpus/blocks/vertical-lost.pdf	index=0	unit=Line	U+0066+U+006F+U+0078 20 84 26 20;U+0071+U+0075+U+0069+U+0063+U+006B 20 124 42 20
+blocks_file	tests/corpus/blocks/vertical-lost.pdf	index=0	unit=Line	U+0066+U+006F+U+0078 20 84 26 20;U+0071+U+0075+U+0069+U+0063+U+006B 20 124 42 20
+blocks_bytes	tests/corpus/blocks/vertical-lost.pdf	strict	index=0	unit=Line	Unsupported
+blocks_file	tests/corpus/blocks/vertical-lost.pdf	strict	index=0	unit=Line	Unsupported
+blocks_bytes	tests/corpus/blocks/vertical-lost.pdf	index=0	unit=Paragraph	U+0066+U+006F+U+0078 20 84 26 20;U+0071+U+0075+U+0069+U+0063+U+006B 20 124 42 20
+blocks_file	tests/corpus/blocks/vertical-lost.pdf	index=0	unit=Paragraph	U+0066+U+006F+U+0078 20 84 26 20;U+0071+U+0075+U+0069+U+0063+U+006B 20 124 42 20
+blocks_bytes	tests/corpus/blocks/vertical-lost.pdf	strict	index=0	unit=Paragraph	Unsupported
+blocks_file	tests/corpus/blocks/vertical-lost.pdf	strict	index=0	unit=Paragraph	Unsupported
+blocks_bytes	tests/corpus/blocks/vertical-lost.pdf	index=0	unit=Word	U+0066+U+006F+U+0078 20 84 26 20;U+0071+U+0075+U+0069+U+0063+U+006B 20 124 42 20
+blocks_file	tests/corpus/blocks/vertical-lost.pdf	index=0	unit=Word	U+0066+U+006F+U+0078 20 84 26 20;U+0071+U+0075+U+0069+U+0063+U+006B 20 124 42 20
+blocks_bytes	tests/corpus/blocks/vertical-lost.pdf	strict	index=0	unit=Word	Unsupported
+blocks_file	tests/corpus/blocks/vertical-lost.pdf	strict	index=0	unit=Word	Unsupported
+# No color is set: DeviceGray 0 (8.6.4.2) at ca 1 (11.6.4.4)
+text_bytes	tests/corpus/blocks/vertical-lost.pdf	index=0	U+0066+U+006F+U+0078 [ABCDEF+SLFox-Regular] 20 [#000000] 1 20 84 26 20;U+0071+U+0075+U+0069+U+0063+U+006B [ABCDEF+SLFox-Regular] 20 [#000000] 1 20 124 42 20
+text_file	tests/corpus/blocks/vertical-lost.pdf	index=0	U+0066+U+006F+U+0078 [ABCDEF+SLFox-Regular] 20 [#000000] 1 20 84 26 20;U+0071+U+0075+U+0069+U+0063+U+006B [ABCDEF+SLFox-Regular] 20 [#000000] 1 20 124 42 20
+text_bytes	tests/corpus/blocks/vertical-lost.pdf	strict	index=0	Unsupported
+text_file	tests/corpus/blocks/vertical-lost.pdf	strict	index=0	Unsupported
+search_bytes	tests/corpus/blocks/vertical-lost.pdf	query=fox	0 U+0066+U+006F+U+0078 20 84 26 20
+search_file	tests/corpus/blocks/vertical-lost.pdf	query=fox	0 U+0066+U+006F+U+0078 20 84 26 20
+search_bytes	tests/corpus/blocks/vertical-lost.pdf	strict	query=fox	Unsupported
+search_file	tests/corpus/blocks/vertical-lost.pdf	strict	query=fox	Unsupported
+search_bytes	tests/corpus/blocks/vertical-lost.pdf	query=jumps	none
+search_file	tests/corpus/blocks/vertical-lost.pdf	query=jumps	none
+search_bytes	tests/corpus/blocks/vertical-lost.pdf	strict	query=jumps	Unsupported
+search_file	tests/corpus/blocks/vertical-lost.pdf	strict	query=jumps	Unsupported
+# A paragraph's line, an empty line, the next
+convert_to_bytes	tests/corpus/blocks/vertical-lost.pdf	format=Text	fox\n\nquick\n
+convert_to_file	tests/corpus/blocks/vertical-lost.pdf	format=Text	fox\n\nquick\n
+convert_to_bytes	tests/corpus/blocks/vertical-lost.pdf	strict	format=Text	Unsupported
+convert_to_file	tests/corpus/blocks/vertical-lost.pdf	strict	format=Text	Unsupported
+# FOX's glyphs are boxes 2 narrower than their advance and 14 high from the baseline. quick for fox ends in a k from 52
+#   to 60, its top at 86. The rest stays: the vertical glyph hangs by DW2's default, 880 (9.7.4.3), and half its W 1000
+#   from 46, 100, so at 36, 82.4, a square from 38 to 54, 101.6 to 117.6 down; jumps follows 20 below 100, its p from 76
+#   to 84, 106 to 120 down; quick's q is from 20 to 28, 126 to 140 down.
+replace_text	tests/corpus/blocks/vertical-lost.pdf	query=fox	replacement=quick	read=render	1 200x200 56,95=000000 42,110=000000 80,110=000000 24,135=000000
+replace_text	tests/corpus/blocks/vertical-lost.pdf	strict	query=fox	replacement=quick	Unsupported
