@@ -287,11 +287,10 @@ fn kinds(words: &[&[u8]], stack: &mut Vec<bool>) -> Option<()> {
         match word {
             b"{" => {
                 // An arm holding a block ends at that block's close, so is not told.
-                let close = |within: &[&[u8]]| within.iter().position(|&found| found == b"}");
-                let (yes, then) = rest.split_at_checked(close(rest)?)?;
-                let opened = then.strip_prefix(&[b"}".as_slice(), b"{"])?;
-                let (no, last) = opened.split_at_checked(close(opened)?)?;
-                rest = last.strip_prefix(&[b"}".as_slice(), b"ifelse"])?;
+                let (yes, then) = rest.split_once(|&found| found == b"}")?;
+                let opened = then.strip_prefix(&[b"{".as_slice()])?;
+                let (no, last) = opened.split_once(|&found| found == b"}")?;
+                rest = last.strip_prefix(&[b"ifelse".as_slice()])?;
                 stack.pop()?.then_some(())?;
                 let mut other = stack.clone();
                 kinds(yes, stack)?;

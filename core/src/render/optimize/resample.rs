@@ -6,6 +6,7 @@
 
 use alloc::sync::Arc;
 use core::cell::Cell;
+use core::mem;
 
 use crate::dct::{self, Decoder};
 use crate::inflate::Inflate;
@@ -267,7 +268,7 @@ where
                 held.extend_from_slice(bytes);
             } else {
                 kept = false;
-                held = Vec::new();
+                drop(mem::take(&mut held));
             }
             Ok(())
         };

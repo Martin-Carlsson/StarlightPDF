@@ -14,7 +14,7 @@ let document = Document::open(&Source::from_file(&file)?, None, &OpenOptions::de
 writeln!(io::stdout(), "pages: {}", document.page_count()?)?;
 ```
 
-Needs Rust 1.100.1 or newer; your crate may use any edition. The crate forbids `unsafe` code. Install it from git: see [Installation](/docs/installation#rust).
+Needs Rust 1.101.0 or newer; your crate may use any edition. The crate forbids `unsafe` code. Install it from git: see [Installation](/docs/installation#rust).
 
 ## Features
 

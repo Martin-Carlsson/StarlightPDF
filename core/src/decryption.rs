@@ -442,9 +442,9 @@ impl Entries {
         truncated: &[u8],
         malformed: &impl Fn() -> PdfError,
     ) -> Result<Option<Vec<u8>>, PdfError> {
-        let user = self.user.get(..48).ok_or_else(&malformed)?;
+        let user = self.user.get(..48).ok_or_else(malformed)?;
         let unwrapped =
-            |key: &[u8], wrapped: &[u8]| unwrap_key(key, wrapped).map(Some).ok_or_else(&malformed);
+            |key: &[u8], wrapped: &[u8]| unwrap_key(key, wrapped).map(Some).ok_or_else(malformed);
         if let Some((owner_hash, salts)) = self
             .owner
             .get(..48)

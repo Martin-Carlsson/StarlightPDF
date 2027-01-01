@@ -6,7 +6,7 @@ macro_rules! names {
     ($kind:ident { $($variant:ident),+ $(,)? } $($rest:tt)*) => {
         impl $kind {
             /// The variant's name.
-            #[must_use]
+            #[must_use = "it has no effect but its result"]
             pub const fn name(self) -> &'static str {
                 match self {
                     $(Self::$variant => stringify!($variant),)+

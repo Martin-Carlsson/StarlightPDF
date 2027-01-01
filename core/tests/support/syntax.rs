@@ -33,7 +33,7 @@ fn escaped<'data>(rest: &'data [u8], string: &mut Vec<u8>) -> &'data [u8] {
 }
 
 /// The bytes of the literal string whose `(` precedes `rest`, escapes resolved, and what follows its `)` (7.3.4.2).
-#[must_use]
+#[must_use = "it has no effect but its result"]
 pub(crate) fn literal(mut rest: &[u8]) -> (Vec<u8>, &[u8]) {
     let mut string = Vec::new();
     let mut depth = 0_usize;

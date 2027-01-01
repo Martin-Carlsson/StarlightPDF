@@ -51,7 +51,7 @@ pub struct Records {
 
 impl Records {
     /// `count` records of `width` bytes, each `render`ed from its index and padded with spaces.
-    #[must_use]
+    #[must_use = "it has no effect but its result"]
     pub fn new(count: u64, width: u64, render: Render) -> Self {
         Self {
             count,
@@ -125,13 +125,13 @@ impl Tree {
     }
 
     /// Pages.
-    #[must_use]
+    #[must_use = "it has no effect but its result"]
     pub const fn leaves(&self) -> u64 {
         self.leaves
     }
 
     /// The tree of `leaves` pages.
-    #[must_use]
+    #[must_use = "it has no effect but its result"]
     pub fn new(leaves: u64) -> Option<Self> {
         let mut levels = Vec::new();
         let mut below = leaves;
@@ -196,7 +196,7 @@ impl Tree {
     }
 
     /// Nodes in all.
-    #[must_use]
+    #[must_use = "it has no effect but its result"]
     pub fn nodes(&self) -> Option<u64> {
         self.levels
             .iter()
@@ -204,13 +204,13 @@ impl Tree {
     }
 
     /// The object number of page `index`'s parent node.
-    #[must_use]
+    #[must_use = "it has no effect but its result"]
     pub fn parent(&self, index: u64) -> Option<u64> {
         self.id(1, index.checked_div(FANOUT)?)
     }
 
     /// The root node's object number.
-    #[must_use]
+    #[must_use = "it has no effect but its result"]
     pub fn root(&self) -> Option<u64> {
         self.leaves.checked_add(self.nodes()?)
     }
@@ -234,7 +234,7 @@ impl Virtual {
     }
 
     /// Bytes in all.
-    #[must_use]
+    #[must_use = "it has no effect but its result"]
     pub const fn length(&self) -> u64 {
         self.size
     }
@@ -284,7 +284,7 @@ impl ReadAt for Virtual {
 }
 
 /// The failure of an offset computation.
-#[must_use]
+#[must_use = "it makes the error without raising it"]
 pub fn overflow() -> io::Error {
     io::Error::other("offset overflow")
 }

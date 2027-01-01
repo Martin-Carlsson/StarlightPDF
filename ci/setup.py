@@ -246,8 +246,8 @@ def javascript(area: str) -> None:
     if area in {"docs-javascript", "javascript"}:
         npx_cache("prettier@3.10.3")
     if area == "website":
-        npx_cache("pnpm@12.30.1")
-        install = "npx --offline -y pnpm@12.30.1 install --frozen-lockfile"
+        npx_cache("pnpm@12.31.0")
+        install = "npx --offline -y pnpm@12.31.0 install --frozen-lockfile"
         lib.run(install, cwd="website")
 
 
@@ -284,11 +284,11 @@ def actionlint() -> None:
 
 def website_advisories() -> None:
     """Save the report and status of pnpm audit, which has no offline mode."""
-    npx_cache("pnpm@12.30.1")
+    npx_cache("pnpm@12.31.0")
     Path("target").mkdir(exist_ok=True)
     with Path("target/website-advisories.txt").open("wb") as report:
         status = lib.status(
-            "npx --offline -y pnpm@12.30.1 audit --audit-level low",
+            "npx --offline -y pnpm@12.31.0 audit --audit-level low",
             cwd="website",
             stdout=report,
             stderr=subprocess.STDOUT,

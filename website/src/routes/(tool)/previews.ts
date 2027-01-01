@@ -2,7 +2,8 @@
 import type { Document, Page } from "starlightpdf";
 import { type ImageSource, openSource, type PdfSource } from "./desk/source.ts";
 import { type Retype, retypeAll } from "./editor/retype.ts";
-import { outcomeOf, renderPage } from "./library.ts";
+import { NOT_LOADED, outcomeOf, renderPage } from "./library.ts";
+import type { Made, Wanted } from "./shrink-worker.ts";
 
 /** The longer side of a thumbnail in CSS pixels, as large as any is shown. */
 const THUMBNAIL = 128;
@@ -46,18 +47,21 @@ async function uncropped(page: Page, fit: number, job: Parameters<typeof renderP
 
 /** `image` with its longer side at most `fit` pixels, so that a large one is decoded once. */
 async function shrink(image: Blob, fit: number): Promise<Blob> {
-  const bitmap = await createImageBitmap(image);
+  const worker = new Worker(new URL("shrink-worker.ts", import.meta.url), { type: "module" });
   try {
-    const scale = Math.min(1, fit / Math.max(bitmap.width, bitmap.height));
-    const canvas = new OffscreenCanvas(Math.ceil(bitmap.width * scale), Math.ceil(bitmap.height * scale));
-    const context = canvas.getContext("2d");
-    if (context) {
-      context.imageSmoothingQuality = "high";
-      context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-    }
-    return await canvas.convertToBlob();
+    return await new Promise((done, fail) => {
+      worker.addEventListener("message", ({ data }: MessageEvent<Made>) => {
+        if ("error" in data) {
+          fail(data.error);
+        } else {
+          done(data.preview);
+        }
+      });
+      worker.addEventListener("error", () => fail(new Error(NOT_LOADED)));
+      worker.postMessage({ fit, image } satisfies Wanted);
+    });
   } finally {
-    bitmap.close();
+    worker.terminate();
   }
 }
 

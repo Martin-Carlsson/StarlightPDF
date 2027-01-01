@@ -204,6 +204,48 @@ return {
 /** In milliseconds: how long a page that is stuck may take to say what it shows. */
 const STUCK = 3000;
 
+/** Page script: makes `count` JPEG files of 4000 by 3000 pixels for `ADD_PHOTOS`, each of its own shapes and grain. */
+function photos(count: number): string {
+  return `globalThis.photos = [];
+for (let number = 1; number <= ${count}; number += 1) {
+  const canvas = new OffscreenCanvas(4000, 3000);
+  const context = canvas.getContext("2d");
+  let state = number;
+  const next = (limit) => {
+    state = (state * 48271) % 2147483647;
+    return state % limit;
+  };
+  for (let left = 4000; left > 0; left -= 1) {
+    context.fillStyle = "rgb(" + [next(256), next(256), next(256)].join() + ")";
+    context.fillRect(next(4000), next(3000), next(400), next(400));
+  }
+  // As a camera's, which makes encoding slow: of any colour, hardly opaque.
+  const grain = new OffscreenCanvas(4000, 250);
+  const pixels = new ImageData(4000, 250);
+  new Uint32Array(pixels.data.buffer).forEach((_, at, all) => {
+    all[at] = 0x02000000 + next(0x1000000);
+  });
+  grain.getContext("2d").putImageData(pixels, 0, 0);
+  context.fillStyle = context.createPattern(grain, "repeat");
+  context.fillRect(0, 0, 4000, 3000);
+  const blob = await canvas.convertToBlob({ type: "image/jpeg" });
+  globalThis.photos.push(new File([blob], "photo-" + number + ".jpg", { type: blob.type }));
+}`;
+}
+
+/** Page script: adds the files that `photos` made, all at once. */
+const ADD_PHOTOS = `const files = new DataTransfer();
+for (const photo of globalThis.photos) {
+  files.items.add(photo);
+}
+const input = await until("a file input", () => document.querySelector("input[type=file]"));
+input.files = files.files;
+input.dispatchEvent(new Event("change", { bubbles: true }));`;
+
+/** Page script: a stand-in for a page that is never idle, on whose own thread Chrome puts off making these images. */
+const NEVER_IDLE = `OffscreenCanvas.prototype.convertToBlob = () => new Promise(() => undefined);
+HTMLCanvasElement.prototype.toBlob = () => undefined;`;
+
 class ToolPage {
   readonly #directory: string;
   readonly #downloads: AsyncIterator<string>;
@@ -945,17 +987,20 @@ function raw(...objects: readonly string[]): string {
 }
 
 export {
+  ADD_PHOTOS,
   type Asked,
   corpus,
   fileName,
   inTray,
   LIMIT,
   launching,
+  NEVER_IDLE,
   onTool,
   onToolAt,
   type PdfPage,
   type Point,
   pageOf,
+  photos,
   placesOf,
   raw,
   ToolPage,

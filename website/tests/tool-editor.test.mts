@@ -1,7 +1,7 @@
 // The page editor: looking at pages, and putting images on them. Its boxes have tool-redact.test.mts.
 import assert from "node:assert/strict";
 import { it } from "node:test";
-import { corpus, LIMIT, onTool, type Point, pageOf, type ToolPage } from "./tool.mts";
+import { ADD_PHOTOS, corpus, LIMIT, NEVER_IDLE, onTool, type Point, pageOf, photos, type ToolPage } from "./tool.mts";
 
 type Place = readonly [x: number, y: number];
 
@@ -957,5 +957,104 @@ document.querySelector(".display-reload").click();`;
     await page.run(`globalThis.old = true;\n${reload}`);
     await page.run('await until("the new version", () => !globalThis.old);');
     assert.deepEqual(...(await page.desk(["order.pdf", "Page 1"])));
+  });
+});
+
+/** The first page on the desk, its thumbnail, and its image in the editor. */
+const FIRST = 'document.querySelector("[role=option]")';
+const THUMBNAIL = `${FIRST}?.querySelector("img")`;
+const SHARP = `${BOARD}?.querySelector("image[data-sharp]")`;
+
+/** Of the image that page expression `found` gives: its size in pixels, its size as shown, and its colours at `places`. */
+async function look(page: ToolPage, found: string, places: readonly Place[] = []) {
+  return (await page.run(`const image = await until("the image", () => ${found});
+const copy = new Image();
+copy.src = image.getAttribute("href") ?? image.src;
+await copy.decode();
+const context = new OffscreenCanvas(1, 1).getContext("2d", { willReadFrequently: true });
+const { height, width } = image.getBoundingClientRect();
+return {
+  colours: ${JSON.stringify(places)}.map(([x, y]) => {
+    context.drawImage(copy, -x, -y);
+    return [...context.getImageData(0, 0, 1, 1).data.subarray(0, 3)];
+  }),
+  shown: [width, height],
+  size: [copy.naturalWidth, copy.naturalHeight],
+};`)) as { readonly colours: number[][]; readonly shown: Place; readonly size: Place };
+}
+
+it("a large image shows sharp in the page editor on a page that is never idle", { timeout: LIMIT }, async () => {
+  await onTool(async (page) => {
+    await page.run(photos(1));
+    await page.run(NEVER_IDLE);
+    await page.run(ADD_PHOTOS);
+    await page.run(`await until("the page", () => ${FIRST});`);
+    await page.doubleClick(FIRST);
+    await page.shown();
+    const { shown, size } = await look(page, SHARP);
+    assert.ok(size[0] >= shown[0] && size[1] >= shown[1], `${size} pixels shown as ${shown}`);
+  });
+});
+
+it("showing a large image draws nothing that large on the page's own thread", { timeout: LIMIT }, async () => {
+  await onTool(async (page) => {
+    await page.run(photos(1));
+    await page.run(`globalThis.drawn = [];
+for (const { prototype } of [CanvasRenderingContext2D, OffscreenCanvasRenderingContext2D]) {
+  const { drawImage } = prototype;
+  prototype.drawImage = function (...given) {
+    globalThis.drawn.push(this.canvas.width);
+    return drawImage.apply(this, given);
+  };
+}`);
+    await page.run(ADD_PHOTOS);
+    await page.run(`await until("the page", () => ${FIRST});`);
+    await page.doubleClick(FIRST);
+    await page.shown();
+    const href = `${SHARP}.getAttribute("href")`;
+    const before = await page.run(`return ${href};`);
+    // Its 4000 points are 4000 pixels at 75%.
+    await page.fill("Zoom", "75");
+    await page.press("enter");
+    assert.equal(await page.settled(`${href} !== ${JSON.stringify(before)}`, true), true);
+    await page.shown();
+    const { shown, size } = await look(page, SHARP);
+    assert.deepEqual(
+      [shown.map(Math.round), size],
+      [
+        [4000, 3000],
+        [4000, 3000],
+      ],
+    );
+    assert.deepEqual(await page.run("return globalThis.drawn.filter((width) => width >= 4000);"), []);
+  });
+});
+
+it("a turned image shows upright as a thumbnail and in the page editor", { timeout: LIMIT }, async () => {
+  // The corners of its 6 by 4 pixels as stored (tests/corpus-generators/jpeg.py), decoded by macOS's sips.
+  const corners = [
+    { column: 0, colour: [2, 95, 164], row: 0 },
+    { column: 5, colour: [143, 46, 55], row: 0 },
+    { column: 0, colour: [85, 163, 183], row: 3 },
+    { column: 5, colour: [133, 45, 119], row: 3 },
+  ];
+  // Orientation 6: row 0 is at the right, column 0 at the top (CIPA DC-008-2019, 4.6.4 A, tag 274).
+  const places = corners.map(({ column, row }): Place => [3 - row, column]);
+  await onTool(async (page) => {
+    await page.choose(corpus("images", "orientation-6.jpg"));
+    async function upright(found: string): Promise<void> {
+      const { colours, shown, size } = await look(page, found, places);
+      assert.deepEqual(size, [4, 6]);
+      assert.ok(Math.abs(shown[0] / shown[1] - 4 / 6) < 0.01, `shown as ${shown}`);
+      for (const [index, { colour }] of corners.entries()) {
+        // Decoders differ a little.
+        const off = colour.map((value, at) => Math.abs(value - (colours[index]?.[at] ?? Number.NaN)));
+        assert.ok(Math.max(...off) <= 16, `${colours[index]} at ${places[index]}, not ${colour}`);
+      }
+    }
+    await upright(THUMBNAIL);
+    await page.doubleClick(FIRST);
+    await page.shown();
+    await upright(SHARP);
   });
 });

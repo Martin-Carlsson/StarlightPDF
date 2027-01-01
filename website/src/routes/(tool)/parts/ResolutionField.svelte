@@ -33,8 +33,8 @@ const spoken = $derived.by(() => {
     bind:value={
       () => placeOf(value),
       (place) => {
-  value = STOPS[place] ?? value;
-}
+        value = STOPS[place] ?? value;
+      }
     }
   >
     <SliderControl>
