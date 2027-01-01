@@ -182,6 +182,7 @@ it("undone, a file is on the device as it was, and comes back without a password
     await stored(page, 0);
     await page.click("Undo");
     await stored(page, 1);
+    await page.remembered();
     await page.reload();
     assert.deepEqual(...(await page.desk(["target.pdf", "Page 1", "Page 2"])));
     const bytes = await page.download("Download target.pdf");

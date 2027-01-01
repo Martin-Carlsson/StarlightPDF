@@ -193,7 +193,7 @@ it("with only a locked file, every control says to unlock it", { timeout: LIMIT 
     await page.fill("Password", "user");
     await page.press("enter");
     assert.deepEqual(...(await page.desk(["r4-aes-128.pdf", "Page 1"])));
-    await page.run('await until("it is remembered", () => document.querySelector(".kept"));');
+    await page.remembered();
     await page.reload();
     assert.deepEqual(...(await page.desk(["r4-aes-128.pdf", "Page 1, locked"])));
     assert.deepEqual(...(await page.display("r4-aes-128.pdf is locked", "Restored r4-aes-128.pdf from last time")));
@@ -272,7 +272,7 @@ it("a password given by the keyboard does not lose the focus", {
     // At the file, or on the console if that is there first.
     const near = 'document.activeElement.closest(".tray, .console") !== null';
     assert.equal(await page.settled(near, true), true);
-    await page.run('await until("it is remembered", () => document.querySelector(".kept"));');
+    await page.remembered();
     await page.reload();
     assert.deepEqual(...(await page.desk(["r4-aes-128.pdf", "Page 1, locked"])));
     await page.run('(await named("button", "Unlock")).focus();');
@@ -501,7 +501,7 @@ it("a panel that fails to load can be tried again", { timeout: LIMIT }, async ()
       await page.choose(TARGET);
       assert.deepEqual(...(await page.desk(TWO)));
       // As in a browser that is never idle, where the panels are not there before.
-      await page.run('await until("it is remembered", () => document.querySelector(".kept"));');
+      await page.remembered();
       await page.reload("globalThis.requestIdleCallback = () => 0;");
       assert.deepEqual(...(await page.desk(TWO)));
       await page.block("*/_app/immutable/*");

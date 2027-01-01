@@ -730,6 +730,16 @@ return document.querySelector(".display-status").textContent;`);
   });
 });
 
+it("the sample is drawn in a browser that is never idle", { timeout: LIMIT }, async () => {
+  await onTool(async (page) => {
+    // Chrome makes these images only once the page is idle, or seconds later.
+    await page.run(`OffscreenCanvas.prototype.convertToBlob = () => new Promise(() => undefined);
+HTMLCanvasElement.prototype.toBlob = () => undefined;`);
+    await page.click("Try a sample");
+    assert.equal(await page.settled('document.querySelectorAll("[role=option]").length', 7), 7);
+  });
+});
+
 it("the display says what was added, by the names the files got", { timeout: LIMIT }, async () => {
   await onTool(async (page) => {
     await page.choose(TARGET, LINKS, FORM);
