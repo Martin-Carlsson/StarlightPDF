@@ -1146,7 +1146,8 @@ def no_ap_unreadable() -> bytes:
     """Return text fields of a value not to be shown, without AP, 200 square (12.7.5.3).
 
     Each is 160 by 40 at x 20, DA red, on yellow: Secret, a password field of value Z,
-    at y 140; Coded, its V a text stream of a filter that does not exist, at 90.
+    at y 140; Coded, its V a text stream of a filter that does not exist, at 90;
+    Typed, its V an integer, at 40.
     """
     objects = Objects()
     doc = Form(objects, 1)
@@ -1156,6 +1157,7 @@ def no_ap_unreadable() -> bytes:
     rest = [
         ("Secret", 140, f"/Ff {PASSWORD} /V (Z)"),
         ("Coded", 90, f"/V {coded} 0 R"),
+        ("Typed", 40, "/V 5"),
     ]
     fields = [
         doc.on(
