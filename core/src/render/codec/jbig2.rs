@@ -10,7 +10,7 @@ use hayro_jbig2::{DecodeError, DecodeSettings, Globals, Page};
 use crate::render::codec::symbols::{self, Meter, SIDE, Standard, Symbols, Table};
 use crate::render::codec::{self, Held, Info, Reader};
 use crate::render::job::Job;
-use crate::{ErrorCode, PdfError, pull};
+use crate::{PdfError, pull};
 
 /// The decoder's contexts and state, whatever the data.
 const BASE: u64 = 0x3_5000;
@@ -114,10 +114,12 @@ pub(crate) fn decode(job: &Job<'_>, data: &[u8], globals: Option<&[u8]>) -> Resu
             decoded(job, data, shared)
         }
     });
-    if found
-        .as_ref()
-        .is_err_and(|error| !matches!(error.code(), ErrorCode::Cancelled | ErrorCode::StaleHandle))
-    {
+    if found.as_ref().is_err_and(|error| {
+        !matches!(
+            error.code(),
+            crate::ErrorCode::Cancelled | crate::ErrorCode::StaleHandle
+        )
+    }) {
         meter.settle()?;
     }
     // Once settled: an image refused has no warning.
