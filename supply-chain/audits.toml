@@ -25,6 +25,12 @@ criteria = "safe-to-deploy"
 delta = "1.14.0 -> 1.15.0"
 notes = "Read the whole diff: a hint after a failed Clang cross-compile when stderr names a missing system header; the parallel reactor treats pidfd, kqueue, kevent and poll failures as lost wake-ups (falls back to the timeout or a sleep, closes a kqueue it cannot drain) with the same FFI calls and arguments: sound; docs; no new unsafe, deps, fs, net or process use."
 
+[[audits.cc]]
+who = "Claude Opus 5.6 <noreply@anthropic.com>"
+criteria = "safe-to-deploy"
+delta = "1.15.0 -> 1.16.0"
+notes = "Read the whole diff: x86 target features passed to clang-cl and as /arch to cl.exe, compiler warnings printed lossily as UTF-8, -L dropped for compile-only commands on Mac Catalyst, longer ar batches outside Windows, target table rows, docs and tests; the process use is unchanged; no new unsafe, deps, fs, net or env use."
+
 [[audits.cfg-if]]
 who = "Claude Opus 5.5 <noreply@anthropic.com>"
 criteria = "safe-to-deploy"
@@ -127,6 +133,12 @@ criteria = "safe-to-deploy"
 delta = "1.0.94 -> 1.0.107"
 notes = "Delta from Mozilla-audited 1.0.94: no unsafe; build.rs only probes rustc for features; no fs/net/process use beyond the probe."
 
+[[audits.proc-macro2]]
+who = "Claude Opus 5.6 <noreply@anthropic.com>"
+criteria = "safe-to-deploy"
+delta = "1.0.107 -> 1.0.113"
+notes = "Read the whole diff: the fallback lexer rejects reserved prefixes, a lone _ suffix, bare control characters and quotes in char and byte literals and non-decimal floats, and accepts k# identifiers; TokenStream prints with an explicit stack; tests; build.rs unchanged; no unsafe, new deps, fs, net, process or env use."
+
 [[audits.pyo3]]
 who = "Claude Sonnet 5.5 <noreply@anthropic.com>"
 criteria = "safe-to-deploy"
@@ -198,6 +210,12 @@ who = "Claude Sonnet 5.5 <noreply@anthropic.com>"
 criteria = "safe-to-deploy"
 version = "3.0.10"
 notes = "No build.rs; grep found no fs, net or process use outside doc examples; read the unsafe sites (token buffer cursor, lifetime transmutes, ThreadBound Send/Sync), the same design as the widely audited syn 2."
+
+[[audits.syn]]
+who = "Claude Opus 5.6 <noreply@anthropic.com>"
+criteria = "safe-to-deploy"
+delta = "3.0.10 -> 3.0.15"
+notes = "Read the whole src diff: k# builtin syntax and const-block generic arguments parsed, loops and closures stop at a separator, parentheses printed where a pattern, type or negative literal needs them, CR LF normalized in raw strings (its slicing stays in bounds), docs; no build.rs; no new unsafe, deps, fs, net, process or env use."
 
 [[audits.target-lexicon]]
 who = "Claude Sonnet 5.5 <noreply@anthropic.com>"

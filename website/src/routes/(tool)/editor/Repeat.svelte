@@ -74,9 +74,9 @@ function submit(event: SubmitEvent, edit: Listed): void {
               bind:value={
                 () => text,
                 (value) => {
-  text = value;
-  problem = undefined;
-}
+                  text = value;
+                  problem = undefined;
+                }
               }
             />
           {/if}

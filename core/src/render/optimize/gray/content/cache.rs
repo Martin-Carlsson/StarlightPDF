@@ -850,7 +850,7 @@ struct Shelf {
 
 impl Shelf {
     /// Its entries.
-    fn count(&self) -> usize {
+    const fn count(&self) -> usize {
         self.fonts.len().saturating_add(self.spaces.len())
     }
 

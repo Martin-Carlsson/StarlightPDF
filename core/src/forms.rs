@@ -1472,7 +1472,7 @@ pub(crate) fn detach(
             let (set, id) = parent.map_or((&mut tops, kid), |found| (&mut parents, found));
             let _new: bool = set.insert(held(id));
         }
-        level = Vec::new();
+        let mut above = Vec::new();
         for (number, generation) in parents {
             let parent = ObjectId { generation, number };
             let mut node = edits.get(parent)?;
@@ -1480,15 +1480,16 @@ pub(crate) fn detach(
                 continue;
             }
             if detached(edits, &mut node, (b"Kids", &gone))? {
-                let above = match node.get(b"Parent") {
+                let next = match node.get(b"Parent") {
                     Some(Object::Reference(found)) => Some(found),
                     Some(_) | None => None,
                 };
-                level.push((parent, above));
+                above.push((parent, next));
             }
             edits.set(parent, node)?;
         }
-        gone.extend(level.iter().map(|field| held(field.0)));
+        gone.extend(above.iter().map(|field| held(field.0)));
+        level = above;
     }
     if !level.is_empty() {
         return Err(PdfError::new(ErrorCode::LimitExceeded, operation));

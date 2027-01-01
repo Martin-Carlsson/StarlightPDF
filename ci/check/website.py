@@ -88,7 +88,7 @@ def main() -> None:
     lib.run("python3 ci/wasm-package.py target/website", env=env)
     # pnpm (MIT): installs the website's packages; blocks install scripts.
     lib.run(
-        "npx --offline -y pnpm@12.30.1 install --frozen-lockfile --offline",
+        "npx --offline -y pnpm@12.31.0 install --frozen-lockfile --offline",
         cwd="website",
     )
     lib.run("node_modules/.bin/svelte-kit sync", cwd="website")

@@ -297,8 +297,9 @@ impl<'doc> Cursors<'doc> {
             .iter()
             .map(|swath| swath.bytes())
             .fold(self.decoders().saturating_add(more), u64::saturating_add);
-        while total > KEPT && !self.swaths.is_empty() {
-            let dropped = self.swaths.remove(0);
+        while total > KEPT
+            && let Some(dropped) = self.swaths.try_remove(0)
+        {
             total = total.saturating_sub(dropped.bytes());
         }
     }
@@ -320,8 +321,9 @@ impl<'doc> Cursors<'doc> {
                 .iter()
                 .filter_map(|kept| kept.cursor.size)
                 .fold(size, u64::saturating_add);
-            while total > CURSORS && !open.is_empty() {
-                let closed = open.remove(0);
+            while total > CURSORS
+                && let Some(closed) = open.try_remove(0)
+            {
                 total = total.saturating_sub(closed.cursor.size.unwrap_or(0));
             }
             open.push(Kept { cursor, id, until });
@@ -505,8 +507,9 @@ impl Decodings {
             .iter()
             .map(|entry| held_size(entry.result.as_ref()))
             .fold(more, u64::saturating_add);
-        while total > DECODED && !held.is_empty() {
-            let dropped = held.remove(0);
+        while total > DECODED
+            && let Some(dropped) = held.try_remove(0)
+        {
             total = total.saturating_sub(held_size(dropped.result.as_ref()));
         }
     }

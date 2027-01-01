@@ -407,13 +407,12 @@ fn coordinate(value: i64) -> i32 {
 /// The decimal number `text`, with 32 fraction bits.
 fn decimal(text: &[u8]) -> Option<i64> {
     let (negative, unsigned) = signed(text);
-    let mark = unsigned
-        .iter()
-        .position(|byte| matches!(*byte, b'e' | b'E'));
-    let split = mark.unwrap_or(unsigned.len());
+    let (whole, exponent) = unsigned
+        .split_once(|byte| matches!(*byte, b'e' | b'E'))
+        .map_or((unsigned, None), |(before, after)| (before, Some(after)));
     let (mut mantissa, mut scale) = (0_i128, 0_i32);
     let (mut seen, mut fraction) = (false, false);
-    for byte in unsigned.get(..split)? {
+    for byte in whole {
         match *byte {
             b'.' if !fraction => fraction = true,
             b'0'..=b'9' => {
@@ -430,8 +429,8 @@ fn decimal(text: &[u8]) -> Option<i64> {
             _ => return None,
         }
     }
-    if let Some(at) = mark {
-        let (below, digits) = signed(unsigned.get(at.saturating_add(1)..)?);
+    if let Some(after) = exponent {
+        let (below, digits) = signed(after);
         let mut power = 0_i32;
         for byte in digits {
             if !byte.is_ascii_digit() {
