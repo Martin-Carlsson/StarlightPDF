@@ -7,7 +7,6 @@ license from the registry for the check instead.
 """
 
 import json
-import os
 import pathlib
 import re
 import subprocess
@@ -15,6 +14,10 @@ import sys
 import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from typing import cast
+
+# `python3 -I` leaves it out.
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import lib
 
 EXACT = r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?"
 NAME = r"(?:@[^/@']+/)?[^/@']+"
@@ -78,12 +81,12 @@ def lookup(package: tuple[str, str]) -> str | None:
     """Return the registry's license of `package`, or None, printing why."""
     name, version = package
     url = f"https://registry.npmjs.org/{name.replace('/', '%2F')}/{version}"
-    done = subprocess.run(
-        ["sh", "-c", 'exec curl -fsS --retry 3 --retry-max-time 15 -m 10 "${URL}"'],
-        env={**os.environ, "URL": url},
-        capture_output=True,
-        text=True,
-        check=False,
+    done = lib.download(
+        url,
+        "curl -fsS --retry 3 --retry-max-time 15 -m 10",
+        timeout=25,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
     )
     value: object
     try:
@@ -94,9 +97,8 @@ def lookup(package: tuple[str, str]) -> str | None:
     if isinstance(value, dict):
         value = cast("dict[str, object]", value).get("type")
     if done.returncode or not isinstance(value, str):
-        sys.stderr.write(
-            f"{name}@{version}: no license from the registry: {done.stderr}\n"
-        )
+        reason = done.stderr.decode(errors="replace")
+        sys.stderr.write(f"{name}@{version}: no license from the registry: {reason}\n")
         return None
     return value
 

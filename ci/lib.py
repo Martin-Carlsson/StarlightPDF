@@ -93,6 +93,8 @@ def download(
         if done.returncode not in CONNECTION_ERRORS:
             return done
         code, error = done.returncode, f"curl exit {done.returncode}"
+        # What curl printed, if `options` captured it.
+        sys.stderr.write((done.stderr or b"").decode(errors="replace"))
     _gave_up.set()
     sys.stderr.write(f"{url}: {error}\n")
     sys.exit(code)
@@ -125,7 +127,7 @@ def _start(
         )
     except OSError as error:
         sys.stderr.write(f"{error}\n")
-        return subprocess.CompletedProcess(argv, 127, b"")
+        return subprocess.CompletedProcess(argv, 127, b"", b"")
     if done.returncode < 0:
         done.returncode = 128 - done.returncode
     return done
