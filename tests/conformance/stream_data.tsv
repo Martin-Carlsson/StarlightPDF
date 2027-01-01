@@ -104,6 +104,9 @@ stream_data_bytes	tests/corpus/streams/flate-damaged.pdf	id=5 0	decode	Malformed
 stream_data_file	tests/corpus/streams/flate-damaged.pdf	id=5 0	decode	Malformed
 stream_data_bytes	tests/corpus/streams/flate-damaged.pdf	id=6 0	decode	Malformed
 stream_data_file	tests/corpus/streams/flate-damaged.pdf	id=6 0	decode	Malformed
+# 7.4.4.1: the same for distance 2 after 1 byte (RFC 1951, 3.2.3) with 249 more codes after it
+stream_data_bytes	tests/corpus/streams/flate-distance-too-far.pdf	id=3 0	decode	Malformed
+stream_data_file	tests/corpus/streams/flate-distance-too-far.pdf	id=3 0	decode	Malformed
 # 7.4.4.1: Flate data that is empty or ends inside its zlib header (RFC 1950, 2.2) gives no bytes; strict rejects it
 stream_data_bytes	tests/corpus/streams/flate-empty.pdf	id=4 0	decode	empty
 stream_data_file	tests/corpus/streams/flate-empty.pdf	id=4 0	decode	empty

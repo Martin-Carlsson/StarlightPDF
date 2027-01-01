@@ -254,6 +254,17 @@ def damaged() -> bytes:
     )
 
 
+def far_then_more() -> bytes:
+    """Return stream 3: distance 2 after 1 byte (RFC 1951, 3.2.3), then TEXT."""
+    out = fixed(b"a")
+    out.literal(257)
+    out.code(1, 5)
+    for value in TEXT:
+        out.literal(value)
+    out.literal(256)
+    return page_file([flate(HEADER + out.data())])
+
+
 def pages_file(contents: Sequence[bytes], extra: Sequence[bytes] = ()) -> bytes:
     """Return a file of 100 x 100 pages, objects 3 on, drawing `contents`, then `extra`.
 
@@ -400,6 +411,7 @@ def files() -> dict[str, bytes]:
             [flate(data, parms) for data, parms, _ in cut_streams()]
         ),
         "streams/flate-damaged.pdf": damaged(),
+        "streams/flate-distance-too-far.pdf": far_then_more(),
         "streams/flate-empty.pdf": pages_file([flate(b"")]),
         "streams/flate-header-cut.pdf": pages_file([flate(HEADER[:1])]),
         "streams/flate-content-cut.pdf": pages_file([fill_cut()]),
