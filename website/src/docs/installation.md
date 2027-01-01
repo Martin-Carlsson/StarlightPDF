@@ -8,7 +8,7 @@ Build StarlightPDF from source for Rust, JavaScript or Python.
 
 | Language   | Needs                                                                           |
 | ---------- | ------------------------------------------------------------------------------- |
-| Rust       | Rust 1.100.1 or newer                                                           |
+| Rust       | Rust 1.101.0 or newer                                                           |
 | JavaScript | Node.js 24 or newer, or a current browser (CI tests Chrome, Firefox and Safari) |
 | Python     | CPython 3.11 or newer                                                           |
 
@@ -30,7 +30,7 @@ Or, from a clone, a path dependency on `core/`.
 starlightpdf = { path = "../StarlightPDF/core" }
 ```
 
-An older compiler fails: `starlightpdf@0.1.0 requires rustc 1.100.1`.
+An older compiler fails: `starlightpdf@0.1.0 requires rustc 1.101.0`.
 
 ## JavaScript
 

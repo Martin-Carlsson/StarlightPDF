@@ -298,7 +298,7 @@ names! {
     }
 
     /// The code's number, for C and bindings; fixed forever, never reused, and never 0, which is success.
-    #[must_use]
+    #[must_use = "it has no effect but its result"]
     pub const fn number(self) -> u16 {
         match self {
             Self::BudgetExceeded => 1,
@@ -377,7 +377,7 @@ impl PdfError {
     }
 
     /// The stable code.
-    #[must_use]
+    #[must_use = "it has no effect but its result"]
     pub const fn code(&self) -> ErrorCode {
         self.code
     }
@@ -406,7 +406,7 @@ impl PdfError {
     }
 
     /// The underlying I/O error's kind, when there is one.
-    #[must_use]
+    #[must_use = "it has no effect but its result"]
     pub const fn io_cause(&self) -> Option<io::ErrorKind> {
         self.io_cause
     }
@@ -418,7 +418,7 @@ impl PdfError {
     }
 
     /// What went wrong, for people.
-    #[must_use]
+    #[must_use = "it has no effect but its result"]
     pub const fn message(&self) -> &str {
         self.message.as_str()
     }
@@ -438,19 +438,19 @@ impl PdfError {
     }
 
     /// The object number, when known.
-    #[must_use]
+    #[must_use = "it has no effect but its result"]
     pub const fn object_number(&self) -> Option<u32> {
         self.object_number
     }
 
     /// The byte offset in the source, when known.
-    #[must_use]
+    #[must_use = "it has no effect but its result"]
     pub const fn offset(&self) -> Option<u64> {
         self.offset
     }
 
     /// The operation that failed.
-    #[must_use]
+    #[must_use = "it has no effect but its result"]
     pub const fn operation(&self) -> &'static str {
         self.operation
     }
@@ -504,7 +504,7 @@ pub struct Version {
 }
 
 /// The parts this build includes.
-#[must_use]
+#[must_use = "it has no effect but its result"]
 pub fn capabilities() -> Vec<Capability> {
     [
         (cfg!(feature = "conversion"), Capability::Conversion),
@@ -521,7 +521,7 @@ pub fn capabilities() -> Vec<Capability> {
 /// A step is a match candidate visited, a place entered in the match tables, a symbol recorded, or 16 bytes compared
 /// or table entries rebased.
 #[cfg(feature = "work-count")]
-#[must_use]
+#[must_use = "it has no effect but its result"]
 pub fn compress_steps() -> u64 {
     work::steps()
 }
@@ -536,7 +536,7 @@ pub fn header_version(bytes: &[u8]) -> Result<Version, PdfError> {
 }
 
 /// The library's version.
-#[must_use]
+#[must_use = "it has no effect but its result"]
 pub const fn library_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
@@ -569,7 +569,7 @@ fn parse_header(bytes: &[u8], operation: &'static str) -> Result<Version, PdfErr
 
 /// Work units the calling thread has charged against work limits so far. For tests only; outside semver.
 #[cfg(feature = "work-count")]
-#[must_use]
+#[must_use = "it has no effect but its result"]
 pub fn work_spent() -> u64 {
     work::spent()
 }

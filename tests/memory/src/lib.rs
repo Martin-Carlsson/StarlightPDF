@@ -185,7 +185,7 @@ pub type Made<T> = Result<T, Box<dyn Error>>;
 
 /// Adler-32 sums `(A, B)` after `count` copies of `byte` follow sums `state` (RFC 1950, 8.2):
 /// `A` gains `count × byte`, `B` gains `count × A + byte × count(count + 1)/2`.
-#[must_use]
+#[must_use = "it has no effect but its result"]
 pub fn adler_run(state: (u64, u64), byte: u8, count: u64) -> Option<(u64, u64)> {
     let (sum, total) = state;
     let times = count.checked_rem(ADLER)?;
@@ -205,7 +205,7 @@ pub fn adler_run(state: (u64, u64), byte: u8, count: u64) -> Option<(u64, u64)> 
 }
 
 /// The Adler-32 of sums `(A, B)` (RFC 1950, 8.2).
-#[must_use]
+#[must_use = "it has no effect but its result"]
 pub fn adler_value(state: (u64, u64)) -> Option<u32> {
     u32::try_from(state.1.checked_mul(0x0001_0000)?.checked_add(state.0)?).ok()
 }
@@ -221,7 +221,7 @@ where
 }
 
 /// `value`'s 4 bytes, the highest first.
-#[must_use]
+#[must_use = "it has no effect but its result"]
 pub fn big_endian(value: usize) -> [u8; 4] {
     [24_u32, 16, 8, 0]
         .map(|shift| u8::try_from(value.wrapping_shr(shift) & 0xFF).unwrap_or_default())
@@ -259,7 +259,7 @@ fn grow(size: usize) {
 }
 
 /// A box of `kind` holding `parts` (ISO/IEC 15444-1, I.4).
-#[must_use]
+#[must_use = "it has no effect but its result"]
 fn jp2_box(kind: [u8; 4], parts: &[&[u8]]) -> Vec<u8> {
     let body = parts.concat();
     [&big_endian(body.len().saturating_add(8))[..], &kind, &body].concat()
@@ -295,7 +295,7 @@ where
 
 /// A codestream of `length` bytes: a grey image of `width` by `height` of one tile whose one packet is empty, padded
 /// with zeros before its end (ITU-T T.800, A.4, A.5.1, A.6.1, A.6.4, B.10.3).
-#[must_use]
+#[must_use = "it has no effect but its result"]
 pub fn padded_codestream([width, height]: [usize; 2], length: usize) -> Vec<u8> {
     let (across, up) = (big_endian(width), big_endian(height));
     let mut stream = [
@@ -347,7 +347,7 @@ pub fn policy(decoded: u64) -> Result<ResourcePolicy, PdfError> {
 /// codestream is [`padded_codestream`] of 82 bytes.
 ///
 /// ISO/IEC 15444-1, I.5.3.1, I.5.3.3; ICC.1:2022, 7.2, 7.3.
-#[must_use]
+#[must_use = "it has no effect but its result"]
 pub fn profiled_jp2([width, height]: [usize; 2], tags: &[([u8; 4], &[u8])]) -> Vec<u8> {
     let mut end = tags.len().saturating_mul(12).saturating_add(132);
     let mut table = big_endian(tags.len()).to_vec();
@@ -447,7 +447,7 @@ fn shrink(size: usize) {
 }
 
 /// `LEN` and `NLEN` of a stored block of `length` bytes, after its header (RFC 1951, 3.2.4).
-#[must_use]
+#[must_use = "it has no effect but its result"]
 pub fn stored_lengths(length: u16) -> Option<[u8; 4]> {
     let complement = u16::MAX.checked_sub(length)?;
     let low = |value: u16| u8::try_from(value.checked_rem(256)?).ok();

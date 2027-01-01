@@ -265,7 +265,7 @@ impl Bookmark {
     }
 
     /// The same bookmark, for `Document::add_bookmark` to take.
-    #[must_use]
+    #[must_use = "it has no effect but its result"]
     pub fn share(&self) -> Self {
         Self(self.0.clone())
     }
@@ -1603,7 +1603,7 @@ impl ResourcePolicy {
     }
 
     /// The same policy, for `Document::open` to take.
-    #[must_use]
+    #[must_use = "it has no effect but its result"]
     pub fn share(&self) -> Self {
         self.clone()
     }
@@ -1756,7 +1756,7 @@ impl Source {
     }
 
     /// The same source, for a call that takes it.
-    #[must_use]
+    #[must_use = "it has no effect but its result"]
     pub fn share(&self) -> Self {
         Self(self.0.clone())
     }
@@ -1872,7 +1872,7 @@ const fn camel_name(field: &str) -> ([u8; NAME_BYTES], usize) {
 
 /// Calls `starlightpdf::capabilities`; each capability's name.
 #[wasm_bindgen(unchecked_return_type = "import(\"../index.js\").Capability[]")]
-#[must_use]
+#[must_use = "it has no effect but its result"]
 pub fn capabilities() -> Vec<String> {
     starlightpdf::capabilities()
         .into_iter()
@@ -2024,7 +2024,7 @@ fn io_error(error: &JsValue) -> io::Error {
 
 /// Calls `starlightpdf::library_version`.
 #[wasm_bindgen(js_name = libraryVersion)]
-#[must_use]
+#[must_use = "it has no effect but its result"]
 pub fn library_version() -> String {
     starlightpdf::library_version().into()
 }
@@ -2295,7 +2295,7 @@ fn to_js(error: &starlightpdf::PdfError) -> JsValue {
 
 /// The details of `operation` failing `Unsupported` with `message`, found before the core runs.
 #[wasm_bindgen]
-#[must_use]
+#[must_use = "it makes the error without raising it"]
 pub fn unsupported(operation: &str, message: &str) -> JsValue {
     refusal(ErrorCode::Unsupported, operation, message)
 }
