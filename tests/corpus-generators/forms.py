@@ -35,7 +35,7 @@ BTN = "/FT /Btn"
 CH = "/FT /Ch"
 # Field flags (12.7.4.1, 12.7.5).
 READ_ONLY, REQUIRED = 1, 2
-MULTILINE = 1 << 12
+MULTILINE, PASSWORD = 1 << 12, 1 << 13
 RADIO, PUSHBUTTON = 1 << 15, 1 << 16
 COMBO, EDIT, MULTI_SELECT = 1 << 17, 1 << 18, 1 << 21
 COMB, RICH_TEXT = 1 << 24, 1 << 25
@@ -1142,6 +1142,31 @@ def no_ap_undrawable() -> bytes:
     return doc.finish(f"/Fields [{refs(fields)}] {entries}", [box(200, 300)])
 
 
+def no_ap_unreadable() -> bytes:
+    """Return text fields of a value not to be shown, without AP, 200 square (12.7.5.3).
+
+    Each is 160 by 40 at x 20, DA red, on yellow: Secret, a password field of value Z,
+    at y 140; Coded, its V a text stream of a filter that does not exist, at 90.
+    """
+    objects = Objects()
+    doc = Form(objects, 1)
+    (page,) = doc.pages
+    entries = fonts(objects)
+    coded = objects.add(stream("<< /Filter /NoSuchDecode ", b"Z"))
+    rest = [
+        ("Secret", 140, f"/Ff {PASSWORD} /V (Z)"),
+        ("Coded", 90, f"/V {coded} 0 R"),
+    ]
+    fields = [
+        doc.on(
+            page,
+            widget(f"20 {y} 180 {y + 40}", f"{TX} /T ({name}) {RED} {own} {YELLOW}"),
+        )
+        for name, y, own in rest
+    ]
+    return doc.finish(f"/Fields [{refs(fields)}] {entries}", [box(200, 200)])
+
+
 def no_ap_xfa() -> bytes:
     """Return Name, a text field of value Z without AP, in a form of XFA (12.7.9).
 
@@ -1248,6 +1273,7 @@ def files() -> dict[str, bytes]:
         "forms/no-ap-missing-font.pdf": no_ap_missing_font(),
         "forms/no-ap-text.pdf": no_ap_text(),
         "forms/no-ap-undrawable.pdf": no_ap_undrawable(),
+        "forms/no-ap-unreadable.pdf": no_ap_unreadable(),
         "forms/no-ap-xfa.pdf": no_ap_xfa(),
         "forms/odd-states.pdf": odd_states(),
         "forms/on-states.pdf": on_states(),
