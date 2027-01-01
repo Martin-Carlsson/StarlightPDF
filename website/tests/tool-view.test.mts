@@ -1,7 +1,7 @@
 // Thumbnails.
 import assert from "node:assert/strict";
 import { it } from "node:test";
-import { corpus, inTray, LIMIT, onTool } from "./tool.mts";
+import { ADD_PHOTOS, corpus, inTray, LIMIT, NEVER_IDLE, onTool, photos } from "./tool.mts";
 
 /** Five pages (tests/corpus-generators/split.py), told apart by their shape as displayed. */
 const PAGES = corpus("split", "pages.pdf");
@@ -91,5 +91,21 @@ for (let index = 0; index < ${LONG}; index += 1) {
     assert.equal(await page.settled(shape(last), 2), 2);
     const renders = (await page.run("return globalThis.renders;")) as number;
     assert.ok(renders < FEW, `${renders} renders`);
+  });
+});
+
+it("six large images show their thumbnails on a page that is never idle", { timeout: LIMIT }, async () => {
+  await onTool(async (page) => {
+    await page.run(photos(6));
+    await page.run(NEVER_IDLE);
+    await page.run(ADD_PHOTOS);
+    // 4 to 3, as the files.
+    const shown = `[...document.querySelectorAll("[role=option]")].map((found) => found.querySelector("img")).map((image) =>
+  image?.complete && image.checkVisibility() ? Math.round((300 * image.naturalWidth) / image.naturalHeight) : null)`;
+    const all = Array.from({ length: 6 }, () => 400);
+    assert.deepEqual(await page.settled(shown, all), all);
+    await page.run(
+      'await Promise.all([...document.querySelectorAll("[role=option] img")].map((image) => image.decode()));',
+    );
   });
 });
