@@ -775,12 +775,13 @@ impl Page {
 
     /// Rasterizes the page with its annotations and fields, as displayed, on opaque white. Sides
     /// round to whole pixels, at least 1 and at most 65,536, in JPEG 65,535. What is damaged,
-    /// missing or past a cap in the content is left out with a warning. `progress` counts the
-    /// image's rows, 0 of 0 while the page is prepared and its rows not yet known.
+    /// missing or past a cap in the content, or an image in a coding not read, is left out with a
+    /// warning. `progress` counts the image's rows, 0 of 0 while the page is prepared and its rows
+    /// not yet known.
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::Busy`] while the sink is in use, [`ErrorCode::Cancelled`], [`ErrorCode::CapabilityMissing`] without rendering built in, [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`] also past the work limit, a size, 8 levels of supplied `CMap` files, or under strict a cap, [`ErrorCode::Malformed`] also for a warning under strict or a supplied `CMap` file that is none, [`ErrorCode::NotImplemented`] for CMYK, TIFF, HEIF and hidden layers, [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`] for a Type 3 font's code without a width in `Widths` that are given, image codings that are not read, and under strict text in a simple font that is not embedded without `Widths` or a standard font's name, in a composite one that is not embedded or of a predefined `CMap` other than Identity not supplied, or of a glyph its fallback font lacks.
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::Busy`] while the sink is in use, [`ErrorCode::Cancelled`], [`ErrorCode::CapabilityMissing`] without rendering built in, [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`] also past the work limit, a size, 8 levels of supplied `CMap` files, or under strict a cap, [`ErrorCode::Malformed`] also for a warning under strict or a supplied `CMap` file that is none, [`ErrorCode::NotImplemented`] for CMYK, TIFF, HEIF and hidden layers, [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`] for a Type 3 font's code without a width in `Widths` that are given, and under strict an image in a coding not read and text in a simple font that is not embedded without `Widths` or a standard font's name, in a composite one that is not embedded or of a predefined `CMap` other than Identity not supplied, or of a glyph its fallback font lacks.
     pub fn render(
         &self,
         sink: &Sink,

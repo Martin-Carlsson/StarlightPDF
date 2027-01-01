@@ -8,7 +8,9 @@ Floating point can round differently per platform and compiler. The renderer wri
 
 A page can blend in any colour space, and viewers convert DeviceCMYK through a profile of their choice. Rendering blends in RGB and converts DeviceCMYK by the formula of ISO 32000-2:2020, 10.4.2. No profile ships and every layer has one pixel format; the price is colours that differ from colour-managed viewers.
 
-## Text without its font
+## Images and text that cannot be read
+
+An image, or its mask, can be in a coding not read. Rendering leaves the image out, with a warning, so a caller loses an image, not the page; under strict it fails `Unsupported`. An image painted without its mask would show what the mask hides. Redaction fails `Unsupported`, as what the image shows could stay behind. The price is a page that comes back blank where that image is all it has, with only a warning to say so.
 
 A file can lack a font's program, its widths or the CMap its text needs. Rendering and `blocks` leave out text they cannot place or read, with a warning, so a caller loses a string, not the page; under strict each such warning, and those below, fails the page.
 

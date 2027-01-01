@@ -226,9 +226,9 @@ Fails with:
 - `LimitExceeded` past the work limit or the largest size.
 - `Cancelled` when `progress` returns `false`.
 - `Busy` while another operation writes to the sink.
-- `Unsupported` for a Type 3 font's character code without a width in the `Widths` it has, and image codings it does
-  not read; under `strict`, also for text whose glyph widths are unknown, in a composite font that is not embedded, of
-  a glyph no bundled font holds, or in a predefined CMap other than Identity that you did not
+- `Unsupported` for a Type 3 font's character code without a width in the `Widths` it has; under `strict`, also for an
+  image in a coding it does not read, and for text whose glyph widths are unknown, in a composite font that is not
+  embedded, of a glyph no bundled font holds, or in a predefined CMap other than Identity that you did not
   [supply](/docs/features/open).
   In JavaScript on a browser page's main thread, also for a `progress` callback without cross-origin isolation.
 
@@ -237,6 +237,8 @@ Fails with:
 - TIFF and HEIF output, CMYK and hidden layers fail `NotImplemented`.
 - Colours blend in RGB, and DeviceCMYK converts by the formula of ISO 32000-2:2020, 10.4.2, without a colour
   profile. Colours can differ from colour-managed viewers.
+- An image is left out with a warning if it, or its mask, is in a coding the library does not read: an unknown filter,
+  arithmetic, lossless or 12-bit JPEG, or some JBIG2 and JPEG 2000 features.
 - Glyphs no bundled font holds, such as Cyrillic in a font that is not embedded, are left out with a warning.
 - A composite font that is not embedded draws only the characters its `ToUnicode` gives.
 - Text in a Type 3 font without `Widths` or in a predefined CMap other than Identity that you did not
