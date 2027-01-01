@@ -111,6 +111,9 @@ fields_bytes	tests/corpus/forms/carry-dotted.pdf	from=tests/corpus/forms/carry-p
 fields_file	tests/corpus/forms/carry-dotted.pdf	from=tests/corpus/forms/carry-parted.pdf	pages=1	show=value	a.b value=Ann | a+1.b value=Bob | b value=Cid | +1.b value=Eve
 fields_bytes	tests/corpus/forms/carry-parted.pdf	from=tests/corpus/forms/carry-dotted.pdf	show=value	a.b value=Dan | b value=Eve | a.b+1 value=Ann | a+1.b value=Bob | b+1 value=Cid
 fields_file	tests/corpus/forms/carry-parted.pdf	from=tests/corpus/forms/carry-dotted.pdf	show=value	a.b value=Dan | b value=Eve | a.b+1 value=Ann | a+1.b value=Bob | b+1 value=Cid
+# 12.7.4.2: as into itself
+fields_bytes	tests/corpus/forms/carry-parted.pdf	from=itself	show=value	a.b value=Dan | b value=Eve | a+1.b value=Dan | +1.b value=Eve
+fields_file	tests/corpus/forms/carry-parted.pdf	from=itself	show=value	a.b value=Dan | b value=Eve | a+1.b value=Dan | +1.b value=Eve
 # 12.7.4.1: a page listed again is as another insert of it: fields of its own, renamed, of that page's widgets only
 fields_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/split/form-fields.pdf	pages=0,0	show=value	Name value=Ada | Name+1 value=Ada
 fields_file	tests/corpus/insert/target.pdf	from=tests/corpus/split/form-fields.pdf	pages=0,0	show=value	Name value=Ada | Name+1 value=Ada
@@ -241,6 +244,9 @@ fields_bytes	tests/corpus/forms/carry-untyped.pdf	strict	by=Pages	count=1	part=0
 fields_file	tests/corpus/forms/carry-untyped.pdf	strict	by=Pages	count=1	part=0	object=AcroForm/Fields	[<<Name>> <<Odd>>]
 fields_bytes	tests/corpus/insert/target.pdf	strict	from=tests/corpus/forms/carry-untyped.pdf	object=AcroForm/Fields	[<<Name>> <<Odd>>]
 fields_file	tests/corpus/insert/target.pdf	strict	from=tests/corpus/forms/carry-untyped.pdf	object=AcroForm/Fields	[<<Name>> <<Odd>>]
+# 12.7.4.1: but into a form with one, itself too, strict fails as Document::fields does
+fields_bytes	tests/corpus/forms/carry-untyped.pdf	strict	from=itself	Malformed
+fields_file	tests/corpus/forms/carry-untyped.pdf	strict	from=itself	Malformed
 # Item 10. 12.7.3, 7.5.6: saved, reopened strict and split again, directly or after the save, the fields are the same
 fields_bytes	tests/corpus/forms/carry-source.pdf	strict	by=Pages	count=2	part=0	saved	show=value	Name value=Ada | Both value=Two | Group.one value=Shared | Group.two value=Shared | Far value=FARVALUE | Sign value= | Act value= | Total value=0 | Sum value=7
 fields_file	tests/corpus/forms/carry-source.pdf	strict	by=Pages	count=2	part=0	saved	show=value	Name value=Ada | Both value=Two | Group.one value=Shared | Group.two value=Shared | Far value=FARVALUE | Sign value= | Act value= | Total value=0 | Sum value=7

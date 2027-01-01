@@ -1028,6 +1028,10 @@ fn visit(
         | Object::Stream(..)
         | Object::String(_) => None,
     };
+    // A signed one was not inserted.
+    if reference.is_some_and(|id| overlay.unsigned(id.number)) {
+        return Ok(());
+    }
     let field = overlay.direct(objects, item)?;
     let partial = match overlay.entry(objects, &field, b"T")? {
         Object::String(bytes) => text(&bytes),

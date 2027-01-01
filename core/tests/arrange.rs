@@ -1695,6 +1695,55 @@ fn inserted_content_reads_the_source_once() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// Inserting form fields, also into their own document, and saving them each read them once.
+///
+/// Their names clash; saving their source reads them for signatures too (ISO 32000-2:2020, 12.7.4).
+///
+/// # Errors
+///
+/// If a call fails, a field is missing, inserting reads over 1.5 times what listing does or saving
+/// over 0.75 times what saving the source does.
+#[test]
+fn inserted_fields_are_read_once_a_call() -> Result<(), Box<dyn Error>> {
+    const FIELDS: usize = 512;
+    let numbers: Vec<_> = (4..FIELDS + 4).map(|at| format!("{at} 0 R")).collect();
+    let mut objects = vec![
+        format!(
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [{}] >> >>",
+            numbers.join(" ")
+        ),
+        String::from("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+        String::from("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] >>"),
+    ];
+    objects.extend((0..FIELDS).map(|at| format!("<< /FT /Tx /T (f{at}) /V (Ada) >>")));
+    let counted = Arc::new(Counted::new(&objects, 4..FIELDS + 4));
+    let source = open_counted(&counted)?;
+    let target = opened(counted.bytes.clone())?;
+    let served = || counted.watched_served.load(Ordering::Relaxed);
+    let start = served();
+    drop(source.fields()?);
+    let listed = served();
+    target.insert_pages(&source, &InsertPagesOptions::default())?;
+    let inserted = served();
+    drop(saved(&source)?);
+    let kept = served();
+    let fields = saved(&target)?.fields()?;
+    let again = served();
+    source.insert_pages(&source, &InsertPagesOptions::default())?;
+    let itself = served() - again;
+    let mut count = 0_usize;
+    while fields.next()?.is_some() {
+        count += 1;
+    }
+    let (list, insert) = (listed - start, inserted - listed);
+    let (save, resave) = (kept - inserted, again - kept);
+    if count != FIELDS * 2 || insert.max(itself) * 2 > list * 3 || resave * 4 > save * 3 {
+        let read = [list, insert, itself, save, resave];
+        return Err(format!("{count} fields; read {read:?}").into());
+    }
+    Ok(())
+}
+
 /// A sheet inserted from an imposed document draws its page's content, read from the imposed
 /// document's source, after that source is edited and closed.
 ///

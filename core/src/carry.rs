@@ -18,7 +18,7 @@ use crate::store::{Held, Meter, Objects, Store};
 use crate::used::spend;
 use crate::{ErrorCode, PdfError};
 
-use fit::Taken;
+use fit::Names;
 
 /// The mark of a field whose `Opt` loses the entries of the widgets it loses.
 const CUT: u8 = 1;
@@ -128,6 +128,12 @@ impl Carried {
     /// Whether it keeps no field.
     pub(crate) const fn is_empty(&self) -> bool {
         self.kids.0.is_empty()
+    }
+
+    /// Whether object `number` is a field kept that is its own widget.
+    pub(crate) fn is_merged(&self, number: u32) -> bool {
+        self.place(number)
+            .is_some_and(|place| self.tree.is(place, MERGED))
     }
 
     /// Whether the node at `place` is a top-level field.
@@ -452,7 +458,7 @@ pub(crate) struct Tree {
 
 impl Tree {
     /// Adds the node `reached`, and its widgets where terminal, of the document of `objects` and
-    /// `overlay`; the fonts their `DA`s name to `fonts`.
+    /// `overlay`; its name and the fonts their `DA`s name to `names`.
     ///
     /// # Errors
     ///
@@ -461,7 +467,7 @@ impl Tree {
         &mut self,
         (objects, overlay): (Objects<'_>, &Overlay),
         reached: &Reached<'_>,
-        mut fonts: Option<&mut Taken<'_>>,
+        mut names: Option<&mut Names<'_>>,
     ) -> Result<(), PdfError> {
         let operation = objects.operation();
         let limit = || PdfError::new(ErrorCode::LimitExceeded, operation);
@@ -505,12 +511,12 @@ impl Tree {
         {
             self.mark(SIGNED);
         }
-        if let Some(found) = fonts.as_deref_mut() {
-            found.name((objects, overlay), own)?;
+        if let Some(found) = names.as_deref_mut() {
+            found.add((objects, overlay), own)?;
         }
         let kids = reached.kids.unwrap_or_default();
         let options = if reached.terminal {
-            self.add_widgets((objects, overlay), (place, reached), fonts)?
+            self.add_widgets((objects, overlay), (place, reached), names)?
         } else {
             None
         };
@@ -551,7 +557,7 @@ impl Tree {
         &mut self,
         (objects, overlay): (Objects<'_>, &Overlay),
         (place, reached): (u32, &Reached<'_>),
-        mut fonts: Option<&mut Taken<'_>>,
+        mut names: Option<&mut Names<'_>>,
     ) -> Result<Option<Vec<Object>>, PdfError> {
         let operation = objects.operation();
         let Some(kids) = reached.kids else {
@@ -592,8 +598,8 @@ impl Tree {
             if options.is_some() {
                 positional = positional && placed((objects, overlay), &widget, at)?;
             }
-            if let Some(found) = fonts.as_deref_mut() {
-                found.name((objects, overlay), &widget)?;
+            if let Some(found) = names.as_deref_mut() {
+                found.fonts.name((objects, overlay), &widget)?;
             }
             let id = if let Object::Reference(id) = *kid {
                 self.entries
@@ -782,14 +788,15 @@ impl Tree {
 
     /// The form fields of the document of `unbounded` and `overlay`, taken from the memory budget
     /// of `store`'s document, within the work [`Document::fields`](crate::document::Document::fields)
-    /// may take; none without any. The fonts their `DA`s name are added to `fonts`, where given.
+    /// may take; none without any. Their names and those of the fonts their `DA`s name are added to
+    /// `names`, where given.
     ///
     /// # Errors
     ///
     /// As [`walk`]: [`ErrorCode::Malformed`] for a damaged object or, under strict, a field reached twice, [`ErrorCode::LimitExceeded`] for nesting past the depth limit, past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn read(
         (unbounded, overlay, store): (Objects<'_>, &Overlay, &Arc<Store>),
-        mut fonts: Option<&mut Taken<'_>>,
+        mut names: Option<&mut Names<'_>>,
     ) -> Result<Option<Self>, PdfError> {
         let operation = unbounded.operation();
         let mut tree = Self {
@@ -806,7 +813,7 @@ impl Tree {
         limited(unbounded, |objects| {
             let form = acro_form(objects, overlay)?;
             walk((objects, overlay), &form, false, &mut |reached| {
-                tree.add((objects, overlay), reached, fonts.as_deref_mut())
+                tree.add((objects, overlay), reached, names.as_deref_mut())
             })?;
             if tree.nodes.is_empty() {
                 return Ok(None);

@@ -9,7 +9,7 @@ use core::mem;
 use std::sync::Mutex;
 
 use crate::arrange::InsertPagesOptions;
-use crate::carry::fit::{Copy, Fit, Taken, Target};
+use crate::carry::fit::{Copy, Fit, Names, Target};
 use crate::carry::{self, Carried, Tree};
 use crate::document::{Placed, place};
 use crate::limits::{Charge, mapped};
@@ -39,8 +39,10 @@ type Added = (Vec<(ObjectId, Object)>, Vec<Object>);
 struct Fields<'doc> {
     /// Leave out what cannot be kept.
     allow_loss: bool,
-    /// The fonts their `DA`s name.
-    fonts: Taken<'doc>,
+    /// Whether the document inserts into itself.
+    itself: bool,
+    /// Their names and those of the fonts their `DA`s name.
+    names: Names<'doc>,
     /// The objects of the document that gets them.
     objects: Objects<'doc>,
     /// Its changes.
@@ -69,7 +71,11 @@ impl<'doc> Fields<'doc> {
     ) -> Result<Vec<Copy>, PdfError> {
         let source = Arc::clone(&import.source);
         let mut target = if copies.first().is_some_and(|first| !first.is_empty()) {
-            Some(Target::read((self.objects, self.overlay), self.allow_loss)?)
+            let own = self
+                .itself
+                .then_some((&*self.tree, self.names.fields.as_slice()));
+            let reading = (self.objects, self.overlay);
+            Some(Target::read(reading, own, self.allow_loss)?)
         } else {
             None
         };
@@ -77,7 +83,7 @@ impl<'doc> Fields<'doc> {
             Some((form, taken)) => Fit::new(
                 (from, &source, &self.tree),
                 (self.objects, self.overlay, form),
-                (self.fonts, taken),
+                (self.names.fonts, taken),
                 self.store,
             )?,
             None => (Fit::none(self.store, OPERATION)?, Dictionary::new()),
@@ -97,9 +103,9 @@ impl<'doc> Fields<'doc> {
             let mut copy = Copy::new(carried, self.store, OPERATION)?;
             if let Some(form) = target.as_mut() {
                 if let Some(before) = later.last().or(first.as_ref()) {
-                    before.claim((from, &source), form)?;
+                    before.claim((from, &self.names.fields), form)?;
                 }
-                copy.rename((from, &source), form)?;
+                copy.rename((from, &self.names.fields), form)?;
             }
             if first.is_some() {
                 copy.renumber(import.base, &mut || fresh(next), OPERATION)?;
@@ -191,8 +197,8 @@ impl<'doc> Fields<'doc> {
     }
 
     /// The form fields of the document of `from` and `source`, for that of `objects`, `overlay` and
-    /// `store`; none without any. All are lost where that has a catalog that is no object, which
-    /// gets no form (ISO 32000-2:2020, 7.5.5).
+    /// `store`, `itself` where the same; none without any. All are lost where that has a catalog that
+    /// is no object, which gets no form (ISO 32000-2:2020, 7.5.5).
     ///
     /// # Errors
     ///
@@ -200,10 +206,10 @@ impl<'doc> Fields<'doc> {
     fn read(
         (from, source): (Objects<'doc>, &Overlay),
         (objects, overlay, store): (Objects<'doc>, &'doc Overlay, &'doc Arc<Store>),
-        allow_loss: bool,
+        (allow_loss, itself): (bool, bool),
     ) -> Result<Option<Self>, PdfError> {
-        let mut fonts = Taken::new(from);
-        let Some(mut tree) = Tree::read((from, source, store), Some(&mut fonts))? else {
+        let mut names = Names::new(from);
+        let Some(mut tree) = Tree::read((from, source, store), Some(&mut names))? else {
             return Ok(None);
         };
         if overlay.catalog(objects)?.0.is_none() {
@@ -211,7 +217,8 @@ impl<'doc> Fields<'doc> {
         }
         Ok(Some(Self {
             allow_loss,
-            fonts,
+            itself,
+            names,
             objects,
             overlay,
             store,
@@ -459,6 +466,15 @@ impl Import {
         {
             mem::swap(copy, &mut form.0);
         }
+    }
+
+    /// Whether object `number`, as numbered here, is a form field it keeps that has no `Kids`: neither
+    /// it nor one under it is signed.
+    pub(crate) fn unsigned(&self, number: u32) -> bool {
+        self.links
+            .as_ref()
+            .and_then(|links| links.form.as_ref())
+            .is_some_and(|form| form.0.carried.is_merged(number.saturating_sub(self.base)))
     }
 
     /// Object `local` of it, as numbered here, and its generation; `None` when free or missing. A
@@ -1084,7 +1100,7 @@ pub(crate) fn insert(
     let fields = Fields::read(
         (from, &source),
         (objects, overlay, store),
-        options.allow_loss,
+        (options.allow_loss, itself),
     )?;
     // The new nodes first, then the source's objects.
     let made = overlay.next();

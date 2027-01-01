@@ -1473,6 +1473,14 @@ impl Overlay {
             .is_some_and(|kept| kept.1 == rebuilt && kept.3 == Some(changes))
     }
 
+    /// Whether object `number` is a form field of an import, unchanged here, that is
+    /// [`Import::unsigned`].
+    pub(crate) fn unsigned(&self, number: u32) -> bool {
+        self.edits()
+            .imported(number)
+            .is_some_and(|import| import.unsigned(number))
+    }
+
     /// Whether objects are seen through a view.
     pub(crate) const fn viewed(&self) -> bool {
         self.view.is_some()
