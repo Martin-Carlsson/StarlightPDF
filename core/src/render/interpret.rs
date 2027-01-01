@@ -2,6 +2,7 @@
 
 pub(crate) mod annotations;
 pub(crate) mod content;
+pub(crate) mod fields;
 pub(crate) mod inline;
 pub(crate) mod layers;
 pub(crate) mod mask;

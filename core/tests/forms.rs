@@ -2,6 +2,9 @@
 
 extern crate alloc;
 
+#[cfg(feature = "rendering")]
+#[path = "conformance/decode.rs"]
+mod decode;
 #[path = "support/pdf.rs"]
 pub mod pdf;
 
@@ -12,14 +15,22 @@ use std::fs;
 use std::io;
 use std::path::PathBuf;
 
+#[cfg(feature = "rendering")]
+use decode::Image;
 use starlightpdf::arrange::InsertBlankPageOptions;
+#[cfg(feature = "rendering")]
+use starlightpdf::document::PageOptions;
 use starlightpdf::document::{Document, OpenOptions, SaveMode, SaveOptions};
 use starlightpdf::forms::{Field, SetValueOptions};
 use starlightpdf::input::{
     BytesSourceOptions, FileSourceOptions, ReadAt, ReadAtSourceOptions, Source,
 };
 use starlightpdf::limits::{ResourcePolicy, ResourcePolicyOptions};
+#[cfg(feature = "rendering")]
+use starlightpdf::objects::{ObjectId, ObjectOptions};
 use starlightpdf::output::{MemorySinkOptions, Sink};
+#[cfg(feature = "rendering")]
+use starlightpdf::rendering::RenderOptions;
 use starlightpdf::{ErrorCode, PdfError};
 
 /// Files of checkboxes and radio groups, and how many choices they have.
@@ -279,6 +290,45 @@ fn an_object_shared_as_appearances_and_states_gives_each() -> Result<(), Box<dyn
     Ok(())
 }
 
+/// Dropdowns and lists of a value without `AP` render as after each is set to its value, each in the
+/// red of its `DA` (ISO 32000-2:2020, 12.7.4.3, 12.7.5.4).
+///
+/// # Errors
+///
+/// If a call fails, a field is not drawn or the renders differ.
+#[cfg(feature = "rendering")]
+#[test]
+fn choice_without_appearance_renders_as_after_set_value() -> Result<(), Box<dyn Error>> {
+    let document = opened("no-ap-choice.pdf")?;
+    let before = rendered(&document)?;
+    let image = decoded(&before)?;
+    // The first column of each field's `Rect`, 160 wide, and its rows.
+    for (name, left, rows) in [
+        ("Color", 20_usize, 20..60_usize),
+        ("Edit", 20, 70..110),
+        ("Fruits", 20, 140..220),
+        ("Single", 20, 230..290),
+        ("Word", 220, 20..60),
+        ("Words", 220, 140..220),
+    ] {
+        if !rows
+            .flat_map(|row| (left..left.saturating_add(160)).map(move |column| (column, row)))
+            .any(|(column, row)| image.pixel(column, row) == Some(&[255, 0, 0]))
+        {
+            return Err(format!("{name} is not drawn").into());
+        }
+    }
+    let other = opened("no-ap-choice.pdf")?;
+    let fields = other.fields()?;
+    while let Some(field) = fields.next()? {
+        set(&field, &field.info()?.value)?;
+    }
+    if rendered(&other)? != before {
+        return Err("another render once set".into());
+    }
+    Ok(())
+}
+
 /// Choices change with the document: an `N` without an object, null (ISO 32000-2:2020, 7.3.10),
 /// gives the entries of the page that takes its number (7.7.3.3).
 ///
@@ -336,6 +386,20 @@ fn choices_past_the_work_limit_are_refused() -> Result<(), Box<dyn Error>> {
         return Err(format!("{first:?}, then {second:?}").into());
     }
     Ok(())
+}
+
+/// The PNG `bytes`, decoded.
+///
+/// # Errors
+///
+/// If they are no PNG.
+#[cfg(feature = "rendering")]
+fn decoded(bytes: &[u8]) -> Result<Image, Box<dyn Error>> {
+    let image = Image::read(bytes)?;
+    if image.jpeg {
+        return Err("a JPEG, not a PNG".into());
+    }
+    Ok(image)
 }
 
 /// Each choice of a checkbox or radio group sets it and reads back as its value
@@ -597,6 +661,66 @@ fn read_all(
         return Err(format!("{served} bytes read").into());
     }
     Ok(fields)
+}
+
+/// Rendering draws the value of fields without `AP` and adds none: the document has no changes, and
+/// once saved no widget has one (ISO 32000-2:2020, 12.5.5, 12.7.4.3).
+///
+/// # Errors
+///
+/// If a call fails, the value is not drawn, the document changed or a widget has an `AP`.
+#[cfg(feature = "rendering")]
+#[test]
+fn render_of_field_value_leaves_document_unchanged() -> Result<(), Box<dyn Error>> {
+    let document = opened("no-ap-text.pdf")?;
+    let image = decoded(&rendered(&document)?)?;
+    // In the one glyph of Centre.
+    let drawn = image.pixel(100, 90);
+    if drawn != Some(&[255, 0, 0]) {
+        return Err(format!("{drawn:?} drawn").into());
+    }
+    if document.has_changes()? {
+        return Err("rendering changed the document".into());
+    }
+    let sink = Sink::in_memory(&MemorySinkOptions::default())?;
+    let _done = document.save(&sink, None, &SaveOptions::default())?;
+    let (reopened, _fields) = listed(sink.take_bytes()?, &ResourcePolicyOptions::default())?;
+    let mut options = ObjectOptions::default();
+    options.id = reopened.page(&PageOptions::default())?.id()?;
+    let page = reopened.object(&options)?;
+    let widgets = page
+        .split_once("/Annots")
+        .and_then(|(_, rest)| rest.split_once('[')?.1.split_once(']'))
+        .ok_or("no Annots")?
+        .0;
+    let mut count = 0_u32;
+    for widget in widgets.split_terminator('R') {
+        let number = widget.split_whitespace().next().ok_or("no number")?;
+        options.id = ObjectId::default();
+        options.id.number = number.parse()?;
+        let entries = reopened.object(&options)?;
+        if !entries.contains("/Widget") || entries.contains("/AP") {
+            return Err(format!("saved as {entries}").into());
+        }
+        count = count.saturating_add(1);
+    }
+    if count != 6 {
+        return Err(format!("{count} widgets, not 6").into());
+    }
+    Ok(())
+}
+
+/// The first page of `document` as a PNG.
+///
+/// # Errors
+///
+/// As rendering it.
+#[cfg(feature = "rendering")]
+fn rendered(document: &Document) -> Result<Vec<u8>, PdfError> {
+    let sink = Sink::in_memory(&MemorySinkOptions::default())?;
+    let page = document.page(&PageOptions::default())?;
+    page.render(&sink, None, &RenderOptions::default())?;
+    sink.take_bytes()
 }
 
 /// `document` saved, its changes appended, also objects nothing refers to.

@@ -1,6 +1,7 @@
 //! Interactive forms: fields listed, read and deleted (ISO 32000-2:2020, 12.7).
 
 use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::rc::Rc;
 use alloc::sync::Arc;
 use core::mem;
 use core::ops::ControlFlow;
@@ -257,7 +258,7 @@ impl Choices<'_, '_> {
                 }
             }
         } else {
-            options(from, found, |export, _shown| one(self, &export))?;
+            options(from, &found, |export, _shown| one(self, &export))?;
         }
         Ok(list)
     }
@@ -636,7 +637,11 @@ impl Field {
                 required: flags & REQUIRED != 0,
                 tooltip,
                 validation_script: script(objects, overlay, &actions, b"V")?,
-                value: value(objects, overlay, field.inherited(objects, overlay, b"V")?)?,
+                value: value(
+                    (objects, overlay),
+                    &field.inherited(objects, overlay, b"V")?,
+                    None,
+                )?,
                 width: real(x1.saturating_sub(x0)),
                 x: real(x0),
                 y: real(y0),
@@ -679,7 +684,7 @@ impl Field {
                 1,
                 (OBJECT_SPARE, objects.operation(), ErrorCode::BudgetExceeded),
             )?;
-            chain.push((id, dictionary));
+            chain.push((id, Rc::new(dictionary)));
             (place, below) = (parent, Some(id));
         }
         let top = below.ok_or_else(stale)?;
@@ -981,6 +986,9 @@ type Kept = Option<(u64, bool)>;
 /// the place of the first line, `TI` (ISO 32000-2:2020, 12.7.5.4).
 pub(crate) type Listed<'value> = (&'value [(String, String)], &'value [usize], usize);
 
+/// What reads the value of a key of a dictionary, resolved; null when missing.
+pub(crate) type Lookup<'read> = dyn Fn(&Object, &[u8]) -> Result<Rc<Object>, PdfError> + 'read;
+
 /// The steps one call took, so that it takes none twice.
 struct Met<T> {
     /// Room for them.
@@ -1045,7 +1053,7 @@ impl Names {
 
 /// A choice field's value as `V`, its choices, export value and text, and the sorted places of
 /// those the value selects.
-type Picked = (Object, Vec<(String, String)>, Vec<usize>);
+pub(crate) type Picked = (Object, Vec<(String, String)>, Vec<usize>);
 
 /// A reference: where it stands, and its object's number and generation.
 type Place = (Entry, u32, u16);
@@ -1071,13 +1079,16 @@ trait Reading<T> {
 /// they take of the memory budget.
 pub(crate) struct Resolved<'doc> {
     /// The field and its ancestors, and their charge.
-    chain: (Vec<(ObjectId, Object)>, Charge<'doc>),
+    pub chain: (Vec<(ObjectId, Rc<Object>)>, Charge<'doc>),
 }
 
 impl Resolved<'_> {
     /// The field's dictionary.
     pub(crate) fn dictionary(&self) -> &Object {
-        self.chain.0.first().map_or(&Object::Null, |entry| &entry.1)
+        self.chain
+            .0
+            .first()
+            .map_or(&Object::Null, |entry| &*entry.1)
     }
 
     /// Its inherited `Ff`, 0 when none or not an integer (ISO 32000-2:2020, 12.7.4.1).
@@ -1087,6 +1098,21 @@ impl Resolved<'_> {
     /// As [`Self::inherited`].
     pub(crate) fn flags(&self, objects: Objects<'_>, overlay: &Overlay) -> Result<i64, PdfError> {
         Ok(bits(&self.inherited(objects, overlay, b"Ff")?))
+    }
+
+    /// The dictionary of the field, or else of its nearest ancestor, that has `key`; null for none
+    /// (ISO 32000-2:2020, 12.7.4.1).
+    fn given(&self, key: &[u8]) -> &Object {
+        let has = |found: &Object| {
+            matches!(*found, Object::Dictionary(ref entries)
+                if entries.iter().any(|entry| entry.0 == key))
+        };
+        self.chain
+            .0
+            .iter()
+            .map(|entry| &*entry.1)
+            .find(|&found| has(found))
+            .unwrap_or(&Object::Null)
     }
 
     /// The field's object.
@@ -1112,8 +1138,7 @@ impl Resolved<'_> {
         overlay: &Overlay,
         key: &[u8],
     ) -> Result<Object, PdfError> {
-        let given = self.chain.0.iter().find_map(|entry| entry.1.get(key));
-        overlay.direct(objects, given.unwrap_or(Object::Null))
+        overlay.entry(objects, self.given(key), key)
     }
 
     /// The kind its inherited `FT` and `Ff` give (ISO 32000-2:2020, 12.7.4.1, 12.7.5).
@@ -1128,6 +1153,15 @@ impl Resolved<'_> {
     ) -> Result<FieldKind, PdfError> {
         let named = self.inherited(objects, overlay, b"FT")?;
         kind(&named, self.flags(objects, overlay)?).ok_or_else(|| objects.malformed())
+    }
+
+    /// [`Self::inherited`], as `read` reads it.
+    ///
+    /// # Errors
+    ///
+    /// As `read`.
+    pub(crate) fn looked(&self, read: &Lookup<'_>, key: &[u8]) -> Result<Rc<Object>, PdfError> {
+        read(self.given(key), key)
     }
 
     /// Its fully qualified name: the `T` text strings of its ancestors and its own, from the top,
@@ -1152,6 +1186,50 @@ impl Resolved<'_> {
     /// Its parent's object; none at the top.
     fn parent(&self) -> Option<ObjectId> {
         self.chain.0.get(1).map(|entry| entry.0)
+    }
+
+    /// Its `Q`, its own, inherited or that of the form `form` (ISO 32000-2:2020, 12.7.4.3).
+    ///
+    /// # Errors
+    ///
+    /// As `read`.
+    pub(crate) fn quadding(&self, read: &Lookup<'_>, form: &Object) -> Result<i64, PdfError> {
+        Ok(bits(&*self.styled(read, form, b"Q")?))
+    }
+
+    /// The place of the first line of a list, its `TI`; its `DA`, its own, inherited or that of the
+    /// form `form`; and the fonts of the form's `DR` (ISO 32000-2:2020, 12.7.3, 12.7.4.3, 12.7.5.4).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Unsupported`] for no `DA`; as `read`.
+    pub(crate) fn style(
+        &self,
+        read: &Lookup<'_>,
+        form: &Object,
+        operation: &'static str,
+    ) -> Result<(usize, Vec<u8>, Rc<Object>), PdfError> {
+        let top = usize::try_from(bits(&*read(self.dictionary(), b"TI")?)).unwrap_or_default();
+        let Object::String(appearance) = Rc::unwrap_or_clone(self.styled(read, form, b"DA")?)
+        else {
+            return Err(PdfError::new(ErrorCode::Unsupported, operation));
+        };
+        let fonts = read(&*read(form, b"DR")?, b"Font")?;
+        Ok((top, appearance, fonts))
+    }
+
+    /// The value of `key` inherited, or else of the form `form` (ISO 32000-2:2020, 12.7.4.3).
+    ///
+    /// # Errors
+    ///
+    /// As `read`.
+    fn styled(&self, read: &Lookup<'_>, form: &Object, key: &[u8]) -> Result<Rc<Object>, PdfError> {
+        let own = self.looked(read, key)?;
+        if matches!(*own, Object::Null) {
+            read(form, key)
+        } else {
+            Ok(own)
+        }
     }
 
     /// Its widgets: its `Kids`, else itself (ISO 32000-2:2020, 12.7.4.1).
@@ -1414,7 +1492,7 @@ where
 }
 
 /// `value` as `Ff` bits: an integer, else 0 (ISO 32000-2:2020, 12.7.4.1).
-const fn bits(value: &Object) -> i64 {
+pub(crate) const fn bits(value: &Object) -> i64 {
     if let Object::Integer(found) = *value {
         found
     } else {
@@ -1578,8 +1656,9 @@ fn filled(
     spend(objects, length)?;
     // The value as a text string, and its lines.
     changes.charge.take(length.saturating_mul(4), operation)?;
+    let read = |owner: &Object, key: &[u8]| overlay.entry(objects, owner, key).map(Rc::new);
     let (stored, listed, selected) = if kind == FieldKind::Text {
-        if flags & (COMB | RICH_TEXT) != 0 {
+        if is_special(kind, flags) {
             return Err(PdfError::new(ErrorCode::Unsupported, operation));
         }
         if let Object::Integer(most) = field.inherited(objects, overlay, b"MaxLen")?
@@ -1589,30 +1668,16 @@ fn filled(
         }
         (Object::String(text_string(value)), Vec::new(), Vec::new())
     } else {
-        picked(changes, (field, kind, flags), value)?
+        let any = kind == FieldKind::Dropdown && flags & EDIT != 0;
+        let choices = read(field.dictionary(), b"Opt")?;
+        picked(
+            (objects, overlay),
+            (&mut changes.charge, false),
+            (&choices, flags, any),
+            value,
+        )?
     };
-    let shown = selected
-        .first()
-        .and_then(|&at| listed.get(at))
-        .map_or(value, |option| option.1.as_str());
-    let top = if let Object::Integer(found) = overlay.entry(objects, field.dictionary(), b"TI")? {
-        usize::try_from(found).unwrap_or_default()
-    } else {
-        0
-    };
-    let list = (kind == FieldKind::List).then_some((listed.as_slice(), selected.as_slice(), top));
-    let style = |key: &[u8]| {
-        let own = field.inherited(objects, overlay, key)?;
-        if matches!(own, Object::Null) {
-            overlay.entry(objects, form, key)
-        } else {
-            Ok(own)
-        }
-    };
-    let Object::String(appearance) = style(b"DA")? else {
-        return Err(PdfError::new(ErrorCode::Unsupported, operation));
-    };
-    let fonts = overlay.entry(objects, &overlay.entry(objects, form, b"DR")?, b"Font")?;
+    let (top, appearance, fonts) = field.style(&read, form, operation)?;
     let mut widgets = field.widgets(objects, overlay)?;
     let mut seen = BTreeSet::new();
     let entries = mapped::<(u32, u16), ()>(widgets.len());
@@ -1626,12 +1691,11 @@ fn filled(
     for &widget in &widgets {
         dictionaries.push(overlay.resolve(objects, widget)?);
     }
-    let multiline = kind == FieldKind::Text && flags & MULTILINE != 0;
     let drawn = appearances(
         document,
-        (&appearance, &fonts, bits(&style(b"Q")?)),
+        (&appearance, &fonts, field.quadding(&read, form)?),
         &dictionaries,
-        ((shown, multiline), list),
+        shown((kind, flags), value, (&listed, &selected, top)),
     )?;
     let mut own = changes.get(field.id())?;
     own.set(b"V", Some(stored));
@@ -1650,9 +1714,24 @@ fn filled(
         .collect())
 }
 
+/// Takes `size` bytes of text read of the memory budget for `charge`, and as much work.
+///
+/// # Errors
+///
+/// [`ErrorCode::BudgetExceeded`] where they do not fit; as [`spend`].
+fn hold(objects: Objects<'_>, charge: &mut Charge<'_>, size: u64) -> Result<(), PdfError> {
+    spend(objects, size)?;
+    charge.take(size, objects.operation())
+}
+
+/// Whether a field of `kind` and `flags` is comb or rich text (ISO 32000-2:2020, 12.7.5.3).
+pub(crate) fn is_special(kind: FieldKind, flags: i64) -> bool {
+    kind == FieldKind::Text && flags & (COMB | RICH_TEXT) != 0
+}
+
 /// The kind of a field whose type is `named` and flags `flags`; none for another type
 /// (ISO 32000-2:2020, 12.7.4.1, 12.7.5).
-const fn kind(named: &Object, flags: i64) -> Option<FieldKind> {
+pub(crate) const fn kind(named: &Object, flags: i64) -> Option<FieldKind> {
     let Object::Name(ref name) = *named else {
         return None;
     };
@@ -1805,15 +1884,15 @@ fn lists(
 /// As `each` and [`Overlay::direct`]: [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::StaleHandle`] once a part's source changed.
 fn options(
     (objects, overlay): (Objects<'_>, &Overlay),
-    listed: Object,
+    listed: &Object,
     mut each: impl FnMut(String, Object) -> Result<(), PdfError>,
 ) -> Result<(), PdfError> {
-    let Object::Array(items) = listed else {
+    let Object::Array(ref items) = *listed else {
         return Ok(());
     };
     for item in items {
         spend(objects, 1)?;
-        let direct = overlay.direct(objects, item)?;
+        let direct = overlay.direct(objects, item.clone())?;
         let (export, shown) = if let Object::Array(pair) = direct {
             let mut parts = pair.into_iter();
             let export = overlay.direct(objects, parts.next().unwrap_or(Object::Null))?;
@@ -1831,41 +1910,41 @@ fn options(
     Ok(())
 }
 
-/// The value `value` of the choice field `field`, of `kind` and `flags`, as [`Picked`].
+/// The value `value` of a choice field of `flags` and the `Opt` `choices`, as [`Picked`].
 ///
 /// Each line of a multi-select list's value, else the value, must be an export value of `Opt`,
-/// but in a dropdown that allows editing (ISO 32000-2:2020, 12.7.5.4).
+/// unless the field takes `any` (ISO 32000-2:2020, 12.7.5.4). What it takes of the memory budget is
+/// `charge`'s, the choices themselves only where `counted`, as [`Field::set_value`] leaves them out.
 ///
 /// # Errors
 ///
 /// [`ErrorCode::InvalidArgument`] for a value not among the choices; as [`options`].
-fn picked(
-    changes: &mut Changes<'_, '_>,
-    (field, kind, flags): (&Resolved<'_>, FieldKind, i64),
+pub(crate) fn picked(
+    (objects, overlay): (Objects<'_>, &Overlay),
+    (charge, counted): (&mut Charge<'_>, bool),
+    (choices, flags, any): (&Object, i64, bool),
     value: &str,
 ) -> Result<Picked, PdfError> {
-    let (objects, overlay) = (changes.objects, changes.overlay);
     let operation = objects.operation();
-    let (mut listed, mut charge) = (Vec::new(), objects.memory());
-    options(
-        (objects, overlay),
-        overlay.entry(objects, field.dictionary(), b"Opt")?,
-        |exported, given| {
-            let shown = if let Object::String(own) = given {
-                text(&own)
-            } else {
-                exported.clone()
-            };
-            charge.reserve(&mut listed, 1, operation)?;
-            listed.push((exported, shown));
-            Ok(())
-        },
-    )?;
-    drop(charge);
+    let (mut listed, mut slots) = (Vec::new(), objects.memory());
+    options((objects, overlay), choices, |exported, given| {
+        let shown = if let Object::String(own) = given {
+            text(&own)
+        } else {
+            exported.clone()
+        };
+        if counted {
+            let texts = exported.len().saturating_add(shown.len());
+            let size = reserved::<(String, String)>(1).saturating_add(reserved::<u8>(texts));
+            hold(objects, charge, size)?;
+        }
+        slots.reserve(&mut listed, 1, operation)?;
+        listed.push((exported, shown));
+        Ok(())
+    })?;
+    drop(slots);
     let mut index = BTreeMap::new();
-    changes
-        .charge
-        .take(mapped::<&str, usize>(listed.len()), operation)?;
+    charge.take(mapped::<&str, usize>(listed.len()), operation)?;
     for (at, option) in listed.iter().enumerate() {
         spend(objects, 1)?;
         let _first: &mut usize = index.entry(option.0.as_str()).or_insert(at);
@@ -1876,13 +1955,13 @@ fn picked(
         spend(objects, 1)?;
         match index.get(one) {
             Some(&at) => {
-                changes.charge.reserve(&mut selected, 1, operation)?;
+                charge.reserve(&mut selected, 1, operation)?;
                 selected.push(at);
             }
-            None if kind == FieldKind::Dropdown && flags & EDIT != 0 => {}
+            None if any => {}
             None => return Err(PdfError::new(ErrorCode::InvalidArgument, operation)),
         }
-        changes.charge.reserve(&mut values, 1, operation)?;
+        charge.reserve(&mut values, 1, operation)?;
         values.push(Object::String(text_string(one)));
     }
     selected.sort_unstable();
@@ -2011,6 +2090,28 @@ fn script(
         | Object::Real(_)
         | Object::Reference(_) => Ok(String::new()),
     }
+}
+
+/// What the appearances of a field of `kind` and `flags` show of its value `value` and its choices
+/// `listed`: text, and whether it wraps, or a list.
+///
+/// A dropdown shows the text of the choice selected, else its value (ISO 32000-2:2020, 12.7.5.3,
+/// 12.7.5.4).
+pub(crate) fn shown<'value>(
+    (kind, flags): (FieldKind, i64),
+    value: &'value str,
+    listed: Listed<'value>,
+) -> ((&'value str, bool), Option<Listed<'value>>) {
+    let (choices, selected, _) = listed;
+    let text = selected
+        .first()
+        .and_then(|&at| choices.get(at))
+        .map_or(value, |choice| choice.1.as_str());
+    let multiline = kind == FieldKind::Text && flags & MULTILINE != 0;
+    (
+        (text, multiline),
+        (kind == FieldKind::List).then_some(listed),
+    )
 }
 
 /// Whether the state whose appearance is `value` is one.
@@ -2192,7 +2293,7 @@ pub(crate) fn unsigned(
                 let &(id, parent) = form.nodes.0.get(found).ok_or_else(|| objects.malformed())?;
                 let counted = (OBJECT_SPARE, operation, ErrorCode::BudgetExceeded);
                 chain.1.reserve_as(&mut chain.0, 1, counted)?;
-                chain.0.push((id, overlay.resolve(objects, id)?));
+                chain.0.push((id, Rc::new(overlay.resolve(objects, id)?)));
                 at = parent;
             }
             let field = Resolved { chain };
@@ -2209,23 +2310,34 @@ pub(crate) fn unsigned(
 /// `given`, a field's value, as text (ISO 32000-2:2020, 7.9.2.2, 7.9.3, 12.7.4.1, 12.7.5).
 ///
 /// A text string's or text stream's, a name's, the text strings of an array joined by line
-/// feeds; empty for anything else.
+/// feeds; empty for anything else. Its texts are taken of the memory budget for `held`, where given.
 ///
 /// # Errors
 ///
 /// As [`Overlay::direct`]: [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::StaleHandle`] once a part's source changed.
-fn value(objects: Objects<'_>, overlay: &Overlay, given: Object) -> Result<String, PdfError> {
-    Ok(match given {
-        Object::String(bytes) => text(&bytes),
-        Object::Stream(entries, data) => streamed(objects, overlay, (&entries, &data))?,
-        Object::Name(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
-        Object::Array(items) => {
+pub(crate) fn value(
+    (objects, overlay): (Objects<'_>, &Overlay),
+    given: &Object,
+    mut held: Option<&mut Charge<'_>>,
+) -> Result<String, PdfError> {
+    let mut count = |found: &str| {
+        held.as_mut().map_or(Ok(()), |charge| {
+            hold(objects, charge, reserved::<u8>(found.len()))
+        })
+    };
+    let found = match *given {
+        Object::String(ref bytes) => text(bytes),
+        Object::Stream(ref entries, ref data) => streamed(objects, overlay, (entries, data))?,
+        Object::Name(ref bytes) => String::from_utf8_lossy(bytes).into_owned(),
+        Object::Array(ref items) => {
             let (mut lines, mut charge) = (Vec::new(), objects.memory());
             for item in items {
                 spend(objects, 1)?;
-                if let Object::String(bytes) = overlay.direct(objects, item)? {
+                if let Object::String(bytes) = overlay.direct(objects, item.clone())? {
                     charge.reserve(&mut lines, 1, objects.operation())?;
-                    lines.push(text(&bytes));
+                    let line = text(&bytes);
+                    count(&line)?;
+                    lines.push(line);
                 }
             }
             lines.join("\n")
@@ -2236,5 +2348,7 @@ fn value(objects: Objects<'_>, overlay: &Overlay, given: Object) -> Result<Strin
         | Object::Null
         | Object::Real(_)
         | Object::Reference(_) => String::new(),
-    })
+    };
+    count(&found)?;
+    Ok(found)
 }

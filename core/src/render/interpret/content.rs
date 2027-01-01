@@ -23,7 +23,7 @@ const DEPTH: u32 = 64;
 const OPERANDS_LENT: usize = 0x4000;
 
 /// Work of an operand, an item or a key: its token and holding it.
-const OPERAND_WORK: u64 = 5;
+pub(crate) const OPERAND_WORK: u64 = 5;
 
 /// The room past a string or name it may keep beside twice its bytes.
 const SPARE: usize = 0x1000;
