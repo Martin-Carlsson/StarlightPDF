@@ -58,7 +58,7 @@ def main() -> None:
         sys.stdout.writelines(f"{name} {on}\n" for name, on in listed)
         return
     names = [name for name, _ in listed]
-    if area not in names or len(part) > (area == "website"):
+    if area not in names or len(part) > (area in {"benchmark", "website"}):
         sys.stderr.write(f"usage: python3 ci/check.py --list|{'|'.join(names)}\n")
         sys.exit(2)
     script = f"ci/check/{area}.py"
