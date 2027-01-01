@@ -362,6 +362,9 @@ pub struct PdfError {
     offset: Option<u64>,
     /// The operation that failed.
     operation: &'static str,
+    /// An object stream gave it.
+    #[cfg(feature = "rendering")]
+    packed: bool,
     /// Made by [`Self::unended`].
     #[cfg(feature = "rendering")]
     unended: bool,
@@ -380,6 +383,19 @@ impl PdfError {
     #[must_use = "it has no effect but its result"]
     pub const fn code(&self) -> ErrorCode {
         self.code
+    }
+
+    /// This error, as an object stream's.
+    #[cfg(feature = "rendering")]
+    pub(crate) const fn in_container(mut self) -> Self {
+        self.packed = true;
+        self
+    }
+
+    /// This error.
+    #[cfg(not(feature = "rendering"))]
+    pub(crate) const fn in_container(self) -> Self {
+        self
     }
 
     /// This error, with object number `number` where it is [`ErrorCode::Malformed`] and has none.
@@ -411,6 +427,12 @@ impl PdfError {
         self.io_cause
     }
 
+    /// Whether an object stream gave it.
+    #[cfg(feature = "rendering")]
+    pub(crate) const fn is_packed(&self) -> bool {
+        self.packed
+    }
+
     /// Whether [`Self::unended`] made it.
     #[cfg(feature = "rendering")]
     pub(crate) const fn is_unended(&self) -> bool {
@@ -432,6 +454,8 @@ impl PdfError {
             object_number: None,
             offset: None,
             operation,
+            #[cfg(feature = "rendering")]
+            packed: false,
             #[cfg(feature = "rendering")]
             unended: false,
         }

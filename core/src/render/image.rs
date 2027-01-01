@@ -14,6 +14,7 @@ pub(crate) use unpacked::{Unpacked, unpacked, unpacked_by_rows};
 use alloc::rc::Rc;
 use core::slice;
 
+use crate::objects::ObjectId;
 use crate::overlay::Object;
 use crate::pull::Pull;
 use crate::render::colour::{self, Intent, Space};
@@ -47,6 +48,9 @@ const STAGE_WORK: u64 = 4096;
 
 /// What the predictors of one image may hold, in windows: two of the widest rows, and half again.
 const STREAM_ROWS: u64 = 192;
+
+/// The message for an image left out.
+const UNREAD: &str = "an image or its mask is in a coding that is not read";
 
 /// The message for an image that cannot be drawn.
 const UNUSABLE: &str = "an image cannot be drawn";
@@ -312,7 +316,7 @@ impl Header {
                     id,
                     indices: self.indices,
                     mask: self.role != Role::Colour,
-                    toward: self.toward(view),
+                    toward: Some(self.toward(view)),
                 });
                 let found = if let Some(entry) = key.and_then(|known| images.decoded.get(known)) {
                     entry.result
@@ -726,7 +730,7 @@ fn depth(job: &Job<'_>, owner: &Object, role: Role) -> Result<u32, PdfError> {
 ///
 /// # Errors
 ///
-/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for an image that cannot be drawn or a pattern that cannot be used, under strict, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter or coding feature, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for an image that cannot be drawn or a pattern that cannot be used, under strict, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter or, under strict, coding feature, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 pub(crate) fn draw(run: &mut Run<'_, '_>, image: &Resolved) -> Result<(), PdfError> {
     let job = run.job;
     let Some(view) = View::new(run) else {
@@ -747,7 +751,7 @@ pub(crate) fn draw(run: &mut Run<'_, '_>, image: &Resolved) -> Result<(), PdfErr
 ///
 /// # Errors
 ///
-/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for an image that cannot be drawn or a pattern that cannot be used, under strict, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter or coding feature, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for an image that cannot be drawn or a pattern that cannot be used, under strict, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter or, under strict, coding feature, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 pub(crate) fn draw_inline(
     run: &mut Run<'_, '_>,
     dictionary: &Object,
@@ -884,7 +888,7 @@ pub(crate) fn floored(value: &Object) -> Option<u32> {
 ///
 /// # Errors
 ///
-/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged image or a JBIG2 or JPX one, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter or coding feature, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged image or a JBIG2 or JPX one, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter or, under strict, coding feature, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 // Its frame is gone before a stencil's pattern nests content.
 #[inline(never)]
 fn inline<'data, 'doc>(
@@ -905,12 +909,15 @@ where
     let Object::Dictionary(ref entries) = *owner else {
         return Err(job.objects.malformed());
     };
-    let mut opened = stream::undone(
+    let undone = stream::undone(
         job.objects,
         &job.overlay,
         entries,
         (Box::new(stored_data), None),
-    )?;
+    );
+    let Some(mut opened) = legible(run, None, undone)? else {
+        return Ok(None);
+    };
     // What its predictors' rows hold counts while it is read.
     let rows = Rc::new(());
     job.lend(&rows, opened.held)?;
@@ -928,7 +935,10 @@ where
                 let reader: Box<dyn Pull + 'data> = Box::new(Chunked::new(Rc::clone(&chunks)));
                 Ok(reader)
             };
-            let cursor = Cursor::jpeg(job, &open, &header.parameters, None)?;
+            let begun = Cursor::jpeg(job, &open, &header.parameters, None);
+            let Some(cursor) = legible(run, None, begun)? else {
+                return Ok(None);
+            };
             let layout = cursor.layout();
             Some(Source {
                 decoded: None,
@@ -1009,6 +1019,34 @@ fn keyed(job: &Job<'_>, owner: &Object) -> Result<Vec<[i64; 2]>, PdfError> {
         return Ok(Vec::new());
     }
     Ok(pairs.iter().map(|pair| pair.map(Fixed::floor)).collect())
+}
+
+/// What `read` gives of the coded data of the image `id` or its mask; `None`, warned, where that is
+/// in a coding not read, so that the image is left out, in the passes after without reading it.
+///
+/// # Errors
+///
+/// `read`'s error, except outside strict [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) that no object stream gave; when it warns, as [`Job::warn`]: [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) once work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
+fn legible<T>(
+    run: &Run<'_, '_>,
+    id: Option<ObjectId>,
+    read: Result<T, PdfError>,
+) -> Result<Option<T>, PdfError> {
+    let job = run.job;
+    match read {
+        Err(error)
+            if error.code() == crate::ErrorCode::Unsupported
+                && !error.is_packed()
+                && !job.objects.strict() =>
+        {
+            job.warn("7.4", UNREAD)?;
+            if let Some(known) = id {
+                run.caches.images.decoded.put(Key::unread(known), None);
+            }
+            Ok(None)
+        }
+        other => other.map(Some),
+    }
 }
 
 /// The masks beside the image `owner`: a soft one, else the opacity in its data, else an
@@ -1355,7 +1393,7 @@ fn stages(job: &Job<'_>, owner: &Object, most: u64) -> Result<u64, PdfError> {
 ///
 /// # Errors
 ///
-/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged image, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter or coding feature, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged image, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter or, under strict, coding feature, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 // Its frame is gone before a stencil's pattern nests content.
 #[inline(never)]
 fn stored(
@@ -1372,14 +1410,27 @@ fn stored(
     // What the caches keep gives way to what this image needs.
     run.caches.images.cursors.offer(job);
     run.caches.images.decoded.offer(job);
-    let opened = data::coded(job, image)?;
+    let id = image.id();
+    let unread = |known| run.caches.images.decoded.get(Key::unread(known));
+    if id.and_then(unread).is_some() {
+        return Ok(None);
+    }
+    let Some(opened) = legible(run, id, data::coded(job, image))? else {
+        return Ok(None);
+    };
     let header = Header::read(run, owner, opened.image, role)?;
     let stored_work = opened.most;
-    let from = header.source(job, &run.caches.images, view, (image, opened.data))?;
+    let sourced = header.source(job, &run.caches.images, view, (image, opened.data));
+    let Some(from) = legible(run, id, sourced)? else {
+        return Ok(None);
+    };
     if from.is_none() && !job.planes.measuring() {
         return Ok(None);
     }
-    let masks = masking(run, view, owner, &header)?;
+    let masked = masking(run, view, owner, &header);
+    let Some(masks) = legible(run, id, masked)? else {
+        return Ok(None);
+    };
     let Some(drawn) = prepared(run, (owner, &header), from, masks)? else {
         return Ok(None);
     };
