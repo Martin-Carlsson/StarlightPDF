@@ -140,6 +140,8 @@ class Run:
                 f"cargo +{NIGHTLY} fuzz run --no-trace-compares",
                 self.target,
                 *args,
+                # Fat LTO fails to link here: undefined symbol: __sancov_gen_.
+                env={"CARGO_PROFILE_RELEASE_LTO": "false"},
                 stdin="",
                 stdout=file,
                 stderr=subprocess.STDOUT,

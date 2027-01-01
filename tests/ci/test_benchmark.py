@@ -29,6 +29,7 @@ CASES = (
     "image-paeth",
     "inflate",
 )
+PARTS = ("1/2", "2/2")
 ENV = {
     "GIT_CONFIG_GLOBAL": os.devnull,
     "GIT_CONFIG_NOSYSTEM": "1",
@@ -40,7 +41,8 @@ ENV = {
     "GIT_COMMITTER_DATE": "2026-12-01T00:00:00Z",
 }
 # Builds core/src/BIN of the tree it runs in, an sh script, if there; records each
-# build and each run of a case with the bytes of its input.
+# build and each run of a case with the bytes of its input. With a pipe `meet`, a tree's
+# build of `save` fails unless the other tree's runs at the same time.
 CARGO = r"""#!/bin/sh
 set -eu
 if [ "$1" != build ]; then
@@ -54,9 +56,15 @@ for arg; do
   last=${arg}
 done
 tree=$(pwd -P)
-printf '%s\t' "${tree}" "${bin}" "$(cat Cargo.lock)" "$(cat Cargo.toml)" \
-  "$(cat benchmark/Cargo.toml)" >>"${STUB_DIR}/builds"
-echo "$*" >>"${STUB_DIR}/builds"
+# In one write, as builds run at the same time.
+printf '%s\t%s\t%s\t%s\t%s\t%s\n' "${tree}" "${bin}" "$(cat Cargo.lock)" \
+  "$(cat Cargo.toml)" "$(cat benchmark/Cargo.toml)" "$*" >>"${STUB_DIR}/builds"
+if [ "${bin}" = save ] && [ -p "${STUB_DIR}/meet" ]; then
+  case $(cat Cargo.lock) in
+    *head) timeout 60 cat "${STUB_DIR}/meet" ;;
+    *) timeout 60 tee "${STUB_DIR}/meet" </dev/null ;;
+  esac
+fi
 if [ ! -f "core/src/${bin}" ]; then
   echo "error: could not compile \`benchmark\` (bin \"${bin}\")" >&2
   exit 101
@@ -175,7 +183,13 @@ def commit(root: pathlib.Path, name: str, programs: Programs) -> None:
         )
 
 
-def benchmark(base: Programs, head: Programs, revision: str = "HEAD^") -> Done:
+def benchmark(
+    base: Programs,
+    head: Programs,
+    revision: str = "HEAD^",
+    *part: str,
+    meet: bool = False,
+) -> Done:
     """Run the area on commit `head`, whose parent is `base`, with BASE `revision`."""
     with tempfile.TemporaryDirectory() as tmp:
         root = pathlib.Path(tmp).resolve() / "work"
@@ -185,12 +199,14 @@ def benchmark(base: Programs, head: Programs, revision: str = "HEAD^") -> Done:
         for name, script in (("cargo", CARGO), ("program", PROGRAM)):
             (stub / name).write_text(script, encoding="utf-8")
             (stub / name).chmod(0o755)
+        if meet:
+            subprocess.run(["mkfifo", "meet"], cwd=stub, check=True)
         env = {**os.environ, **ENV}
         subprocess.run(["git", "init", "-q"], cwd=root, env=env, check=True)
         commit(root, "base", base)
         commit(root, "head", {**head, "inputs": INPUTS})
-        done = subprocess.run(
-            [sys.executable, "ci/check.py", "benchmark"],
+        done = subprocess.run(  # noqa: S603 arguments are this test's
+            [sys.executable, "ci/check.py", "benchmark", *part],
             cwd=root,
             env={
                 **env,
@@ -237,6 +253,28 @@ class BenchmarkTest(unittest.TestCase):
         self.assertTrue(trees, done.output)
         for tree in trees:
             self.assertFalse(pathlib.Path(tree).is_relative_to(done.root), tree)
+
+    def test_builds_trees_concurrently(self) -> None:
+        """Each tree's first build waits for the other's."""
+        done = benchmark(SAME, SAME, meet=True)
+        self.assertEqual(0, done.status, done.output)
+        self.assertNotIn("new", done.output)
+
+    def test_each_case_in_one_part(self) -> None:
+        """A part builds, runs and prints its cases only; the parts share out all."""
+        shared: list[str] = []
+        for part in PARTS:
+            with self.subTest(part=part):
+                done = benchmark(SAME, SAME, "HEAD^", part)
+                self.assertEqual(0, done.status, done.output)
+                printed = [case for case in CASES if done.lines(f"{case}:")]
+                ran = sorted({run.case for run in done.runs})
+                self.assertEqual(" ".join(sorted(printed)), " ".join(ran))
+                built = sorted(build.binary for build in done.builds)
+                expected = sorted(["inputs", *printed, *printed])
+                self.assertEqual(" ".join(expected), " ".join(built))
+                shared += printed
+        self.assertEqual(" ".join(sorted(CASES)), " ".join(sorted(shared)))
 
     def test_same_input_bytes(self) -> None:
         """Both commits' builds of a case read the same bytes, each case its own."""

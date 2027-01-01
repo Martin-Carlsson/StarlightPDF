@@ -1,11 +1,15 @@
 # Runs on: linux
-"""Times each benchmark case; on a pull request, fails one above 1.5 times its base."""
+"""Times each benchmark case; on a pull request, fails one above 1.5 times its base.
+
+Usage: python3 ci/check.py benchmark [1/2|2/2]: all, or a CI part.
+"""
 
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 
 import lib
@@ -16,6 +20,7 @@ TARGET = {"CARGO_TARGET_DIR": "target"}
 # In seconds from here; the CI job has 600.
 LIMIT = 450
 END = time.monotonic() + LIMIT
+PARTS = ("1/2", "2/2")
 CASES = (
     "save",
     "pages",
@@ -67,31 +72,40 @@ def measure(
     return times, cut
 
 
-with tempfile.TemporaryDirectory() as tmp:
+part = "".join(sys.argv[1:])
+if part not in {"", *PARTS}:
+    sys.stderr.write("usage: python3 ci/check.py benchmark [1/2|2/2]\n")
+    sys.exit(2)
+cases = CASES[PARTS.index(part) :: len(PARTS)] if part else CASES
+with tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor(1) as pool:
     # Outside the working tree: cargo reads .cargo/config.toml of each parent.
     base = lib.base_tree(Path(tmp))
+    builds: dict[str, Future[int]] = {}
     if base:
         shutil.rmtree(base / "benchmark", ignore_errors=True)
         shutil.copytree("benchmark", base / "benchmark")
+        # While this tree builds.
+        for case in cases:
+            command = f"{BUILD} {case}"
+            builds[case] = pool.submit(lib.status, command, cwd=base, env=TARGET)
     files = Path(tmp, "inputs")
     files.mkdir()
-    lib.run(f"{BUILD} inputs", env=TARGET)
+    try:
+        for name in ("inputs", *cases):
+            lib.run(f"{BUILD} {name}", env=TARGET)
+        old = [case for case, build in builds.items() if not build.result()]
+    except BaseException:
+        pool.shutdown(cancel_futures=True)
+        raise
     lib.run("target/release/inputs", files)
-    for case in CASES:
-        lib.run(f"{BUILD} {case}", env=TARGET)
-    old = [
-        case
-        for case in CASES
-        if base and not lib.status(f"{BUILD} {case}", cwd=base, env=TARGET)
-    ]
     order = [
         (tree, case)
-        for case in CASES
+        for case in cases
         for tree in ([base, Path()] if base and case in old else [Path()])
     ]
     times, cut = measure(order, files, 5 if base else 1)
 failed = []
-for case in CASES:
+for case in cases:
     after = times[Path(), case]
     over = (Path(), case) in cut
     before = times.get((base, case), 0) if base and (base, case) not in cut else 0
