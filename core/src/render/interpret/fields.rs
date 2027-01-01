@@ -47,9 +47,9 @@ struct Valued<'doc> {
     kind: FieldKind,
     /// Its object's number, where indirect.
     number: Option<u32>,
-    /// Whether its value cannot be read, gives no text or is a password.
+    /// Whether its value cannot be read, is of an unfit type or is a password.
     unshown: bool,
-    /// Its value, empty where it cannot be read or gives no text.
+    /// Its value, empty where it cannot be read or is of an unfit type.
     value: String,
 }
 
@@ -243,9 +243,11 @@ fn valued<'doc>(
     let mut charge = objects.memory();
     let text = field.looked(&read, b"V").and_then(|given| {
         let found = forms::value((objects, &*job.overlay), &given, Some(&mut charge))?;
-        let empty = matches!(*given, Object::Null | Object::String(_))
-            || data::items(&given).is_some_and(<[Object]>::is_empty);
-        if found.is_empty() && !empty {
+        let unfit = matches!(
+            *given,
+            Object::Boolean(_) | Object::Dictionary(_) | Object::Integer(_) | Object::Real(_)
+        ) || data::items(&given).is_some_and(|items| !items.is_empty());
+        if found.is_empty() && unfit {
             return Err(job.objects.malformed());
         }
         Ok(found)
