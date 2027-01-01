@@ -342,6 +342,51 @@ render_bytes	tests/corpus/render/image-filter-dct-tables-over-cap.pdf	strict	Lim
 render_bytes	tests/corpus/render/image-filter-dct-scans-over-cap.pdf	100x100 25,50=0000ff 75,50=0000ff
 render_bytes	tests/corpus/render/image-filter-dct-scans-over-cap.pdf	read=warnings	ISO 32000-2:2020, 8.9.5
 render_bytes	tests/corpus/render/image-filter-dct-scans-over-cap.pdf	strict	LimitExceeded
+# ISO 32000-2:2020, 7.4: an image in a coding not read, over the right half, is left out with one warning; the path
+#   before it and the text after it, Helvetica's I at size 60 from 10,5, are drawn. Strict fails. First a filter no
+#   standard defines, of an XObject and inline (8.9.7).
+render_bytes	tests/corpus/render/image-unread.pdf	100x100 25,25=ff0000 18,75=0000ff 50,0=ffffff 99,0=ffffff 75,50=ffffff 50,99=ffffff 99,99=ffffff
+render_bytes	tests/corpus/render/image-unread.pdf	read=warnings	ISO 32000-2:2020, 7.4
+render_bytes	tests/corpus/render/image-unread.pdf	strict	Unsupported
+render_bytes	tests/corpus/render/image-unread-inline.pdf	100x100 25,25=ff0000 18,75=0000ff 50,0=ffffff 99,0=ffffff 75,50=ffffff 50,99=ffffff 99,99=ffffff
+render_bytes	tests/corpus/render/image-unread-inline.pdf	read=warnings	ISO 32000-2:2020, 7.4
+render_bytes	tests/corpus/render/image-unread-inline.pdf	strict	Unsupported
+# ISO 32000-2:2020, 7.4.7: so JBIG2 data of a text region with refinement (ITU-T T.88, 7.4.3.1.1, SBREFINE), a symbol
+#   dictionary with refinement and aggregation (7.4.2.1.1, SDREFAGG), a coloured region (7.4.1.5, COLEXTFLAG)
+render_bytes	tests/corpus/render/image-refused-jbig2-refinement.pdf	100x100 25,25=ff0000 18,75=0000ff 50,0=ffffff 99,0=ffffff 75,50=ffffff 50,99=ffffff 99,99=ffffff
+render_bytes	tests/corpus/render/image-refused-jbig2-refinement.pdf	read=warnings	ISO 32000-2:2020, 7.4
+render_bytes	tests/corpus/render/image-refused-jbig2-refinement.pdf	strict	Unsupported
+render_bytes	tests/corpus/render/image-refused-jbig2-aggregate.pdf	100x100 25,25=ff0000 18,75=0000ff 50,0=ffffff 99,0=ffffff 75,50=ffffff 50,99=ffffff 99,99=ffffff
+render_bytes	tests/corpus/render/image-refused-jbig2-aggregate.pdf	read=warnings	ISO 32000-2:2020, 7.4
+render_bytes	tests/corpus/render/image-refused-jbig2-aggregate.pdf	strict	Unsupported
+render_bytes	tests/corpus/render/image-refused-jbig2-colour.pdf	100x100 25,25=ff0000 18,75=0000ff 50,0=ffffff 99,0=ffffff 75,50=ffffff 50,99=ffffff 99,99=ffffff
+render_bytes	tests/corpus/render/image-refused-jbig2-colour.pdf	read=warnings	ISO 32000-2:2020, 7.4
+render_bytes	tests/corpus/render/image-refused-jbig2-colour.pdf	strict	Unsupported
+# ISO 32000-2:2020, 7.4.8: so a JPEG arithmetic (ITU-T T.81, Table B.1, SOF9), lossless (SOF3), of 12 bits (B.2.2) or
+#   hierarchical (Annex J): a progressive frame of DC alone, then a differential one (SOF5)
+render_bytes	tests/corpus/render/image-refused-jpeg-arithmetic.pdf	100x100 25,25=ff0000 18,75=0000ff 50,0=ffffff 99,0=ffffff 75,50=ffffff 50,99=ffffff 99,99=ffffff
+render_bytes	tests/corpus/render/image-refused-jpeg-arithmetic.pdf	read=warnings	ISO 32000-2:2020, 7.4
+render_bytes	tests/corpus/render/image-refused-jpeg-arithmetic.pdf	strict	Unsupported
+render_bytes	tests/corpus/render/image-refused-jpeg-lossless.pdf	100x100 25,25=ff0000 18,75=0000ff 50,0=ffffff 99,0=ffffff 75,50=ffffff 50,99=ffffff 99,99=ffffff
+render_bytes	tests/corpus/render/image-refused-jpeg-lossless.pdf	read=warnings	ISO 32000-2:2020, 7.4
+render_bytes	tests/corpus/render/image-refused-jpeg-lossless.pdf	strict	Unsupported
+render_bytes	tests/corpus/render/image-refused-jpeg-12-bit.pdf	100x100 25,25=ff0000 18,75=0000ff 50,0=ffffff 99,0=ffffff 75,50=ffffff 50,99=ffffff 99,99=ffffff
+render_bytes	tests/corpus/render/image-refused-jpeg-12-bit.pdf	read=warnings	ISO 32000-2:2020, 7.4
+render_bytes	tests/corpus/render/image-refused-jpeg-12-bit.pdf	strict	Unsupported
+render_bytes	tests/corpus/render/image-refused-jpeg-hierarchical.pdf	100x100 25,25=ff0000 18,75=0000ff 50,0=ffffff 99,0=ffffff 75,50=ffffff 50,99=ffffff 99,99=ffffff
+render_bytes	tests/corpus/render/image-refused-jpeg-hierarchical.pdf	read=warnings	ISO 32000-2:2020, 7.4
+render_bytes	tests/corpus/render/image-refused-jpeg-hierarchical.pdf	strict	Unsupported
+# ISO 32000-2:2020, 7.4.9: so a JPEG 2000 codestream with a CAP marker (ISO/IEC 15444-1, A.5.2)
+render_bytes	tests/corpus/render/image-refused-jpx-cap.pdf	100x100 25,25=ff0000 18,75=0000ff 50,0=ffffff 99,0=ffffff 75,50=ffffff 50,99=ffffff 99,99=ffffff
+render_bytes	tests/corpus/render/image-refused-jpx-cap.pdf	read=warnings	ISO 32000-2:2020, 7.4
+render_bytes	tests/corpus/render/image-refused-jpx-cap.pdf	strict	Unsupported
+# ISO 32000-2:2020, 7.4, 11.6.5.3, 8.9.6.3: so a green image whose soft mask or stencil mask has such a filter
+render_bytes	tests/corpus/render/image-unread-soft-mask.pdf	100x100 25,25=ff0000 18,75=0000ff 50,0=ffffff 99,0=ffffff 75,50=ffffff 50,99=ffffff 99,99=ffffff
+render_bytes	tests/corpus/render/image-unread-soft-mask.pdf	read=warnings	ISO 32000-2:2020, 7.4
+render_bytes	tests/corpus/render/image-unread-soft-mask.pdf	strict	Unsupported
+render_bytes	tests/corpus/render/image-unread-stencil-mask.pdf	100x100 25,25=ff0000 18,75=0000ff 50,0=ffffff 99,0=ffffff 75,50=ffffff 50,99=ffffff 99,99=ffffff
+render_bytes	tests/corpus/render/image-unread-stencil-mask.pdf	read=warnings	ISO 32000-2:2020, 7.4
+render_bytes	tests/corpus/render/image-unread-stencil-mask.pdf	strict	Unsupported
 # ITU-T T.81, A.2: a JPEG's buffers of a row of blocks count beside what is held: an 8000 x 8000 CCITT image, 8 MB
 #   decoded and kept, then a JPEG of 65,528 x 8 RGB pixels, 4.7 MB of buffers, together pass a decoded limit of 8 MiB, so
 #   the kept image gives way and both are drawn, white then grey; data in use is guarded by the memory test of two

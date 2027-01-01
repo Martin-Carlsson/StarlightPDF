@@ -61,6 +61,7 @@ import signatures
 import split
 import stamp
 import text
+import unread
 import xref
 
 
@@ -127,6 +128,7 @@ def main() -> None:
         split.files(),
         stamp.files(),
         text.files(),
+        unread.files(),
         xref.files(),
     ):
         for name, data in family.items():

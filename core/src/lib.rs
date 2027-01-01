@@ -205,6 +205,8 @@ mod xref;
 mod xref_stream;
 
 use core::error::Error;
+#[cfg(feature = "rendering")]
+use core::fmt::Debug;
 use core::fmt::{self, Display, Formatter};
 use std::io;
 
@@ -348,6 +350,26 @@ names! {
     }
 }
 
+/// Where an error came from, as renders and saves tell apart.
+#[cfg(feature = "rendering")]
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Origin {
+    /// An object stream that is [`ErrorCode::Unsupported`].
+    Container,
+    /// Anything else.
+    Other,
+    /// [`PdfError::unended`].
+    Unended,
+}
+
+/// Shown as whether it is [`Self::Unended`].
+#[cfg(feature = "rendering")]
+impl Debug for Origin {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        Debug::fmt(&(*self == Self::Unended), f)
+    }
+}
+
 /// The one error every operation returns.
 #[derive(Debug)]
 pub struct PdfError {
@@ -363,9 +385,9 @@ pub struct PdfError {
     offset: Option<u64>,
     /// The operation that failed.
     operation: &'static str,
-    /// Made by [`Self::unended`].
+    /// Its origin, under the name `Debug` output shows.
     #[cfg(feature = "rendering")]
-    unended: bool,
+    unended: Origin,
 }
 
 impl PdfError {
@@ -381,6 +403,21 @@ impl PdfError {
     #[must_use = "it has no effect but its result"]
     pub const fn code(&self) -> ErrorCode {
         self.code
+    }
+
+    /// This error, as an object stream's.
+    #[cfg(feature = "rendering")]
+    pub(crate) const fn in_container(mut self) -> Self {
+        if matches!(self.code, ErrorCode::Unsupported) {
+            self.unended = Origin::Container;
+        }
+        self
+    }
+
+    /// This error.
+    #[cfg(not(feature = "rendering"))]
+    pub(crate) const fn in_container(self) -> Self {
+        self
     }
 
     /// This error, with object number `number` where it is [`ErrorCode::Malformed`] and has none.
@@ -412,10 +449,16 @@ impl PdfError {
         self.io_cause
     }
 
+    /// Whether it is an [`ErrorCode::Unsupported`] object stream's.
+    #[cfg(feature = "rendering")]
+    pub(crate) const fn is_packed(&self) -> bool {
+        matches!(self.unended, Origin::Container)
+    }
+
     /// Whether [`Self::unended`] made it.
     #[cfg(feature = "rendering")]
     pub(crate) const fn is_unended(&self) -> bool {
-        self.unended
+        matches!(self.unended, Origin::Unended)
     }
 
     /// What went wrong, for people.
@@ -434,7 +477,7 @@ impl PdfError {
             offset: None,
             operation,
             #[cfg(feature = "rendering")]
-            unended: false,
+            unended: Origin::Other,
         }
     }
 
@@ -461,7 +504,7 @@ impl PdfError {
     #[cfg(feature = "rendering")]
     pub(crate) fn unended(operation: &'static str) -> Self {
         Self {
-            unended: true,
+            unended: Origin::Unended,
             ..Self::new(ErrorCode::LimitExceeded, operation)
         }
     }
