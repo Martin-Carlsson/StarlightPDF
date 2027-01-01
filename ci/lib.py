@@ -9,6 +9,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import threading
 import traceback
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, TypedDict
@@ -24,6 +25,16 @@ if isinstance(sys.stdout, io.TextIOWrapper):
     sys.stdout.reconfigure(encoding="utf-8", errors="surrogateescape", newline="\n")
 
 ROOT = Path(__file__).resolve().parent.parent
+
+DOWNLOAD_TRIES = 3
+# The default limit of a try.
+DOWNLOAD_SECONDS = 30
+# Between tries.
+DOWNLOAD_PAUSE = 2
+# curl's exits for a connection error.
+CONNECTION_ERRORS = {5, 6, 7, 16, 18, 28, 35, 52, 55, 56, 92}
+# Set once a download has finally failed.
+_gave_up = threading.Event()
 
 
 class Options(TypedDict, total=False):
@@ -59,6 +70,36 @@ def output(command: str, *args: str | Path, **options: Unpack[Options]) -> str:
     return done.stdout.decode("utf-8", "surrogateescape").replace("\r\n", "\n")
 
 
+def download(
+    url: str, command: str, *args: str | Path, **options: Unpack[Options]
+) -> subprocess.CompletedProcess[bytes]:
+    """Run a curl command on `url` and return how it ended.
+
+    A connection error or the time limit is tried again; the last exits, naming `url`,
+    and no thread then starts another try.
+    """
+    limit = options.get("timeout", DOWNLOAD_SECONDS)
+    code, error = 1, ""
+    for attempt in range(DOWNLOAD_TRIES):
+        if attempt:
+            _gave_up.wait(DOWNLOAD_PAUSE)
+        if _gave_up.is_set():
+            sys.exit(1)
+        try:
+            done = _start(command, (*args, url), {**options, "timeout": limit})
+        except subprocess.TimeoutExpired:
+            code, error = 1, f"no end within {limit} s"
+            continue
+        if done.returncode not in CONNECTION_ERRORS:
+            return done
+        code, error = done.returncode, f"curl exit {done.returncode}"
+        # What curl printed, if `options` captured it.
+        sys.stderr.write((done.stderr or b"").decode(errors="replace"))
+    _gave_up.set()
+    sys.stderr.write(f"{url}: {error}\n")
+    sys.exit(code)
+
+
 def _start(
     command: str, args: tuple[str | Path, ...], options: Options
 ) -> subprocess.CompletedProcess[bytes]:
@@ -86,7 +127,7 @@ def _start(
         )
     except OSError as error:
         sys.stderr.write(f"{error}\n")
-        return subprocess.CompletedProcess(argv, 127, b"")
+        return subprocess.CompletedProcess(argv, 127, b"", b"")
     if done.returncode < 0:
         done.returncode = 128 - done.returncode
     return done

@@ -7,7 +7,6 @@ row. With `fetch`, it saves every package's license from PyPI for the check inst
 """
 
 import json
-import os
 import pathlib
 import re
 import subprocess
@@ -15,6 +14,10 @@ import sys
 import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from typing import cast
+
+# `python3 -I` leaves it out.
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import lib
 
 REQUIREMENTS = pathlib.Path("bindings/python/requirements-dev.txt")
 EXCEPTIONS = {"typing-extensions": "PSF-2.0", "pathspec": "MPL-2.0"}
@@ -50,12 +53,12 @@ def requirements() -> list[tuple[str, str]]:
 def lookup(package: tuple[str, str]) -> str | None:
     """Return PyPI's license of `package`, or None, printing why."""
     name, version = package
-    done = subprocess.run(
-        ["sh", "-c", 'exec curl -fsS --retry 3 --retry-max-time 15 -m 10 "${URL}"'],
-        env={**os.environ, "URL": f"https://pypi.org/pypi/{name}/{version}/json"},
-        capture_output=True,
-        text=True,
-        check=False,
+    done = lib.download(
+        f"https://pypi.org/pypi/{name}/{version}/json",
+        "curl -fsS --retry 3 --retry-max-time 15 -m 10",
+        timeout=25,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
     )
     value: object
     try:
@@ -69,7 +72,8 @@ def lookup(package: tuple[str, str]) -> str | None:
     except (ValueError, KeyError, TypeError, AttributeError):
         value = None
     if done.returncode or not isinstance(value, str):
-        sys.stderr.write(f"{name}=={version}: no license from PyPI: {done.stderr}\n")
+        reason = done.stderr.decode(errors="replace")
+        sys.stderr.write(f"{name}=={version}: no license from PyPI: {reason}\n")
         return None
     return value
 

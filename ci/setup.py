@@ -34,12 +34,21 @@ def verify(path: Path, digest: str) -> None:
     sys.stdout.write(f"{path}: OK\n")
 
 
+def download(url: str, file: str | Path = "-") -> bytes:
+    """Download `url` to `file`, or return it; exit, naming it, if that fails."""
+    done = lib.download(url, "curl -fsSL -o", file, stdout=subprocess.PIPE)
+    if done.returncode:
+        sys.stderr.write(f"{url}: curl exit {done.returncode}\n")
+        sys.exit(done.returncode)
+    return done.stdout
+
+
 def unpack(directory: Path, archive: Archive) -> None:
     """Move the files of a release archive, but documents, into `directory`."""
     path, digest = archive
     with tempfile.TemporaryDirectory() as tmp:
         file = Path(tmp, path.rsplit("/", 1)[-1])
-        lib.run("curl -fsSL -o", file, f"https://github.com/{path}")
+        download(f"https://github.com/{path}", file)
         verify(file, digest)
         unpacked = Path(tmp, "unpacked")
         unpacked.mkdir()
@@ -66,9 +75,7 @@ def crate(spec: str) -> Path:
     short = {1: "1", 2: "2", 3: f"3/{name[0]}"}
     index = short.get(len(name), f"{name[:2]}/{name[2:4]}")
     digest = ""
-    for line in lib.output(
-        "curl -fsSL", f"https://index.crates.io/{index}/{name}"
-    ).splitlines():
+    for line in download(f"https://index.crates.io/{index}/{name}").splitlines():
         release: dict[str, object] = json.loads(line)
         if release["vers"] == version:
             digest = str(release["cksum"])
@@ -77,8 +84,7 @@ def crate(spec: str) -> Path:
     directory = TOOLS / f"{name}-{version}"
     archive = TOOLS / f"{name}-{version}.crate"
     TOOLS.mkdir(parents=True, exist_ok=True)
-    url = f"https://static.crates.io/crates/{name}/{archive.name}"
-    lib.run("curl -fsSL -o", archive, url)
+    download(f"https://static.crates.io/crates/{name}/{archive.name}", archive)
     verify(archive, digest)
     if directory.exists():
         shutil.rmtree(directory)
