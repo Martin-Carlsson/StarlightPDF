@@ -32,3 +32,10 @@ render_bytes	tests/corpus/forms/no-ap-xfa.pdf	read=warnings	ISO 32000-2:2020, 12
 #   and Hidden (12.5.3) draw nothing, their yellow background neither; no warning
 render_bytes	tests/corpus/forms/no-ap-as-today.pdf	200x300 25,25=00ff00 35,40=00ff00 65,40=00ff00 100,40=00ff00 25,75=ffffff 35,90=ffffff 25,125=ffffff 35,140=ffffff 25,175=ffffff 35,190=ffffff 25,225=ffffff 35,240=ffffff
 render_bytes	tests/corpus/forms/no-ap-as-today.pdf	read=warnings	none
+# 12.7.4.3: 500 fields of 20 by 25, first and last probed, of a font given directly in DR: a centred Z of 20 points, 16 wide
+#   and high, and white between two; of one DR lacks: the stem of a centred I of 100 points, clipped. Both are within the
+#   work of a render
+render_bytes	tests/corpus/forms/no-ap-many-direct.pdf	strict	500x500 10,12=ff0000 20,12=ffffff 490,487=ff0000 480,487=ffffff
+render_bytes	tests/corpus/forms/no-ap-many-missing.pdf	500x500 10,12=ff0000 20,12=ffffff 490,487=ff0000 480,487=ffffff
+# 12.7.4.3: a DA of 50,000 numbers, read for each of 6,000 listings of its widget, is over the work limit, as it is in content
+render_bytes	tests/corpus/forms/no-ap-long-style.pdf	LimitExceeded

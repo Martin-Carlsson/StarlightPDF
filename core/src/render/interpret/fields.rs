@@ -6,7 +6,7 @@ use crate::forms::{self, FieldKind};
 use crate::limits::Charge;
 use crate::overlay::Object;
 use crate::render::data::{self, Resolved};
-use crate::render::fill;
+use crate::render::fill::{self, Scopes};
 use crate::render::fixed::Fixed;
 use crate::render::interpret::Run;
 use crate::render::job::Job;
@@ -19,7 +19,16 @@ const FALLBACK: &str = "a field's default appearance names a font its form lacks
 const LEFT_OUT: &str = "a field without an appearance has a value that cannot be drawn";
 
 /// The form's dictionary, null without one; none where it is damaged.
-pub(crate) type Form = Option<Resolved>;
+type Form = Option<Resolved>;
+
+/// What a pass keeps for its fields.
+#[derive(Default)]
+pub(crate) struct Kept {
+    /// The form, once read.
+    form: Option<Form>,
+    /// Its fonts.
+    scopes: Scopes,
+}
 
 /// A field with a value.
 struct Valued<'doc> {
@@ -39,8 +48,8 @@ struct Valued<'doc> {
     value: String,
 }
 
-/// A normal appearance of the value of the field of `widget`, which has none; the form once read is
-/// kept in `form`.
+/// A normal appearance of the value of the field of `widget`, which has none, without `Resources`:
+/// `run` is left with them. The form and its fonts are `kept`.
 ///
 /// None without a value to draw or where the field or form is damaged, and, with one warning per
 /// field, where the value cannot be drawn (ISO 32000-2:2020, 12.5.5, 12.7.4.3).
@@ -51,10 +60,10 @@ struct Valued<'doc> {
 pub(crate) fn appearance(
     run: &mut Run<'_, '_>,
     widget: &Resolved,
-    form: &mut Option<Form>,
+    kept: &mut Kept,
 ) -> Result<Option<Resolved>, PdfError> {
     let job = run.job;
-    let found = valued(job, widget, form);
+    let found = valued(job, widget, &mut kept.form);
     let Some(field) = readable(job, found)?.flatten() else {
         return Ok(None);
     };
@@ -72,7 +81,7 @@ pub(crate) fn appearance(
     } else if rectangle(job, widget.value())?.is_none() {
         "12.5.5"
     } else {
-        let made = drawn(run, widget.value(), field);
+        let made = drawn(run, &mut kept.scopes, widget.value(), field);
         if let Some((stream, lacking)) = readable(job, made)? {
             if lacking {
                 job.warn_in("12.7.4.3", FALLBACK, number)?;
@@ -85,14 +94,15 @@ pub(crate) fn appearance(
     Ok(None)
 }
 
-/// A normal appearance of `widget` of the text or choice field `valued`, counted while alive, and
-/// whether a fallback face draws it.
+/// A normal appearance of `widget` of the text or choice field `valued`, as [`fill::appearance`]
+/// makes it with `scopes`, counted while alive, and whether a fallback face draws it.
 ///
 /// # Errors
 ///
 /// As [`fill::appearance`]: [`ErrorCode::Unsupported`] or [`ErrorCode::Malformed`] where it cannot be drawn, [`ErrorCode::LimitExceeded`], [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
 fn drawn(
     run: &mut Run<'_, '_>,
+    scopes: &mut Scopes,
     widget: &Object,
     mut valued: Valued<'_>,
 ) -> Result<(Resolved, bool), PdfError> {
@@ -120,7 +130,8 @@ fn drawn(
     let (top, given, fonts) = field.style(&read, form, objects.operation())?;
     let quadding = field.quadding(&read, form)?;
     let shown = forms::shown((kind, flags), &valued.value, (&listed, &selected, top));
-    let (made, lacking) = fill::appearance(run, (&given, &fonts, quadding), widget, shown)?;
+    let drawing = (given.as_slice(), &*fonts, quadding);
+    let (made, lacking) = fill::appearance(run, scopes, drawing, widget, shown)?;
     let size = made.held();
     let stream = data::made(job, made, None)?;
     job.lend(&stream.shared(), size)?;

@@ -150,14 +150,14 @@ def program() -> bytes:
 
 def font(objects: Objects) -> int:
     """Add SLBox, WinAnsiEncoding, embedded; return its font's number (9.6.2)."""
-    number, descriptor, file = objects.new(), objects.new(), objects.new()
+    number = objects.new()
+    return objects.put(number, direct_font(objects))
+
+
+def direct_font(objects: Objects) -> str:
+    """Add what SLBox refers to; return its font, as `font` adds it (9.6.2)."""
+    descriptor, file = objects.new(), objects.new()
     widths = " ".join(["1000"] * (LAST - FIRST + 1))
-    objects.put(
-        number,
-        f"<< /Type /Font /Subtype /Type1 /BaseFont /SLBox /FirstChar {FIRST} "
-        f"/LastChar {LAST} /Widths [{widths}] /Encoding /WinAnsiEncoding "
-        f"/FontDescriptor {descriptor} 0 R >>",
-    )
     objects.put(
         descriptor,
         "<< /Type /FontDescriptor /FontName /SLBox /Flags 32 /FontBBox [0 0 1000 "
@@ -165,7 +165,11 @@ def font(objects: Objects) -> int:
         f"/FontFile {file} 0 R >>",
     )
     objects.put(file, program())
-    return number
+    return (
+        f"<< /Type /Font /Subtype /Type1 /BaseFont /SLBox /FirstChar {FIRST} "
+        f"/LastChar {LAST} /Widths [{widths}] /Encoding /WinAnsiEncoding "
+        f"/FontDescriptor {descriptor} 0 R >>"
+    )
 
 
 def fonts(objects: Objects, extra: str = "") -> str:
@@ -1187,6 +1191,39 @@ def no_ap_as_today() -> bytes:
     return doc.finish(f"/Fields [{refs(fields)}] {entries}", [box(200, 300)])
 
 
+def no_ap_many(da: str, value: str) -> bytes:
+    """Return 500 text fields of `value` without AP, 500 by 500 (12.7.4.3).
+
+    Each is 20 by 25, of Q 1, 25 a row from the bottom left. The form's DA is `da`,
+    its DR's only font SLBox as /Box, given directly.
+    """
+    objects = Objects()
+    doc = Form(objects, 1)
+    (page,) = doc.pages
+    fields = []
+    for at in range(500):
+        x, y = at % 25 * 20, at // 25 * 25
+        own = f"{TX} /T (f{at}) /V ({value})"
+        fields.append(doc.on(page, widget(f"{x} {y} {x + 20} {y + 25}", own)))
+    entries = f"/DA ({da}) /Q 1 /DR << /Font << /Box {direct_font(objects)} >> >>"
+    return doc.finish(f"/Fields [{refs(fields)}] {entries}", [box(500, 500)])
+
+
+def no_ap_long_style() -> bytes:
+    """Return Long, a text field whose DA is 50,000 numbers, 200 by 200 (12.7.4.3).
+
+    Without AP, of value Z, 160 by 40 at 20 20, it is listed in Annots 6,000 times.
+    """
+    objects = Objects()
+    doc = Form(objects, 1)
+    (page,) = doc.pages
+    given = objects.add(f"({'1 ' * 50_000})")
+    own = f"{TX} /T (Long) /DA {given} 0 R /V (Z)"
+    field = doc.on(page, widget("20 20 180 60", own))
+    doc.annots[page] *= 6_000
+    return doc.finish(f"/Fields [{field} 0 R]", [box(200, 200)])
+
+
 def files() -> dict[str, bytes]:
     """Return each file by its path under tests/corpus."""
     return {
@@ -1205,6 +1242,9 @@ def files() -> dict[str, bytes]:
         "forms/no-ap-as-today.pdf": no_ap_as_today(),
         "forms/no-ap-choice.pdf": no_ap_choice(),
         "forms/no-ap-inherited.pdf": no_ap_inherited(),
+        "forms/no-ap-long-style.pdf": no_ap_long_style(),
+        "forms/no-ap-many-direct.pdf": no_ap_many("/Box 20 Tf 1 0 0 rg", "Z"),
+        "forms/no-ap-many-missing.pdf": no_ap_many("/Gone 100 Tf 1 0 0 rg", "I"),
         "forms/no-ap-missing-font.pdf": no_ap_missing_font(),
         "forms/no-ap-text.pdf": no_ap_text(),
         "forms/no-ap-undrawable.pdf": no_ap_undrawable(),

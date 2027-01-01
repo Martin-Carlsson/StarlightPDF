@@ -1,5 +1,7 @@
 //! Annotations' appearance streams (ISO 32000-2:2020, 12.5.3, 12.5.5).
 
+use alloc::rc::Rc;
+
 use crate::PdfError;
 use crate::overlay::Object;
 use crate::render::data::{self, Resolved};
@@ -44,13 +46,15 @@ pub(crate) fn draw(run: &mut Run<'_, '_>, dictionary: &Resolved) -> Result<(), P
         return job.warn("12.5.2", message);
     };
     let initial = Box::new(run.state.clone());
-    let mut form = None;
+    let scope = Rc::clone(&run.scope);
+    let mut kept = fields::Kept::default();
     for (index, item) in (0_u64..).zip(items) {
         job.spend(job::NESTING_WORK)?;
         run.caches.at = index;
         let drawn =
-            data::resolve(job, item).and_then(|annotation| one(run, &annotation, &mut form));
+            data::resolve(job, item).and_then(|annotation| one(run, &annotation, &mut kept));
         run.state.clone_from(&initial);
+        run.scope = Rc::clone(&scope);
         let _drawn: Option<()> = job.tolerate(
             drawn,
             "12.5.5",
@@ -60,8 +64,8 @@ pub(crate) fn draw(run: &mut Run<'_, '_>, dictionary: &Resolved) -> Result<(), P
     Ok(())
 }
 
-/// Draws `annotated`, a field's widget without an appearance as [`fields::appearance`] makes it, its
-/// form kept in `form`.
+/// Draws `annotated`, a field's widget without an appearance as [`fields::appearance`] makes it with
+/// what is `kept`; leaves the state and resources as they then are.
 ///
 /// # Errors
 ///
@@ -69,7 +73,7 @@ pub(crate) fn draw(run: &mut Run<'_, '_>, dictionary: &Resolved) -> Result<(), P
 fn one(
     run: &mut Run<'_, '_>,
     annotated: &Resolved,
-    form: &mut Option<fields::Form>,
+    kept: &mut fields::Kept,
 ) -> Result<(), PdfError> {
     let (job, annotation) = (run.job, annotated.value());
     if matches!(annotation, Object::Null) {
@@ -90,7 +94,7 @@ fn one(
         if flags & NO_ROTATE == 0 && fields::passed(run, annotation)? {
             return Ok(());
         }
-        fields::appearance(run, annotated, form)?
+        fields::appearance(run, annotated, kept)?
     } else {
         selected(run, annotation, &appearances)?
     };
