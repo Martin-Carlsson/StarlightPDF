@@ -274,6 +274,11 @@ ${works ? 'await until("globalThis.starlightpdf", () => globalThis.starlightpdf)
     await remove();
   }
 
+  /** Waits until all that is on the desk is on the device, with the list of its files, which is written last. */
+  async remembered(): Promise<void> {
+    await this.run('await until("the files to be remembered", () => document.querySelector(".kept"));');
+  }
+
   /** Goes to `path` of the site, or an address, as by typing it, with `first` run before the page's own script. */
   async visit(path: string, first = ""): Promise<void> {
     await this.#send("Page.enable", {});

@@ -42,8 +42,10 @@ const TEXT = [
 const SET = { font: "Times-Roman", fontSize: 17, lineHeight: 26, x: 48, y: 88 };
 
 /** A page of dots in a spiral with its number, as a PNG. */
-async function draw(number: number, [ground, ink]: readonly [string, string]): Promise<Blob> {
-  const canvas = new OffscreenCanvas(PAGE.width * SCALE, PAGE.height * SCALE);
+function draw(number: number, [ground, ink]: readonly [string, string]): Blob {
+  const canvas = document.createElement("canvas");
+  canvas.width = PAGE.width * SCALE;
+  canvas.height = PAGE.height * SCALE;
   const context = canvas.getContext("2d");
   if (context) {
     const { height, width } = canvas;
@@ -62,7 +64,9 @@ async function draw(number: number, [ground, ink]: readonly [string, string]): P
     context.textAlign = "center";
     context.fillText(String(number), width / 2, height * 0.93);
   }
-  return await canvas.convertToBlob();
+  // Not `toBlob`, nor an OffscreenCanvas: on a busy page Chrome takes seconds for each image.
+  const url = canvas.toDataURL();
+  return new Blob([Uint8Array.fromBase64(url.slice(url.indexOf(",") + 1))], { type: "image/png" });
 }
 
 export async function makeSample(job: Job): Promise<File> {
@@ -72,7 +76,7 @@ export async function makeSample(job: Job): Promise<File> {
     for (const [index, colours] of COLOURS.entries()) {
       job.step(index, COLOURS.length + 1);
       const page = await pdf.insertBlankPage(PAGE);
-      await page.drawImage(await Source.fromBlob(await draw(index + 1, colours)), null, null, { ...PAGE, x: 0, y: 0 });
+      await page.drawImage(await Source.fromBlob(draw(index + 1, colours)), null, null, { ...PAGE, x: 0, y: 0 });
     }
     job.step(COLOURS.length, COLOURS.length + 1);
     await (await pdf.insertBlankPage(PAGE)).drawText(null, { ...SET, text: TEXT.join("\n") });

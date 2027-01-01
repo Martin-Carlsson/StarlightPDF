@@ -222,7 +222,7 @@ it("what is not searched is named, with why", { timeout: LIMIT }, async () => {
     await page.choose(ENCRYPTED);
     await page.fill("Password", "user");
     await page.press("enter");
-    await page.run('await until("it is remembered", () => document.querySelector(".kept"));');
+    await page.remembered();
     await page.reload();
     await add(page, { "fox.pdf": [...FOX, []] });
     await page.choose(VERTICAL);

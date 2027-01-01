@@ -50,6 +50,15 @@ NODE = """#!/bin/sh
 [ "$1" = --test ] || exit 0
 for a; do case ${a} in *.test.mts) echo "${a}" >>"${RAN}" ;; esac; done
 """
+# Logs the cargo profile settings the website's module would be built with.
+MODULE = """import os
+from pathlib import Path
+names = sorted(name for name in os.environ if name.startswith("CARGO_PROFILE_"))
+with Path("profile").open("a") as log:
+    log.write(" ".join(f"{name}={os.environ[name]}" for name in names) + "\\n")
+"""
+# Cargo's defaults for a release build (The Cargo Book, Profiles).
+DEFAULTS = "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_LTO=false"
 ENDS = ("failure", "cancelled")  # How a job fails; past its time, cancelled.
 # Run the command after their options, as the real ones do.
 UNSHARE = """#!/bin/sh
@@ -104,20 +113,24 @@ import sys
 pathlib.Path("ran").write_text(" ".join(sys.argv[1:]))
 """
 ALL = ("linux", "macos", "windows")
-# Each area that tests the package in a browser, and its systems.
+# Each area that tests the shared package, and its systems.
 BROWSERS = {
+    "javascript": ALL,
     "javascript-join": ALL,
     "javascript-main-thread": ALL,
     "javascript-main-thread-firefox": ("linux",),
     "javascript-main-thread-safari": ("macos",),
+    "javascript-node": ALL,
     "javascript-split": ALL,
     "javascript-worker": ALL,
     "javascript-worker-firefox": ("linux",),
     "javascript-worker-safari": ("macos",),
 }
 JOIN = "ci/check/javascript-join.py"
+PYTHON = "bindings/python/tests/test_pages.py"  # Selects area python.
 SAFARI = "ci/check/javascript-worker-safari.py"  # Selects no browser area.
 TARBALL = "starlightpdf-0.1.0.tgz"
+TYPES = "package/wasm/types.d.ts"  # Built beside the tarball, which leaves it out.
 # What builds the package and tests it: each logs what it does to file ${RAN}.
 PACKAGERS = {
     "cargo": """#!/bin/sh
@@ -126,21 +139,27 @@ if [ "$1" = metadata ]; then
   echo '"description":"","keywords":[],"homepage":"","license":"","repository":""}]}'
   exit
 fi
+case $1 in fmt | clippy | doc) exit ;; esac
 echo compiled >>"${RAN}"
 mkdir -p target/wasm32-unknown-unknown/release
 touch target/wasm32-unknown-unknown/release/starlightpdf_javascript.wasm
 """,
     "wasm-bindgen": """#!/bin/sh
 mkdir -p "$4"
+echo new >"$4/types.d.ts"
 """,
-    "npx": """#!/bin/sh
-touch target/javascript/package/index.d.ts
+    "npx": f"""#!/bin/sh
+case "$*" in
+  *"tsc -p target/javascript") touch target/javascript/package/index.d.ts ;;
+  *"tsc -p bindings/javascript/tests") cat target/javascript/{TYPES} >>"$RAN" ;;
+esac
 """,
     "npm": f"""#!/bin/sh
 echo new >../{TARBALL}
 """,
     "node": """#!/bin/sh
 [ "$1" != --test ] || cat target/javascript/*.tgz >>"${RAN}"
+[ -z "${STARLIGHTPDF_DIGESTS}" ] || echo saved >"${STARLIGHTPDF_DIGESTS}"
 """,
 }
 WORD = re.compile(
@@ -260,13 +279,13 @@ def entries(job: str, outputs: dict[str, str]) -> dict[str, tuple[str, ...]]:
     return found
 
 
-def gate(results: dict[str, str], browsers: str) -> int:
+def gate(results: dict[str, str], outputs: dict[str, str]) -> int:
     """Return the status of the `ci` job's first script.
 
-    Its needs have `results`; `browsers` is the output of `changes`.
+    Its needs have `results`; `outputs` are those of `changes`.
     """
     context = {f"needs.{job}.result": results[job] for job in needed("ci")}
-    context["needs.changes.outputs.browsers"] = browsers
+    context |= {f"needs.changes.outputs.{key}": outputs[key] for key in outputs}
     env = {
         key: str(Expression(unwrap(value), context, {}).value())
         for key, value in keys("ci", 6, "env").items()
@@ -284,7 +303,8 @@ def packaged(area: str, *, shared: bool) -> str:
     with tempfile.TemporaryDirectory() as tmp:
         root = pathlib.Path(tmp)
         shutil.copytree(ROOT / "ci", root / "ci")
-        (root / "ci/notices.py").write_text("")
+        for name in ("lints", "notices"):
+            (root / f"ci/{name}.py").write_text("")
         for path in ("LICENSE", "bindings/javascript/package.json"):
             (root / path).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(ROOT / path, root / path)
@@ -292,7 +312,9 @@ def packaged(area: str, *, shared: bool) -> str:
             stub(root / "bin" / name, text)
         for path, text in (
             (f"target/javascript/{TARBALL}", "old\n"),
+            (f"target/javascript/{TYPES}", "old\n"),
             (TARBALL, "shared\n"),
+            (TYPES, "shared\n"),
         ):
             (root / path).parent.mkdir(parents=True, exist_ok=True)
             (root / path).write_text(text)
@@ -309,8 +331,11 @@ def packaged(area: str, *, shared: bool) -> str:
         return " ".join(sorted(set(log.read_text().split())))
 
 
-def tested(*part: str) -> list[str]:
-    """Return the test files ci/check/website.py runs for `part`, its tools stubs."""
+def website_check(*part: str) -> tuple[str, list[str]]:
+    """Run ci/check/website.py for `part`, its tools stubs.
+
+    Return its module's cargo profile settings and the test files it runs.
+    """
     with tempfile.TemporaryDirectory() as tmp:
         root = pathlib.Path(tmp)
         tools = root / "website/node_modules/.bin"
@@ -329,8 +354,8 @@ def tested(*part: str) -> list[str]:
             "ci/check/website.py",
         ):
             shutil.copy(ROOT / path, root / path)
-        for path in ("ci/wasm-package.py", "ci/notices.py"):
-            (root / path).touch()
+        (root / "ci/wasm-package.py").write_text(MODULE)
+        (root / "ci/notices.py").touch()
         (root / "target/website/package/LICENSE").touch()
         for name in TESTS:
             (root / "website/tests" / name).touch()
@@ -348,7 +373,12 @@ def tested(*part: str) -> list[str]:
             env={"PATH": f"{tools}{os.pathsep}{os.environ['PATH']}", "RAN": str(log)},
             check=True,
         )
-        return log.read_text().split()
+        return (root / "profile").read_text(), log.read_text().split()
+
+
+def tested(*part: str) -> list[str]:
+    """Return the test files ci/check/website.py runs for `part`."""
+    return website_check(*part)[1]
 
 
 def git(root: pathlib.Path, *args: str) -> None:
@@ -769,15 +799,21 @@ class Deploy(unittest.TestCase):
         self.assertIn('"area":"core"', out["matrix"])
         tagged = {"changes": out, "tag": {"tagged": "true"}}
         results = simulate("schedule", MAIN, tagged)
-        self.assertEqual(ran(results), "browser changes check ci deploy package tag")
+        self.assertEqual(
+            ran(results), "browser changes check ci deploy package python tag wheel"
+        )
         results = simulate("schedule", MAIN, {"changes": out})
-        self.assertEqual(ran(results), "browser changes check ci package tag")
+        self.assertEqual(
+            ran(results), "browser changes check ci package python tag wheel"
+        )
         after = {
-            "check": "browser changes check ci issue package",
-            "package": "changes check ci issue package",
-            "browser": "browser changes check ci issue package",
-            "tag": "browser changes check ci issue package tag",
-            "deploy": "browser changes check ci deploy issue package tag",
+            "check": "browser changes check ci issue package python wheel",
+            "package": "changes check ci issue package python wheel",
+            "browser": "browser changes check ci issue package python wheel",
+            "wheel": "browser changes check ci issue package wheel",
+            "python": "browser changes check ci issue package python wheel",
+            "tag": "browser changes check ci issue package python tag wheel",
+            "deploy": "browser changes check ci deploy issue package python tag wheel",
         }
         for (failing, want), how in itertools.product(after.items(), ENDS):
             with self.subTest(failing=failing, how=how):
@@ -804,15 +840,23 @@ class Deploy(unittest.TestCase):
         for job in ("package", "browser"):
             self.assertEqual(results.get(job, "no such job"), "skipped", job)
 
+    def test_python_area_gets_the_wheel(self) -> None:
+        """The python area alone waits for wheels, one of each of its systems."""
+        out = declared(areas("pull_request", PYTHON))
+        results = simulate("pull_request", PULL, {"changes": out})
+        self.assertEqual(ran(results), "changes check ci python wheel")
+        python = {"python": ALL}
+        for job in ("wheel", "python"):
+            self.assertEqual(entries(job, out), python)
+        self.assertNotIn("python", entries("check", out))
+
     def test_only_browser_areas_wait_for_the_package(self) -> None:
-        """Every browser area is in the browser job; the areas that build are not."""
+        """Every area that tests the package is in the browser job, and no other."""
         out = declared(areas("workflow_dispatch", ""))
         self.assertIn("browser", jobs())
         self.assertEqual(entries("browser", out), BROWSERS)
         others = entries("check", out)
         self.assertFalse(BROWSERS.keys() & others.keys())
-        for area in ("javascript", "javascript-node"):
-            self.assertEqual(others[area], ALL)
 
 
 class Scripts(unittest.TestCase):
@@ -850,27 +894,30 @@ class Scripts(unittest.TestCase):
                 self.assertIs(reported(cancelled, notes), opens)
 
     def test_a_failed_package_build_fails_all_checks_pass(self) -> None:
-        """So does a build skipped though a browser area needs it."""
+        """So does a wheel's, and a build skipped though an area needs it."""
         self.assertEqual(
-            " ".join(sorted(needed("ci"))), "browser changes check package"
+            " ".join(sorted(needed("ci"))),
+            "browser changes check package python wheel",
         )
-        out = declared(areas("pull_request", JOIN))
+        out = declared(areas("pull_request", f"{JOIN} {PYTHON}"))
         none = declared(areas("pull_request", SAFARI))
         for failing, how in itertools.product(needed("ci"), ENDS):
             with self.subTest(failing=failing, how=how):
                 results = simulate("pull_request", PULL, {"changes": out}, failing, how)
                 self.assertEqual(results["ci"], "success", "it does not run")
                 # A `changes` that fails outputs nothing.
-                browsers = "" if failing == "changes" else out["browsers"]
-                self.assertNotEqual(gate(results, browsers), 0)
+                outputs = declared({}) if failing == "changes" else out
+                self.assertNotEqual(gate(results, outputs), 0)
         passed = dict.fromkeys(jobs(), "success")
-        skipped = {**passed, "package": "skipped", "browser": "skipped"}
-        self.assertNotEqual(gate(skipped, out["browsers"]), 0)
-        self.assertEqual(gate(passed, out["browsers"]), 0)
-        self.assertEqual(gate(skipped, none["browsers"]), 0)
+        package = {"package": "skipped", "browser": "skipped"}
+        wheel = {"wheel": "skipped", "python": "skipped"}
+        self.assertNotEqual(gate({**passed, **package}, out), 0)
+        self.assertNotEqual(gate({**passed, **wheel}, out), 0)
+        self.assertEqual(gate(passed, out), 0)
+        self.assertEqual(gate({**passed, **package, **wheel}, none), 0)
 
     def test_only_ci_names_a_package(self) -> None:
-        """Each browser area builds what it tests, unless given CI's package."""
+        """Each area builds the package it tests, unless given CI's."""
         for area in BROWSERS:
             with self.subTest(area):
                 self.assertEqual(packaged(area, shared=False), "compiled new")
@@ -890,6 +937,13 @@ class Scripts(unittest.TestCase):
             if not name.startswith(("dev.", "tool-"))
         ]
         self.assertEqual(" ".join(sorted(tested("deploy"))), " ".join(every))
+
+    def test_only_the_deployed_module_has_the_release_settings(self) -> None:
+        """Every part but deploy builds the module with cargo's default settings."""
+        for part in ((), *((part,) for part in PARTS), ("deploy",)):
+            with self.subTest(part):
+                expected = "" if part == ("deploy",) else DEFAULTS
+                self.assertEqual(website_check(*part)[0], f"{expected}\n")
 
     def test_newest(self) -> None:
         """A commit is the newest until main's website differs from its own."""

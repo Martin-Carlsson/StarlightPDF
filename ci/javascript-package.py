@@ -1,6 +1,7 @@
 """Builds and packs the npm package into target/javascript, as its tests install it.
 
-Given STARLIGHTPDF_PACKAGE, the path of a package CI built, it takes that one instead.
+Given STARLIGHTPDF_PACKAGE, the path of a package CI built, it takes that one instead,
+and the directory it was packed from, beside it, whose types it leaves out.
 """
 
 import json
@@ -46,13 +47,16 @@ def build() -> None:
 
 
 def take(package: Path) -> None:
-    """Make `package` the only file of target/javascript."""
-    # Read first, as it may be there.
-    content = package.read_bytes()
+    """Make target/javascript hold only `package` and what it was packed from."""
+    packed = (path for path in package.parent.glob("package/**/*") if path.is_file())
+    # Read first, as they may be there.
+    contents = {path: path.read_bytes() for path in (package, *packed)}
     if OUT.exists():
         shutil.rmtree(OUT)
-    OUT.mkdir(parents=True)
-    (OUT / package.name).write_bytes(content)
+    for path, content in contents.items():
+        file = OUT / path.relative_to(package.parent)
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(content)
 
 
 os.chdir(lib.ROOT)

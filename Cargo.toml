@@ -218,6 +218,28 @@ unused_dependencies = "deny"
 unused_workspace_dependencies = "deny"
 unused_workspace_package_fields = "deny"
 
+# What the wheel and the npm package ship: smaller and faster, about 3.4 times the build time.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+
+# The final crate's level is the level of the whole-program pass: 2 there is smaller, and as fast in the shipped modules.
+[profile.release.package.starlightpdf-python]
+opt-level = 2
+
+[profile.release.package.starlightpdf-javascript]
+opt-level = 2
+
+# The decoders for size: still no slower than without LTO.
+[profile.release.package.hayro-ccitt]
+opt-level = "s"
+
+[profile.release.package.hayro-jbig2]
+opt-level = "s"
+
+[profile.release.package.hayro-jpeg2000]
+opt-level = "s"
+
 # Optimised so the memory tests' 1 GiB files run in CI time; debug assertions and overflow checks stay on.
 # No LTO: after an edit it would optimise again every codegen unit that inlined from the changed one.
 [profile.test]
