@@ -15,6 +15,8 @@ render_bytes	tests/corpus/forms/no-ap-text.pdf	strict	200x400 35,40=ff0000 60,40
 #   so the size follows the height of Rect, 60 and 24: the glyph, inside it and over half as high, and as wide, is 30 to 60
 #   wide in Tall and at most 24 in Short: 14 points from the centre is in the one, not the other, and 32 in neither
 render_bytes	tests/corpus/forms/no-ap-inherited.pdf	strict	200x500 35,40=ffffff 100,40=ffffff 165,40=ff0000 35,90=ffffff 100,90=0000ff 165,90=ffffff 35,140=0000ff 100,140=ffffff 165,140=ffffff 35,186=ff0000 125,186=ff0000 165,186=ffffff 35,220=ff0000 125,220=ff0000 165,220=ffffff 67,290=ffffff 86,290=0000ff 100,290=0000ff 113,290=0000ff 132,290=ffffff 86,342=ffffff 100,342=0000ff 113,342=ffffff
+# 12.7.4.1: T is optional: a field without T or Parent, blue, left, at row 390
+render_bytes	tests/corpus/forms/no-ap-inherited.pdf	200x500 35,390=0000ff 100,390=ffffff 165,390=ffffff
 # 12.7.4.3: a DA font DR lacks: the value, I of 100 points, in another face: its stem at the centre of a 120 high widget, in
 #   the DA's red; one warning
 render_bytes	tests/corpus/forms/no-ap-missing-font.pdf	200x200 100,100=ff0000 60,100=ffffff 140,100=ffffff

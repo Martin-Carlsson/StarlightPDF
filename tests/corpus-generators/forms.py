@@ -1012,7 +1012,8 @@ def no_ap_inherited() -> bytes:
     value Z: Form, with neither, 40 high at y 440; Family, its DA blue, its Q 1, whose
     kids are Named, with nothing of its own, at 390, and Inner, Q 0, whose one widget
     is at 340; Multi, multiline, Q 0, of value ZZZZ ZZZZ, 80 high at 250; Tall and
-    Short, blue at size 0, Q 1, 60 high at 180 and 24 high at 146.
+    Short, blue at size 0, Q 1, 60 high at 180 and 24 high at 146; one without T or
+    Parent, blue, Q 0, 40 high at 90.
     """
     objects = Objects()
     doc = Form(objects, 1)
@@ -1040,7 +1041,8 @@ def no_ap_inherited() -> bytes:
         )
         for name, rect in (("Tall", "20 180 180 240"), ("Short", "20 146 180 170"))
     ]
-    fields = [plain, family, multi, *sized]
+    nameless = doc.on(page, widget("20 90 180 130", f"{TX} {BLUE} /Q 0 /V (Z)"))
+    fields = [plain, family, multi, *sized, nameless]
     return doc.finish(f"/Fields [{refs(fields)}] {entries}", [box(200, 500)])
 
 
