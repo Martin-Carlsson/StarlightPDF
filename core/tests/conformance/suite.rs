@@ -112,6 +112,8 @@ suites!(
     info_tsv,
     insert_blank_page_tsv,
     insert_pages_tsv,
+    lost_type3_tsv,
+    lost_vertical_tsv,
     object_tsv,
     open_tsv,
     page_count_tsv,

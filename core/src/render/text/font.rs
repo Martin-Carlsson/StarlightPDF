@@ -31,7 +31,7 @@ use crate::{ErrorCode, PdfError};
 use cache::Embedded;
 use coding::Coded;
 use composite::{Composite, descendant};
-use simple::{holder, missing, named, simple, stand_in, untagged, widths};
+use simple::{MALFORMED, holder, missing, named, simple, stand_in, untagged, widths};
 
 /// The bytes a font's dictionary gives at least.
 const TABLE_SIZE: u64 = 0x1100;
@@ -250,6 +250,11 @@ impl Font {
         let composite = self.tables.composite.as_ref();
         let cmap = composite.and_then(|found| found.cmap.as_ref());
         cmap.is_some_and(Cmap::is_vertical)
+    }
+
+    /// Whether it is a Type 3 font without `Widths` (9.6.4).
+    pub(crate) fn is_widthless(&self) -> bool {
+        self.tables.widthless
     }
 
     /// Whether it has a fallback face and none holds the glyph of `code`.
@@ -640,6 +645,8 @@ struct Tables {
     unknown: [u64; 4],
     /// The clause and message of a code of a simple font whose advance is not known.
     unmeasured: (&'static str, &'static str),
+    /// It is a Type 3 font without `Widths`.
+    widthless: bool,
     /// Each code's advance, or that of the glyph that draws it, 0 where none does.
     widths: Vec<Fixed>,
 }
@@ -940,6 +947,10 @@ fn made(
             tables.advances(&made);
         } else {
             job.warn("9.6.4", "a Type 3 font has no Widths")?;
+            let given = data::entry(job, owner, b"Widths");
+            tables.widthless = job
+                .tolerate(given, "9.6.2.1", MALFORMED)?
+                .is_some_and(|found| matches!(*found.value(), Object::Null));
         }
         tables.procedures = Some(procedures);
         return Ok((tables, None, true));

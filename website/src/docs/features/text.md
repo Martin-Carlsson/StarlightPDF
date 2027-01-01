@@ -271,8 +271,8 @@ Fails with:
 
 - `CapabilityMissing` without the rendering capability.
 - `LimitExceeded` past the [work limit](/docs/concepts/resource-limits).
-- `Unsupported` for a Type 3 font's character code without a width, and vertical writing; under `strict`, also for
-  text that makes `Page.render` fail so.
+- `Unsupported` for a Type 3 font's character code without a width in the `Widths` it has; under `strict`, also for
+  vertical writing and text that makes `Page.render` fail so.
 
 ### `Page.text`
 
@@ -381,7 +381,8 @@ Fails with:
 - `NotImplemented` for vertical writing on the page, a font neither added nor standard, or a gradient.
 - `Unsupported` for a new character that neither its font nor a `fallback` has or of a script that needs
   [its own shaping engine](/docs/features/drawing#limits), text it cannot place again, such as of size 0, a paragraph to
-  wrap again two of whose lines share a baseline, and what `Page.blocks` fails so for.
+  wrap again two of whose lines share a baseline, text in a Type 3 font without `Widths` on the page, and what
+  `Page.blocks` fails so for.
 - `CapabilityMissing` without the [rendering capability](/docs/installation#rendering).
 - `LimitExceeded` past the [work limit](/docs/concepts/resource-limits), `BudgetExceeded` past the memory budget.
 - `Malformed` for a damaged page.
@@ -562,7 +563,8 @@ Fails with:
   `replacement`.
 - `NotImplemented`, with a match, for a right-to-left character in `replacement` or the match's paragraph, or a
   `fallback` neither added nor standard.
-- `Unsupported` for what `Page.blocks` fails so for and, on a page with a match, for what `Page.edit_text` does.
+- `Unsupported` for what `Page.blocks` fails so for and, on a page with a match, for what `Page.edit_text` does,
+  but not for text in a Type 3 font without `Widths`.
 - `Cancelled` when `progress` returns `false`.
 - `CapabilityMissing` without the [rendering capability](/docs/installation#rendering).
 - `LimitExceeded` past a page's [work limit](/docs/concepts/resource-limits) whatever the pattern, `BudgetExceeded` past
@@ -573,9 +575,8 @@ Fails with:
 
 - Order comes from layout alone, not the structure tree or `ActualText`; a bracket mirrored in right-to-left text reads
   as its font maps it, as typed or as shown; hyphenated words stay split.
-- Vertical writing fails `Unsupported`.
-- Text in a predefined CMap other than Identity that you did not [supply](/docs/features/open), and what follows it on
-  the line, is left out with a warning.
+- Vertical writing, text in a Type 3 font without `Widths` or in a predefined CMap other than Identity that you did not
+  [supply](/docs/features/open), and what follows it on the line, is left out with a warning.
 - `convert_to` writes paragraphs and headings only: no images, tables, lists, links, bold or italic. Heading levels
   are per page, as `Page.blocks` gives them. Word, Excel, JSON and XML fail `NotImplemented`.
 - `edit_text` does not change the wrap width or alignment, wrap across paragraphs, columns or pages, or hyphenate; a
