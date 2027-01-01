@@ -7,6 +7,7 @@ use crate::limits::Charge;
 use crate::overlay::Object;
 use crate::render::data::{self, Resolved};
 use crate::render::fill;
+use crate::render::fixed::Fixed;
 use crate::render::interpret::Run;
 use crate::render::job::Job;
 use crate::{ErrorCode, PdfError};
@@ -68,6 +69,8 @@ pub(crate) fn appearance(
         "12.7.5.2"
     } else if forms::is_special(field.kind, field.flags) {
         "12.7.5.3"
+    } else if rectangle(job, widget.value())?.is_none() {
+        "12.5.5"
     } else {
         let made = drawn(run, widget.value(), field);
         if let Some((stream, lacking)) = readable(job, made)? {
@@ -144,9 +147,8 @@ pub(crate) fn passed(run: &Run<'_, '_>, widget: &Object) -> Result<bool, PdfErro
     if job.planes.measuring() {
         return Ok(false);
     }
-    let found = readable(job, data::numbers(job, widget, b"Rect"))?;
-    Ok(found.flatten().is_some_and(|rectangle| {
-        let reached = job.device.bounds(rectangle);
+    Ok(rectangle(job, widget)?.is_some_and(|found| {
+        let reached = job.device.bounds(found);
         reached.intersect(run.surface.area()).is_empty()
     }))
 }
@@ -169,9 +171,18 @@ fn readable<T>(job: &Job<'_>, read: Result<T, PdfError>) -> Result<Option<T>, Pd
     }
 }
 
-/// The field of `widget`, itself where it has a name, else its parent, and its value.
+/// The `Rect` of `widget`; none where missing or damaged (ISO 32000-2:2020, 12.5.2).
 ///
-/// None without either, for a push button or signature, where the form is damaged, or below a
+/// # Errors
+///
+/// As [`passed`].
+fn rectangle(job: &Job<'_>, widget: &Object) -> Result<Option<[Fixed; 4]>, PdfError> {
+    readable(job, data::numbers(job, widget, b"Rect")).map(Option::flatten)
+}
+
+/// The field of `widget`, itself where it has a name or no parent, else its parent, and its value.
+///
+/// None without a value, for a push button or signature, where the form is damaged, or below a
 /// `Parent` chain that is damaged or longer than the depth limit, as one in a cycle is
 /// (ISO 32000-2:2020, 12.7.4.1, 12.7.4.2, 12.7.5).
 ///
@@ -184,10 +195,12 @@ fn valued<'doc>(
     form: &mut Option<Form>,
 ) -> Result<Option<Valued<'doc>>, PdfError> {
     let (objects, mut held) = (job.objects, job.objects.memory());
-    let mut next = if matches!(*data::stored(widget.value(), b"T"), Object::Null) {
-        data::entry(job, widget.value(), b"Parent")?
-    } else {
+    let parent = data::entry(job, widget.value(), b"Parent")?;
+    let named = !matches!(*data::stored(widget.value(), b"T"), Object::Null);
+    let mut next = if named || matches!(*parent.value(), Object::Null) {
         widget.clone()
+    } else {
+        parent
     };
     let number = next.id().map(|id| id.number);
     let most = usize::try_from(objects.depth_limit()).unwrap_or(usize::MAX);
