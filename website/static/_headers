@@ -13,7 +13,7 @@
   Cache-Control: public, max-age=31536000, immutable
   Cross-Origin-Embedder-Policy: require-corp
 
-# The library's worker: a page's policy does not cover it.
+# The workers: a page's policy does not cover them.
 /_app/immutable/workers/*
   Content-Security-Policy: default-src 'none'; connect-src 'self'; script-src 'self' 'wasm-unsafe-eval'
 
