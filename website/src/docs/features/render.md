@@ -226,9 +226,10 @@ Fails with:
 - `LimitExceeded` past the work limit or the largest size.
 - `Cancelled` when `progress` returns `false`.
 - `Busy` while another operation writes to the sink.
-- `Unsupported` for a Type 3 font's character code without a width; under `strict`, also for an image in a coding it
-  does not read, and for text whose glyph widths are unknown, in a composite font that is not embedded, of a glyph no
-  bundled font holds, or in a predefined CMap other than Identity that you did not [supply](/docs/features/open).
+- `Unsupported` for a Type 3 font's character code without a width in the `Widths` it has; under `strict`, also for an
+  image in a coding it does not read, and for text whose glyph widths are unknown, in a composite font that is not
+  embedded, of a glyph no bundled font holds, or in a predefined CMap other than Identity that you did not
+  [supply](/docs/features/open).
   In JavaScript on a browser page's main thread, also for a `progress` callback without cross-origin isolation.
 
 ## Limits
@@ -240,6 +241,6 @@ Fails with:
   arithmetic, lossless or 12-bit JPEG, or some JBIG2 and JPEG 2000 features.
 - Glyphs no bundled font holds, such as Cyrillic in a font that is not embedded, are left out with a warning.
 - A composite font that is not embedded draws only the characters its `ToUnicode` gives.
-- Text in a predefined CMap other than Identity that you did not [supply](/docs/features/open), and what follows it on
-  the line, is left out with a warning.
+- Text in a Type 3 font without `Widths` or in a predefined CMap other than Identity that you did not
+  [supply](/docs/features/open), and what follows it on the line, is left out with a warning.
 - `Page.export_vector` (SVG, PostScript) and `Document.print` exist in Rust only and fail `NotImplemented`.

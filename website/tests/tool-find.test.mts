@@ -9,8 +9,8 @@ const RESULTS = `[...document.querySelectorAll("[role=dialog] [role=option]")].m
   [option.querySelector("mark").textContent, option.querySelector(".find-page").textContent].join(", "))`;
 const HINTS = '[...document.querySelectorAll("[role=dialog] .hint")].map((hint) => hint.textContent.trim())';
 const ASKED = /on 2 pages in 1 file\. Every word with a match goes whole/u;
-const UNSUPPORTED = /^text-type0-identity-vertical\.pdf, page 1: It uses something that is not supported yet\./u;
-const VERTICAL = corpus("render", "text-type0-identity-vertical.pdf");
+const UNSUPPORTED = /^type3-widths-empty\.pdf, page 1: It uses something that is not supported yet\./u;
+const WIDTHLESS = corpus("blocks", "type3-widths-empty.pdf");
 const ENCRYPTED = corpus("encryption", "r4-aes-128.pdf");
 
 const FOX: readonly (readonly Line[])[] = [
@@ -225,7 +225,7 @@ it("what is not searched is named, with why", { timeout: LIMIT }, async () => {
     await page.remembered();
     await page.reload();
     await add(page, { "fox.pdf": [...FOX, []] });
-    await page.choose(VERTICAL);
+    await page.choose(WIDTHLESS);
     assert.equal(...(await find(page, "quick", "3 matches on 2 pages in 1 file")));
     const hints = (await page.run(`return ${HINTS};`)) as string[];
     assert.equal(hints[0], "r4-aes-128.pdf: Enter the file's password first.");

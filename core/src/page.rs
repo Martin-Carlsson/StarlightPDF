@@ -455,7 +455,7 @@ impl Page {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::CapabilityMissing`] without rendering built in, [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`] also past the work limit, [`ErrorCode::Malformed`] also for a warning under strict, [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`] for a Type 3 font's code without a width, vertical writing, and under strict text that makes [`Page::render`] fail so.
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::CapabilityMissing`] without rendering built in, [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`] also past the work limit, [`ErrorCode::Malformed`] also for a warning under strict, [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`] for a Type 3 font's code without a width in `Widths` that are given, and under strict vertical writing and text that makes [`Page::render`] fail so.
     pub fn blocks(&self, options: &BlocksOptions) -> Result<Blocks, PdfError> {
         /// The operation.
         const BLOCKS: &str = "Page::blocks";
@@ -645,8 +645,8 @@ impl Page {
     /// Vertical text is not implemented. A box holding no character, or a control character other
     /// than U+000A in `text`, is [`ErrorCode::InvalidArgument`]; a new character neither its font nor
     /// a fallback has, or of a script that needs its own shaping engine, text or a color that cannot
-    /// be set again, and a paragraph to wrap again two of whose lines share a baseline,
-    /// [`ErrorCode::Unsupported`]. A failure changes nothing.
+    /// be set again, a paragraph to wrap again two of whose lines share a baseline, and text on the
+    /// page in a Type 3 font without `Widths`, [`ErrorCode::Unsupported`]. A failure changes nothing.
     ///
     /// # Errors
     ///
@@ -781,7 +781,7 @@ impl Page {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::Busy`] while the sink is in use, [`ErrorCode::Cancelled`], [`ErrorCode::CapabilityMissing`] without rendering built in, [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`] also past the work limit, a size, 8 levels of supplied `CMap` files, or under strict a cap, [`ErrorCode::Malformed`] also for a warning under strict or a supplied `CMap` file that is none, [`ErrorCode::NotImplemented`] for CMYK, TIFF, HEIF and hidden layers, [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`] for a Type 3 font's code without a width, and under strict an image in a coding not read and text in a simple font that is not embedded without `Widths` or a standard font's name, in a composite one that is not embedded or of a predefined `CMap` other than Identity not supplied, or of a glyph its fallback font lacks.
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::Busy`] while the sink is in use, [`ErrorCode::Cancelled`], [`ErrorCode::CapabilityMissing`] without rendering built in, [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`] also past the work limit, a size, 8 levels of supplied `CMap` files, or under strict a cap, [`ErrorCode::Malformed`] also for a warning under strict or a supplied `CMap` file that is none, [`ErrorCode::NotImplemented`] for CMYK, TIFF, HEIF and hidden layers, [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`] for a Type 3 font's code without a width in `Widths` that are given, and under strict an image in a coding not read and text in a simple font that is not embedded without `Widths` or a standard font's name, in a composite one that is not embedded or of a predefined `CMap` other than Identity not supplied, or of a glyph its fallback font lacks.
     pub fn render(
         &self,
         sink: &Sink,
@@ -961,7 +961,7 @@ impl Page {
     ///
     /// # Errors
     ///
-    /// As [`Page::blocks`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::CapabilityMissing`] without rendering built in, [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`] also past the work limit, [`ErrorCode::Malformed`] also for a warning under strict, [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`] for a Type 3 font's code without a width, vertical writing, and under strict text that makes [`Page::render`] fail so.
+    /// As [`Page::blocks`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::CapabilityMissing`] without rendering built in, [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`] also past the work limit, [`ErrorCode::Malformed`] also for a warning under strict, [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`] for a Type 3 font's code without a width in `Widths` that are given, and under strict vertical writing and text that makes [`Page::render`] fail so.
     pub fn text(&self, options: &TextOptions) -> Result<TextSpans, PdfError> {
         /// The operation.
         const TEXT: &str = "Page::text";

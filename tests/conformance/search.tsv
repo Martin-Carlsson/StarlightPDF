@@ -69,10 +69,12 @@ search_bytes	tests/corpus/blocks/ab.pdf	query=(	regex	InvalidArgument
 search_file	tests/corpus/blocks/ab.pdf	query=(	regex	InvalidArgument
 search_bytes	tests/corpus/blocks/ab.pdf	query=.{5000}	regex	InvalidArgument
 search_file	tests/corpus/blocks/ab.pdf	query=.{5000}	regex	InvalidArgument
-# second-page-fails.pdf: A on page 0; page 1 shows Identity-V text, whose blocks fail Unsupported (ISO 32000-2:2020,
-#   9.7.4.3: vertical writing is out of scope). The hit comes first, read before page 1.
-search_bytes	tests/corpus/search/second-page-fails.pdf	query=A	0 U+0041 20 92 5 10;Unsupported
-search_file	tests/corpus/search/second-page-fails.pdf	query=A	0 U+0041 20 92 5 10;Unsupported
+# second-page-fails.pdf: A on page 0; page 1 shows A in Identity-V text, not read (ISO 32000-2:2020, 9.7.4.3), so no hit.
+#   Under strict page 1 fails; the hit comes first, read before it.
+search_bytes	tests/corpus/search/second-page-fails.pdf	query=A	0 U+0041 20 92 5 10
+search_file	tests/corpus/search/second-page-fails.pdf	query=A	0 U+0041 20 92 5 10
+search_bytes	tests/corpus/search/second-page-fails.pdf	strict	query=A	0 U+0041 20 92 5 10;Unsupported
+search_file	tests/corpus/search/second-page-fails.pdf	strict	query=A	0 U+0041 20 92 5 10;Unsupported
 # rtl-word.pdf shows a Hebrew word, its last letter at 20: UAX #9 (L2) reads it from the right. The word as read is found, its
 #   first two letters at 30 to 40; the order shown is not.
 search_bytes	tests/corpus/blocks/rtl-word.pdf	query=\u05e9\u05dc\u05d5\u05dd	0 U+05E9+U+05DC+U+05D5+U+05DD 20 92 20 10
