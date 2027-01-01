@@ -41,7 +41,7 @@ page.render(Sink.from_file("page.png"), resolution=144)
 
 The image shows the page as displayed, after its rotation and crop box, with its annotations and form fields, on
 opaque white. A text field, dropdown or list without an appearance stream shows its value, or is left out with a
-warning if it cannot be drawn.
+warning if it is a password or cannot be drawn.
 
 Rendering needs the rendering [capability](/docs/features/library): the Rust feature `rendering` (on by default), the
 `starlightpdf` npm entry point, and every Python wheel. Without it, `render` fails with `CapabilityMissing`.

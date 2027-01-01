@@ -18,6 +18,9 @@ const FALLBACK: &str = "a field's default appearance names a font its form lacks
 /// The warning of a value not drawn.
 const LEFT_OUT: &str = "a field without an appearance has a value that cannot be drawn";
 
+/// `Password`.
+const PASSWORD: i64 = 0x2000;
+
 /// The form's dictionary, null without one; none where it is damaged.
 type Form = Option<Resolved>;
 
@@ -44,7 +47,9 @@ struct Valued<'doc> {
     kind: FieldKind,
     /// Its object's number, where indirect.
     number: Option<u32>,
-    /// Its value.
+    /// Whether its value cannot be read or is a password.
+    unshown: bool,
+    /// Its value, empty where it cannot be read.
     value: String,
 }
 
@@ -76,7 +81,9 @@ pub(crate) fn appearance(
         "12.7.9"
     } else if matches!(field.kind, FieldKind::Checkbox | FieldKind::Radio) {
         "12.7.5.2"
-    } else if forms::is_special(field.kind, field.flags) {
+    } else if field.unshown && field.kind != FieldKind::Text {
+        "12.7.5.4"
+    } else if field.unshown || forms::is_special(field.kind, field.flags) {
         "12.7.5.3"
     } else if rectangle(job, widget.value())?.is_none() {
         "12.5.5"
@@ -193,9 +200,9 @@ fn rectangle(job: &Job<'_>, widget: &Object) -> Result<Option<[Fixed; 4]>, PdfEr
 
 /// The field of `widget`, itself where it has a name or no parent, else its parent, and its value.
 ///
-/// None without a value, for a push button or signature, where the form is damaged, or below a
-/// `Parent` chain that is damaged or longer than the depth limit, as one in a cycle is
-/// (ISO 32000-2:2020, 12.7.4.1, 12.7.4.2, 12.7.5).
+/// None without a value, for a push button or signature, or a checkbox or radio button whose value
+/// cannot be read, where the form is damaged, or below a `Parent` chain that is damaged or longer
+/// than the depth limit, as one in a cycle is (ISO 32000-2:2020, 12.7.4.1, 12.7.4.2, 12.7.5).
 ///
 /// # Errors
 ///
@@ -234,11 +241,16 @@ fn valued<'doc>(
         Some(found) => found,
     };
     let mut charge = objects.memory();
-    let given = field.looked(&read, b"V")?;
-    let value = forms::value((objects, &*job.overlay), &given, Some(&mut charge))?;
-    if value.is_empty() {
-        return Ok(None);
-    }
+    let text = field
+        .looked(&read, b"V")
+        .and_then(|given| forms::value((objects, &*job.overlay), &given, Some(&mut charge)));
+    let (value, unshown) = match readable(job, text)? {
+        Some(found) if !found.is_empty() => {
+            (found, kind == FieldKind::Text && flags & PASSWORD != 0)
+        }
+        None if !matches!(kind, FieldKind::Checkbox | FieldKind::Radio) => (String::new(), true),
+        None | Some(_) => return Ok(None),
+    };
     if form.is_none() {
         let listed = forms::acro_form(objects, &job.overlay)
             .and_then(|dictionary| data::made(job, dictionary, None));
@@ -254,6 +266,7 @@ fn valued<'doc>(
         form: dictionary,
         kind,
         number,
+        unshown,
         value,
     }))
 }
