@@ -42,6 +42,12 @@ file=$(dirname "$0")/pypi/$(printf '%s' "${url%/json}" | tr / _)
 [ -f "$file" ] || exit 22
 cat "$file"
 """
+# Exits with a connection error FAILURES times, then answers.
+FLAKY = """#!/bin/sh
+echo run >>"$0.runs"
+[ "$(grep -c run "$0.runs")" -gt "${FAILURES}" ] || exit 35
+echo '{"info": {"license_expression": "MIT"}}'
+"""
 
 
 def serve(
@@ -63,6 +69,7 @@ def run(change: Callable[[pathlib.Path], object] | None = None) -> tuple[int, st
         root = base / "repo"
         (root / "ci").mkdir(parents=True)
         shutil.copy2(ROOT / "ci/python-dependencies.py", root / "ci")
+        shutil.copy2(ROOT / "ci/lib.py", root / "ci")
         (root / "bindings/python").mkdir(parents=True)
         (root / "bindings/python/requirements-dev.txt").write_text(REQUIREMENTS)
         (root / "deny.toml").write_text('[licenses]\nallow = ["MIT", "ISC"]\n')
@@ -89,6 +96,40 @@ def run(change: Callable[[pathlib.Path], object] | None = None) -> tuple[int, st
             check=False,
         )
         return done.returncode, done.stdout + done.stderr
+
+
+def fetch(failures: int) -> tuple[int, str, str, int]:
+    """Return the status, output, saved licenses and `curl` runs of a flaky fetch."""
+    with tempfile.TemporaryDirectory() as tmp:
+        base = pathlib.Path(tmp)
+        root = base / "repo"
+        (root / "ci").mkdir(parents=True)
+        for name in ("lib.py", "python-dependencies.py"):
+            shutil.copy2(ROOT / "ci" / name, root / "ci")
+        (root / "deny.toml").write_text('[licenses]\nallow = ["MIT"]\n')
+        (root / "bindings/python").mkdir(parents=True)
+        (root / "bindings/python/requirements-dev.txt").write_text("mypy==2.4.1\n")
+        (base / "bin").mkdir()
+        (base / "bin/curl").write_text(FLAKY, newline="\n")
+        (base / "bin/curl").chmod(0o755)
+        path = f"{base / 'bin'}{os.pathsep}{os.environ['PATH']}"
+        env = {"PATH": path, "PY": sys.executable, "FAILURES": str(failures)}
+        done = subprocess.run(
+            ["sh", "-c", 'exec "${PY}" -I ci/python-dependencies.py fetch'],
+            cwd=root,
+            env={**os.environ, **env},
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        saved = root / "target/python-dependencies.json"
+        return (
+            done.returncode,
+            done.stdout + done.stderr,
+            saved.read_text() if saved.exists() else "{}",
+            len((base / "bin/curl.runs").read_text().splitlines()),
+        )
 
 
 def edit(path: str, old: str, new: str) -> Callable[[pathlib.Path], None]:
@@ -173,6 +214,21 @@ class PythonDependencies(unittest.TestCase):
             "no license",
             lambda r: (r.parent / "bin/pypi/mypy_2.4.1").unlink(),
         )
+
+    def test_lookup_retries_connection_error(self) -> None:
+        """A lookup that fails once with a connection error is tried again."""
+        status, output, saved, _ = fetch(failures=1)
+        self.assertEqual(status, 0, output)
+        licenses: dict[str, str | None] = json.loads(saved)
+        self.assertEqual(licenses.get("mypy==2.4.1"), "MIT", output)
+
+    def test_lookup_gives_up(self) -> None:
+        """Connection errors end it after at most 3 tries, naming URL and error."""
+        status, output, _, tries = fetch(failures=99)
+        self.assertNotEqual(status, 0, output)
+        self.assertIn("https://pypi.org/pypi/mypy/2.4.1/json", output)
+        self.assertRegex(output, r"\b35\b")
+        self.assertLessEqual(tries, 3, output)
 
 
 if __name__ == "__main__":
