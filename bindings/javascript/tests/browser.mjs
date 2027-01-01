@@ -599,10 +599,10 @@ function parted(start) {
 /** Most bytes of Blobs Chrome keeps until it has sized its Blob storage, in its first seconds. */
 const UNSIZED = 500 * MIB;
 
-/** Tries, at most 100 times, until Chrome reads a Blob of more than {@link UNSIZED} bytes, so a larger one is not refused. */
+/** Tries until Chrome reads a Blob of more than {@link UNSIZED} bytes, so a larger one is not refused. */
 async function sized() {
   const chunk = new Uint8Array(MIB);
-  for (let tries = 0; tries < 100; tries += 1) {
+  for (;;) {
     const probe = new Blob([...Array.from({ length: UNSIZED / MIB }, () => chunk), new Uint8Array(1)]);
     try {
       await probe.slice(UNSIZED).arrayBuffer();
@@ -613,7 +613,6 @@ async function sized() {
       });
     }
   }
-  throw new Error(`Chrome refused a Blob of ${UNSIZED + 1} bytes 100 times`);
 }
 
 /**
@@ -670,6 +669,7 @@ async function memory(entry) {
 async function splitting(entry) {
   const instances = record();
   const api = await load(entry);
+  await sized();
   /** @type {[(pad: number, decoded: number) => Virtual, number, SplitOptions, (decoded: number) => number[]][]} */
   const files = [
     [fewLargeStreams, LARGE, { by: "Pages", count: 1 }, (last) => [3 * flate(LARGE).size + flate(last).size]],
