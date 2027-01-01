@@ -1017,7 +1017,7 @@ def no_ap_inherited() -> bytes:
     kids are Named, with nothing of its own, at 390, and Inner, Q 0, whose one widget
     is at 340; Multi, multiline, Q 0, of value ZZZZ ZZZZ, 80 high at 250; Tall and
     Short, blue at size 0, Q 1, 60 high at 180 and 24 high at 146; one without T or
-    Parent, blue, Q 0, 40 high at 90.
+    Parent, blue, Q 0, 40 high at 90; Word, its V the name Z, red, Q 1, 40 high at 40.
     """
     objects = Objects()
     doc = Form(objects, 1)
@@ -1046,18 +1046,21 @@ def no_ap_inherited() -> bytes:
         for name, rect in (("Tall", "20 180 180 240"), ("Short", "20 146 180 170"))
     ]
     nameless = doc.on(page, widget("20 90 180 130", f"{TX} {BLUE} /Q 0 /V (Z)"))
-    fields = [plain, family, multi, *sized, nameless]
+    word = doc.on(page, widget("20 40 180 80", f"{TX} /T (Word) {RED} /Q 1 /V /Z"))
+    fields = [plain, family, multi, *sized, nameless, word]
     return doc.finish(f"/Fields [{refs(fields)}] {entries}", [box(200, 500)])
 
 
 def no_ap_choice() -> bytes:
-    """Return choice fields of a value without AP, 200 by 300, DA red at 20 (12.7.5.4).
+    """Return choice fields of a value without AP, 400 by 300, DA red at 20 (12.7.5.4).
 
     Color, a dropdown of export values r and g shown as Red and Green, r chosen, 160
     by 40 at 20 240; Edit, editable, of Red and Blue, its value Teal, at 20 190;
     Fruits, a multi-select list of Apple, Banana and Cherry, the first and last
     chosen, 160 by 80 at 20 80; Single, a list of the same from Banana on (TI),
-    Cherry chosen, on yellow, 160 by 60 at 20 10.
+    Cherry chosen, on yellow, 160 by 60 at 20 10. Of a V that is a name: Word, a
+    dropdown of Red and Blue, Blue chosen, 160 by 40 at 220 240; Words, a list of the
+    fruits, Banana chosen, 160 by 80 at 220 80.
     """
     objects = Objects()
     doc = Form(objects, 1)
@@ -1077,12 +1080,14 @@ def no_ap_choice() -> bytes:
             f"/Ff {MULTI_SELECT} {fruits} /V [(Apple) (Cherry)]",
         ),
         ("Single", "20 10 180 70", f"{fruits} /TI 1 /V (Cherry) {YELLOW}"),
+        ("Word", "220 240 380 280", f"/Ff {COMBO} /Opt [(Red) (Blue)] /V /Blue"),
+        ("Words", "220 80 380 160", f"{fruits} /V /Banana"),
     ]
     fields = [
         doc.on(page, widget(rect, f"{CH} /T ({name}) {own}"))
         for name, rect, own in rest
     ]
-    return doc.finish(f"/Fields [{refs(fields)}] {entries}", [box(200, 300)])
+    return doc.finish(f"/Fields [{refs(fields)}] {entries}", [box(400, 300)])
 
 
 def no_ap_missing_font() -> bytes:

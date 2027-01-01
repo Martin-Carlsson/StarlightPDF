@@ -302,15 +302,17 @@ fn choice_without_appearance_renders_as_after_set_value() -> Result<(), Box<dyn 
     let document = opened("no-ap-choice.pdf")?;
     let before = rendered(&document)?;
     let image = decoded(&before)?;
-    // The rows of each field's `Rect`, all of columns 20 to 179.
-    for (name, rows) in [
-        ("Color", 20..60_usize),
-        ("Edit", 70..110),
-        ("Fruits", 140..220),
-        ("Single", 230..290),
+    // The first column of each field's `Rect`, 160 wide, and its rows.
+    for (name, left, rows) in [
+        ("Color", 20_usize, 20..60_usize),
+        ("Edit", 20, 70..110),
+        ("Fruits", 20, 140..220),
+        ("Single", 20, 230..290),
+        ("Word", 220, 20..60),
+        ("Words", 220, 140..220),
     ] {
         if !rows
-            .flat_map(|row| (20..180_usize).map(move |column| (column, row)))
+            .flat_map(|row| (left..left.saturating_add(160)).map(move |column| (column, row)))
             .any(|(column, row)| image.pixel(column, row) == Some(&[255, 0, 0]))
         {
             return Err(format!("{name} is not drawn").into());
