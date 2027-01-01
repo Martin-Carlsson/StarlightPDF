@@ -5,7 +5,7 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::sync::Arc;
 use core::ops::Range;
 
-use super::{Carried, Tree, lenient, readable};
+use super::{Carried, TOP, Tree, count, lenient, readable};
 use crate::forms::{limited, typed, walk};
 use crate::limits::{Charge, mapped};
 use crate::metadata::{text, text_string};
@@ -16,6 +16,9 @@ use crate::stream::Feeder;
 use crate::syntax::{Keyword, Reader, Token, write_name};
 use crate::used::spend;
 use crate::{ErrorCode, PdfError};
+
+/// Work of looking a name up in a large set, beside its bytes: about 150 ns at 5 ns a unit.
+const LOOKUP: u64 = 32;
 
 /// What one copy of inserted pages keeps of the source's form.
 #[derive(Debug)]
@@ -32,6 +35,54 @@ pub(crate) struct Copy {
 }
 
 impl Copy {
+    /// Adds the full names of the fields kept to those of `target`, for the copies after it
+    /// (ISO 32000-2:2020, 12.7.4.2).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::rename`].
+    pub(crate) fn claim(
+        &self,
+        (unbounded, overlay): (Objects<'_>, &Overlay),
+        target: &mut Target<'_>,
+    ) -> Result<(), PdfError> {
+        limited(unbounded, |objects| {
+            self.each((objects, overlay), &mut |_, name, full| match name {
+                Some(_) => target.known.add(full, objects.operation()),
+                None => Ok(()),
+            })
+        })
+    }
+
+    /// Gives `found` each field kept, in tree order: its place and its parent's, its partial name,
+    /// where it has one, and its full name (ISO 32000-2:2020, 12.7.4.2).
+    ///
+    /// # Errors
+    ///
+    /// `found`'s; [`ErrorCode::BudgetExceeded`] past the memory budget; reading, as [`Overlay::direct`].
+    fn each(
+        &self,
+        (objects, overlay): (Objects<'_>, &Overlay),
+        found: &mut Found<'_>,
+    ) -> Result<(), PdfError> {
+        let (mut charge, mut kept, mut path) = (objects.memory(), Vec::new(), Path::default());
+        let kids = &self.carried.kids.0;
+        charge.reserve(&mut kept, kids.len(), objects.operation())?;
+        kept.extend(kids.iter().map(|&(parent, place)| (place, parent)));
+        kept.sort_unstable();
+        for at in kept {
+            let mut field = self.carried.tree.field((objects, overlay), at.0)?;
+            if let Some(name) = self.names.get(&at.0) {
+                field.set(b"T", Some(name.clone()));
+            }
+            let name = partial((objects, overlay), &field)?;
+            let full = path.step(at, name.as_deref());
+            spend(objects, length(full))?;
+            found(at, name.as_deref(), full)?;
+        }
+        Ok(())
+    }
+
     /// The copy that keeps `carried`, under the import's numbers and names, charged to the document
     /// of `store`.
     ///
@@ -51,42 +102,68 @@ impl Copy {
         })
     }
 
-    /// Renames each top-level field kept whose name `tops` holds to that name, `+` and the lowest
-    /// number that makes a name neither `tops` nor the copy holds; adds the copy's names to `tops`
-    /// (ISO 32000-2:2020, 12.7.4.2).
+    /// Renames each top-level field kept that is or has under it a field of the full name of one
+    /// of `target`: to its name, `+` and the lowest number that makes that name no top-level
+    /// field's and that of none under it one of `target` (ISO 32000-2:2020, 12.7.4.2).
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::BudgetExceeded`] past the memory budget; reading, as [`Overlay::direct`].
+    /// [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::LimitExceeded`] out of work; reading, as [`Overlay::direct`].
     pub(crate) fn rename(
         &mut self,
-        (objects, overlay): (Objects<'_>, &Overlay),
-        tops: &mut Taken<'_>,
+        (unbounded, overlay): (Objects<'_>, &Overlay),
+        target: &mut Target<'_>,
     ) -> Result<(), PdfError> {
-        let operation = objects.operation();
-        let (mut charge, mut own) = (objects.memory(), Vec::new());
-        for place in self.carried.below(super::TOP) {
-            let field = self.carried.tree.field((objects, overlay), place)?;
-            if let Object::String(bytes) = lenient(objects, overlay.entry(objects, &field, b"T"))? {
-                let name = text(&bytes).into_bytes();
-                charge.take(length(&name), operation)?;
-                charge.reserve(&mut own, 1, operation)?;
-                own.push((place, tops.names.contains(&name), name));
+        let (all, tops) = (&target.known.names, &mut target.tops);
+        if all.is_empty() {
+            return Ok(());
+        }
+        limited(unbounded, |objects| {
+            let operation = objects.operation();
+            let (mut charge, mut own, mut path) =
+                (objects.memory(), Vec::<Top>::new(), Path::default());
+            self.each((objects, overlay), &mut |(place, parent), name, full| {
+                let top = parent == TOP;
+                // As under any name; that of a top-level field counts for none.
+                let under = path.step((place, parent), if top { Some(b"+") } else { name });
+                if top {
+                    let given = name.unwrap_or_default();
+                    charge.take(length(given), operation)?;
+                    charge.reserve(&mut own, 1, operation)?;
+                    own.push(Top {
+                        clashes: false,
+                        name: given.to_vec(),
+                        place,
+                        under: BTreeSet::new(),
+                    });
+                }
+                if let Some(field) = own.last_mut().filter(|_| name.is_some()) {
+                    field.clashes |= all.contains(full);
+                    let rest = under.get(1..).unwrap_or_default();
+                    if !top && !field.under.contains(rest) {
+                        charge.take(
+                            mapped::<Vec<u8>, ()>(1).saturating_add(length(rest)),
+                            operation,
+                        )?;
+                        let _new: bool = field.under.insert(rest.to_vec());
+                    }
+                }
+                Ok(())
+            })?;
+            for field in &own {
+                tops.add(&field.name, operation)?;
             }
-        }
-        for entry in &own {
-            tops.add(&entry.2, operation)?;
-        }
-        for (place, _, name) in own.into_iter().filter(|entry| entry.1) {
-            let free = tops.free(&name, operation)?;
-            let renamed = Object::String(text_string(&String::from_utf8_lossy(&free)));
-            self.held.take(
-                mapped::<u32, Object>(1).saturating_add(renamed.held()),
-                operation,
-            )?;
-            let _none = self.names.insert(place, renamed);
-        }
-        Ok(())
+            for field in own.into_iter().filter(|found| found.clashes) {
+                let free = tops.free(objects, &field.name, (all, &field.under))?;
+                let renamed = Object::String(text_string(&String::from_utf8_lossy(&free)));
+                self.held.take(
+                    mapped::<u32, Object>(1).saturating_add(renamed.held()),
+                    operation,
+                )?;
+                let _none = self.names.insert(field.place, renamed);
+            }
+            Ok(())
+        })
     }
 
     /// Numbers each object kept anew by `fresh`, one the import numbers from `base`.
@@ -219,7 +296,7 @@ impl Fit {
             taken.add(name, operation)?;
         }
         for name in clashes {
-            let free = taken.free(&name, operation)?;
+            let free = taken.free(objects, &name, (&BTreeSet::new(), &BTreeSet::new()))?;
             made.held.take(
                 mapped::<Vec<u8>, Vec<u8>>(1)
                     .saturating_add(length(&name))
@@ -299,13 +376,45 @@ impl Fit {
     }
 }
 
+/// What is given each field: its place and its parent's, its partial name and its full one.
+type Found<'each> = dyn FnMut((u32, u32), Option<&[u8]>, &[u8]) -> Result<(), PdfError> + 'each;
+
+/// The full name of each field of a tree, in its order (ISO 32000-2:2020, 12.7.4.2).
+#[derive(Default)]
+struct Path {
+    /// The places of the last field and its ancestors, and where the name of each ends in `name`.
+    above: Vec<(u32, usize)>,
+    /// The full name of the last.
+    name: Vec<u8>,
+}
+
+impl Path {
+    /// The full name of the field at `place`, of partial name `own` where it has one, under that at
+    /// `parent`, as [`Resolved::name`](crate::forms::Resolved::name) joins it.
+    fn step(&mut self, (place, parent): (u32, u32), own: Option<&[u8]>) -> &[u8] {
+        while self.above.last().is_some_and(|last| last.0 != parent) {
+            let _below = self.above.pop();
+        }
+        self.name
+            .truncate(self.above.last().map_or(0, |last| last.1));
+        if let Some(name) = own {
+            if !self.name.is_empty() {
+                self.name.push(b'.');
+            }
+            self.name.extend_from_slice(name);
+        }
+        self.above.push((place, self.name.len()));
+        &self.name
+    }
+}
+
 /// Names in use and the next to try for each that is not free.
 pub(crate) struct Taken<'doc> {
     /// What these take of the memory budget.
     charge: Charge<'doc>,
     /// The names.
     names: BTreeSet<Vec<u8>>,
-    /// The next number to try, by name.
+    /// The next number to try, by name, or by name and those under it.
     next: BTreeMap<Vec<u8>, u64>,
 }
 
@@ -326,26 +435,53 @@ impl<'doc> Taken<'doc> {
         Ok(())
     }
 
-    /// `name`, `+` and the lowest number from 1 that makes a name not in use, added.
+    /// `name`, `+` and the lowest number from 1 that makes a name neither in use nor in `all`, nor
+    /// with one of `under` after it in `all`, added.
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::BudgetExceeded`] past the memory budget.
-    fn free(&mut self, name: &[u8], operation: &'static str) -> Result<Vec<u8>, PdfError> {
-        let mut number = self.next.get(name).copied().unwrap_or(1);
+    /// [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::LimitExceeded`] out of work.
+    fn free(
+        &mut self,
+        objects: Objects<'_>,
+        name: &[u8],
+        (all, under): (&BTreeSet<Vec<u8>>, &BTreeSet<Vec<u8>>),
+    ) -> Result<Vec<u8>, PdfError> {
+        // 0xFF, which UTF-8 never holds, parts the names.
+        let mut family = name.to_vec();
+        for rest in under {
+            family.push(0xFF);
+            family.extend_from_slice(rest);
+        }
+        let next = |key: &[u8]| self.next.get(key).copied().unwrap_or(1);
+        // The numbers below the first are in use whatever is under the name.
+        let (mut used, mut number) = (next(name), next(name).max(next(&family)));
         let made = loop {
             let mut tried = name.to_vec();
             tried.extend_from_slice(format!("+{number}").as_bytes());
+            spend(objects, LOOKUP.saturating_add(length(&tried)))?;
+            let taken = self.names.contains(&tried) || all.contains(&tried);
+            let free = !taken && !clashes(objects, &tried, (all, under))?;
+            if (taken || free) && used == number {
+                used = used.saturating_add(1);
+            }
             number = number.saturating_add(1);
-            if !self.names.contains(&tried) {
+            if free {
                 break tried;
             }
         };
-        self.charge.take(
-            mapped::<Vec<u8>, u64>(1).saturating_add(length(name)),
-            operation,
-        )?;
-        let _old = self.next.insert(name.to_vec(), number);
+        let operation = objects.operation();
+        let following = [(name, used), (family.as_slice(), number)];
+        for (key, after) in following
+            .into_iter()
+            .take(if number == used { 1 } else { 2 })
+        {
+            self.charge.take(
+                mapped::<Vec<u8>, u64>(1).saturating_add(length(key)),
+                operation,
+            )?;
+            let _old = self.next.insert(key.to_vec(), after);
+        }
         self.add(&made, operation)?;
         Ok(made)
     }
@@ -386,7 +522,9 @@ pub(crate) struct Target<'doc> {
     pub fonts: Option<Taken<'doc>>,
     /// The form; none without one.
     pub form: Option<Object>,
-    /// The names of its top-level fields.
+    /// The full names of its fields, each with a partial name, and of those of the copies before.
+    pub known: Taken<'doc>,
+    /// The names of the top-level fields carried.
     pub tops: Taken<'doc>,
 }
 
@@ -412,7 +550,8 @@ impl<'doc> Target<'doc> {
             return Err(refused());
         };
         let found = overlay.entry(objects, &catalog, b"AcroForm")?;
-        let (mut named, mut tops) = (Taken::new(objects), Taken::new(objects));
+        let (mut named, mut known) = (Taken::new(objects), Taken::new(objects));
+        let mut path = Path::default();
         let form = matches!(found, Object::Dictionary(_)).then_some(found);
         if let Some(held) = form.as_ref() {
             if !allow_loss && !matches!(overlay.entry(objects, held, b"XFA")?, Object::Null) {
@@ -429,11 +568,12 @@ impl<'doc> Target<'doc> {
                         typed(bounded, reached)?;
                     }
                     named.name(reading, reached.field)?;
-                    if reached.parent.is_none()
-                        && let Object::String(bytes) =
-                            lenient(bounded, overlay.entry(bounded, reached.field, b"T"))?
-                    {
-                        tops.add(text(&bytes).as_bytes(), bounded.operation())?;
+                    let at = (count(reached.place), reached.parent.map_or(TOP, count));
+                    let name = partial(reading, reached.field)?;
+                    let full = path.step(at, name.as_deref());
+                    spend(bounded, length(full))?;
+                    if name.is_some() {
+                        known.add(full, bounded.operation())?;
                     }
                     Ok(())
                 })
@@ -443,7 +583,8 @@ impl<'doc> Target<'doc> {
             catalog: (root, catalog),
             fonts: Some(named),
             form,
-            tops,
+            known,
+            tops: Taken::new(objects),
         })
     }
 
@@ -499,6 +640,51 @@ impl<'doc> Target<'doc> {
         catalog.set(b"AcroForm", Some(Object::Reference(id)));
         Ok([(id, form), (root, catalog)])
     }
+}
+
+/// A top-level field kept, as it was.
+struct Top {
+    /// Whether it or a field under it has the full name of one of the target.
+    clashes: bool,
+    /// Its name; empty for none.
+    name: Vec<u8>,
+    /// Its place.
+    place: u32,
+    /// What the full name of each field under it has after its own.
+    under: BTreeSet<Vec<u8>>,
+}
+
+/// Whether `all` holds `name` with one of `under`, each from a period on, after it; in as many steps
+/// as the fewer of `under` and those of `all` under `name`.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] out of work.
+fn clashes(
+    objects: Objects<'_>,
+    name: &[u8],
+    (all, under): (&BTreeSet<Vec<u8>>, &BTreeSet<Vec<u8>>),
+) -> Result<bool, PdfError> {
+    let whole = |rest: &[u8]| [name, rest].concat();
+    let from = whole(b".");
+    let mut held = all
+        .range(from.clone()..)
+        .take_while(|found| found.starts_with(&from));
+    for rest in under {
+        let Some(found) = held.next() else {
+            break;
+        };
+        let tried = whole(rest);
+        spend(objects, LOOKUP.saturating_add(length(&tried)))?;
+        if all.contains(&tried)
+            || found
+                .get(name.len()..)
+                .is_some_and(|after| under.contains(after))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Gives `found` the name of each font a `Tf` of the default appearance `given` sets, and its place
@@ -570,4 +756,22 @@ pub(crate) fn listing(
             | Object::String(_) => Dictionary::new(),
         },
     )
+}
+
+/// The partial name of `field`, of the document of `objects` and `overlay`; none without one
+/// (ISO 32000-2:2020, 12.7.4.2).
+///
+/// # Errors
+///
+/// As [`lenient`]; reading, as [`Overlay::direct`].
+fn partial(
+    (objects, overlay): (Objects<'_>, &Overlay),
+    field: &Object,
+) -> Result<Option<Vec<u8>>, PdfError> {
+    let found = lenient(objects, overlay.entry(objects, field, b"T"))?;
+    Ok(if let Object::String(bytes) = found {
+        Some(text(&bytes).into_bytes())
+    } else {
+        None
+    })
 }

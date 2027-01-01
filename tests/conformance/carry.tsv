@@ -51,6 +51,16 @@ fields_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-source
 fields_file	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-source.pdf	pages=0	holds=FARVALUE	absent
 fields_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-source.pdf	pages=0	holds=LOOSEVALUE	absent
 fields_file	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-source.pdf	pages=0	holds=LOOSEVALUE	absent
+# 12.7.4.1: a field that a copied page lists is carried whatever its Kids, which keep only the copied pages' widgets
+fields_bytes	tests/corpus/forms/carry-merged.pdf	by=Pages	count=1	part=0	object=AcroForm/Fields/0/Kids	[]
+fields_file	tests/corpus/forms/carry-merged.pdf	by=Pages	count=1	part=0	object=AcroForm/Fields/0/Kids	[]
+fields_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-merged.pdf	pages=0,0	show=value	Both value=Two | Bare value=One | Both+1 value=Two | Bare+1 value=One
+fields_file	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-merged.pdf	pages=0,0	show=value	Both value=Two | Bare value=One | Both+1 value=Two | Bare+1 value=One
+# 12.7.4.1: a field's kid on no copied page that has Kids may hide a widget of one: refused, or left out
+fields_bytes	tests/corpus/forms/carry-nested.pdf	by=Pages	count=1	part=1	LossRefused
+fields_file	tests/corpus/forms/carry-nested.pdf	by=Pages	count=1	part=1	LossRefused
+fields_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-nested.pdf	pages=1	allow_loss	Name
+fields_file	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-nested.pdf	pages=1	allow_loss	Name
 # But every page copied carries every field
 fields_bytes	tests/corpus/forms/carry-source.pdf	by=Pages	count=3	part=0	show=value	Name value=Ada | Both value=Two | Group.one value=Shared | Group.two value=Shared | Far value=FARVALUE | Loose value=LOOSEVALUE | Stray value=STRAYVALUE | Sign value= | Act value= | Total value=0 | Sum value=7
 fields_file	tests/corpus/forms/carry-source.pdf	by=Pages	count=3	part=0	show=value	Name value=Ada | Both value=Two | Group.one value=Shared | Group.two value=Shared | Far value=FARVALUE | Loose value=LOOSEVALUE | Stray value=STRAYVALUE | Sign value= | Act value= | Total value=0 | Sum value=7
@@ -93,6 +103,14 @@ fields_bytes	tests/corpus/split/form-fields.pdf	from=tests/corpus/split/form-fie
 fields_file	tests/corpus/split/form-fields.pdf	from=tests/corpus/split/form-fields.pdf	from=tests/corpus/split/form-fields.pdf	show=value	Name value=Ada | Name+1 value=Ada | Name+2 value=Ada
 fields_bytes	tests/corpus/split/form-fields.pdf	from=itself	from=itself	Name | Name+1 | Name+2 | Name+1+1
 fields_file	tests/corpus/split/form-fields.pdf	from=itself	from=itself	Name | Name+1 | Name+2 | Name+1+1
+# 12.7.4.2: so does one where it or a field under it has the full name of a field of the target, whatever their tops:
+#   a's b that of a.b, and, were it a+1, of a+1.b; the b of a field without a T that of b; and the other way round
+fields_bytes	tests/corpus/forms/carry-dotted.pdf	from=tests/corpus/forms/carry-parted.pdf	pages=0	show=value	a.b value=Ann | a+1.b value=Bob | b value=Cid | a+2.b value=Dan
+fields_file	tests/corpus/forms/carry-dotted.pdf	from=tests/corpus/forms/carry-parted.pdf	pages=0	show=value	a.b value=Ann | a+1.b value=Bob | b value=Cid | a+2.b value=Dan
+fields_bytes	tests/corpus/forms/carry-dotted.pdf	from=tests/corpus/forms/carry-parted.pdf	pages=1	show=value	a.b value=Ann | a+1.b value=Bob | b value=Cid | +1.b value=Eve
+fields_file	tests/corpus/forms/carry-dotted.pdf	from=tests/corpus/forms/carry-parted.pdf	pages=1	show=value	a.b value=Ann | a+1.b value=Bob | b value=Cid | +1.b value=Eve
+fields_bytes	tests/corpus/forms/carry-parted.pdf	from=tests/corpus/forms/carry-dotted.pdf	show=value	a.b value=Dan | b value=Eve | a.b+1 value=Ann | a+1.b value=Bob | b+1 value=Cid
+fields_file	tests/corpus/forms/carry-parted.pdf	from=tests/corpus/forms/carry-dotted.pdf	show=value	a.b value=Dan | b value=Eve | a.b+1 value=Ann | a+1.b value=Bob | b+1 value=Cid
 # 12.7.4.1: a page listed again is as another insert of it: fields of its own, renamed, of that page's widgets only
 fields_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/split/form-fields.pdf	pages=0,0	show=value	Name value=Ada | Name+1 value=Ada
 fields_file	tests/corpus/insert/target.pdf	from=tests/corpus/split/form-fields.pdf	pages=0,0	show=value	Name value=Ada | Name+1 value=Ada

@@ -140,9 +140,10 @@ impl Carried {
         coded(&self.numbers, number).next().is_some()
     }
 
-    /// Keeps of `tree` the fields with a widget among `listed`, the numbers of its objects that the
-    /// pages kept list, sorted, each once, or, `whole`, every field, and their ancestors; a signed
-    /// one is refused, or with `allow_loss` left out (ISO 32000-2:2020, 12.7.4.1, 12.7.5.5).
+    /// Keeps of `tree` the fields that are or have a widget among `listed`, the numbers of its
+    /// objects that the pages kept list, sorted, each once, or, `whole`, every field, and their
+    /// ancestors; a signed one, or a field's kid not listed that has kids, which may hide a widget,
+    /// is refused, or with `allow_loss` left out (ISO 32000-2:2020, 12.7.4.1, 12.7.5.5).
     ///
     /// # Errors
     ///
@@ -156,20 +157,17 @@ impl Carried {
         let mut held = store.hold(0, operation)?;
         let mut charge = store.objects(operation).memory();
         let (mut places, mut widgets, mut signed) = (BTreeSet::new(), Vec::new(), false);
-        let all = if whole {
-            0..count(tree.widgets.len())
-        } else {
-            0..0
+        let all = |length: usize| 0..if whole { count(length) } else { 0 };
+        let on_pages = || {
+            let numbers = listed.iter().filter(|_| !whole);
+            numbers.flat_map(|&number| coded(&tree.entries, number))
         };
-        let on_pages = listed
-            .iter()
-            .filter(|_| !whole)
-            .flat_map(|&number| coded(&tree.entries, number))
-            .filter_map(|code| tree.widget(code));
-        for at in all.chain(on_pages) {
+        let mut deep = 0_u32;
+        for at in all(tree.widgets.len()).chain(on_pages().filter_map(|code| tree.widget(code))) {
             let Some(widget) = tree.widgets.get(index(at)) else {
                 continue;
             };
+            deep = deep.saturating_add(u32::from(widget.deep));
             if widget.signed || tree.is(widget.field, SIGNED) {
                 signed = true;
                 continue;
@@ -178,18 +176,18 @@ impl Carried {
             widgets.push(at);
             tree.climb(widget.field, (&mut places, &mut charge), operation)?;
         }
-        if whole {
-            for (node, place) in tree.nodes.iter().zip(0..) {
-                if node.marks & SIGNED != 0 {
-                    signed |= node.marks & TERMINAL != 0;
-                } else if node.marks & TERMINAL != 0 {
-                    tree.climb(place, (&mut places, &mut charge), operation)?;
-                } else {
-                    // Kept with a field under it.
-                }
+        // One not terminal is kept with a field under it.
+        for place in all(tree.nodes.len())
+            .chain(on_pages())
+            .filter(|&code| tree.is(code, TERMINAL))
+        {
+            if tree.is(place, SIGNED) {
+                signed = true;
+            } else {
+                tree.climb(place, (&mut places, &mut charge), operation)?;
             }
         }
-        if signed && !allow_loss {
+        if (signed || deep < tree.deep) && !allow_loss {
             return Err(PdfError::new(ErrorCode::LossRefused, operation));
         }
         widgets.sort_unstable();
@@ -432,6 +430,8 @@ impl Source {
 /// (ISO 32000-2:2020, 12.7.3, 12.7.4.1).
 #[derive(Debug)]
 pub(crate) struct Tree {
+    /// How many of the widgets have `Kids`.
+    deep: u32,
     /// Each object by number, a node by its place, a widget by its with [`WIDGET`], ascending.
     entries: Vec<(u32, u32)>,
     /// The form's `DA`, `DR` and `Q`, as written.
@@ -557,6 +557,7 @@ impl Tree {
         let Some(kids) = reached.kids else {
             self.held.reserve(&mut self.widgets, 1, operation)?;
             self.widgets.push(Widget {
+                deep: false,
                 field: place,
                 id: reached.id,
                 signed: false,
@@ -604,7 +605,12 @@ impl Tree {
                     number: 0,
                 }
             };
+            // `Kids` that cannot be read may hold some.
+            let below = readable(objects, overlay.entry(objects, &widget, b"Kids"))?;
+            let deep = !matches!(below, Some(Object::Null));
+            self.deep = self.deep.saturating_add(u32::from(deep));
             self.widgets.push(Widget {
+                deep,
                 field: place,
                 id,
                 signed: holds_signed(objects, overlay, widget, signature)?,
@@ -787,6 +793,7 @@ impl Tree {
     ) -> Result<Option<Self>, PdfError> {
         let operation = unbounded.operation();
         let mut tree = Self {
+            deep: 0,
             entries: Vec::new(),
             form: Dictionary::new(),
             held: store.hold(0, operation)?,
@@ -870,6 +877,8 @@ impl Tree {
 /// A field's widget.
 #[derive(Debug)]
 struct Widget {
+    /// Whether it is a kid with `Kids` of its own.
+    deep: bool,
     /// Its field's place.
     field: u32,
     /// Its object; number 0 for a kid that is no reference.

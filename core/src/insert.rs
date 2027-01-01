@@ -92,11 +92,14 @@ impl<'doc> Fields<'doc> {
             add(added, charge, (id, shared))?;
         }
         let (mut listed, mut order) = (Vec::new(), Vec::new());
-        let (mut first, mut later) = (None, Vec::new());
+        let (mut first, mut later) = (None, Vec::<Copy>::new());
         for carried in copies {
             let mut copy = Copy::new(carried, self.store, OPERATION)?;
             if let Some(form) = target.as_mut() {
-                copy.rename((from, &source), &mut form.tops)?;
+                if let Some(before) = later.last().or(first.as_ref()) {
+                    before.claim((from, &source), form)?;
+                }
+                copy.rename((from, &source), form)?;
             }
             if first.is_some() {
                 copy.renumber(import.base, &mut || fresh(next), OPERATION)?;

@@ -986,8 +986,9 @@ impl Document {
     /// (ISO 32000-2:2020, 7.7.3, 7.8.3, 12.3.2).
     ///
     /// Form fields come along as [`Document::split`] keeps them, drawn as in `from`; each further
-    /// mention of a page has its own. A top-level one named as one here gets `+` and the lowest
-    /// free number after its name (ISO 32000-2:2020, 12.7.4.2).
+    /// mention of a page has its own. A top-level one that has, or has a field under it that has,
+    /// the full name of one here gets `+` and the lowest free number after its name
+    /// (ISO 32000-2:2020, 12.7.4.2).
     ///
     /// What [`Document::split`] refuses to lose, fields where this document has an XFA form, and a
     /// link, `IRT` or `Popup` to a page not inserted or its annotation, fail with
@@ -1755,13 +1756,14 @@ impl Document {
     /// their inherited attributes made their own and their resources cut to those they use, under
     /// a page tree of its own, with the info dictionary, output intents and layers; links between
     /// its pages lead to them (ISO 32000-2:2020, 7.7.3, 7.8.3, 8.11.4, 12.3.2, 14.3.3, 14.11.5).
-    /// It keeps the form fields with a widget on its pages, with those widgets alone; one of all
-    /// pages keeps every field (ISO 32000-2:2020, 12.7).
+    /// It keeps the form fields that are on its pages or have a widget there, with those widgets
+    /// alone; one of all pages keeps every field (ISO 32000-2:2020, 12.7).
     ///
     /// Encryption, an XFA form, a structure tree, bookmarks, attachments, document scripts,
     /// threads, associated files, any other catalog entry a part neither keeps nor rewrites, a
-    /// signed field a part would keep, a link or a page's or annotation's `GoTo` action to a page
-    /// in another part, and an annotation's `IRT` or `Popup` to that page's annotation fail with
+    /// signed field a part would keep, a kid with kids of a field without fields under it that is
+    /// not on a part's pages, a link or a page's or annotation's `GoTo` action to a page in another
+    /// part, and an annotation's `IRT` or `Popup` to that page's annotation fail with
     /// [`ErrorCode::LossRefused`] unless `allow_loss`, which leaves them out, such an action giving
     /// way to its next one; such a link keeps its appearance. So does an open action other than a
     /// destination or a `GoTo` action without a next one; one to a page in another part is view

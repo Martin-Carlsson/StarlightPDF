@@ -209,10 +209,77 @@ def untyped() -> bytes:
     return doc.finish(f"/Fields [{refs(fields)}]", [box(200, 200)])
 
 
+def nested() -> bytes:
+    """Return Name and Deep, whose widgets are on the second of two pages.
+
+    Deep's one kid, on no page and without a T, has that widget as its kid (12.7.4.1).
+    """
+    objects = Objects()
+    doc = Form(objects, 2)
+    _, second = doc.pages
+    name = doc.on(second, widget(WIDE, f"{TX} /T (Name) /V (Ada)"))
+    deep, kid = objects.new(), objects.new()
+    below = doc.on(second, widget("20 100 180 140", f"/Parent {kid} 0 R"))
+    objects.put(deep, f"<< {TX} /T (Deep) /V (Low) /Kids [{kid} 0 R] >>")
+    objects.put(kid, f"<< /Parent {deep} 0 R /Kids [{below} 0 R] >>")
+    return doc.finish(f"/Fields [{refs([name, deep])}]", [box(200, 200)] * 2)
+
+
+def merged() -> bytes:
+    """Return fields that are widgets of the first of two pages, with Kids (12.7.4.1).
+
+    Both's Kids name a widget on the second page, those of Bare nothing.
+    """
+    objects = Objects()
+    doc = Form(objects, 2)
+    first, second = doc.pages
+    both = objects.new()
+    kid = doc.on(second, widget(WIDE, f"/Parent {both} 0 R"))
+    objects.put(both, widget(WIDE, f"{TX} /T (Both) /V (Two) /Kids [{kid} 0 R]"))
+    doc.annots[first].append(both)
+    bare = doc.on(first, widget("20 100 180 140", f"{TX} /T (Bare) /V (One) /Kids []"))
+    return doc.finish(f"/Fields [{refs([both, bare])}]", [box(200, 200)] * 2)
+
+
+def dotted() -> bytes:
+    """Return top-level fields a.b, a+1.b and b on a page of 200 by 200 (12.7.4.2)."""
+    objects = Objects()
+    doc = Form(objects, 1)
+    (page,) = doc.pages
+    fields = [
+        doc.on(page, widget(WIDE, f"{TX} /T ({name}) /V ({value})"))
+        for name, value in (("a.b", "Ann"), ("a+1.b", "Bob"), ("b", "Cid"))
+    ]
+    return doc.finish(f"/Fields [{refs(fields)}]", [box(200, 200)])
+
+
+def parted() -> bytes:
+    """Return a field b on each of two pages of 200 by 200 (12.7.4.2).
+
+    The first page's is under a, the second's under a field without a T.
+    """
+    objects = Objects()
+    doc = Form(objects, 2)
+    fields = []
+    for page, name, value in zip(
+        doc.pages, ("/T (a) ", ""), ("Dan", "Eve"), strict=True
+    ):
+        field = objects.new()
+        kid = doc.on(
+            page, widget(WIDE, f"{TX} /Parent {field} 0 R /T (b) /V ({value})")
+        )
+        fields.append(objects.put(field, f"<< {name}/Kids [{kid} 0 R] >>"))
+    return doc.finish(f"/Fields [{refs(fields)}]", [box(200, 200)] * 2)
+
+
 def files() -> dict[str, bytes]:
     """Return each file by its path under tests/corpus."""
     return {
+        "forms/carry-dotted.pdf": dotted(),
+        "forms/carry-merged.pdf": merged(),
+        "forms/carry-nested.pdf": nested(),
         "forms/carry-options.pdf": options(),
+        "forms/carry-parted.pdf": parted(),
         "forms/carry-signed-unplaced.pdf": unplaced(),
         "forms/carry-signed.pdf": signed(),
         "forms/carry-source.pdf": source(),
