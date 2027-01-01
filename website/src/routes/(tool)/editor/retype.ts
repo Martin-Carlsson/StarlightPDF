@@ -48,7 +48,7 @@ export async function readText(source: PdfSource, index: number): Promise<PageTe
         box: { height, width, x, y },
         text,
       }));
-      await refuseUnread(pdf);
+      await refuseUnread(pdf, page);
       return paragraphs.length === 0
         ? NO_TEXT
         : { paragraphs, spans: await Array.fromAsync(page.text({ readingOrder: true })), why: null };

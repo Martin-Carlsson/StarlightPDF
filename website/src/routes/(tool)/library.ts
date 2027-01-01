@@ -76,15 +76,29 @@ export async function outcomeOf<T>(promise: Promise<T>): Promise<{ value: T } | 
   }
 }
 
-/** The library's warning of text that it leaves out on a page on which it redacts nothing (ISO 32000-2:2020, 9.6.4). */
+/** The library's warning of a font whose text it leaves out, on a page on which it then redacts nothing (ISO 32000-2:2020, 9.6.4). */
 export const WIDTHLESS = "a Type 3 font has no Widths";
-/** The library's warnings of text that it leaves out (ISO 32000-2:2020, 9.6.4 and 9.7.4.3), with which it edits none of the page's. */
+/**
+ * The library's warnings of text that it leaves out (ISO 32000-2:2020, 9.6.4 and 9.7.4.3), with which it edits none of
+ * the page's; for `WIDTHLESS` ask `showsWidthless` too.
+ */
 export const UNREAD: ReadonlySet<string> = new Set([WIDTHLESS, "vertical writing is not read"]);
 
-/** Throws if what was read of `pdf` has text that is `UNREAD`. */
-export async function refuseUnread(pdf: Document): Promise<void> {
-  for await (const { message } of pdf.warnings()) {
-    if (UNREAD.has(message)) {
+/** Whether `page`, of which the library warned `WIDTHLESS`, shows text in such a font: selecting one warns too. */
+export async function showsWidthless(page: Page): Promise<boolean> {
+  try {
+    // Asks for no change, so it makes none; such text fails it before it finds no character to edit.
+    await page.editText();
+    return false;
+  } catch (error) {
+    return !(await failedWith(error, "InvalidArgument"));
+  }
+}
+
+/** Throws if `page`, all that was read of `pdf`, has text that is `UNREAD`. */
+export async function refuseUnread(pdf: Document, page: Page): Promise<void> {
+  for (const { message } of await Array.fromAsync(pdf.warnings())) {
+    if (UNREAD.has(message) && (message !== WIDTHLESS || (await showsWidthless(page)))) {
       throw new Error(`${UNSUPPORTED} (${message})`);
     }
   }

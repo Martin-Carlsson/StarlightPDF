@@ -1,7 +1,7 @@
 // That Find never says that text is gone, or not there, when it is not known to be.
 import assert from "node:assert/strict";
 import { it } from "node:test";
-import { add, FIND, FOUND, find, type Line, pdfOf, WORDS } from "./text-pdf.mts";
+import { add, FIND, FOUND, find, type Line, pdfOf, WORDS, wordsIn } from "./text-pdf.mts";
 import { corpus, inTray, LIMIT, onTool, type ToolPage } from "./tool.mts";
 
 const NONE = "No matches";
@@ -174,6 +174,26 @@ const pdf = await Document.open(await Source.fromBytes(new Uint8Array([${bytes}]
 ${WORDS}`);
     assert.deepEqual(left, [["a"], ["a", "secret"]]);
     assert.equal(await page.settled(`(${TOAST} + ${HINTS}.join()).includes("mixed.pdf, page 2")`, true), true);
+  });
+});
+
+it("a page that only selects a Type 3 font without widths has no text missing, and its match goes", {
+  timeout: LIMIT,
+}, async () => {
+  await onTool(async (page) => {
+    await add(page, {
+      "selects.pdf": [
+        [
+          ["a secret", 50, 300],
+          ["!", 50, 200],
+        ],
+      ],
+    });
+    assert.equal(...(await find(page, "secret", ONE)));
+    assert.equal(await page.settled(`${HINTS}.some((hint) => hint.includes("selects.pdf"))`, false), false);
+    await redact(page, "1 match");
+    assert.equal(await page.settled(FOUND, NONE), NONE);
+    assert.deepEqual(await wordsIn(page, "selects.pdf"), [["a"]]);
   });
 });
 

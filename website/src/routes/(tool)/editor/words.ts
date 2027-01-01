@@ -67,7 +67,7 @@ export async function readWords(source: PdfSource, index: number): Promise<PageW
     try {
       const page = await pdf.page({ index });
       const words = await Array.fromAsync(page.blocks({ unit: "Word" }));
-      await refuseUnread(pdf);
+      await refuseUnread(pdf, page);
       return words.length === 0
         ? NO_WORDS
         : { why: null, words: turned(words, await Array.fromAsync(page.blocks({ unit: "Character" }))) };

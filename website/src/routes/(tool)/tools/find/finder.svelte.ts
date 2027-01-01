@@ -1,11 +1,11 @@
 // What is found in the files, and the text of their pages, which is read once and only when it is wanted. A page of a
 // PDF never changes, so what is found stays right as pages move, turn, go and come back.
-import type { Document } from "starlightpdf";
+import type { Document, Page } from "starlightpdf";
 import { desk } from "../../desk/desk.svelte.ts";
 import type { DeskFile, PageRef } from "../../desk/file.ts";
 import { openSource, type PdfSource } from "../../desk/source.ts";
 import type { Job } from "../../job.svelte.ts";
-import { plainly, UNREAD, WIDTHLESS } from "../../library.ts";
+import { plainly, showsWidthless, UNREAD, WIDTHLESS } from "../../library.ts";
 import { hasGaps, type Match, matchesOf, type PageText, textOf, wantedBy } from "./text.ts";
 
 /** In milliseconds: how often what is found shows while pages are read. */
@@ -15,19 +15,21 @@ const SHOWN = 250;
 const HARMLESS = /, 9\.(?:6|7\.[1-4]|8)(?!\d)|BT within|ET without|too many operands/u;
 const UNTOLD = "a font does not tell what its characters are";
 
-/** What the library left out of the text of the page `index`, which it has just read; null if nothing. */
-async function lostOf(pdf: Document, index: number, dropped: number): Promise<string | null> {
+/** What the library left out of the text of `page`, at `index`, which it has just read; null if nothing. */
+async function lostOf(pdf: Document, page: Page, index: number, dropped: number): Promise<string | null> {
   const warnings = await Array.fromAsync(pdf.warnings());
+  // Past its limit it does not tell.
+  const untold = (await pdf.droppedWarnings()) > dropped;
   const lost = warnings
     .filter(
-      ({ clause, message, page }) => page === index && (UNREAD.has(message) || !HARMLESS.test(`${clause} ${message}`)),
+      ({ clause, message, page: at }) =>
+        at === index && (UNREAD.has(message) || !HARMLESS.test(`${clause} ${message}`)),
     )
     .map(({ message }) => message);
-  if (lost.includes(WIDTHLESS)) {
+  if (lost.includes(WIDTHLESS) && (await showsWidthless(page))) {
     return WIDTHLESS;
   }
-  // Past its limit it does not tell.
-  return lost[0] ?? ((await pdf.droppedWarnings()) > dropped ? "it has more problems than are listed" : null);
+  return lost.find((message) => message !== WIDTHLESS) ?? (untold ? "it has more problems than are listed" : null);
 }
 
 /** The text of each page of a PDF read, by its index; if it cannot be read, why. */
@@ -193,7 +195,7 @@ class Finder {
         const dropped = await pdf.droppedWarnings();
         const text = await pdf
           .page({ index })
-          .then(async (page) => textOf(page, async () => lostOf(pdf, index, dropped)))
+          .then(async (page) => textOf(page, async () => lostOf(pdf, page, index, dropped)))
           .catch(plainly);
         texts.set(index, text);
         if (performance.now() - shown > SHOWN) {

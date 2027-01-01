@@ -48,7 +48,7 @@ function lineOf([text, x, y, angle = 0, size = 10]: Line): string {
   const [cos, sin] = [Math.cos((angle * Math.PI) / 180), Math.sin((angle * Math.PI) / 180)].map((one) =>
     one.toFixed(6),
   );
-  return `BT /${font ?? "F"} ${size} Tf ${cos} ${sin} ${-Number(sin)} ${cos} ${x} ${y} Tm ${shown} Tj ET`;
+  return `BT /${font ?? "F"} ${size} Tf ${cos} ${sin} ${-Number(sin)} ${cos} ${x} ${y} Tm ${shown === "<>" ? "" : `${shown} Tj `}ET`;
 }
 
 /**
@@ -56,6 +56,7 @@ function lineOf([text, x, y, angle = 0, size = 10]: Line): string {
  * the font H, after `^` codes of two bytes in one that does not tell what they read as, after `&` codes in one whose
  * predefined CMap the library does not have (9.7.5.2), after `%` codes of ASCII in two bytes. The DW2 of these three is
  * malformed: one number, not two (9.7.4.3). After `!` codes are in a Type 3 font without Widths (9.6.4), which has 41.
+ * With nothing after its first character a line only selects its font.
  */
 function pdfOf(pages: readonly (readonly Line[] | Sheet)[], entries = ""): string {
   const first = 13;
@@ -117,6 +118,14 @@ input.files = files.files;
 input.dispatchEvent(new Event("change", { bubbles: true }));`);
 }
 
+/** `WORDS` of the file `name` on the desk, not opened strictly, as that refuses a font without Widths. */
+async function wordsIn(page: ToolPage, name: string): Promise<unknown> {
+  const bytes = (await page.download(`Download ${name}`)).join(",");
+  return await page.run(`const { Document, Source } = globalThis.starlightpdf;
+const pdf = await Document.open(await Source.fromBytes(new Uint8Array([${bytes}])));
+${WORDS}`);
+}
+
 /** Opens Find and looks for `text`; gives what it says, which is waited for, and `told`. */
 async function find(page: ToolPage, text: string, told: string): Promise<[found: unknown, told: string]> {
   if ((await page.run(`return ${FOUND};`)) === null) {
@@ -126,4 +135,4 @@ async function find(page: ToolPage, text: string, told: string): Promise<[found:
   return [await page.settled(FOUND, told), told];
 }
 
-export { add, FIND, FOUND, find, type Line, pdfOf, WORDS };
+export { add, FIND, FOUND, find, type Line, pdfOf, WORDS, wordsIn };

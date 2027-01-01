@@ -2,7 +2,7 @@
 // annotations a file has already.
 import assert from "node:assert/strict";
 import { it } from "node:test";
-import { add, type Line } from "./text-pdf.mts";
+import { add, type Line, wordsIn } from "./text-pdf.mts";
 import { corpus, fileName, LIMIT, onTool, type Point, pageOf, raw, type ToolPage } from "./tool.mts";
 
 type Tool = "Draw" | "Edit text" | "Hand" | "Highlight" | "Link" | "Note" | "Redact" | "Rotate right" | "Text" | "Undo";
@@ -682,6 +682,37 @@ it("says that the text of a page with vertical text, or in a Type 3 font without
       await page.click("Close");
       await page.run('await until("the files", () => !document.querySelector("[role=dialog]"));');
     }
+  });
+});
+
+it("edits and marks the text of a page that only selects a Type 3 font without widths", {
+  timeout: LIMIT,
+}, async () => {
+  await onTool(async (page) => {
+    await add(page, {
+      "letter.pdf": [
+        [
+          ["alpha", 50, 300],
+          ["!", 50, 200],
+          ["beta", 50, 150],
+        ],
+      ],
+    });
+    await page.run(`await until("the page", () => ${pageOf("letter.pdf", 1)});`);
+    await page.doubleClick(pageOf("letter.pdf", 1));
+    await page.shown(1);
+    await use(page, "Highlight");
+    await page.click("Mark a word");
+    const marked = ["Page 1, highlight 1 beta"];
+    assert.deepEqual(await page.settled(ROWS, marked), marked);
+    await use(page, "Edit text");
+    const alpha = 'document.querySelector("svg[role=group] [data-paragraph]")';
+    await page.run(`await until("the text", () => ${alpha});`);
+    await page.sweep(alpha, { x: 0.5, y: 0.5 }, { x: 0.5, y: 0.5 });
+    await page.run(`await until("its text", () => ${TEXTS}.some(({ value }) => value === "alpha"));`);
+    await page.fill("Text", "gamma");
+    await apply(page);
+    assert.deepEqual(await wordsIn(page, "letter.pdf"), [["beta", "gamma"]]);
   });
 });
 
