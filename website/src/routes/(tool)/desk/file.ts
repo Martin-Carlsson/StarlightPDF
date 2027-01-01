@@ -157,8 +157,8 @@ export function sizeOf({ index, paper, source, turns }: PageRef): Size {
 
 /**
  * The one PDF whose pages `file` has, all of them in their order, if so: then the file is that PDF, changed, and keeps
- * its bookmarks, form fields, password and the like. Else it is rebuilt of its pages, without them; so is a file with
- * the pages of another alone, as it keeps its own information.
+ * its bookmarks, password and the like. Else it is rebuilt of its pages, without them; so is a file with the pages of
+ * another alone, as it keeps its own information.
  */
 export function pristine({ origin, pages }: DeskFile): PdfSource | null {
   const source = pages[0]?.source;

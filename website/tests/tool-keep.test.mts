@@ -752,6 +752,36 @@ it("that the last changes are not remembered is told until they are", { timeout:
   });
 });
 
+it("a form with no field that can be filled is told from none, also as an earlier version kept it", {
+  timeout: LIMIT,
+}, async () => {
+  const kinds = (await readFile(corpus("forms", "kinds.pdf"))).join(",");
+  const key = '[...document.querySelectorAll(".console button")].find((one) => nameOf(one) === "Fill form")';
+  const tip = `[...document.querySelectorAll("[role=tooltip]")].find((one) => one.checkVisibility())?.textContent.trim()`;
+  const why = "Only fields that cannot be filled here yet";
+  await onTool(async (page) => {
+    // Left are its push button and its signature field, which is not signed.
+    await page.give(
+      "unfillable.pdf",
+      `const pdf = await Document.open(await Source.fromBytes(new Uint8Array([${kinds}])));
+for (const field of await Array.fromAsync(pdf.fields())) {
+  if (!["Button", "Signature"].includes((await field.info()).kind)) {
+    await field.delete();
+  }
+}`,
+    );
+    await kept(page, "unfillable.pdf");
+    await saved(page);
+    await page.hover(key);
+    assert.equal(await page.settled(tip, why), why);
+    await rewrite(page, 'delete source.formed; source.loses = ["form fields"];');
+    await page.reload();
+    await kept(page, "unfillable.pdf");
+    await page.hover(key);
+    assert.equal(await page.settled(tip, why), why);
+  });
+});
+
 it("a file kept when no tick box could be filled is asked about again, once", { timeout: LIMIT }, async () => {
   const files = [
     [corpus("forms", "buttons.pdf"), "buttons.pdf", true],

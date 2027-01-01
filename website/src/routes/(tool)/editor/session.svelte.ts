@@ -27,7 +27,7 @@ import {
   type TextLook,
   thinned,
 } from "./edits.ts";
-import { lostForm, plain, readFields, refusalOf, type SourceField } from "./fields.ts";
+import { plain, readFields, refusalOf, type SourceField, shutForm } from "./fields.ts";
 import {
   fitted,
   LEAST_CROP,
@@ -452,8 +452,8 @@ export class Session {
     const source = file && pristine(file);
     return source
       ? (this.#forms.get(source)?.why ?? null)
-      : file && lostForm(file)
-        ? "Its pages have changed, so its form is lost."
+      : file && shutForm(file)
+        ? "Its pages have changed, so its form cannot be filled here."
         : null;
   });
   /** Whether some annotations of the page shown cannot be, as they cannot be read. */

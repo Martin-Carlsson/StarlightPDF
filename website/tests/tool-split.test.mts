@@ -330,7 +330,7 @@ it("each part keeps the information dictionary", { timeout: LIMIT }, async () =>
   });
 });
 
-it("parts lose the bookmarks of other pages, form fields and the password, as their trays say", {
+it("parts lose the bookmarks of other pages and the password, as their trays say, and keep form fields", {
   timeout: LIMIT,
 }, async () => {
   await onTool(async (page) => {
@@ -343,10 +343,14 @@ it("parts lose the bookmarks of other pages, form fields and the password, as th
     );
     await page.click("Split");
     await page.click("Split now");
-    // Two pages and four.
-    assert.equal(await page.settled(LOSES, 6), 6);
+    // Those of read.pdf.
+    assert.equal(await page.settled(LOSES, 4), 4);
+    // Its field is on page 1 (tests/conformance/fields.tsv).
+    const fields = `const infos = await Promise.all((await Array.fromAsync(pdf.fields())).map((found) => found.info()));
+return infos.map(({ name, value }) => [name, value]);`;
+    assert.deepEqual(await page.read("form-fields-1.pdf", fields), [["Name", "Ada"]]);
     // ISO 32000-2:2020, 7.7.2.
-    assert.equal(String(await page.read("form-fields-1.pdf", CATALOG)).includes("/AcroForm"), false);
+    assert.equal(String(await page.read("form-fields-2.pdf", CATALOG)).includes("/AcroForm"), false);
     // Page 2 is the target of the first bookmark, page 1 that of the one in it; the last leads to a URI
     // (tests/conformance/bookmarks.tsv).
     const titles = `const infos = await Promise.all((await Array.fromAsync(pdf.bookmarks())).map((found) => found.info()));

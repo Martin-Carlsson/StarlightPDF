@@ -424,7 +424,7 @@ prototype.info = async function () {
   });
 });
 
-it("a page cannot go while what is filled in would go with it, and says so once the form is lost", {
+it("a page cannot go while what is filled in would go with it, and says so once the form cannot be filled", {
   timeout: LIMIT,
 }, async () => {
   await onTool(async (page) => {
@@ -436,8 +436,8 @@ it("a page cannot go while what is filled in would go with it, and says so once 
     assert.equal(await page.settled(off, null), null);
     await page.click("Delete page");
     const empty = '[...document.querySelectorAll("[role=dialog] .empty")].map((found) => found.textContent).join()';
-    const lost = "Its pages have changed, so its form is lost.,None yet.";
-    assert.equal(await page.settled(empty, lost), lost);
+    const shut = "Its pages have changed, so its form cannot be filled here.,None yet.";
+    assert.equal(await page.settled(empty, shut), shut);
   });
 });
 

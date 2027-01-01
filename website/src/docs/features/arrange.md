@@ -92,8 +92,8 @@ backwards.insert_pages(second, pages=[4, 3, 2, 1, 0])
 
 A document can insert its own pages. A page listed twice is copied twice. It keeps its encryption, bookmarks,
 attachments, scripts and actions, and the copies use its layers, so these need no `allow_loss`. The rest still needs
-it: form fields, even when the copied pages have none, structure, threads, any other catalog entry, and links to
-pages not copied.
+it: an XFA form, signed fields on the copied pages, structure, threads, any other catalog entry, and links to pages
+not copied.
 
 ```rust
 let mut copy = InsertPagesOptions::default();
@@ -200,8 +200,7 @@ sys.stdout.write(f"{sheets.page_count} sheets\n")  # 3
 
 ### Accept losses
 
-Content the target cannot keep, such as bookmarks or form fields, fails `LossRefused`. Set `allow_loss` to leave it
-out instead.
+Content the target cannot keep, such as bookmarks, fails `LossRefused`. Set `allow_loss` to leave it out instead.
 
 ```rust
 file.file = "bookmarked.pdf".into();
@@ -250,14 +249,16 @@ def insert_pages(
 | `allow_loss` | boolean      | `false`             | Leave out what this document cannot keep instead of failing.                         |
 
 Each page comes with its content, boxes, rotation and the resources it uses. Links between inserted pages lead to
-them. The source is read as it is now: changing or closing it later changes nothing here.
+them. Form fields on inserted pages come along; a top-level one whose name is taken here gains `+1`, or the next free
+number. The source is read as it is now: changing or closing it later changes nothing here.
 
 Fails with `InvalidArgument` for a page or `index` past the last. Fails with `LossRefused`, unless `allow_loss`, for
-an encrypted source, for what the source holds outside its pages (bookmarks, form fields, a structure tree,
-attachments, scripts and the like), and for a link, `IRT` or `Popup` to a page or annotation not inserted. When the
-source is this document, its encryption, bookmarks, actions, open action, attachments and scripts do not fail, as it
-keeps them; the rest does, form fields even when the pages inserted hold none, and so does such a link. The copies
-use the document's layers, so they show and hide as the originals. A failure changes nothing.
+an encrypted source, for what the source holds outside its pages (bookmarks, an XFA form, a structure tree,
+attachments, scripts and the like), for a signed field on an inserted page, for form fields where this document has an
+XFA form, and for a link, `IRT` or `Popup` to a page or annotation not inserted. With `allow_loss` the other fields
+still come along. When the source is this document, its encryption, bookmarks, actions, open action, attachments and
+scripts do not fail, as it keeps them; the rest does, and so does such a link. The copies use the document's layers, so
+they show and hide as the originals. A failure changes nothing.
 
 ### `Document.split`
 
@@ -288,13 +289,14 @@ def split(
 | `allow_loss` | boolean                                    | `false` | Leave out what a part cannot keep instead of failing.                                 |
 
 A part holds only its pages, under a page tree of its own, with their inherited attributes and the resources they
-use, plus the document's info dictionary, output intents and layers. Links between its pages lead to them. A part
-is never encrypted and is unsaved until you save it.
+use, the form fields on them, and the document's info dictionary, output intents and layers. Links between its pages
+lead to them. A part is never encrypted and is unsaved until you save it.
 
 Fails with `InvalidArgument` for a `count` of 0 under `Pages`, or `starts` empty, not ascending or past the last page
-under `Ranges`. Fails with `LossRefused`, unless `allow_loss`, for encryption, form fields, bookmarks, a structure
-tree, attachments, scripts, threads and other document-level content, and for a link or `GoTo` action to a page in
-another part. With `allow_loss` these are left out; such a link keeps its appearance.
+under `Ranges`. Fails with `LossRefused`, unless `allow_loss`, for encryption, an XFA form, bookmarks, a structure
+tree, attachments, scripts, threads and other document-level content, for a signed field on a part's page, and for a
+link or `GoTo` action to a page in another part. With `allow_loss` these are left out, other fields kept; such a link or
+signed field keeps its appearance.
 
 ### `Documents`
 
