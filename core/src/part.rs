@@ -7,8 +7,7 @@ use core::fmt::{self, Debug, Formatter};
 use core::{iter, mem};
 use std::sync::{Mutex, PoisonError};
 
-use crate::carry::{Carried, Source};
-use crate::forms::Fault;
+use crate::carry::{Carried, Source, readable};
 use crate::input;
 use crate::limits::reserved;
 use crate::object_stream::Sequences;
@@ -1262,9 +1261,7 @@ impl Part {
         if let Some(source) = form {
             let run = self.first..self.end;
             let flags = (run == (0..self.pages.count), allow_loss);
-            let kept = source
-                .carried(&self.store, iter::once(run), flags, OPERATION)
-                .map_err(|error| Fault::from(error).refused(allow_loss))?;
+            let kept = source.carried(&self.store, iter::once(run), flags, OPERATION)?;
             self.form = Some(Arc::new(kept));
         }
         let (mut keys, mut seen) = (Vec::new(), BTreeSet::new());
@@ -1472,7 +1469,7 @@ impl View for Part {
             return Ok(None);
         };
         let Some(at) = self.position(number) else {
-            clean(self, rebuilding, &mut read)?;
+            clean(self, rebuilding, &mut read, self.keeps(number))?;
             if parent.is_some() {
                 read.set(b"Parent", parent);
             }
@@ -1496,7 +1493,7 @@ impl View for Part {
             .map(Object::Reference)
             .or_else(|| page.get(b"Resources"))
             .filter(|value| target(value).is_some_and(|id| self.pages.tag(id.number) >= NODE));
-        clean(self, rebuilding, &mut page)?;
+        clean(self, rebuilding, &mut page, false)?;
         if shared.is_some() {
             page.set(b"Resources", shared);
         }
@@ -1727,7 +1724,8 @@ pub(crate) fn carried(
 /// `IRT` or `Popup` to their annotations; one to a reference to a widget is one to the widget.
 ///
 /// A `GoTo` action to a page outside it is its next action, or null without one
-/// (ISO 32000-2:2020, 12.5.6.2, 12.6.2, 12.6.4.2).
+/// (ISO 32000-2:2020, 12.5.6.2, 12.6.2, 12.6.4.2). Where `formed`, `object` is of a form, and a link
+/// or action that cannot be read stays.
 ///
 /// # Errors
 ///
@@ -1736,8 +1734,13 @@ pub(crate) fn clean(
     links: &dyn Links,
     objects: Objects<'_>,
     object: &mut Object,
+    formed: bool,
 ) -> Result<(), PdfError> {
-    if matches!(*object, Object::Dictionary(_)) && astray_goto(links, objects, object)? {
+    let spared = |read: Result<bool, PdfError>| match read {
+        found if formed => readable(objects, found).map(|done| done.unwrap_or(false)),
+        found => found,
+    };
+    if matches!(*object, Object::Dictionary(_)) && spared(astray_goto(links, objects, object))? {
         // An action is a dictionary (Table 166, 194): of several next, the first, the
         // rest lost as allowed.
         let next = match mem::replace(object, Object::Null).take(b"Next") {
@@ -1745,14 +1748,14 @@ pub(crate) fn clean(
             other => other,
         };
         *object = next.unwrap_or(Object::Null);
-        return clean(links, objects, object);
+        return clean(links, objects, object, formed);
     }
     if let Object::Dictionary(ref entries) | Object::Stream(ref entries, _) = *object
         && entries
             .iter()
             .any(|entry| matches!(entry.0.as_slice(), b"A" | b"D" | b"Dest" | b"Subtype"))
     {
-        link(links, objects, object)?;
+        let _linked: bool = spared(link(links, objects, object).map(|()| true))?;
     }
     match *object {
         Object::Reference(given) => {
@@ -1765,12 +1768,12 @@ pub(crate) fn clean(
         }
         Object::Array(ref mut items) => {
             for item in items {
-                clean(links, objects, item)?;
+                clean(links, objects, item, formed)?;
             }
         }
         Object::Dictionary(ref mut entries) | Object::Stream(ref mut entries, _) => {
             for entry in entries {
-                clean(links, objects, &mut entry.1)?;
+                clean(links, objects, &mut entry.1, formed)?;
             }
         }
         Object::Boolean(_)
@@ -2022,6 +2025,16 @@ pub(crate) fn link(
     objects: Objects<'_>,
     object: &mut Object,
 ) -> Result<(), PdfError> {
+    if is_widget(object) {
+        object.set(b"Parent", None);
+    }
+    if foreign(links, object, b"IRT") {
+        object.set(b"IRT", None);
+        object.set(b"RT", None);
+    }
+    if foreign(links, object, b"Popup") {
+        object.set(b"Popup", None);
+    }
     if let Some(destination) = goto(objects, links.source(), object)?
         && let Some((explicit, false)) = aim(links, objects, destination)?
     {
@@ -2037,16 +2050,6 @@ pub(crate) fn link(
         && let Some((explicit, _)) = aim(links, objects, destination)?
     {
         object.set(b"Dest", Some(explicit));
-    }
-    if is_widget(object) {
-        object.set(b"Parent", None);
-    }
-    if foreign(links, object, b"IRT") {
-        object.set(b"IRT", None);
-        object.set(b"RT", None);
-    }
-    if foreign(links, object, b"Popup") {
-        object.set(b"Popup", None);
     }
     Ok(())
 }
@@ -2176,7 +2179,7 @@ const fn reference(number: u32) -> Object {
 /// neither keeps nor rewrites (ISO 32000-2:2020, 7.6, 7.7.2, 7.7.4, 12.3.3, 12.4.3, 12.6.2, 12.6.3,
 /// 12.7, 14.7, 14.13). When `copies`, pages copied within that document, which keeps them, not its
 /// encryption, bookmarks, document actions, open action, or embedded file and JavaScript name
-/// trees.
+/// trees. Else gives whether its form lists fields.
 ///
 /// # Errors
 ///
@@ -2185,7 +2188,7 @@ pub(crate) fn refuse(
     objects: Objects<'_>,
     overlay: &Overlay,
     (part, copies, fields): (bool, bool, bool),
-) -> Result<(), PdfError> {
+) -> Result<bool, PdfError> {
     let held = |object: &Object, key: &[u8]| {
         overlay
             .entry(objects, object, key)
@@ -2195,6 +2198,7 @@ pub(crate) fn refuse(
         return Err(objects.malformed());
     };
     let mut lost = objects.security().is_some() && !part && !copies;
+    let mut formed = false;
     for (key, value) in catalog {
         if copies && matches!(key.as_slice(), b"AA" | b"OpenAction" | b"Outlines") {
             continue;
@@ -2219,6 +2223,7 @@ pub(crate) fn refuse(
                     overlay.entry(objects, &form, b"Fields")?,
                     Object::Array(items) if !items.is_empty()
                 );
+                formed = filled;
                 // Beside fields, an XFA form that cannot be read is lost too.
                 filled && !fields
                     || held(&form, b"XFA")
@@ -2253,7 +2258,7 @@ pub(crate) fn refuse(
     if lost {
         return Err(PdfError::new(ErrorCode::LossRefused, objects.operation()));
     }
-    Ok(())
+    Ok(formed)
 }
 
 /// Fails with [`ErrorCode::LossRefused`] when a `GoTo` action of `page` or a link or `GoTo`

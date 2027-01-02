@@ -1984,16 +1984,6 @@ fn options(
     Ok(())
 }
 
-/// `error`, met once the fields that pages keep were read; where they are not to be lost, `refused`,
-/// [`ErrorCode::LossRefused`] for memory that they ran out of.
-pub(crate) fn outgrown(error: PdfError, refused: bool) -> PdfError {
-    if refused && error.code == ErrorCode::BudgetExceeded {
-        PdfError::new(ErrorCode::LossRefused, error.operation)
-    } else {
-        error
-    }
-}
-
 /// The value `value` of a choice field of `flags` and the `Opt` `choices`, as [`Picked`].
 ///
 /// Each line of a multi-select list's value, else the value, must be an export value of `Opt`,
@@ -2072,7 +2062,7 @@ fn read(objects: Objects<'_>, overlay: &Overlay, store: &Arc<Store>) -> Result<F
     let listed = kept(objects, overlay);
     let (mut nodes, mut terminals, mut held) = (Vec::new(), Vec::new(), store.hold(0, operation)?);
     let form = acro_form(objects, overlay)?;
-    walk((objects, overlay), &form, false, &mut |reached| {
+    let mut each = |reached: &Reached<'_>| {
         held.reserve(&mut nodes, 1, operation)?;
         nodes.push((reached.id, reached.parent));
         if reached.terminal && reached.kind.is_some() {
@@ -2082,8 +2072,8 @@ fn read(objects: Objects<'_>, overlay: &Overlay, store: &Arc<Store>) -> Result<F
         } else {
             typed(objects, reached)
         }
-    })
-    .map_err(Fault::error)?;
+    };
+    walk((objects, overlay), &form, false, &mut each, &mut |_| Ok(())).map_err(Fault::error)?;
     Ok(Form {
         kept: listed,
         nodes: (nodes, held),
@@ -2394,7 +2384,8 @@ pub(crate) fn value(
 }
 
 /// Gives `each` the fields of the document of `objects` and `overlay` whose form is `form`, each
-/// once, in tree order.
+/// once, in tree order, and `passed` what it passes over for one: what is no reference, or refers
+/// to no dictionary.
 ///
 /// From the form's `Fields`, a field is terminal when none of its `Kids` has a `T`. A field reached
 /// again is left out and records a deviation, unless `quiet` and not strict (ISO 32000-2:2020,
@@ -2402,12 +2393,13 @@ pub(crate) fn value(
 ///
 /// # Errors
 ///
-/// [`ErrorCode::Malformed`] for such a field under strict or a damaged object, [`ErrorCode::LimitExceeded`] for nesting past the depth limit, past a limit or out of work; as `each`; reading, [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Unsupported`], [`ErrorCode::StaleHandle`].
+/// [`ErrorCode::Malformed`] for such a field under strict or a damaged object, [`ErrorCode::LimitExceeded`] for nesting past the depth limit, past a limit or out of work; as `each` and `passed`; reading, [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Unsupported`], [`ErrorCode::StaleHandle`].
 pub(crate) fn walk(
     (objects, overlay): (Objects<'_>, &Overlay),
     form: &Object,
     quiet: bool,
     each: &mut dyn FnMut(&Reached<'_>) -> Result<(), PdfError>,
+    passed: &mut dyn FnMut(&Object) -> Result<(), PdfError>,
 ) -> Result<(), Fault> {
     let operation = objects.operation();
     let top = if let Object::Array(items) = overlay.entry(objects, form, b"Fields")? {
@@ -2426,6 +2418,7 @@ pub(crate) fn walk(
         };
         spend(objects, 1)?;
         let Object::Reference(id) = item else {
+            passed(&item)?;
             continue;
         };
         if seen.contains(&id.number) {
@@ -2440,6 +2433,7 @@ pub(crate) fn walk(
         let _new: bool = seen.insert(id.number);
         let field = overlay.resolve(objects, id)?;
         if !matches!(field, Object::Dictionary(_)) {
+            passed(&field)?;
             continue;
         }
         let given = |key: &[u8], inherited: &Object| {

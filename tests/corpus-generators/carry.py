@@ -269,13 +269,28 @@ def damaged() -> bytes:
     return doc.finish(f"/Fields [{refs(fields)}]", [box(200, 200)])
 
 
+def damaged_action() -> bytes:
+    """Return Group, its kid on page 1 of 2, and Act, on page 2, whose A is none."""
+    objects = Objects()
+    doc = Form(objects, 2)
+    group, action = objects.new(), f"/A {objects.add('>>')} 0 R"
+    kid = doc.on(doc.pages[0], widget(WIDE, f"{TX} /Parent {group} 0 R /T (kid)"))
+    objects.put(group, f"<< /T (Group) {action} /Kids [{kid} 0 R] >>")
+    act = doc.on(doc.pages[1], widget(WIDE, f"{BTN} /T (Act) {action}"))
+    return doc.finish(f"/Fields [{refs([group, act])}]", [box(200, 200)] * 2)
+
+
 def damaged_annots() -> bytes:
-    """Return Name on page 1 of 2, page 2's Annots an object that is none."""
+    """Return Name on page 1 of 2, page 2's Annots an object that is none.
+
+    Signed, signed, is on no page.
+    """
     objects = Objects()
     doc = Form(objects, 2)
     name = doc.on(doc.pages[0], widget(WIDE, f"{TX} /T (Name) /V (Ada)"))
+    seal = objects.add(f"<< {SIG} /T (Signed) /V {SIGNATURE} >>")
     pages = [box(200, 200), f"{box(200, 200)} /Annots {objects.add('>>')} 0 R"]
-    return doc.finish(f"/Fields [{name} 0 R]", pages)
+    return doc.finish(f"/Fields [{refs([name, seal])}]", pages)
 
 
 def damaged_fields() -> bytes:
@@ -292,6 +307,23 @@ def damaged_form() -> bytes:
     _ = doc.finish("", [box(200, 200)])
     objects.put(doc.number, ">>")
     return objects.file()
+
+
+def damaged_kids() -> bytes:
+    """Return Name, the Kids of its kid, a widget, an object that is none (7.3.10)."""
+    objects = Objects()
+    doc = Form(objects, 1)
+    kid = doc.on(doc.pages[0], widget(WIDE, f"/Kids {objects.add('>>')} 0 R"))
+    name = objects.add(f"<< {TX} /T (Name) /V (Ada) /Kids [{kid} 0 R] >>")
+    return doc.finish(f"/Fields [{name} 0 R]", [box(200, 200)])
+
+
+def damaged_name() -> bytes:
+    """Return a field on a page of 200 by 200, its T an object that is none (7.3.10)."""
+    objects = Objects()
+    doc = Form(objects, 1)
+    field = widget(WIDE, f"{TX} /T {objects.add('>>')} 0 R /V (Ada)")
+    return doc.finish(f"/Fields [{doc.on(doc.pages[0], field)} 0 R]", [box(200, 200)])
 
 
 def inline() -> bytes:
@@ -334,6 +366,44 @@ def merged() -> bytes:
     doc.annots[first].append(both)
     bare = doc.on(first, widget("20 100 180 140", f"{TX} /T (Bare) /V (One) /Kids []"))
     return doc.finish(f"/Fields [{refs([both, bare])}]", [box(200, 200)] * 2)
+
+
+def pageless() -> bytes:
+    """Return a field Name of a document without pages (7.7.3.2, 12.7.3)."""
+    objects = Objects()
+    doc = Form(objects, 0)
+    name = objects.add(f"<< {TX} /T (Name) /V (Ada) >>")
+    return doc.finish(f"/Fields [{name} 0 R]", [])
+
+
+def written() -> bytes:
+    """Return Name, by reference, and Flat, a dictionary in Fields itself (12.7.3)."""
+    objects = Objects()
+    doc = Form(objects, 1)
+    name = doc.on(doc.pages[0], widget(WIDE, f"{TX} /T (Name) /V (Ada)"))
+    flat = f"<< {TX} /T (Flat) /V (Eve) >>"
+    return doc.finish(f"/Fields [{name} 0 R {flat}]", [box(200, 200)])
+
+
+def written_reference() -> bytes:
+    """Return Name and Far, which Fields refers to by an object that is a reference."""
+    objects = Objects()
+    doc = Form(objects, 1)
+    name = doc.on(doc.pages[0], widget(WIDE, f"{TX} /T (Name) /V (Ada)"))
+    far = objects.add(f"<< {TX} /T (Far) /V (Eve) >>")
+    fields = refs([name, objects.add(f"{far} 0 R")])
+    return doc.finish(f"/Fields [{fields}]", [box(200, 200)])
+
+
+def written_kid() -> bytes:
+    """Return Group's kids one, by reference, and two, a dictionary in its Kids."""
+    objects = Objects()
+    doc = Form(objects, 1)
+    group = objects.new()
+    one = doc.on(doc.pages[0], widget(WIDE, f"/Parent {group} 0 R /T (one)"))
+    kids = f"{one} 0 R << /Parent {group} 0 R /T (two) >>"
+    objects.put(group, f"<< {TX} /T (Group) /V (Ada) /Kids [{kids}] >>")
+    return doc.finish(f"/Fields [{group} 0 R]", [box(200, 200)])
 
 
 def dotted() -> bytes:
@@ -482,9 +552,12 @@ def led() -> bytes:
 def files() -> dict[str, bytes]:
     """Return each file by its path under tests/corpus."""
     return {
+        "forms/carry-damaged-action.pdf": damaged_action(),
         "forms/carry-damaged-annots.pdf": damaged_annots(),
         "forms/carry-damaged-fields.pdf": damaged_fields(),
         "forms/carry-damaged-form.pdf": damaged_form(),
+        "forms/carry-damaged-kids.pdf": damaged_kids(),
+        "forms/carry-damaged-name.pdf": damaged_name(),
         "forms/carry-damaged.pdf": damaged(),
         "forms/carry-direct.pdf": direct(),
         "forms/carry-dotted.pdf": dotted(),
@@ -495,6 +568,7 @@ def files() -> dict[str, bytes]:
         "forms/carry-mixed.pdf": mixed(),
         "forms/carry-nested.pdf": nested(),
         "forms/carry-options.pdf": options(),
+        "forms/carry-pageless.pdf": pageless(),
         "forms/carry-parted.pdf": parted(),
         "forms/carry-referred.pdf": referred(),
         "forms/carry-shared.pdf": shared(),
@@ -504,4 +578,7 @@ def files() -> dict[str, bytes]:
         "forms/carry-target.pdf": target(),
         "forms/carry-untyped.pdf": untyped(),
         "forms/carry-void.pdf": void(),
+        "forms/carry-written-kid.pdf": written_kid(),
+        "forms/carry-written-reference.pdf": written_reference(),
+        "forms/carry-written.pdf": written(),
     }

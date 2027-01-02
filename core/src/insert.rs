@@ -10,9 +10,9 @@ use std::sync::Mutex;
 
 use crate::arrange::InsertPagesOptions;
 use crate::carry::fit::{Copy, Fit, Names, Target};
-use crate::carry::{self, Carried, Ends, Tree};
+use crate::carry::{self, Carried, Ends, Tree, lenient};
 use crate::document::{Placed, place};
-use crate::forms::{Fault, limited, outgrown};
+use crate::forms::{Fault, limited};
 use crate::limits::{Charge, mapped};
 use crate::objects::ObjectId;
 use crate::overlay::{Data, Dictionary, Object, Overlay, Produce, Reading, stored_generation};
@@ -59,7 +59,8 @@ impl<'doc> Fields<'doc> {
     /// Adds to the document's form what `copies`, one per mention of pages, keep of the fields of
     /// the source of `import`, later copies' objects numbered from `next`, each new or changed
     /// object into `added`, its growth taken from `charge`; gives `import` the first and returns
-    /// the others (ISO 32000-2:2020, 12.7.3).
+    /// the others. With `allow_loss`, none and no change where that form cannot be read
+    /// (ISO 32000-2:2020, 12.7.3).
     ///
     /// # Errors
     ///
@@ -77,7 +78,10 @@ impl<'doc> Fields<'doc> {
                 .itself
                 .then_some((&*self.tree, self.names.fields.as_slice()));
             let reading = (self.objects, self.overlay);
-            Some(Target::read(reading, own, self.allow_loss)?)
+            let Some(found) = Target::read(reading, own, self.allow_loss)? else {
+                return Ok(Vec::new());
+            };
+            Some(found)
         } else {
             None
         };
@@ -96,7 +100,7 @@ impl<'doc> Fields<'doc> {
             .filter(|value| !matches!(**value, Object::Integer(_)))
         {
             let id = fresh(next)?;
-            let shared = import.moved(from, mem::replace(default, Object::Reference(id)))?;
+            let shared = import.moved(from, mem::replace(default, Object::Reference(id)), true)?;
             add(added, charge, (id, shared))?;
         }
         let (mut listed, mut order) = (Vec::new(), Vec::new());
@@ -140,8 +144,8 @@ impl<'doc> Fields<'doc> {
             import.swap(&mut later, at);
         }
         if let Some(form) = target {
-            let own = import.moved(from, Object::Dictionary(self.tree.form()))?;
-            let gained = import.moved(from, Object::Dictionary(fonts))?;
+            let own = import.moved(from, Object::Dictionary(self.tree.form()), true)?;
+            let gained = import.moved(from, Object::Dictionary(fonts), true)?;
             let reading = (self.objects, self.overlay);
             let root = if let Some(found) = form.catalog.0 {
                 found
@@ -212,7 +216,7 @@ impl<'doc> Fields<'doc> {
     }
 
     /// The form fields of the document of `from` and `source`, for that of `objects`, `overlay` and
-    /// `store`, `itself` where the same; none without any.
+    /// `store`, `itself` where the same; none as [`Tree::read`].
     ///
     /// # Errors
     ///
@@ -250,7 +254,13 @@ impl<'doc> Fields<'doc> {
         limited(from, |objects| {
             while let Some(id) = leaves.next(from, source)? {
                 let page = source.resolve(from, id)?;
-                let Object::Array(items) = source.entry(from, &page, b"Annots")? else {
+                let listed = source.entry(from, &page, b"Annots");
+                let annotations = if self.allow_loss {
+                    lenient(from, listed)?
+                } else {
+                    listed?
+                };
+                let Object::Array(items) = annotations else {
                     continue;
                 };
                 for item in items {
@@ -352,14 +362,20 @@ impl Import {
     }
 
     /// `object` of it as numbered here: its links rewritten, then each reference moved by the
-    /// base, one past its numbers null but a kid, a stream's stored data read from it.
+    /// base, one past its numbers null but a kid, a stream's stored data read from it; `formed` as
+    /// [`clean`]'s.
     ///
     /// # Errors
     ///
     /// As [`clean`] and [`stream::length`]: reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
-    fn moved(&self, from: Objects<'_>, mut object: Object) -> Result<Object, PdfError> {
+    fn moved(
+        &self,
+        from: Objects<'_>,
+        mut object: Object,
+        formed: bool,
+    ) -> Result<Object, PdfError> {
         if let Some(links) = self.links.as_ref() {
-            clean(links, from, &mut object)?;
+            clean(links, from, &mut object, formed)?;
         }
         self.shift(from, &mut object)?;
         Ok(object)
@@ -494,7 +510,7 @@ impl Import {
             form.0.carried.keeps(local).then_some((links, form))
         }) else {
             return raw()?
-                .map(|(generation, object)| Ok((generation, self.moved(from, object)?)))
+                .map(|(generation, object)| Ok((generation, self.moved(from, object, false)?)))
                 .transpose();
         };
         let reading = (from, &*self.source);
@@ -503,7 +519,7 @@ impl Import {
         };
         let missing = form.1.missing(reading, &form.0, (local, &object))?;
         let mut field = form.1.fitted(reading, &form.0, (local, object))?;
-        clean(links, from, &mut field)?;
+        clean(links, from, &mut field, true)?;
         form.0.carried.adopt(local, &mut field);
         self.shift(from, &mut field)?;
         for entry in missing {
@@ -814,7 +830,7 @@ fn annotations(
                     .map_or(Object::Null, |found| found.1),
             )
         } else {
-            (None, import.moved(from, item)?)
+            (None, import.moved(from, item, false)?)
         };
         repoint(&mut copied, &|number| {
             let made = renumbered.get(&number).copied();
@@ -943,11 +959,11 @@ fn grafted(
     (import, from, fields): (&mut Import, Objects<'_>, Option<Fields<'_>>),
     (total, given, parent): (u64, &[&[u8]], Object),
     (added, charge): (&mut Added, &mut Charge<'_>),
-) -> Result<bool, PdfError> {
+) -> Result<bool, Fault> {
     let source = Arc::clone(&import.source);
     let catalog = source.catalog(from)?.1;
     let Some(Object::Reference(named)) = catalog.get(b"Pages") else {
-        return Err(from.malformed());
+        return Err(from.malformed().into());
     };
     let root = tree::top(from, &source, named)?;
     // Names the source does not define are dropped, not read in the target (12.3.2.4).
@@ -966,17 +982,13 @@ fn grafted(
             .map_or(Ok(None), |found| found.next(from, &source))
     })?);
     if let Some(carried) = fields {
-        let allow_loss = carried.allow_loss;
-        let refused = |error: PdfError| Fault::from(error).refused(allow_loss);
-        let mut kept = carried.kept(&[]).map_err(refused)?;
+        let mut kept = carried.kept(&[])?;
         if kept.partial() {
-            let listed = carried.widgets(from, &source).map_err(refused)?;
-            kept = carried.kept(&listed).map_err(refused)?;
+            let listed = carried.widgets(from, &source)?;
+            kept = carried.kept(&listed)?;
         }
         let mut next = import.end;
-        let _first = carried
-            .carry((import, from), vec![kept], &mut next, (added, charge))
-            .map_err(|fault| fault.refused(allow_loss))?;
+        let _first = carried.carry((import, from), vec![kept], &mut next, (added, charge))?;
     }
     // A dictionary, as counting its pages found.
     let mut node = source.resolve(from, root)?;
@@ -988,7 +1000,7 @@ fn grafted(
     }
     let pages = i64::try_from(total).map_err(|_error| from.malformed())?;
     node.set(b"Count", Some(Object::Integer(pages)));
-    let mut moved = import.moved(from, node)?;
+    let mut moved = import.moved(from, node, false)?;
     moved.set(b"Parent", Some(parent));
     let number = ObjectId {
         generation: root.generation,
@@ -1113,22 +1125,19 @@ pub(crate) fn insert(
         return Ok(());
     }
     let itself = Arc::ptr_eq(overlay, from_overlay);
-    if !options.allow_loss {
-        part::refuse(from, &source, (part, itself, true))?;
-    }
+    let formed = !options.allow_loss && part::refuse(from, &source, (part, itself, true))?;
     let fields = Fields::read(
         (from, &source),
         (objects, overlay, store),
         (options.allow_loss, itself),
     )?;
-    let formed = fields.is_some() && !options.allow_loss;
     joined(
         ((store, overlay), objects, &reading),
         (from_store, from, source),
         (options, fields, (part, itself)),
         (placed, (count, right, rebuilt)),
     )
-    .map_err(|error| outgrown(error, formed))
+    .map_err(|fault| fault.refused(!formed))
 }
 
 /// The pages of the source at `indices` under `parent` in the target, in order, one per mention.
@@ -1148,7 +1157,7 @@ fn inserted(
     (indices, given, parent): (&[u32], &[&[u8]], Object),
     (allow_loss, part, fields): (bool, bool, Option<Fields<'_>>),
     (added, charge): (&mut Added, &mut Charge<'_>),
-) -> Result<(), PdfError> {
+) -> Result<(), Fault> {
     let source = Arc::clone(&import.source);
     // Read for this insert only: it grows with the source (4 bytes per object).
     let pages = Pages::read(from, &source, store)?;
@@ -1156,8 +1165,7 @@ fn inserted(
     let annotated = pages.annotated();
     let owners = annotated
         .then(|| pages.owners(from, &source, store))
-        .transpose()
-        .map_err(|error| Fault::from(error).refused(allow_loss || fields.is_none()))?;
+        .transpose()?;
     let listed = owners.as_deref().map_or(&[][..], |found| &found.0);
     let kept = Kept::new((&pages, listed), (&wanted, &ids), store)?;
     let mut each = ids.iter().flatten().filter(|_| annotated);
@@ -1175,19 +1183,12 @@ fn inserted(
     import.links = Some(links);
     let mut next = import.end;
     let mut later = match fields {
-        Some(carried) => carried
-            .copies(
-                (from, &source),
-                (&pages, listed),
-                (indices, &wanted),
-                charge,
-            )
-            .map_err(Fault::from)
-            .and_then(|copies| {
-                let out = (&mut *added, &mut *charge);
-                carried.carry((import, from), copies, &mut next, out)
-            })
-            .map_err(|fault| fault.refused(allow_loss))?,
+        Some(carried) => {
+            let reading = (from, &*source);
+            let copies = carried.copies(reading, (&pages, listed), (indices, &wanted), charge)?;
+            let out = (&mut *added, &mut *charge);
+            carried.carry((import, from), copies, &mut next, out)?
+        }
         None => Vec::new(),
     };
     let mut placed = Vec::new();
@@ -1256,7 +1257,7 @@ fn joined(
     (from_store, from, source): (&Arc<Store>, Objects<'_>, Arc<Overlay>),
     (options, fields, (part, itself)): (&InsertPagesOptions, Option<Fields<'_>>, (bool, bool)),
     (mut placed, (count, right, rebuilt)): (Place, (u64, Option<u64>, bool)),
-) -> Result<(), PdfError> {
+) -> Result<(), Fault> {
     let listed = options.pages.as_deref();
     // The new nodes first, then the source's objects.
     let made = overlay.next();
@@ -1462,7 +1463,7 @@ fn own(
         }
     }
     let cut = !part && pages.cut(from, &import.source, &mut page, count)?;
-    let mut moved = import.moved(from, page.clone())?;
+    let mut moved = import.moved(from, page.clone(), false)?;
     if let Some(node) = holder.filter(|_| !cut) {
         let copy = if let Some(&made) = copies.get(&node.number) {
             made
@@ -1472,7 +1473,7 @@ fn own(
             let _new = copies.insert(node.number, made);
             let resources = page.get(b"Resources").unwrap_or(Object::Null);
             charge.reserve(&mut added.0, 1, OPERATION)?;
-            added.0.push((made, import.moved(from, resources)?));
+            added.0.push((made, import.moved(from, resources, false)?));
             made
         };
         moved.set(b"Resources", Some(Object::Reference(copy)));

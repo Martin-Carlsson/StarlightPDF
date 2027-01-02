@@ -29,7 +29,7 @@ use crate::extract::{
 };
 use crate::fonts::{self, AddFontOptions, Font, Fonts};
 use crate::forms::{
-    self, ExportDataOptions, Fault, Fields, ImportDataOptions, SetXfaOptions, XfaOptions, outgrown,
+    self, ExportDataOptions, Fault, Fields, ImportDataOptions, SetXfaOptions, XfaOptions,
 };
 use crate::impose::{self, Grid};
 use crate::input::Source;
@@ -773,7 +773,7 @@ impl Document {
         let (_call, objects) = self.store.call(IMPOSE);
         let reading = Reading::new(&self.overlay);
         if !options.allow_loss {
-            part::refuse(objects, &self.overlay, (self.part, false, false))?;
+            let _fields: bool = part::refuse(objects, &self.overlay, (self.part, false, false))?;
         }
         let pages = Arc::new(Pages::read(objects, &self.overlay, &self.store)?);
         reading.fresh(IMPOSE)?;
@@ -990,8 +990,8 @@ impl Document {
     /// Form fields come along as [`Document::split`] keeps them, drawn as in `from`; each further
     /// mention of a page has its own. A top-level one that has, or has a field under it that has,
     /// the full name of one here gets `+` and the lowest free number after its name
-    /// (ISO 32000-2:2020, 12.7.4.2). A form here that is to get some and cannot be read fails as
-    /// such a field there.
+    /// (ISO 32000-2:2020, 12.7.4.2). Where a form here that is to get some cannot be read, they
+    /// fail with [`ErrorCode::LossRefused`], or with `allow_loss` are left out.
     ///
     /// What [`Document::split`] refuses to lose, fields where this document has an XFA form, and a
     /// link, `IRT` or `Popup` to a page not inserted or its annotation, fail with
@@ -1761,8 +1761,9 @@ impl Document {
     /// its pages lead to them (ISO 32000-2:2020, 7.7.3, 7.8.3, 8.11.4, 12.3.2, 14.3.3, 14.11.5).
     /// It keeps the form fields that are on its pages or have a widget there, with those widgets
     /// alone; one of all pages keeps every field (ISO 32000-2:2020, 12.7). Fields that cannot be
-    /// read or do not fit the memory budget fail with [`ErrorCode::LossRefused`], with `allow_loss`
-    /// with the error of reading them.
+    /// read, of which one is no object of its own, or of a document without pages fail with
+    /// [`ErrorCode::LossRefused`]; with `allow_loss` they, or that one, are left out. So do fields
+    /// that do not fit the memory budget, with `allow_loss` with [`ErrorCode::BudgetExceeded`].
     ///
     /// Encryption, an XFA form, a structure tree, bookmarks, attachments, document scripts,
     /// threads, associated files, any other catalog entry a part neither keeps nor rewrites, a
@@ -1797,14 +1798,17 @@ impl Document {
         }
         let (_call, objects) = self.store.call(SPLIT);
         let reading = Reading::new(&self.overlay);
-        if !options.allow_loss {
-            part::refuse(objects, &self.overlay, (self.part, false, true))?;
-        }
+        let formed =
+            !options.allow_loss && part::refuse(objects, &self.overlay, (self.part, false, true))?;
+        let refused = |error: PdfError| Fault::from(error).refused(!formed);
         // Counted as read, as counting first would walk the page tree twice (7.7.3.2).
-        let pages = Pages::read(objects, &self.overlay, &self.store)?;
+        let pages = Pages::read(objects, &self.overlay, &self.store).map_err(refused)?;
         reading.fresh(SPLIT)?;
         if starts.last().is_some_and(|&last| last >= pages.count()) {
             return Err(invalid());
+        }
+        if formed && pages.count() == 0 {
+            return Err(PdfError::new(ErrorCode::LossRefused, SPLIT));
         }
         let reads = (objects, &*self.overlay, &self.store);
         let form = Tree::read(reads, None, options.allow_loss)?
@@ -1814,13 +1818,14 @@ impl Document {
                 carry::Source::new(Arc::new(tree), from, &owners.0, &self.store)
             })
             .transpose()
-            .map_err(|error| Fault::from(error).refused(options.allow_loss))?;
+            .map_err(refused)?;
         reading.fresh(SPLIT)?;
         Ok(Documents {
             parts: Arc::new(Mutex::new(Parts {
                 allow_loss: options.allow_loss,
                 count,
                 form,
+                formed,
                 next: 0,
                 pages: Arc::new(pages),
                 reading,
@@ -2072,10 +2077,10 @@ impl Documents {
         let Some(range) = parts.range() else {
             return Ok(None);
         };
-        let formed = parts.form.is_some() && !parts.allow_loss;
+        let formed = parts.formed;
         Self::part(parts, range)
             .map(Some)
-            .map_err(|error| outgrown(error, formed))
+            .map_err(|error| Fault::from(error).refused(!formed))
     }
 
     /// The part of `parts` of the pages `range`, first and one past the last.
@@ -2211,6 +2216,8 @@ struct Parts {
     count: u32,
     /// The document's form fields; none without any.
     form: Option<carry::Source>,
+    /// Whether the document's form lists fields, not to be lost.
+    formed: bool,
     /// The next part's index.
     next: u32,
     /// The document's pages.

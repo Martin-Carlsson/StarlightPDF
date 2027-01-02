@@ -5,8 +5,8 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::sync::Arc;
 use core::ops::Range;
 
-use super::{Carried, TOP, Tree, count, index, lenient, readable};
-use crate::forms::{Fault, limited, typed, walk};
+use super::{Carried, TOP, Tree, count, index, legible, lenient, readable};
+use crate::forms::{Fault, Reached, limited, typed, walk};
 use crate::limits::{Charge, mapped, reserved};
 use crate::metadata::{text, text_string};
 use crate::objects::ObjectId;
@@ -577,19 +577,22 @@ impl<'doc> Target<'doc> {
 
     /// The form of the document of `objects` and `overlay`, its fields read as
     /// [`Document::fields`](crate::document::Document::fields) reads them, but recording no
-    /// deviation. Where it is their source too, `own` are its fields as read and their partial
-    /// names, so that only strict reads them again.
+    /// deviation; none, with `allow_loss`, where it cannot be read. Where it is their source too,
+    /// `own` are its fields as read and their partial names, so that only strict reads them again.
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::LossRefused`] without `allow_loss` for a form with `XFA`; as [`walk`].
+    /// [`ErrorCode::LossRefused`] without `allow_loss` for a form with `XFA`; as [`walk`], with it none for what cannot be read.
     pub(crate) fn read(
         (objects, overlay): (Objects<'doc>, &Overlay),
         own: Option<(&Tree, &[Option<Vec<u8>>])>,
         allow_loss: bool,
-    ) -> Result<Self, Fault> {
+    ) -> Result<Option<Self>, Fault> {
         let (root, catalog) = overlay.catalog(objects)?;
-        let found = overlay.entry(objects, &catalog, b"AcroForm")?;
+        let entry = overlay.entry(objects, &catalog, b"AcroForm");
+        let Some(found) = legible(objects, allow_loss, entry)? else {
+            return Ok(None);
+        };
         let (mut named, mut known) = (Taken::new(objects), Taken::new(objects));
         let mut path = Path::default();
         let form = matches!(found, Object::Dictionary(_)).then_some(found);
@@ -597,46 +600,53 @@ impl<'doc> Target<'doc> {
             if !allow_loss && !matches!(overlay.entry(objects, held, b"XFA")?, Object::Null) {
                 return Err(PdfError::new(ErrorCode::LossRefused, objects.operation()).into());
             }
-            limited(objects, |bounded| -> Result<(), Fault> {
-                let reading = (bounded, overlay);
-                for (name, _) in listing(reading, held)? {
-                    named.add(&name, bounded.operation())?;
-                }
-                named.name(reading, held)?;
-                // The form gains no font that its fields' `DA`s name and it lacks.
-                if let Some((tree, names)) = own.filter(|_| !bounded.strict()) {
-                    for (at, (node, name)) in (0..).zip(tree.nodes.iter().zip(names)) {
-                        let full = path.step((at, node.parent), name.as_deref());
-                        spend(bounded, length(full).saturating_add(1))?;
+            let read = limited(objects, |bounded| {
+                let mut fill = || -> Result<(), Fault> {
+                    let reading = (bounded, overlay);
+                    for (name, _) in listing(reading, held)? {
+                        named.add(&name, bounded.operation())?;
+                    }
+                    named.name(reading, held)?;
+                    // The form gains no font that its fields' `DA`s name and it lacks.
+                    if let Some((tree, names)) = own.filter(|_| !bounded.strict()) {
+                        for (at, (node, name)) in (0..).zip(tree.nodes.iter().zip(names)) {
+                            let full = path.step((at, node.parent), name.as_deref());
+                            spend(bounded, length(full).saturating_add(1))?;
+                            if name.is_some() {
+                                known.add(full, bounded.operation())?;
+                            }
+                        }
+                        return Ok(());
+                    }
+                    let mut each = |reached: &Reached<'_>| {
+                        if bounded.strict() {
+                            typed(bounded, reached)?;
+                        }
+                        named.name(reading, reached.field)?;
+                        let at = (count(reached.place), reached.parent.map_or(TOP, count));
+                        let name = partial(reading, reached.field)?;
+                        let full = path.step(at, name.as_deref());
+                        spend(bounded, length(full))?;
                         if name.is_some() {
                             known.add(full, bounded.operation())?;
                         }
-                    }
-                    return Ok(());
-                }
-                walk(reading, held, true, &mut |reached| {
-                    if bounded.strict() {
-                        typed(bounded, reached)?;
-                    }
-                    named.name(reading, reached.field)?;
-                    let at = (count(reached.place), reached.parent.map_or(TOP, count));
-                    let name = partial(reading, reached.field)?;
-                    let full = path.step(at, name.as_deref());
-                    spend(bounded, length(full))?;
-                    if name.is_some() {
-                        known.add(full, bounded.operation())?;
-                    }
-                    Ok(())
-                })
+                        Ok(())
+                    };
+                    walk(reading, held, true, &mut each, &mut |_| Ok(()))
+                };
+                legible(bounded, allow_loss, fill())
             })?;
+            if read.is_none() {
+                return Ok(None);
+            }
         }
-        Ok(Self {
+        Ok(Some(Self {
             catalog: (root, catalog),
             fonts: Some(named),
             form,
             known,
             tops: Taken::new(objects),
-        })
+        }))
     }
 
     /// The form, as new object `id`, and the catalog it is in, object `root`: with `fields` after its `Fields`,

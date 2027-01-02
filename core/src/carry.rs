@@ -617,8 +617,6 @@ impl Source {
 pub(crate) struct Tree {
     /// Each kid that is an object that is a reference, and the object at its end, by number.
     aliases: Aliases,
-    /// Whether what cannot be read under a field without fields is left out.
-    allow_loss: bool,
     /// How many of the widgets are kids of fields, or fields themselves.
     direct: u32,
     /// Each object by number, a node by its place, a widget by its with [`WIDGET`], ascending.
@@ -678,6 +676,7 @@ impl Tree {
         let parent = reached.parent.map_or(TOP, count);
         let above = self.node(parent).map_or(0, |node| node.marks);
         let signs = reached.kind == Some(FieldKind::Signature);
+        named((objects, overlay), own)?;
         let mut marks = signing((objects, overlay), own, (above, signs))?;
         let valued = own
             .get(b"V")
@@ -745,7 +744,7 @@ impl Tree {
     ///
     /// # Errors
     ///
-    /// As [`Self::add`]; what cannot be read, unless left out.
+    /// As [`Self::add`].
     fn add_widget(
         &mut self,
         (objects, overlay): (Objects<'_>, &Overlay),
@@ -771,7 +770,8 @@ impl Tree {
         if fixed && marks & VOID != 0 {
             marks |= SIGNED;
         }
-        let kids = self.given(objects, overlay.entry(objects, node, b"Kids"))?;
+        named((objects, overlay), node)?;
+        let kids = overlay.entry(objects, node, b"Kids")?;
         let above = matches!(kids, Object::Array(ref items) if !items.is_empty());
         if above {
             if fixed {
@@ -916,15 +916,14 @@ impl Tree {
             let fixed = held.is_some();
             let mut node = match held {
                 Some(found) => found,
-                None => self.given(objects, overlay.resolve(objects, widget.id))?,
+                None => overlay.resolve(objects, widget.id)?,
             };
             let under = Widget {
                 marks: widget.marks & (SIGNATURE | SIGNED),
                 up: place,
                 ..widget
             };
-            let below = self.given(objects, overlay.entry(objects, &node, b"Kids"))?;
-            let kids = if let Object::Array(items) = below {
+            let kids = if let Object::Array(items) = overlay.entry(objects, &node, b"Kids")? {
                 items
             } else {
                 Vec::new()
@@ -978,6 +977,65 @@ impl Tree {
         }
     }
 
+    /// Adds the form fields of the document of `objects` and `overlay`, and what their form gives
+    /// them; their names and those of the fonts their `DA`s name to `names`. One that is a
+    /// dictionary among others that are references, or a reference to one to it, is refused, or with
+    /// `allow_loss` left out.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LossRefused`] as above; as [`walk`], [`Self::add`] and [`Self::descend`]: [`ErrorCode::Malformed`] for a damaged object or, under strict, a field reached twice, [`ErrorCode::LimitExceeded`] for nesting past the depth limit, past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::StaleHandle`] once the document changed.
+    fn fill(
+        &mut self,
+        (objects, overlay): (Objects<'_>, &Overlay),
+        mut names: Option<&mut Names<'_>>,
+        allow_loss: bool,
+    ) -> Result<(), Fault> {
+        let operation = objects.operation();
+        let form = acro_form(objects, overlay)?;
+        let mut each =
+            |reached: &Reached<'_>| self.add((objects, overlay), reached, names.as_deref_mut());
+        let mut passed = |item: &Object| {
+            if !allow_loss && matches!(*item, Object::Dictionary(_) | Object::Reference(_)) {
+                return Err(PdfError::new(ErrorCode::LossRefused, operation));
+            }
+            Ok(())
+        };
+        walk((objects, overlay), &form, false, &mut each, &mut passed)?;
+        if self.nodes.is_empty() {
+            return Ok(());
+        }
+        self.entries.sort_unstable();
+        self.direct = count(self.widgets.len());
+        self.descend((objects, overlay), names)?;
+        self.void();
+        for key in [b"DA".as_slice(), b"DR", b"Q"] {
+            if let Some(value) = form.get(key) {
+                self.held.take(value.held(), operation)?;
+                self.form.push((key.to_vec(), value));
+            }
+        }
+        self.needed = matches!(
+            lenient(objects, overlay.entry(objects, &form, b"NeedAppearances"))?,
+            Object::Boolean(true)
+        );
+        if let Object::Array(items) = lenient(objects, overlay.entry(objects, &form, b"CO"))? {
+            for (item, at) in items.iter().zip(0..) {
+                spend(objects, 1)?;
+                if let Object::Reference(id) = *item
+                    && let Some(place) = coded(&self.entries, id.number)
+                        .next()
+                        .filter(|&place| self.is(place, TERMINAL))
+                {
+                    self.held.reserve(&mut self.order, 1, operation)?;
+                    self.order.push((place, at));
+                }
+            }
+            self.order.sort_unstable();
+        }
+        Ok(())
+    }
+
     /// The entries of the form that its fields take to another document, but its `Fields` and `CO`
     /// (ISO 32000-2:2020, 12.7.3).
     pub(crate) fn form(&self) -> Dictionary {
@@ -986,23 +1044,6 @@ impl Tree {
             form.push((b"NeedAppearances".to_vec(), Object::Boolean(true)));
         }
         form
-    }
-
-    /// What `read`, under a field without fields, gives; null for what is left out.
-    ///
-    /// # Errors
-    ///
-    /// `read`'s; only those of [`lenient`] where what cannot be read is left out.
-    fn given(
-        &self,
-        objects: Objects<'_>,
-        read: Result<Object, PdfError>,
-    ) -> Result<Object, PdfError> {
-        if self.allow_loss {
-            lenient(objects, read)
-        } else {
-            read
-        }
     }
 
     /// The node at `place`, where held without its kids.
@@ -1054,15 +1095,13 @@ impl Tree {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::BudgetExceeded`] past the memory budget; what cannot be read, unless left out.
+    /// [`ErrorCode::BudgetExceeded`] past the memory budget; as [`Overlay::ended`].
     fn kid(
         &mut self,
         (objects, overlay): (Objects<'_>, &Overlay),
         kid: &Object,
     ) -> Result<(ObjectId, Object), PdfError> {
-        let read = overlay.ended(objects, kid.clone());
-        let end = read.as_ref().ok().and_then(|found| found.1);
-        let node = self.given(objects, read.map(|found| found.0))?;
+        let (node, end) = overlay.ended(objects, kid.clone())?;
         let Object::Reference(own) = *kid else {
             return Ok((ObjectId::default(), node));
         };
@@ -1172,21 +1211,20 @@ impl Tree {
 
     /// The form fields of the document of `unbounded` and `overlay`, taken from the memory budget
     /// of `store`'s document, within the work [`Document::fields`](crate::document::Document::fields)
-    /// may take; none without any. Their names and those of the fonts their `DA`s name are added to
-    /// `names`, where given.
+    /// may take; none without any or, with `allow_loss`, where they cannot be read. Their names and
+    /// those of the fonts their `DA`s name are added to `names`, where given.
     ///
     /// # Errors
     ///
-    /// As [`walk`], without `allow_loss` as [`Fault::refused`]: [`ErrorCode::Malformed`] for a damaged object or, under strict, a field reached twice, [`ErrorCode::LimitExceeded`] for nesting past the depth limit, past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::StaleHandle`] once the document changed.
+    /// As [`Self::fill`], without `allow_loss` as [`Fault::refused`]; with it none for what cannot be read.
     pub(crate) fn read(
         (unbounded, overlay, store): (Objects<'_>, &Overlay, &Arc<Store>),
-        mut names: Option<&mut Names<'_>>,
+        names: Option<&mut Names<'_>>,
         allow_loss: bool,
     ) -> Result<Option<Self>, PdfError> {
         let operation = unbounded.operation();
         let mut tree = Self {
             aliases: Vec::new(),
-            allow_loss,
             direct: 0,
             entries: Vec::new(),
             form: Dictionary::new(),
@@ -1199,45 +1237,12 @@ impl Tree {
             order: Vec::new(),
             widgets: Vec::new(),
         };
-        limited(unbounded, |objects| -> Result<_, Fault> {
-            let form = acro_form(objects, overlay)?;
-            walk((objects, overlay), &form, false, &mut |reached| {
-                tree.add((objects, overlay), reached, names.as_deref_mut())
-            })?;
-            if tree.nodes.is_empty() {
-                return Ok(None);
-            }
-            tree.entries.sort_unstable();
-            tree.direct = count(tree.widgets.len());
-            tree.descend((objects, overlay), names)?;
-            tree.void();
-            for key in [b"DA".as_slice(), b"DR", b"Q"] {
-                if let Some(value) = form.get(key) {
-                    tree.held.take(value.held(), operation)?;
-                    tree.form.push((key.to_vec(), value));
-                }
-            }
-            tree.needed = matches!(
-                lenient(objects, overlay.entry(objects, &form, b"NeedAppearances"))?,
-                Object::Boolean(true)
-            );
-            if let Object::Array(items) = lenient(objects, overlay.entry(objects, &form, b"CO"))? {
-                for (item, at) in items.iter().zip(0..) {
-                    spend(objects, 1)?;
-                    if let Object::Reference(id) = *item
-                        && let Some(place) = coded(&tree.entries, id.number)
-                            .next()
-                            .filter(|&place| tree.is(place, TERMINAL))
-                    {
-                        tree.held.reserve(&mut tree.order, 1, operation)?;
-                        tree.order.push((place, at));
-                    }
-                }
-                tree.order.sort_unstable();
-            }
-            Ok(Some(tree))
+        let read = limited(unbounded, |objects| {
+            let read = tree.fill((objects, overlay), names, allow_loss);
+            legible(objects, allow_loss, read)
         })
-        .map_err(|fault| fault.refused(allow_loss))
+        .map_err(|fault| fault.refused(allow_loss))?;
+        Ok(read.and_then(|()| (!tree.nodes.is_empty()).then_some(tree)))
     }
 
     /// The places of the widgets under that at `place`.
@@ -1349,13 +1354,46 @@ fn index(place: u32) -> usize {
     usize::try_from(place).unwrap_or(usize::MAX)
 }
 
+/// What `read`, of a form through `objects`, gives; none, with `allow_loss`, for one that cannot be
+/// read.
+///
+/// # Errors
+///
+/// `read`'s; with `allow_loss` only for a tree that loops or is nested too deep, or as [`readable`].
+pub(crate) fn legible<T>(
+    objects: Objects<'_>,
+    allow_loss: bool,
+    read: Result<T, impl Into<Fault>>,
+) -> Result<Option<T>, Fault> {
+    match read.map_err(Into::into) {
+        Err(Fault::Read(error)) if allow_loss => Ok(readable(objects, Err(error))?),
+        found => found.map(Some),
+    }
+}
+
 /// [`readable`], null for none.
 ///
 /// # Errors
 ///
 /// As [`readable`].
-fn lenient(objects: Objects<'_>, read: Result<Object, PdfError>) -> Result<Object, PdfError> {
+pub(crate) fn lenient(
+    objects: Objects<'_>,
+    read: Result<Object, PdfError>,
+) -> Result<Object, PdfError> {
     readable(objects, read).map(|found| found.unwrap_or(Object::Null))
+}
+
+/// Fails where the `T` of `node`, a field or kid of the document of `objects` and `overlay`, cannot
+/// be read, as a save does (ISO 32000-2:2020, 12.7.4.2).
+///
+/// # Errors
+///
+/// Reading, as [`Overlay::direct`].
+fn named((objects, overlay): (Objects<'_>, &Overlay), node: &Object) -> Result<(), PdfError> {
+    if let Some(&Object::Reference(id)) = node.find(b"T") {
+        let _name: Object = overlay.direct(objects, Object::Reference(id))?;
+    }
+    Ok(())
 }
 
 /// Whether the on states of `widget`, of the document of `objects` and `overlay`, are `at` alone
@@ -1390,7 +1428,10 @@ fn placed(
 /// # Errors
 ///
 /// `read`'s where the source fails, memory or work runs out or the document changed.
-fn readable<T>(objects: Objects<'_>, read: Result<T, PdfError>) -> Result<Option<T>, PdfError> {
+pub(crate) fn readable<T>(
+    objects: Objects<'_>,
+    read: Result<T, PdfError>,
+) -> Result<Option<T>, PdfError> {
     match read {
         Err(error)
             if matches!(

@@ -306,22 +306,28 @@ fields_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-kids.p
 fields_file	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-kids.pdf	allow_loss	object=AcroForm/Fields/0/Kids/0/Kids	[<<>> <<>> <<>>]
 fields_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-kids.pdf	allow_loss	object=AcroForm/Fields/0/Kids/0/Kids/2/Kids	[]
 fields_file	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-kids.pdf	allow_loss	object=AcroForm/Fields/0/Kids/0/Kids/2/Kids	[]
-# 7.3.10, 12.7.3: a form with a field that Document::fields cannot read, or past the memory budget, is refused, or, allowed,
-#   fails so
+# 7.3.10, 12.7.3: a form with a field that Document::fields cannot read, or past the memory budget, is refused; allowed, the
+#   first is left out without a warning, or as the target kept as it is, and the second fails so
 fields_bytes	tests/corpus/forms/carry-damaged.pdf	Malformed
 fields_file	tests/corpus/forms/carry-damaged.pdf	Malformed
 fields_bytes	tests/corpus/forms/carry-damaged.pdf	by=Pages	count=1	part=0	LossRefused
 fields_file	tests/corpus/forms/carry-damaged.pdf	by=Pages	count=1	part=0	LossRefused
-fields_bytes	tests/corpus/forms/carry-damaged.pdf	by=Pages	count=1	allow_loss	part=0	Malformed
-fields_file	tests/corpus/forms/carry-damaged.pdf	by=Pages	count=1	allow_loss	part=0	Malformed
+fields_bytes	tests/corpus/forms/carry-damaged.pdf	by=Pages	count=1	allow_loss	part=0	object=AcroForm	null
+fields_file	tests/corpus/forms/carry-damaged.pdf	by=Pages	count=1	allow_loss	part=0	object=AcroForm	null
+fields_bytes	tests/corpus/forms/carry-damaged.pdf	by=Pages	count=1	allow_loss	part=0	warnings	none
+fields_file	tests/corpus/forms/carry-damaged.pdf	by=Pages	count=1	allow_loss	part=0	warnings	none
 fields_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-damaged.pdf	LossRefused
 fields_file	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-damaged.pdf	LossRefused
-fields_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-damaged.pdf	allow_loss	Malformed
-fields_file	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-damaged.pdf	allow_loss	Malformed
+fields_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-damaged.pdf	allow_loss	object=AcroForm	null
+fields_file	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-damaged.pdf	allow_loss	object=AcroForm	null
+fields_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-damaged.pdf	allow_loss	warnings=from	none
+fields_file	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-damaged.pdf	allow_loss	warnings=from	none
 fields_bytes	tests/corpus/forms/carry-damaged.pdf	from=tests/corpus/split/form-fields.pdf	LossRefused
 fields_file	tests/corpus/forms/carry-damaged.pdf	from=tests/corpus/split/form-fields.pdf	LossRefused
-fields_bytes	tests/corpus/forms/carry-damaged.pdf	from=tests/corpus/split/form-fields.pdf	allow_loss	Malformed
-fields_file	tests/corpus/forms/carry-damaged.pdf	from=tests/corpus/split/form-fields.pdf	allow_loss	Malformed
+fields_bytes	tests/corpus/forms/carry-damaged.pdf	from=tests/corpus/split/form-fields.pdf	allow_loss	object=Pages/Count	3
+fields_file	tests/corpus/forms/carry-damaged.pdf	from=tests/corpus/split/form-fields.pdf	allow_loss	object=Pages/Count	3
+fields_bytes	tests/corpus/forms/carry-damaged.pdf	from=tests/corpus/split/form-fields.pdf	allow_loss	object=AcroForm/Fields/2	null
+fields_file	tests/corpus/forms/carry-damaged.pdf	from=tests/corpus/split/form-fields.pdf	allow_loss	object=AcroForm/Fields/2	null
 insert_pages_bytes	-	from=tests/corpus/forms/shared-lists.pdf	memory_budget=131072	LossRefused
 insert_pages_bytes	-	from=tests/corpus/forms/shared-lists.pdf	allow_loss	memory_budget=131072	BudgetExceeded
 insert_pages_bytes	-	from=tests/corpus/forms/carry-source.pdf	pages=0	memory_budget=2560	LossRefused
@@ -331,27 +337,104 @@ fields_bytes	tests/corpus/forms/carry-damaged-annots.pdf	by=Pages	count=1	part=0
 fields_file	tests/corpus/forms/carry-damaged-annots.pdf	by=Pages	count=1	part=0	LossRefused
 fields_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-damaged-annots.pdf	pages=0	LossRefused
 fields_file	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-damaged-annots.pdf	pages=0	LossRefused
-# 7.3.10, 12.7.3: one whose dictionary or Fields cannot be read fails so; as the target, it is refused
+fields_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-damaged-annots.pdf	allow_loss	object=AcroForm/Fields	[<<Name>>]
+fields_file	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-damaged-annots.pdf	allow_loss	object=AcroForm/Fields	[<<Name>>]
+# 7.3.10, 12.7.4.2: so is one where a field's T or the Kids of its widget cannot be read, which a save reads
+fields_bytes	tests/corpus/forms/carry-damaged-name.pdf	by=Pages	count=1	part=0	LossRefused
+fields_file	tests/corpus/forms/carry-damaged-name.pdf	by=Pages	count=1	part=0	LossRefused
+fields_bytes	tests/corpus/forms/carry-damaged-name.pdf	by=Pages	count=1	allow_loss	part=0	object=AcroForm	null
+fields_file	tests/corpus/forms/carry-damaged-name.pdf	by=Pages	count=1	allow_loss	part=0	object=AcroForm	null
+fields_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-damaged-name.pdf	LossRefused
+fields_file	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-damaged-name.pdf	LossRefused
+fields_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-damaged-name.pdf	allow_loss	object=AcroForm	null
+fields_file	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-damaged-name.pdf	allow_loss	object=AcroForm	null
+fields_bytes	tests/corpus/forms/carry-damaged-kids.pdf	by=Pages	count=1	part=0	LossRefused
+fields_file	tests/corpus/forms/carry-damaged-kids.pdf	by=Pages	count=1	part=0	LossRefused
+fields_bytes	tests/corpus/forms/carry-damaged-kids.pdf	by=Pages	count=1	allow_loss	part=0	object=AcroForm	null
+fields_file	tests/corpus/forms/carry-damaged-kids.pdf	by=Pages	count=1	allow_loss	part=0	object=AcroForm	null
+fields_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-damaged-kids.pdf	LossRefused
+fields_file	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-damaged-kids.pdf	LossRefused
+fields_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-damaged-kids.pdf	allow_loss	object=AcroForm	null
+fields_file	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-damaged-kids.pdf	allow_loss	object=AcroForm	null
+# 7.3.10, 12.6.3: so is one where the action of an annotation of a page copied alone cannot be read; a field keeps one
+fields_bytes	tests/corpus/forms/carry-damaged-action.pdf	by=Pages	count=1	part=1	LossRefused
+fields_file	tests/corpus/forms/carry-damaged-action.pdf	by=Pages	count=1	part=1	LossRefused
+fields_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-damaged-action.pdf	pages=1	LossRefused
+fields_file	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-damaged-action.pdf	pages=1	LossRefused
+fields_bytes	tests/corpus/forms/carry-damaged-action.pdf	by=Pages	count=1	part=0	saved	Group.kid
+fields_file	tests/corpus/forms/carry-damaged-action.pdf	by=Pages	count=1	part=0	saved	Group.kid
+fields_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-damaged-action.pdf	pages=0,0	saved	Group.kid | Group+1.kid
+fields_file	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-damaged-action.pdf	pages=0,0	saved	Group.kid | Group+1.kid
+fields_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-damaged-action.pdf	saved	Group.kid | Act
+fields_file	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-damaged-action.pdf	saved	Group.kid | Act
+# 7.3.10, 12.7.3: one whose dictionary or Fields cannot be read fails so, or is left out; as the target, it is refused, or
+#   kept as it is
 fields_bytes	tests/corpus/forms/carry-damaged-form.pdf	by=Pages	count=1	part=0	Malformed
 fields_file	tests/corpus/forms/carry-damaged-form.pdf	by=Pages	count=1	part=0	Malformed
+fields_bytes	tests/corpus/forms/carry-damaged-form.pdf	by=Pages	count=1	allow_loss	part=0	object=AcroForm	null
+fields_file	tests/corpus/forms/carry-damaged-form.pdf	by=Pages	count=1	allow_loss	part=0	object=AcroForm	null
 fields_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-damaged-form.pdf	Malformed
 fields_file	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-damaged-form.pdf	Malformed
+fields_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-damaged-form.pdf	allow_loss	object=AcroForm	null
+fields_file	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-damaged-form.pdf	allow_loss	object=AcroForm	null
 fields_bytes	tests/corpus/forms/carry-damaged-form.pdf	from=tests/corpus/split/form-fields.pdf	LossRefused
 fields_file	tests/corpus/forms/carry-damaged-form.pdf	from=tests/corpus/split/form-fields.pdf	LossRefused
+fields_bytes	tests/corpus/forms/carry-damaged-form.pdf	from=tests/corpus/split/form-fields.pdf	allow_loss	object=Pages/Count	3
+fields_file	tests/corpus/forms/carry-damaged-form.pdf	from=tests/corpus/split/form-fields.pdf	allow_loss	object=Pages/Count	3
 fields_bytes	tests/corpus/forms/carry-damaged-fields.pdf	by=Pages	count=1	part=0	Malformed
 fields_file	tests/corpus/forms/carry-damaged-fields.pdf	by=Pages	count=1	part=0	Malformed
+fields_bytes	tests/corpus/forms/carry-damaged-fields.pdf	by=Pages	count=1	allow_loss	part=0	object=AcroForm	null
+fields_file	tests/corpus/forms/carry-damaged-fields.pdf	by=Pages	count=1	allow_loss	part=0	object=AcroForm	null
 fields_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-damaged-fields.pdf	Malformed
 fields_file	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-damaged-fields.pdf	Malformed
+fields_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-damaged-fields.pdf	allow_loss	object=AcroForm	null
+fields_file	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-damaged-fields.pdf	allow_loss	object=AcroForm	null
 fields_bytes	tests/corpus/forms/carry-damaged-fields.pdf	from=tests/corpus/split/form-fields.pdf	LossRefused
 fields_file	tests/corpus/forms/carry-damaged-fields.pdf	from=tests/corpus/split/form-fields.pdf	LossRefused
+fields_bytes	tests/corpus/forms/carry-damaged-fields.pdf	from=tests/corpus/split/form-fields.pdf	allow_loss	object=Pages/Count	3
+fields_file	tests/corpus/forms/carry-damaged-fields.pdf	from=tests/corpus/split/form-fields.pdf	allow_loss	object=Pages/Count	3
 # 12.7.4.1: a field without an FT, which Document::fields leaves out, is carried without a warning, strict too
 fields_bytes	tests/corpus/forms/carry-untyped.pdf	strict	by=Pages	count=1	part=0	object=AcroForm/Fields	[<<Name>> <<Odd>>]
 fields_file	tests/corpus/forms/carry-untyped.pdf	strict	by=Pages	count=1	part=0	object=AcroForm/Fields	[<<Name>> <<Odd>>]
 fields_bytes	tests/corpus/insert/target.pdf	strict	from=tests/corpus/forms/carry-untyped.pdf	object=AcroForm/Fields	[<<Name>> <<Odd>>]
 fields_file	tests/corpus/insert/target.pdf	strict	from=tests/corpus/forms/carry-untyped.pdf	object=AcroForm/Fields	[<<Name>> <<Odd>>]
-# 12.7.4.1: but into a form with one, itself too, which Document::fields fails on under strict, is refused
+# 12.7.4.1: but into a form with one, itself too, which Document::fields fails on under strict, is refused, or
+#   allowed, the form is kept as it is
 fields_bytes	tests/corpus/forms/carry-untyped.pdf	strict	from=itself	LossRefused
 fields_file	tests/corpus/forms/carry-untyped.pdf	strict	from=itself	LossRefused
+fields_bytes	tests/corpus/forms/carry-untyped.pdf	strict	from=itself	allow_loss	object=Pages/Count	2
+fields_file	tests/corpus/forms/carry-untyped.pdf	strict	from=itself	allow_loss	object=Pages/Count	2
+fields_bytes	tests/corpus/forms/carry-untyped.pdf	strict	from=itself	allow_loss	object=AcroForm/Fields	[<<Name>> <<Odd>>]
+fields_file	tests/corpus/forms/carry-untyped.pdf	strict	from=itself	allow_loss	object=AcroForm/Fields	[<<Name>> <<Odd>>]
+# 7.3.10, 12.7.3, 12.7.4.1: a field that is a dictionary in Fields, or in Kids beside one that is a reference, or an object
+#   that is a reference to one, all of which Document::fields leaves out, is refused, or left out
+fields_bytes	tests/corpus/forms/carry-written.pdf	by=Pages	count=1	part=0	LossRefused
+fields_file	tests/corpus/forms/carry-written.pdf	by=Pages	count=1	part=0	LossRefused
+fields_bytes	tests/corpus/forms/carry-written.pdf	by=Pages	count=1	allow_loss	part=0	Name
+fields_file	tests/corpus/forms/carry-written.pdf	by=Pages	count=1	allow_loss	part=0	Name
+fields_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-written.pdf	LossRefused
+fields_file	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-written.pdf	LossRefused
+fields_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-written.pdf	allow_loss	Name
+fields_file	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-written.pdf	allow_loss	Name
+fields_bytes	tests/corpus/forms/carry-written-kid.pdf	by=Pages	count=1	part=0	LossRefused
+fields_file	tests/corpus/forms/carry-written-kid.pdf	by=Pages	count=1	part=0	LossRefused
+fields_bytes	tests/corpus/forms/carry-written-kid.pdf	by=Pages	count=1	allow_loss	part=0	Group.one
+fields_file	tests/corpus/forms/carry-written-kid.pdf	by=Pages	count=1	allow_loss	part=0	Group.one
+fields_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-written-kid.pdf	LossRefused
+fields_file	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-written-kid.pdf	LossRefused
+fields_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-written-kid.pdf	allow_loss	Group.one
+fields_file	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-written-kid.pdf	allow_loss	Group.one
+fields_bytes	tests/corpus/forms/carry-written-reference.pdf	by=Pages	count=1	part=0	LossRefused
+fields_file	tests/corpus/forms/carry-written-reference.pdf	by=Pages	count=1	part=0	LossRefused
+fields_bytes	tests/corpus/forms/carry-written-reference.pdf	by=Pages	count=1	allow_loss	part=0	Name
+fields_file	tests/corpus/forms/carry-written-reference.pdf	by=Pages	count=1	allow_loss	part=0	Name
+fields_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-written-reference.pdf	LossRefused
+fields_file	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-written-reference.pdf	LossRefused
+fields_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-written-reference.pdf	allow_loss	Name
+fields_file	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-written-reference.pdf	allow_loss	Name
+# 7.7.3.2, 12.7.3: so is one of a document without pages, in no part
+fields_bytes	tests/corpus/forms/carry-pageless.pdf	by=Pages	count=1	part=0	LossRefused
+fields_file	tests/corpus/forms/carry-pageless.pdf	by=Pages	count=1	part=0	LossRefused
 # Item 10. 12.7.3, 7.5.6: saved, reopened strict and split again, directly or after the save, the fields are the same
 fields_bytes	tests/corpus/forms/carry-source.pdf	strict	by=Pages	count=2	part=0	saved	show=value	Name value=Ada | Both value=Two | Group.one value=Shared | Group.two value=Shared | Far value=FARVALUE | Sign value= | Act value= | Total value=0 | Sum value=7
 fields_file	tests/corpus/forms/carry-source.pdf	strict	by=Pages	count=2	part=0	saved	show=value	Name value=Ada | Both value=Two | Group.one value=Shared | Group.two value=Shared | Far value=FARVALUE | Sign value= | Act value= | Total value=0 | Sum value=7
