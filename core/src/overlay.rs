@@ -1673,7 +1673,8 @@ impl Reading {
         }
     }
 
-    /// Adds `import` and sets `objects` at once, as one change; nothing once the overlay changed.
+    /// Adds `import` and sets `objects`, and `trailer` where given, at once, as one change; nothing
+    /// once the overlay changed.
     /// Counts `length`, the bytes of its file and of the files imported into it, as the file's and
     /// the larger of those and of the files imported here: an insert of a document into itself, or
     /// of one holding the same imports, counts them once. The changes made since the overlay began.
@@ -1686,7 +1687,7 @@ impl Reading {
         &self,
         import: Arc<Import>,
         (file, imported): (u64, u64),
-        objects: Vec<(ObjectId, Object)>,
+        (objects, trailer): (Vec<(ObjectId, Object)>, Option<Dictionary>),
         operation: &'static str,
     ) -> Result<u64, PdfError> {
         let viewed = self.overlay.view.as_deref().map_or(0, View::imported);
@@ -1708,6 +1709,9 @@ impl Reading {
         for (id, object) in objects {
             edits.next = edits.next.max(id.number.saturating_add(1));
             edits.put(id.number, (id.generation, object, 0), operation)?;
+        }
+        if let Some(changed) = trailer {
+            edits.trailer = Some(Box::new(changed));
         }
         // After every number in use, so the imports stay in order.
         let extra = edits.extra.get_or_insert_default();

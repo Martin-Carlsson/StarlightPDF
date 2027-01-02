@@ -8,6 +8,7 @@ use core::{iter, mem};
 use std::sync::{Mutex, PoisonError};
 
 use crate::carry::{Carried, Source};
+use crate::forms::Fault;
 use crate::input;
 use crate::limits::reserved;
 use crate::object_stream::Sequences;
@@ -1258,7 +1259,9 @@ impl Part {
         if let Some(source) = form {
             let run = self.first..self.end;
             let flags = (run == (0..self.pages.count), allow_loss);
-            let kept = source.carried(&self.store, iter::once(run), flags, OPERATION)?;
+            let kept = source
+                .carried(&self.store, iter::once(run), flags, OPERATION)
+                .map_err(|error| Fault::from(error).refused(allow_loss))?;
             self.form = Some(Arc::new(kept));
         }
         let (mut keys, mut seen) = (Vec::new(), BTreeSet::new());
@@ -2216,12 +2219,14 @@ pub(crate) fn refuse(
             },
             b"AcroForm" => {
                 let form = overlay.direct(objects, value)?;
-                !fields
-                    && matches!(
-                        overlay.entry(objects, &form, b"Fields")?,
-                        Object::Array(items) if !items.is_empty()
-                    )
-                    || held(&form, b"XFA")?
+                let filled = matches!(
+                    overlay.entry(objects, &form, b"Fields")?,
+                    Object::Array(items) if !items.is_empty()
+                );
+                // Beside fields, an XFA form that cannot be read is lost too.
+                filled && !fields
+                    || held(&form, b"XFA")
+                        .or_else(|error| if filled { Ok(true) } else { Err(error) })?
             }
             b"Names" => match overlay.direct(objects, value)? {
                 Object::Dictionary(trees) => {

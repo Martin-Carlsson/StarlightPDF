@@ -24,6 +24,7 @@ from forms import (
     states,
     widget,
 )
+from pdf import write
 
 # 100 1000 hsbw, 800 by 300 from the baseline, endchar (Adobe Type 1 Font Format 6).
 BAR = b"\xef\xfa\x7c\x0d\x8b\x04\xf9\xb4\x06\xf7\xc0\x07\xfd\xb4\x06\x09\x0e"
@@ -225,6 +226,100 @@ def nested() -> bytes:
     return doc.finish(f"/Fields [{refs([name, deep])}]", [box(200, 200)] * 2)
 
 
+def kids() -> bytes:
+    """Return fields whose first kid, on no page and without a T, has Kids (12.7.4.1).
+
+    Of four pages of 200 by 200. Pair: that kid has a widget on page 1, at 20 150 180
+    190, one on page 2, at 20 100 180 140, and a node on no page whose kid is that kid;
+    Pair's second kid is a widget on page 1 with empty Kids. Seal: its widget on page 3
+    is signed. Blank: it and its widget on page 4 have a V that is a missing object.
+    """
+    objects = Objects()
+    doc = Form(objects, 4)
+    first, second, third, fourth = doc.pages
+    missing = "/V 999 0 R"
+    pair, kid, back = (objects.new() for _ in range(3))
+    below = [
+        doc.on(page, widget(rect, f"/Parent {kid} 0 R"))
+        for page, rect in ((first, WIDE), (second, "20 100 180 140"))
+    ]
+    bare = doc.on(first, widget("20 50 180 90", f"/Parent {pair} 0 R /Kids []"))
+    objects.put(pair, f"<< {TX} /T (Pair) /Kids [{refs([kid, bare])}] >>")
+    objects.put(kid, f"<< /Parent {pair} 0 R /Kids [{refs([*below, back])}] >>")
+    objects.put(back, f"<< /Parent {kid} 0 R /Kids [{kid} 0 R] >>")
+    fields = [pair]
+    for page, name, own, value in (
+        (third, "Seal", "", f"/V {objects.add(SIGNATURE)} 0 R"),
+        (fourth, "Blank", missing, missing),
+    ):
+        field, kid = objects.new(), objects.new()
+        under = doc.on(page, widget(WIDE, f"/Parent {kid} 0 R {value}"))
+        objects.put(field, f"<< {SIG} /T ({name}) {own} /Kids [{kid} 0 R] >>")
+        objects.put(kid, f"<< /Parent {field} 0 R /Kids [{under} 0 R] >>")
+        fields.append(field)
+    return doc.finish(f"/Fields [{refs(fields)}]", [box(200, 200)] * 4)
+
+
+def damaged() -> bytes:
+    """Return Name, on a page of 200 by 200, and a field that is no object (7.3.10)."""
+    objects = Objects()
+    doc = Form(objects, 1)
+    (page,) = doc.pages
+    fields = [doc.on(page, widget(WIDE, f"{TX} /T (Name) /V (Ada)")), objects.add(">>")]
+    return doc.finish(f"/Fields [{refs(fields)}]", [box(200, 200)])
+
+
+def damaged_annots() -> bytes:
+    """Return Name on page 1 of 2, page 2's Annots an object that is none."""
+    objects = Objects()
+    doc = Form(objects, 2)
+    name = doc.on(doc.pages[0], widget(WIDE, f"{TX} /T (Name) /V (Ada)"))
+    pages = [box(200, 200), f"{box(200, 200)} /Annots {objects.add('>>')} 0 R"]
+    return doc.finish(f"/Fields [{name} 0 R]", pages)
+
+
+def damaged_fields() -> bytes:
+    """Return a page of 200 by 200 and a form, its Fields an object that is none."""
+    objects = Objects()
+    doc = Form(objects, 1)
+    return doc.finish(f"/Fields {objects.add('>>')} 0 R", [box(200, 200)])
+
+
+def damaged_form() -> bytes:
+    """Return a page of 200 by 200 and a form dictionary that is no object (7.3.10)."""
+    objects = Objects()
+    doc = Form(objects, 1)
+    _ = doc.finish("", [box(200, 200)])
+    objects.put(doc.number, ">>")
+    return objects.file()
+
+
+def inline() -> bytes:
+    """Return Name, with a widget on each of two pages of 200 by 200 (12.7.4.1).
+
+    Both are kids of Name's only kid, a dictionary in its Kids, not a reference to one.
+    """
+    objects = Objects()
+    doc = Form(objects, 2)
+    name = objects.new()
+    kids = [doc.on(page, widget(WIDE, f"/Parent {name} 0 R")) for page in doc.pages]
+    only = f"<< /Kids [{refs(kids)}] >>"
+    objects.put(name, f"<< {TX} /T (Name) /V (Ada) /Kids [{only}] >>")
+    return doc.finish(f"/Fields [{name} 0 R]", [box(200, 200)] * 2)
+
+
+def direct() -> bytes:
+    """Return Name on a page of 200 by 200, the trailer's Root a dictionary (7.5.5)."""
+    objects = Objects()
+    doc = Form(objects, 1)
+    (page,) = doc.pages
+    name = doc.on(page, widget(WIDE, f"{TX} /T (Name) /V (Bob)"))
+    _ = doc.finish(f"/Fields [{name} 0 R]", [box(200, 200)])
+    catalog = f"<< /Type /Catalog /Pages 2 0 R /AcroForm {doc.number} 0 R >>"
+    bodies = ["null", *(objects.bodies[at] for at in range(2, objects.count + 1))]
+    return write(bodies, f"<< /Size {{size}} /Root {catalog} >>")
+
+
 def merged() -> bytes:
     """Return fields that are widgets of the first of two pages, with Kids (12.7.4.1).
 
@@ -275,7 +370,14 @@ def parted() -> bytes:
 def files() -> dict[str, bytes]:
     """Return each file by its path under tests/corpus."""
     return {
+        "forms/carry-damaged-annots.pdf": damaged_annots(),
+        "forms/carry-damaged-fields.pdf": damaged_fields(),
+        "forms/carry-damaged-form.pdf": damaged_form(),
+        "forms/carry-damaged.pdf": damaged(),
+        "forms/carry-direct.pdf": direct(),
         "forms/carry-dotted.pdf": dotted(),
+        "forms/carry-inline.pdf": inline(),
+        "forms/carry-kids.pdf": kids(),
         "forms/carry-merged.pdf": merged(),
         "forms/carry-nested.pdf": nested(),
         "forms/carry-options.pdf": options(),

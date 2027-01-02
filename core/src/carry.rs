@@ -9,11 +9,10 @@ use alloc::collections::BTreeSet;
 use alloc::sync::Arc;
 use core::ops::Range;
 
-use crate::forms::{FieldKind, Reached, acro_form, limited, walk};
+use crate::forms::{Fault, FieldKind, Reached, acro_form, limited, walk};
 use crate::limits::{Charge, mapped, reserved};
 use crate::objects::ObjectId;
 use crate::overlay::{Dictionary, Object, Overlay};
-use crate::signatures::holds_signed;
 use crate::store::{Held, Meter, Objects, Store};
 use crate::used::spend;
 use crate::{ErrorCode, PdfError};
@@ -21,34 +20,41 @@ use crate::{ErrorCode, PdfError};
 use fit::Names;
 
 /// The mark of a field whose `Opt` loses the entries of the widgets it loses.
-const CUT: u8 = 1;
+const CUT: u16 = 1;
 
-/// The mark of a node whose `V` was read and is not null.
-const GIVEN: u8 = 1 << 7;
+/// The mark of a node marked [`VALUED`] whose `V` was read.
+const GIVEN: u16 = 1 << 7;
 
 /// The kids past which a node is held without them, so that no part reads all of them.
 const MANY: usize = 64;
 
 /// The mark of a field that is its own widget.
-const MERGED: u8 = 1 << 1;
+const MERGED: u16 = 1 << 1;
 
 /// The mark of a node with an `Opt` of its own.
-const OPTED: u8 = 1 << 2;
+const OPTED: u16 = 1 << 2;
+
+/// The mark of a field or widget whose `Kids` are not kept as written: some were reached before, or one
+/// is no object and has kids.
+const REMADE: u16 = 1 << 8;
 
 /// The mark of a node whose type, as a save reads it, is `Sig`.
-const SIGNATURE: u8 = 1 << 3;
+const SIGNATURE: u16 = 1 << 3;
 
 /// The mark of a signed node and those under it.
-const SIGNED: u8 = 1 << 4;
+const SIGNED: u16 = 1 << 4;
 
 /// The mark of a terminal field.
-const TERMINAL: u8 = 1 << 5;
+const TERMINAL: u16 = 1 << 5;
 
 /// The parent of a top-level field.
 const TOP: u32 = u32::MAX;
 
-/// The mark of a node with a `V` of its own.
-const VALUED: u8 = 1 << 6;
+/// The mark of a node with a `V` of its own, not known to be null.
+const VALUED: u16 = 1 << 6;
+
+/// The mark of a signature field or a widget of one with a `V` that refers to null, which it loses.
+const VOID: u16 = 1 << 9;
 
 /// The mark of a widget in an entry, beside a node's place.
 const WIDGET: u32 = 1 << 31;
@@ -70,21 +76,17 @@ pub(crate) struct Carried {
 }
 
 impl Carried {
-    /// Gives `field`, object `number`, its parent where kept, none at the top: a widget its field
-    /// (ISO 32000-2:2020, 12.7.4.1).
+    /// Gives `field`, object `number`, its parent where kept, none at the top: a widget its field or
+    /// the kid it is under (ISO 32000-2:2020, 12.7.4.1).
     pub(crate) fn adopt(&self, number: u32, field: &mut Object) {
         let Some(code) = coded(&self.numbers, number).last() else {
             return;
         };
         let parent = self.tree.node(code).map_or_else(
-            || {
-                let widget = self.tree.widgets.get(index(code & !WIDGET));
-                widget.map(|found| found.field)
-            },
-            |node| Some(node.parent),
+            || self.tree.above(code & !WIDGET),
+            |node| self.tree.node(node.parent).map(|up| up.id),
         );
-        let up = parent.and_then(|place| self.tree.node(place));
-        field.set(b"Parent", up.map(|node| Object::Reference(node.id)));
+        field.set(b"Parent", parent.map(Object::Reference));
     }
 
     /// The nodes kept under the node at `place`, or the top-level ones, in order.
@@ -146,10 +148,33 @@ impl Carried {
         coded(&self.numbers, number).next().is_some()
     }
 
+    /// The widgets kept among those at `places`, ascending.
+    fn kept(&self, places: &Range<u32>) -> &[u32] {
+        let from = self.widgets.partition_point(|&at| at < places.start);
+        let until = self.widgets.partition_point(|&at| at < places.end);
+        self.widgets.get(from..until).unwrap_or_default()
+    }
+
+    /// The kids that are the widgets at `places`: each its object, or one that is no object with the
+    /// kids kept alone; none for one without (ISO 32000-2:2020, 12.7.4.1).
+    fn listed(&self, places: &[u32]) -> Vec<Object> {
+        let kid = |&at: &u32| {
+            let widget = self.tree.widgets.get(index(at))?;
+            if widget.id.number != 0 {
+                return Some(Object::Reference(widget.id));
+            }
+            let mut node = self.tree.inner(at)?.node.clone()?;
+            let kids = self.listed(self.kept(&self.tree.under(at)));
+            node.set(b"Kids", Some(Object::Array(kids)));
+            Some(node)
+        };
+        places.iter().filter_map(kid).collect()
+    }
+
     /// Keeps of `tree` the fields that are or have a widget among `listed`, the numbers of its
-    /// objects that the pages kept list, sorted, each once, or, `whole`, every field, and their
-    /// ancestors; a signed one, or a field's kid not listed that has kids, which may hide a widget,
-    /// is refused, or with `allow_loss` left out (ISO 32000-2:2020, 12.7.4.1, 12.7.5.5).
+    /// objects that the pages kept list, sorted, each once, or, `whole`, every field, and what they
+    /// are under; a signed one is refused, or with `allow_loss` left out (ISO 32000-2:2020, 12.7.4.1,
+    /// 12.7.5.5).
     ///
     /// # Errors
     ///
@@ -168,18 +193,23 @@ impl Carried {
             let numbers = listed.iter().filter(|_| !whole);
             numbers.flat_map(|&number| coded(&tree.entries, number))
         };
-        let mut deep = 0_u32;
+        let mut above = BTreeSet::new();
         for at in all(tree.widgets.len()).chain(on_pages().filter_map(|code| tree.widget(code))) {
             let Some(widget) = tree.widgets.get(index(at)) else {
                 continue;
             };
-            deep = deep.saturating_add(u32::from(widget.deep));
-            if widget.signed || tree.is(widget.field, SIGNED) {
+            if widget.marks & SIGNED != 0 {
                 signed = true;
                 continue;
             }
             held.reserve(&mut widgets, 1, operation)?;
             widgets.push(at);
+            let mut up = widget.up;
+            while let Some(kid) = tree.widgets.get(index(up)).filter(|_| !above.contains(&up)) {
+                charge.take(mapped::<u32, ()>(1), operation)?;
+                let _new: bool = above.insert(up);
+                up = kid.up;
+            }
             tree.climb(widget.field, (&mut places, &mut charge), operation)?;
         }
         // One not terminal is kept with a field under it.
@@ -193,10 +223,13 @@ impl Carried {
                 tree.climb(place, (&mut places, &mut charge), operation)?;
             }
         }
-        if (signed || deep < tree.deep) && !allow_loss {
+        if signed && !allow_loss {
             return Err(PdfError::new(ErrorCode::LossRefused, operation));
         }
+        held.reserve(&mut widgets, above.len(), operation)?;
+        widgets.extend(above);
         widgets.sort_unstable();
+        widgets.dedup();
         let (mut kids, mut numbers, mut shown) = (Vec::new(), Vec::new(), Vec::new());
         held.reserve(&mut kids, places.len(), operation)?;
         held.reserve(
@@ -238,9 +271,9 @@ impl Carried {
         })
     }
 
-    /// Object `number` of the document of `objects` and `overlay`, as `raw` reads it: a node with
-    /// the kids kept alone, and where it loses a widget, the `Opt` entries of the others
-    /// (ISO 32000-2:2020, 12.7.4.1, 12.7.5.2.3, 12.7.5.2.4).
+    /// Object `number` of the document of `objects` and `overlay`, as `raw` reads it: a field or kid
+    /// with the kids kept alone, and where it loses a widget, the `Opt` entries of the others;
+    /// without a `V` that is null (ISO 32000-2:2020, 12.7.4.1, 12.7.5.2.3, 12.7.5.2.4).
     ///
     /// # Errors
     ///
@@ -252,54 +285,67 @@ impl Carried {
         raw: impl FnOnce() -> Result<Option<(u16, Object)>, PdfError>,
     ) -> Result<Option<(u16, Object)>, PdfError> {
         let tree = &self.tree;
-        let Some((place, node)) = self
-            .place(number)
-            .and_then(|place| Some((place, tree.node(place)?)))
-        else {
+        let Some(code) = coded(&self.numbers, number).next() else {
             return raw();
         };
-        let all = tree.range(place);
-        let from = self.widgets.partition_point(|&at| at < all.start);
-        let until = self.widgets.partition_point(|&at| at < all.end);
-        let widgets = self.widgets.get(from..until).unwrap_or_default();
-        if node.marks & TERMINAL != 0
-            && (node.marks & MERGED != 0 || widgets.len() == ExactSizeIterator::len(&all))
-        {
+        let at = code & !WIDGET;
+        let (all, id, marks) = if let Some(node) = tree.node(code) {
+            (tree.range(code), node.id, node.marks)
+        } else if let Some(widget) = tree.widgets.get(index(at)) {
+            (tree.under(at), widget.id, widget.marks | TERMINAL)
+        } else {
+            return raw();
+        };
+        let widgets = self.kept(&all);
+        let whole = marks & TERMINAL != 0
+            && (marks & MERGED != 0
+                || marks & REMADE == 0 && widgets.len() == ExactSizeIterator::len(&all));
+        if whole && marks & VOID == 0 {
             return raw();
         }
-        let held = tree.held(place);
+        let many = tree.held(code);
+        let held = if whole {
+            None
+        } else {
+            match many {
+                Some(found) => Some(&found.node),
+                None if at == code => None,
+                None => tree.inner(at).and_then(|found| found.node.as_ref()),
+            }
+        };
         let found = match held {
-            Some(found) => Some((node.id.generation, found.node.clone())),
+            Some(node) => Some((id.generation, node.clone())),
             None => raw()?,
         };
         let Some((generation, mut field)) = found else {
             return Ok(None);
         };
-        let kids = if node.marks & TERMINAL == 0 {
-            self.below(place)
+        if marks & VOID != 0 {
+            field.set(b"V", None);
+        }
+        if whole {
+            return Ok(Some((generation, field)));
+        }
+        let kids = if marks & TERMINAL == 0 {
+            self.below(code)
                 .filter_map(|kid| tree.node(kid))
                 .map(|kid| Object::Reference(kid.id))
                 .collect()
         } else {
-            widgets
-                .iter()
-                .filter_map(|&at| tree.widgets.get(index(at)))
-                .filter(|widget| widget.id.number != 0)
-                .map(|widget| Object::Reference(widget.id))
-                .collect()
+            self.listed(widgets)
         };
         field.set(b"Kids", Some(Object::Array(kids)));
-        if node.marks & CUT != 0 {
+        if marks & CUT != 0 {
             let read;
-            let options = if let Some(options) = held.and_then(|many| many.options.as_ref()) {
+            let options = if let Some(options) = many.and_then(|entry| entry.options.as_ref()) {
                 options
             } else {
-                read = tree.options((objects, overlay), place)?;
+                read = tree.options((objects, overlay), code)?;
                 &read
             };
             let left = widgets
                 .iter()
-                .filter_map(|&at| options.get(index(at.saturating_sub(all.start))))
+                .filter_map(|&kid| options.get(index(kid.saturating_sub(all.start))))
                 .cloned()
                 .collect();
             field.set(b"Opt", Some(Object::Array(left)));
@@ -307,12 +353,15 @@ impl Carried {
         Ok(Some((generation, field)))
     }
 
-    /// The number of each object kept, some twice, and whether it is a field that no page lists as
-    /// its widget.
+    /// The number of each object kept, some twice, and whether it is a field, or a kid with kids,
+    /// that no page need list.
     pub(crate) fn objects(&self) -> impl Iterator<Item = (u32, bool)> + '_ {
         self.numbers.iter().map(|entry| {
-            let node = self.tree.node(entry.1);
-            (entry.0, node.is_some_and(|found| found.marks & MERGED == 0))
+            let alone = self.tree.node(entry.1).map_or_else(
+                || self.tree.inner(entry.1 & !WIDGET).is_some(),
+                |node| node.marks & MERGED == 0,
+            );
+            (entry.0, alone)
         })
     }
 
@@ -345,6 +394,18 @@ impl Carried {
     }
 }
 
+/// A kid, without a `T`, of a field or of another such kid, that has kids (ISO 32000-2:2020,
+/// 12.7.4.1).
+#[derive(Debug)]
+struct Inner {
+    /// Its level, that of a top-level field 1.
+    level: usize,
+    /// Its dictionary, without its `Kids` once those are read, where held.
+    node: Option<Object>,
+    /// Its place among the widgets.
+    place: u32,
+}
+
 /// A node held without its `Kids`.
 #[derive(Debug)]
 struct Many {
@@ -364,7 +425,7 @@ struct Node {
     /// Its object.
     id: ObjectId,
     /// Its marks.
-    marks: u8,
+    marks: u16,
     /// Its parent's place, or [`TOP`].
     parent: u32,
 }
@@ -436,14 +497,18 @@ impl Source {
 /// (ISO 32000-2:2020, 12.7.3, 12.7.4.1).
 #[derive(Debug)]
 pub(crate) struct Tree {
-    /// How many of the widgets have `Kids`.
-    deep: u32,
+    /// Whether what cannot be read under a field without fields is left out.
+    allow_loss: bool,
+    /// How many of the widgets are kids of fields, or fields themselves.
+    direct: u32,
     /// Each object by number, a node by its place, a widget by its with [`WIDGET`], ascending.
     entries: Vec<(u32, u32)>,
     /// The form's `DA`, `DR` and `Q`, as written.
     form: Dictionary,
     /// What these take of the memory budget.
     held: Held,
+    /// The widgets that have kids, by place.
+    inner: Vec<Inner>,
     /// The nodes of more than [`MANY`] kids, by place.
     many: Vec<Many>,
     /// Whether the form's `NeedAppearances` is true.
@@ -452,11 +517,24 @@ pub(crate) struct Tree {
     nodes: Vec<Node>,
     /// Each terminal field of the form's `CO`, by place, and where it is there, ascending.
     order: Vec<(u32, u32)>,
-    /// The widgets, each field's in the order of its `Kids`, one per kid.
+    /// The widgets, each field's in the order of its `Kids`, one per kid, then those under others, each
+    /// one's so.
     widgets: Vec<Widget>,
 }
 
 impl Tree {
+    /// The object that the widget at `at` is under: the kid, or else the field.
+    fn above(&self, at: u32) -> Option<ObjectId> {
+        let mut widget = self.widgets.get(index(at))?;
+        while let Some(up) = self.widgets.get(index(widget.up)) {
+            if up.id.number != 0 {
+                return Some(up.id);
+            }
+            widget = up;
+        }
+        self.node(widget.field).map(|node| node.id)
+    }
+
     /// Adds the node `reached`, and its widgets where terminal, of the document of `objects` and
     /// `overlay`; its name and the fonts their `DA`s name to `names`.
     ///
@@ -477,23 +555,18 @@ impl Tree {
         }
         let parent = reached.parent.map_or(TOP, count);
         let above = self.node(parent).map_or(0, |node| node.marks);
-        let mut marks = above & (SIGNATURE | SIGNED);
-        if let Some(Object::Name(kind)) = own.get(b"FT") {
-            marks &= !SIGNATURE;
-            marks |= if kind == b"Sig" { SIGNATURE } else { 0 };
-        }
-        let value = own.get(b"V");
+        let signs = reached.kind == Some(FieldKind::Signature);
+        let mut marks = signing((objects, overlay), own, (above, signs))?;
+        let valued = own
+            .get(b"V")
+            .is_some_and(|found| !matches!(found, Object::Null));
         for (holds, mark) in [
             (reached.terminal, TERMINAL),
             (reached.kids.is_none(), MERGED),
             (own.get(b"Opt").is_some(), OPTED),
-            (value.is_some(), VALUED),
+            (valued && marks & VOID == 0, VALUED),
         ] {
             marks |= if holds { mark } else { 0 };
-        }
-        // As a save finds a signature, then as signing does.
-        if marks & SIGNATURE != 0 && value.is_some_and(|found| !matches!(found, Object::Null)) {
-            marks |= SIGNED;
         }
         self.held.reserve(&mut self.nodes, 1, operation)?;
         self.nodes.push(Node {
@@ -506,8 +579,8 @@ impl Tree {
         self.entries.push((reached.id.number, place));
         if reached.terminal
             && marks & SIGNED == 0
-            && reached.kind == Some(FieldKind::Signature)
-            && self.valued((objects, overlay), (place, own))?
+            && signs
+            && self.valued((objects, overlay), place)?
         {
             self.mark(SIGNED);
         }
@@ -545,6 +618,71 @@ impl Tree {
         Ok(())
     }
 
+    /// Adds `kid`, at `level`, as a widget `under` what it is a kid of, and the fonts its `DA` names to
+    /// `names`; gives its dictionary.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::add`]; what cannot be read, unless left out.
+    fn add_widget(
+        &mut self,
+        (objects, overlay): (Objects<'_>, &Overlay),
+        (kid, level, under): (&Object, usize, Widget),
+        names: Option<&mut Names<'_>>,
+    ) -> Result<Object, PdfError> {
+        let operation = objects.operation();
+        spend(objects, 1)?;
+        let place = count(self.widgets.len());
+        if place >= WIDGET {
+            return Err(PdfError::new(ErrorCode::LimitExceeded, operation));
+        }
+        let read = overlay.ended(objects, kid.clone());
+        let end = read.as_ref().ok().and_then(|found| found.1);
+        let node = self.given(objects, read.map(|found| found.0))?;
+        if let Some(found) = names {
+            found.fonts.name((objects, overlay), &node)?;
+        }
+        let id = if let Object::Reference(own) = *kid {
+            self.held.reserve(&mut self.entries, 1, operation)?;
+            self.entries.push((own.number, place | WIDGET));
+            own
+        } else {
+            ObjectId {
+                generation: 0,
+                number: 0,
+            }
+        };
+        // One that is no object, or a reference to one, is not rewritten as read.
+        let fixed = end != Some(id);
+        let mut marks = signing((objects, overlay), &node, (under.marks, false))?;
+        if fixed && marks & VOID != 0 {
+            marks |= SIGNED;
+        }
+        let kids = self.given(objects, overlay.entry(objects, &node, b"Kids"))?;
+        if matches!(kids, Object::Array(ref items) if !items.is_empty()) {
+            if id.number == 0 {
+                let field = self.nodes.get_mut(index(under.field));
+                let up = self.widgets.get_mut(index(under.up));
+                let above = up.map(|found| &mut found.marks);
+                if let Some(found) = above.or_else(|| field.map(|found| &mut found.marks)) {
+                    *found |= REMADE;
+                }
+            }
+            let held = fixed.then(|| node.clone());
+            self.held
+                .take(held.as_ref().map_or(0, Object::held), operation)?;
+            self.held.reserve(&mut self.inner, 1, operation)?;
+            self.inner.push(Inner {
+                level,
+                node: held,
+                place,
+            });
+        }
+        self.held.reserve(&mut self.widgets, 1, operation)?;
+        self.widgets.push(Widget { id, marks, ..under });
+        Ok(node)
+    }
+
     /// Adds the widgets of the terminal field `reached`, the node at `place`: one per kid, else
     /// itself. Marks the field where the `Opt` it gives back, inherited, is to lose the entries of
     /// the widgets lost: of a checkbox or radio group, one entry a kid, unless each kid's on state
@@ -563,10 +701,10 @@ impl Tree {
         let Some(kids) = reached.kids else {
             self.held.reserve(&mut self.widgets, 1, operation)?;
             self.widgets.push(Widget {
-                deep: false,
                 field: place,
                 id: reached.id,
-                signed: false,
+                marks: self.marks(place) & SIGNED,
+                up: TOP,
             });
             return Ok(None);
         };
@@ -586,41 +724,23 @@ impl Tree {
         } else {
             None
         };
-        let signature = self.is(place, SIGNATURE);
+        let under = Widget {
+            field: place,
+            id: reached.id,
+            marks: self.marks(place) & (SIGNATURE | SIGNED),
+            up: TOP,
+        };
         let mut positional = true;
         self.held
             .reserve(&mut self.widgets, kids.len(), operation)?;
         self.held
             .reserve(&mut self.entries, kids.len(), operation)?;
         for (at, kid) in kids.iter().enumerate() {
-            spend(objects, 1)?;
-            let widget = lenient(objects, overlay.direct(objects, kid.clone()))?;
+            let below = (kid, reached.level.saturating_add(1), under);
+            let widget = self.add_widget((objects, overlay), below, names.as_deref_mut())?;
             if options.is_some() {
                 positional = positional && placed((objects, overlay), &widget, at)?;
             }
-            if let Some(found) = names.as_deref_mut() {
-                found.fonts.name((objects, overlay), &widget)?;
-            }
-            let id = if let Object::Reference(id) = *kid {
-                self.entries
-                    .push((id.number, count(self.widgets.len()) | WIDGET));
-                id
-            } else {
-                ObjectId {
-                    generation: 0,
-                    number: 0,
-                }
-            };
-            // `Kids` that cannot be read may hold some.
-            let below = readable(objects, overlay.entry(objects, &widget, b"Kids"))?;
-            let deep = !matches!(below, Some(Object::Null));
-            self.deep = self.deep.saturating_add(u32::from(deep));
-            self.widgets.push(Widget {
-                deep,
-                field: place,
-                id,
-                signed: holds_signed(objects, overlay, widget, signature)?,
-            });
         }
         let cut = options.filter(|_| !positional);
         if cut.is_some() {
@@ -646,6 +766,78 @@ impl Tree {
             let _new: bool = places.insert(at);
             at = node.parent;
         }
+        Ok(())
+    }
+
+    /// Adds what is under the widgets that have kids, each object once; the fonts their `DA`s name to
+    /// `names` (ISO 32000-2:2020, 12.7.4.1).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] for nesting past the depth limit; as [`Self::add_widget`].
+    fn descend(
+        &mut self,
+        (objects, overlay): (Objects<'_>, &Overlay),
+        mut names: Option<&mut Names<'_>>,
+    ) -> Result<(), Fault> {
+        let (operation, known) = (objects.operation(), self.entries.len());
+        let (mut seen, mut charge) = (BTreeSet::new(), objects.memory());
+        let depth = usize::try_from(objects.depth_limit()).unwrap_or(usize::MAX);
+        let mut next = 0;
+        while let Some(inner) = self.inner.get_mut(next) {
+            let (level, place, held) = (inner.level, inner.place, inner.node.take());
+            if level > depth {
+                let error = PdfError::new(ErrorCode::LimitExceeded, operation);
+                return Err(Fault::Tree(error));
+            }
+            let Some(&widget) = self.widgets.get(index(place)) else {
+                break;
+            };
+            let fixed = held.is_some();
+            let mut node = match held {
+                Some(found) => found,
+                None => self.given(objects, overlay.resolve(objects, widget.id))?,
+            };
+            let under = Widget {
+                marks: widget.marks & (SIGNATURE | SIGNED),
+                up: place,
+                ..widget
+            };
+            let below = self.given(objects, overlay.entry(objects, &node, b"Kids"))?;
+            let kids = if let Object::Array(items) = below {
+                items
+            } else {
+                Vec::new()
+            };
+            for kid in &kids {
+                if let Object::Reference(id) = *kid {
+                    let walked = self.entries.get(..known).unwrap_or_default();
+                    if seen.contains(&id.number) || coded(walked, id.number).next().is_some() {
+                        spend(objects, 1)?;
+                        if let Some(found) = self.widgets.get_mut(index(place)) {
+                            found.marks |= REMADE;
+                        }
+                        continue;
+                    }
+                    charge.take(mapped::<u32, ()>(1), operation)?;
+                    let _new: bool = seen.insert(id.number);
+                }
+                let kid_under = (kid, level.saturating_add(1), under);
+                let _kid: Object =
+                    self.add_widget((objects, overlay), kid_under, names.as_deref_mut())?;
+            }
+            if fixed || kids.len() > MANY {
+                node.set(b"Kids", None);
+                if !fixed {
+                    self.held.take(node.held(), operation)?;
+                }
+                if let Some(found) = self.inner.get_mut(next) {
+                    found.node = Some(node);
+                }
+            }
+            next = next.saturating_add(1);
+        }
+        self.entries.sort_unstable();
         Ok(())
     }
 
@@ -677,6 +869,23 @@ impl Tree {
         form
     }
 
+    /// What `read`, under a field without fields, gives; null for what is left out.
+    ///
+    /// # Errors
+    ///
+    /// `read`'s; only those of [`lenient`] where what cannot be read is left out.
+    fn given(
+        &self,
+        objects: Objects<'_>,
+        read: Result<Object, PdfError>,
+    ) -> Result<Object, PdfError> {
+        if self.allow_loss {
+            lenient(objects, read)
+        } else {
+            read
+        }
+    }
+
     /// The node at `place`, where held without its kids.
     fn held(&self, place: u32) -> Option<&Many> {
         let at = self.many.partition_point(|entry| entry.place < place);
@@ -699,7 +908,7 @@ impl Tree {
         &self,
         (objects, overlay): (Objects<'_>, &Overlay),
         (place, own): (u32, Option<&Object>),
-        (mark, key): (u8, &[u8]),
+        (mark, key): (u16, &[u8]),
     ) -> Result<Object, PdfError> {
         let Some(at) = self.nearest(objects, place, mark)? else {
             return Ok(Object::Null);
@@ -710,23 +919,27 @@ impl Tree {
         }
     }
 
-    /// Whether the node at `place` has `mark`.
-    fn is(&self, place: u32, mark: u8) -> bool {
-        self.node(place).is_some_and(|node| node.marks & mark != 0)
+    /// The widget at `place`, where it has kids.
+    fn inner(&self, place: u32) -> Option<&Inner> {
+        let at = self.inner.partition_point(|entry| entry.place < place);
+        self.inner.get(at).filter(|entry| entry.place == place)
     }
 
-    /// Has no field kept, as were each signed.
-    pub(crate) fn lose(&mut self) {
-        for node in &mut self.nodes {
-            node.marks |= SIGNED;
-        }
+    /// Whether the node at `place` has `mark`.
+    fn is(&self, place: u32, mark: u16) -> bool {
+        self.marks(place) & mark != 0
     }
 
     /// Marks the last node `mark`.
-    fn mark(&mut self, mark: u8) {
+    fn mark(&mut self, mark: u16) {
         if let Some(node) = self.nodes.last_mut() {
             node.marks |= mark;
         }
+    }
+
+    /// The marks of the node at `place`.
+    fn marks(&self, place: u32) -> u16 {
+        self.node(place).map_or(0, |node| node.marks)
     }
 
     /// The node at `place` or its nearest ancestor marked `mark`.
@@ -734,7 +947,12 @@ impl Tree {
     /// # Errors
     ///
     /// [`ErrorCode::LimitExceeded`] out of work.
-    fn nearest(&self, objects: Objects<'_>, place: u32, mark: u8) -> Result<Option<u32>, PdfError> {
+    fn nearest(
+        &self,
+        objects: Objects<'_>,
+        place: u32,
+        mark: u16,
+    ) -> Result<Option<u32>, PdfError> {
         let mut at = place;
         while let Some(node) = self.node(at) {
             spend(objects, 1)?;
@@ -777,12 +995,9 @@ impl Tree {
         )
     }
 
-    /// The places of the widgets of the node at `place`.
+    /// The places of the widgets that are kids of the node at `place`, or itself.
     fn range(&self, place: u32) -> Range<u32> {
-        let first = |at: u32| {
-            self.node(at)
-                .map_or_else(|| count(self.widgets.len()), |node| node.first)
-        };
+        let first = |at: u32| self.node(at).map_or(self.direct, |node| node.first);
         first(place)..first(place.saturating_add(1))
     }
 
@@ -793,24 +1008,27 @@ impl Tree {
     ///
     /// # Errors
     ///
-    /// As [`walk`]: [`ErrorCode::Malformed`] for a damaged object or, under strict, a field reached twice, [`ErrorCode::LimitExceeded`] for nesting past the depth limit, past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::StaleHandle`] once the document changed.
+    /// As [`walk`], without `allow_loss` as [`Fault::refused`]: [`ErrorCode::Malformed`] for a damaged object or, under strict, a field reached twice, [`ErrorCode::LimitExceeded`] for nesting past the depth limit, past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn read(
         (unbounded, overlay, store): (Objects<'_>, &Overlay, &Arc<Store>),
         mut names: Option<&mut Names<'_>>,
+        allow_loss: bool,
     ) -> Result<Option<Self>, PdfError> {
         let operation = unbounded.operation();
         let mut tree = Self {
-            deep: 0,
+            allow_loss,
+            direct: 0,
             entries: Vec::new(),
             form: Dictionary::new(),
             held: store.hold(0, operation)?,
+            inner: Vec::new(),
             many: Vec::new(),
             needed: false,
             nodes: Vec::new(),
             order: Vec::new(),
             widgets: Vec::new(),
         };
-        limited(unbounded, |objects| {
+        limited(unbounded, |objects| -> Result<_, Fault> {
             let form = acro_form(objects, overlay)?;
             walk((objects, overlay), &form, false, &mut |reached| {
                 tree.add((objects, overlay), reached, names.as_deref_mut())
@@ -819,6 +1037,8 @@ impl Tree {
                 return Ok(None);
             }
             tree.entries.sort_unstable();
+            tree.direct = count(tree.widgets.len());
+            tree.descend((objects, overlay), names)?;
             for key in [b"DA".as_slice(), b"DR", b"Q"] {
                 if let Some(value) = form.get(key) {
                     tree.held.take(value.held(), operation)?;
@@ -845,10 +1065,21 @@ impl Tree {
             }
             Ok(Some(tree))
         })
+        .map_err(|fault| fault.refused(allow_loss))
     }
 
-    /// Whether the field at `place`, of dictionary `own`, has a `V`, inherited, other than null; an
-    /// ancestor's is read once.
+    /// The places of the widgets under that at `place`.
+    fn under(&self, place: u32) -> Range<u32> {
+        let below = self.widgets.get(index(self.direct)..).unwrap_or_default();
+        let first = |up: u32| {
+            let before = below.partition_point(|widget| widget.up < up);
+            self.direct.saturating_add(count(before))
+        };
+        first(place)..first(place.saturating_add(1))
+    }
+
+    /// Whether the field at `place` inherits a `V` other than null, which is as none; each is read
+    /// once (ISO 32000-2:2020, 7.3.7).
     ///
     /// # Errors
     ///
@@ -856,21 +1087,20 @@ impl Tree {
     fn valued(
         &mut self,
         (objects, overlay): (Objects<'_>, &Overlay),
-        (place, own): (u32, &Object),
+        place: u32,
     ) -> Result<bool, PdfError> {
-        let Some(holder) = self.nearest(objects, place, VALUED)? else {
-            return Ok(false);
-        };
-        if self.is(holder, GIVEN) {
-            return Ok(true);
+        while let Some(holder) = self.nearest(objects, place, VALUED)? {
+            if self.is(holder, GIVEN) {
+                return Ok(true);
+            }
+            let value = self.inherited((objects, overlay), (holder, None), (VALUED, b"V"));
+            // One that cannot be read may sign.
+            let given = !matches!(readable(objects, value)?, Some(Object::Null));
+            if let Some(node) = self.nodes.get_mut(index(holder)) {
+                node.marks ^= if given { GIVEN } else { VALUED };
+            }
         }
-        let value = self.inherited((objects, overlay), (place, Some(own)), (VALUED, b"V"));
-        // One that cannot be read may sign.
-        let given = !matches!(readable(objects, value)?, Some(Object::Null));
-        if given && let Some(node) = self.nodes.get_mut(index(holder)) {
-            node.marks |= GIVEN;
-        }
-        Ok(given)
+        Ok(false)
     }
 
     /// The place of the widget that `code`, of an entry, is.
@@ -881,17 +1111,17 @@ impl Tree {
     }
 }
 
-/// A field's widget.
-#[derive(Debug)]
+/// A field's widget, or a kid that other widgets are under.
+#[derive(Clone, Copy, Debug)]
 struct Widget {
-    /// Whether it is a kid with `Kids` of its own.
-    deep: bool,
     /// Its field's place.
     field: u32,
     /// Its object; number 0 for a kid that is no reference.
     id: ObjectId,
-    /// Whether it or a kid under it is signed.
-    signed: bool,
+    /// Its marks.
+    marks: u16,
+    /// The place of the widget it is a kid of, or [`TOP`].
+    up: u32,
 }
 
 /// The second of each of `entries`, sorted, whose first is `key`.
@@ -970,4 +1200,40 @@ fn readable(
         }
         found => found.map(Some),
     }
+}
+
+/// The marks [`SIGNATURE`], [`SIGNED`] and [`VOID`] of `own`, a field or widget of the document of
+/// `objects` and `overlay`.
+///
+/// It is under one of marks `above`, or a signature field where `signs`; a `V` other than null signs
+/// it (ISO 32000-2:2020, 7.3.7, 12.7.4.1, 12.7.5.5).
+///
+/// # Errors
+///
+/// As [`readable`].
+fn signing(
+    (objects, overlay): (Objects<'_>, &Overlay),
+    own: &Object,
+    (above, signs): (u16, bool),
+) -> Result<u16, PdfError> {
+    let mut marks = above & (SIGNATURE | SIGNED);
+    if let Some(Object::Name(kind)) = own.get(b"FT") {
+        marks &= !SIGNATURE;
+        marks |= if kind == b"Sig" { SIGNATURE } else { 0 };
+    }
+    marks |= if signs { SIGNATURE } else { 0 };
+    if marks & SIGNATURE != 0
+        && let Some(value) = own
+            .get(b"V")
+            .filter(|found| !matches!(*found, Object::Null))
+    {
+        // One that cannot be read may sign.
+        let read = readable(objects, overlay.direct(objects, value))?;
+        marks |= if matches!(read, Some(Object::Null)) {
+            VOID
+        } else {
+            SIGNED
+        };
+    }
+    Ok(marks)
 }

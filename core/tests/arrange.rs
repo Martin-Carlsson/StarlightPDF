@@ -653,6 +653,43 @@ fn a_part_leaves_out_shared_resources_only_other_pages_use() -> Result<(), Box<d
     kept(&two(false)?.split(&by_pages(1))?.next()?.ok_or("no part")?)
 }
 
+/// A part whose fields do not fit the memory budget is refused, as the split was before it kept
+/// them; allowed, it fails of the budget.
+///
+/// # Errors
+///
+/// If a call fails or an answer is another.
+#[test]
+fn a_part_without_memory_for_its_fields_is_refused() -> Result<(), Box<dyn Error>> {
+    let mut file = FileSourceOptions::default();
+    file.file = PathBuf::from(format!("{CORPUS}/forms/carry-source.pdf"));
+    let source = Source::from_file(&file)?;
+    let first = |budget: u64, allow_loss: bool| {
+        let mut limits = ResourcePolicyOptions::default();
+        limits.memory_budget = Some(budget);
+        let policy = ResourcePolicy::new(&limits)?;
+        let mut options = by_pages(1);
+        options.allow_loss = allow_loss;
+        let parts =
+            Document::open(&source, Some(&policy), &OpenOptions::default())?.split(&options)?;
+        Ok::<_, PdfError>(parts.next().err().map(|error| error.code()))
+    };
+    let mut refused = 0_usize;
+    for budget in (256..8192).step_by(256) {
+        if let Ok(Some(allowed)) = first(budget, true) {
+            let code = first(budget, false)?;
+            if allowed != ErrorCode::BudgetExceeded || code != Some(ErrorCode::LossRefused) {
+                return Err(format!("{budget}: {code:?}, allowed {allowed:?}").into());
+            }
+            refused = refused.saturating_add(1);
+        }
+    }
+    if refused == 0 {
+        return Err("no budget for the split alone".into());
+    }
+    Ok(())
+}
+
 /// A part's page an image is drawn on keeps its boundaries and rotation, before saving and after
 /// (ISO 32000-2:2020, 7.7.3.4, 8.9.5).
 ///

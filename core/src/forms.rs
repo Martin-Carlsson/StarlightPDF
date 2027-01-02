@@ -466,6 +466,49 @@ pub struct ExportDataOptions {
     pub scope: DataScope,
 }
 
+/// Why [`walk`] or what it gives the fields to fails.
+pub(crate) enum Fault {
+    /// Anything else.
+    Read(PdfError),
+    /// The tree loops, under strict, or is nested past the depth limit.
+    Tree(PdfError),
+}
+
+impl Fault {
+    /// Its error.
+    fn error(self) -> PdfError {
+        match self {
+            Self::Read(error) | Self::Tree(error) => error,
+        }
+    }
+
+    /// The error of pages that would lose the form: [`ErrorCode::LossRefused`], unless `allow_loss`,
+    /// for one that cannot be read or runs out of work or memory; else its own.
+    pub(crate) fn refused(self, allow_loss: bool) -> PdfError {
+        match self {
+            Self::Read(error)
+                if !allow_loss
+                    && matches!(
+                        error.code,
+                        ErrorCode::BudgetExceeded
+                            | ErrorCode::LimitExceeded
+                            | ErrorCode::Malformed
+                            | ErrorCode::Unsupported
+                    ) =>
+            {
+                PdfError::new(ErrorCode::LossRefused, error.operation)
+            }
+            Self::Read(_) | Self::Tree(_) => self.error(),
+        }
+    }
+}
+
+impl From<PdfError> for Fault {
+    fn from(error: PdfError) -> Self {
+        Self::Read(error)
+    }
+}
+
 /// A terminal form field; fails with [`ErrorCode::StaleHandle`] once the form no longer holds it.
 #[derive(Clone, Debug)]
 pub struct Field {
@@ -1060,6 +1103,8 @@ pub(crate) struct Reached<'walk> {
     pub kids: Option<&'walk [Object]>,
     /// The kind its inherited `FT` and `Ff` give, where known.
     pub kind: Option<FieldKind>,
+    /// Its level, 1 at the top.
+    pub level: usize,
     /// Its parent's place.
     pub parent: Option<usize>,
     /// How many were reached before it.
@@ -1773,10 +1818,10 @@ fn left(objects: Objects<'_>) -> u64 {
 /// # Errors
 ///
 /// As [`bounded`].
-pub(crate) fn limited<T>(
+pub(crate) fn limited<T, E>(
     unbounded: Objects<'_>,
-    read: impl FnOnce(Objects<'_>) -> Result<T, PdfError>,
-) -> Result<T, PdfError> {
+    read: impl FnOnce(Objects<'_>) -> Result<T, E>,
+) -> Result<T, E> {
     let bounds = Bounds::lookups();
     bounds.work.set(work_limit(unbounded, 0));
     let objects = unbounded.unchecked().within(&bounds);
@@ -1858,6 +1903,16 @@ fn options(
         }
     }
     Ok(())
+}
+
+/// `error`, met once the fields that pages keep were read; where they are not to be lost, `refused`,
+/// [`ErrorCode::LossRefused`] for memory that they ran out of.
+pub(crate) fn outgrown(error: PdfError, refused: bool) -> PdfError {
+    if refused && error.code == ErrorCode::BudgetExceeded {
+        PdfError::new(ErrorCode::LossRefused, error.operation)
+    } else {
+        error
+    }
 }
 
 /// The value `value` of the choice field `field`, of `kind` and `flags`, as [`Picked`].
@@ -1948,7 +2003,8 @@ fn read(objects: Objects<'_>, overlay: &Overlay, store: &Arc<Store>) -> Result<F
         } else {
             typed(objects, reached)
         }
-    })?;
+    })
+    .map_err(Fault::error)?;
     Ok(Form {
         kept: listed,
         nodes: (nodes, held),
@@ -2238,7 +2294,7 @@ pub(crate) fn walk(
     form: &Object,
     quiet: bool,
     each: &mut dyn FnMut(&Reached<'_>) -> Result<(), PdfError>,
-) -> Result<(), PdfError> {
+) -> Result<(), Fault> {
     let operation = objects.operation();
     let top = if let Object::Array(items) = overlay.entry(objects, form, b"Fields")? {
         items
@@ -2260,7 +2316,9 @@ pub(crate) fn walk(
         };
         if seen.contains(&id.number) {
             if !quiet || objects.strict() {
-                objects.deviation("12.7.4.1", CYCLE, Some(id.number), None)?;
+                objects
+                    .deviation("12.7.4.1", CYCLE, Some(id.number), None)
+                    .map_err(Fault::Tree)?;
             }
             continue;
         }
@@ -2297,13 +2355,15 @@ pub(crate) fn walk(
             id,
             kids: kids.as_deref(),
             kind: kind(&named, bits(&flags)),
+            level: stack.len(),
             parent,
             place,
             terminal: !holds_fields,
         })?;
         if holds_fields {
             if stack.len() > depth {
-                return Err(PdfError::new(ErrorCode::LimitExceeded, operation));
+                let error = PdfError::new(ErrorCode::LimitExceeded, operation);
+                return Err(Fault::Tree(error));
             }
             let spare = OBJECT_SPARE.saturating_mul(2);
             charge.reserve_as(&mut stack, 1, (spare, operation, ErrorCode::BudgetExceeded))?;

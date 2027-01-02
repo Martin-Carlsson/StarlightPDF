@@ -593,29 +593,6 @@ const fn digest(hash: Hash) -> Option<Digest> {
     }
 }
 
-/// Whether `field`, its inherited type `Sig` where `signature`, or a field under it is signed, as
-/// [`signed`] finds it.
-///
-/// # Errors
-///
-/// As [`visit`].
-pub(crate) fn holds_signed(
-    objects: Objects<'_>,
-    overlay: &Overlay,
-    field: Object,
-    signature: bool,
-) -> Result<bool, PdfError> {
-    let (mut seen, mut charge, mut found) = (BTreeSet::new(), objects.memory(), Vec::new());
-    visit(
-        objects,
-        overlay,
-        (field, "", signature.then(|| b"Sig".to_vec())),
-        objects.depth_limit(),
-        (&mut seen, &mut charge, &mut found),
-    )?;
-    Ok(!found.is_empty())
-}
-
 /// [`Signature::info`] of the field `field` with the signature dictionary `dictionary`.
 ///
 /// # Errors

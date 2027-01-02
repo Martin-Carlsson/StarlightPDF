@@ -4,7 +4,7 @@ use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
 use core::fmt::{self, Debug, Formatter};
 use std::path::PathBuf;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use crate::analysis::{CompareOptions, Differences};
 use crate::annotations::GenerateAppearancesOptions;
@@ -28,7 +28,9 @@ use crate::extract::{
     ConvertToOptions, Hits, OutputFormat, RecognizeOptions, SEARCH, Search, SearchOptions,
 };
 use crate::fonts::{self, AddFontOptions, Font, Fonts};
-use crate::forms::{self, ExportDataOptions, Fields, ImportDataOptions, SetXfaOptions, XfaOptions};
+use crate::forms::{
+    self, ExportDataOptions, Fault, Fields, ImportDataOptions, SetXfaOptions, XfaOptions, outgrown,
+};
 use crate::impose::{self, Grid};
 use crate::input::Source;
 use crate::insert;
@@ -988,7 +990,8 @@ impl Document {
     /// Form fields come along as [`Document::split`] keeps them, drawn as in `from`; each further
     /// mention of a page has its own. A top-level one that has, or has a field under it that has,
     /// the full name of one here gets `+` and the lowest free number after its name
-    /// (ISO 32000-2:2020, 12.7.4.2).
+    /// (ISO 32000-2:2020, 12.7.4.2). A form here that is to get some and cannot be read fails as
+    /// such a field there.
     ///
     /// What [`Document::split`] refuses to lose, fields where this document has an XFA form, and a
     /// link, `IRT` or `Popup` to a page not inserted or its annotation, fail with
@@ -1757,13 +1760,14 @@ impl Document {
     /// a page tree of its own, with the info dictionary, output intents and layers; links between
     /// its pages lead to them (ISO 32000-2:2020, 7.7.3, 7.8.3, 8.11.4, 12.3.2, 14.3.3, 14.11.5).
     /// It keeps the form fields that are on its pages or have a widget there, with those widgets
-    /// alone; one of all pages keeps every field (ISO 32000-2:2020, 12.7).
+    /// alone; one of all pages keeps every field (ISO 32000-2:2020, 12.7). Fields that cannot be
+    /// read or do not fit the memory budget fail with [`ErrorCode::LossRefused`], with `allow_loss`
+    /// with the error of reading them.
     ///
     /// Encryption, an XFA form, a structure tree, bookmarks, attachments, document scripts,
     /// threads, associated files, any other catalog entry a part neither keeps nor rewrites, a
-    /// signed field a part would keep, a kid with kids of a field without fields under it that is
-    /// not on a part's pages, a link or a page's or annotation's `GoTo` action to a page in another
-    /// part, and an annotation's `IRT` or `Popup` to that page's annotation fail with
+    /// signed field a part would keep, a link or a page's or annotation's `GoTo` action to a page
+    /// in another part, and an annotation's `IRT` or `Popup` to that page's annotation fail with
     /// [`ErrorCode::LossRefused`] unless `allow_loss`, which leaves them out, such an action giving
     /// way to its next one; such a link keeps its appearance. So does an open action other than a
     /// destination or a `GoTo` action without a next one; one to a page in another part is view
@@ -1802,12 +1806,14 @@ impl Document {
         if starts.last().is_some_and(|&last| last >= pages.count()) {
             return Err(invalid());
         }
-        let form = Tree::read((objects, &self.overlay, &self.store), None)?
+        let reads = (objects, &*self.overlay, &self.store);
+        let form = Tree::read(reads, None, options.allow_loss)?
             .map(|tree| {
                 let owners = pages.owners(objects, &self.overlay, &self.store)?;
                 carry::Source::new(Arc::new(tree), &owners.0, &self.store, SPLIT)
             })
-            .transpose()?;
+            .transpose()
+            .map_err(|error| Fault::from(error).refused(options.allow_loss))?;
         reading.fresh(SPLIT)?;
         Ok(Documents {
             parts: Arc::new(Mutex::new(Parts {
@@ -2059,12 +2065,24 @@ impl Documents {
     pub fn next(&self) -> Result<Option<Document>, PdfError> {
         self.store.objects("Documents::next").ensure_free()?;
         // Held until the part is made, so a failed part is not skipped.
-        let mut parts = self.parts.lock().unwrap_or_else(PoisonError::into_inner);
+        let parts = self.parts.lock().unwrap_or_else(PoisonError::into_inner);
         parts.source.overlay.ensure_open("Documents::next")?;
         parts.reading.fresh("Documents::next")?;
         let Some(range) = parts.range() else {
             return Ok(None);
         };
+        let formed = parts.form.is_some() && !parts.allow_loss;
+        Self::part(parts, range)
+            .map(Some)
+            .map_err(|error| outgrown(error, formed))
+    }
+
+    /// The part of `parts` of the pages `range`, first and one past the last.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::next`].
+    fn part(mut parts: MutexGuard<'_, Parts>, range: (u32, u32)) -> Result<Document, PdfError> {
         let source = parts.source.clone();
         let (_call, objects) = source.store.call("Documents::next");
         let mut part = Part::new((&parts.reading, &source.store), &parts.pages, range)?;
@@ -2086,12 +2104,12 @@ impl Documents {
         let mut trailer = vec![(b"Root".to_vec(), Object::Reference(root))];
         trailer.extend(info.map(|found| (b"Info".to_vec(), found)));
         overlay.set_trailer(trailer);
-        Ok(Some(Document {
+        Ok(Document {
             overlay: Arc::new(overlay),
             part: true,
             sparse,
             store: Arc::clone(&source.store),
-        }))
+        })
     }
 }
 

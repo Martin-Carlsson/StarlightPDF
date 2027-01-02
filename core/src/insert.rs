@@ -12,6 +12,7 @@ use crate::arrange::InsertPagesOptions;
 use crate::carry::fit::{Copy, Fit, Names, Target};
 use crate::carry::{self, Carried, Tree};
 use crate::document::{Placed, place};
+use crate::forms::{Fault, outgrown};
 use crate::limits::{Charge, mapped};
 use crate::objects::ObjectId;
 use crate::overlay::{Data, Dictionary, Object, Overlay, Produce, Reading, stored_generation};
@@ -32,8 +33,9 @@ const LETTER: [i64; 4] = [0, 0, 612, 792];
 /// The operation.
 const OPERATION: &str = "Document::insert_pages";
 
-/// What an insert adds to the target: objects by number and the kids its node takes.
-type Added = (Vec<(ObjectId, Object)>, Vec<Object>);
+/// What an insert adds to the target: objects by number, the kids its node takes and, where changed,
+/// its trailer.
+type Added = (Vec<(ObjectId, Object)>, Vec<Object>, Option<Dictionary>);
 
 /// The form fields of a document inserted, for the document that gets them.
 struct Fields<'doc> {
@@ -68,7 +70,7 @@ impl<'doc> Fields<'doc> {
         copies: Vec<Carried>,
         next: &mut u32,
         (added, charge): (&mut Added, &mut Charge<'_>),
-    ) -> Result<Vec<Copy>, PdfError> {
+    ) -> Result<Vec<Copy>, Fault> {
         let source = Arc::clone(&import.source);
         let mut target = if copies.first().is_some_and(|first| !first.is_empty()) {
             let own = self
@@ -141,7 +143,19 @@ impl<'doc> Fields<'doc> {
             let own = import.moved(from, Object::Dictionary(self.tree.form()))?;
             let gained = import.moved(from, Object::Dictionary(fonts))?;
             let reading = (self.objects, self.overlay);
-            let changed = form.with(reading, &own, (gained, listed, order), fresh(next)?)?;
+            let root = if let Some(found) = form.catalog.0 {
+                found
+            } else {
+                // The trailer's own catalog becomes an object, as it shall be (7.5.5).
+                let made = fresh(next)?;
+                let mut trailer = self.overlay.trailer(self.objects)?;
+                trailer.retain(|entry| entry.0 != b"Root");
+                trailer.push((b"Root".to_vec(), Object::Reference(made)));
+                added.2 = Some(trailer);
+                made
+            };
+            let ids = (fresh(next)?, root);
+            let changed = form.with(reading, &own, (gained, listed, order), ids)?;
             for object in changed {
                 add(added, charge, object)?;
             }
@@ -197,8 +211,7 @@ impl<'doc> Fields<'doc> {
     }
 
     /// The form fields of the document of `from` and `source`, for that of `objects`, `overlay` and
-    /// `store`, `itself` where the same; none without any. All are lost where that has a catalog that
-    /// is no object, which gets no form (ISO 32000-2:2020, 7.5.5).
+    /// `store`, `itself` where the same; none without any.
     ///
     /// # Errors
     ///
@@ -209,12 +222,9 @@ impl<'doc> Fields<'doc> {
         (allow_loss, itself): (bool, bool),
     ) -> Result<Option<Self>, PdfError> {
         let mut names = Names::new(from);
-        let Some(mut tree) = Tree::read((from, source, store), Some(&mut names))? else {
+        let Some(tree) = Tree::read((from, source, store), Some(&mut names), allow_loss)? else {
             return Ok(None);
         };
-        if overlay.catalog(objects)?.0.is_none() {
-            tree.lose();
-        }
         Ok(Some(Self {
             allow_loss,
             itself,
@@ -952,12 +962,17 @@ fn grafted(
             .map_or(Ok(None), |found| found.next(from, &source))
     })?);
     if let Some(carried) = fields {
-        let mut kept = carried.kept(&[])?;
+        let allow_loss = carried.allow_loss;
+        let refused = |error: PdfError| Fault::from(error).refused(allow_loss);
+        let mut kept = carried.kept(&[]).map_err(refused)?;
         if kept.partial() {
-            kept = carried.kept(&carried.widgets(from, &source)?)?;
+            let listed = carried.widgets(from, &source).map_err(refused)?;
+            kept = carried.kept(&listed).map_err(refused)?;
         }
         let mut next = import.end;
-        let _first = carried.carry((import, from), vec![kept], &mut next, (added, charge))?;
+        let _first = carried
+            .carry((import, from), vec![kept], &mut next, (added, charge))
+            .map_err(|fault| fault.refused(allow_loss))?;
     }
     // A dictionary, as counting its pages found.
     let mut node = source.resolve(from, root)?;
@@ -1031,7 +1046,7 @@ fn grown(
     (first, above): (u32, ObjectId),
     (added, charge): (Added, &mut Charge<'_>),
 ) -> Result<Vec<(ObjectId, Object)>, PdfError> {
-    let (mut changed, added_kids) = added;
+    let (mut changed, added_kids, _) = added;
     charge.reserve(&mut changed, placed.nodes(), OPERATION)?;
     let kids_added = chained(
         added_kids,
@@ -1086,7 +1101,7 @@ pub(crate) fn insert(
     let right = overlay
         .counted(rebuilt)
         .filter(|_| overlay.wrong(rebuilt).is_none());
-    let mut placed = placed((objects, overlay), options.index, (had, right))?;
+    let placed = placed((objects, overlay), options.index, (had, right))?;
     let count = listed.map_or(total, |indices| {
         u64::try_from(indices.len()).unwrap_or(u64::MAX)
     });
@@ -1102,75 +1117,14 @@ pub(crate) fn insert(
         (objects, overlay, store),
         (options.allow_loss, itself),
     )?;
-    // The new nodes first, then the source's objects.
-    let made = overlay.next();
-    let base = made
-        .checked_add(placed.chain)
-        .ok_or_else(|| PdfError::new(ErrorCode::LimitExceeded, OPERATION))?;
-    let length = (from.file_length()?, source.imported());
-    let mut import = Import {
-        base,
-        end: base
-            .checked_add(source.next().max(from.size()))
-            .ok_or_else(|| PdfError::new(ErrorCode::LimitExceeded, OPERATION))?,
-        groups: groups((from, source.as_ref()), (store, itself))?,
-        links: None,
-        source,
-        store: Arc::clone(from_store),
-    };
-    // Each key a node above them gives a value other than null (7.7.3.4).
-    let given: Vec<&[u8]> = INHERITED
-        .into_iter()
-        .filter(|key| {
-            placed.path.iter().any(|ancestor| {
-                ancestor
-                    .1
-                    .get(key)
-                    .is_some_and(|found| !matches!(found, Object::Null))
-            })
-        })
-        .collect();
-    let above = placed.path.last().ok_or_else(|| objects.malformed())?.0;
-    let parent = Object::Reference(
-        placed
-            .chain
-            .checked_sub(1)
-            .map_or(above, |last| numbered(made, last)),
-    );
-    let mut added = (Vec::new(), Vec::new());
-    // What grows with the pages inserted, held until the overlay takes it.
-    let mut charge = objects.memory();
-    let counts_right = if let Some(indices) = listed {
-        inserted(
-            (&mut import, from, store),
-            (indices, &given, parent),
-            (options.allow_loss, part, fields),
-            (&mut added, &mut charge),
-        )?;
-        true
-    } else {
-        if given.contains(&b"CropBox".as_slice()) {
-            added
-                .0
-                .extend(lowered((objects, overlay), &mut placed.path)?);
-        }
-        grafted(
-            (&mut import, from, fields),
-            (total, &given, parent),
-            (&mut added, &mut charge),
-        )?
-    };
-    let changed = grown(
-        (objects, overlay),
-        (placed, count),
-        (made, above),
-        (added, &mut charge),
-    )?;
-    let after = reading.import(Arc::new(import), length, changed, OPERATION)?;
-    if let Some(found) = right.filter(|_| counts_right) {
-        overlay.keep_count((after, rebuilt), found.saturating_add(count));
-    }
-    Ok(())
+    let formed = fields.is_some() && !options.allow_loss;
+    joined(
+        ((store, overlay), objects, &reading),
+        (from_store, from, source),
+        (options, fields, (part, itself)),
+        (placed, (count, right, rebuilt)),
+    )
+    .map_err(|error| outgrown(error, formed))
 }
 
 /// The pages of the source at `indices` under `parent` in the target, in order, one per mention.
@@ -1198,7 +1152,8 @@ fn inserted(
     let annotated = pages.annotated();
     let owners = annotated
         .then(|| pages.owners(from, &source, store))
-        .transpose()?;
+        .transpose()
+        .map_err(|error| Fault::from(error).refused(allow_loss || fields.is_none()))?;
     let listed = owners.as_deref().map_or(&[][..], |found| &found.0);
     let kept = Kept::new((&pages, listed), (&wanted, &ids), store)?;
     let mut each = ids.iter().flatten().filter(|_| annotated);
@@ -1216,15 +1171,14 @@ fn inserted(
     import.links = Some(links);
     let mut next = import.end;
     let mut later = match fields {
-        Some(carried) => {
-            let copies = carried.copies((&pages, listed), (indices, &wanted), charge)?;
-            carried.carry(
-                (import, from),
-                copies,
-                &mut next,
-                (&mut *added, &mut *charge),
-            )?
-        }
+        Some(carried) => carried
+            .copies((&pages, listed), (indices, &wanted), charge)
+            .map_err(Fault::from)
+            .and_then(|copies| {
+                let out = (&mut *added, &mut *charge);
+                carried.carry((import, from), copies, &mut next, out)
+            })
+            .map_err(|fault| fault.refused(allow_loss))?,
         None => Vec::new(),
     };
     let mut placed = Vec::new();
@@ -1278,6 +1232,91 @@ fn inserted(
         charge.reserve(&mut added.0, 1, OPERATION)?;
         added.0.push((number, moved));
         added.1.push(Object::Reference(number));
+    }
+    Ok(())
+}
+
+/// As [`insert`], of `count` pages at `placed` in the target of `objects`, which a walk of the file
+/// as `rebuilt` counted where `right`, with the source's `fields`.
+///
+/// # Errors
+///
+/// As [`insert`].
+fn joined(
+    ((store, overlay), objects, reading): ((&Arc<Store>, &Arc<Overlay>), Objects<'_>, &Reading),
+    (from_store, from, source): (&Arc<Store>, Objects<'_>, Arc<Overlay>),
+    (options, fields, (part, itself)): (&InsertPagesOptions, Option<Fields<'_>>, (bool, bool)),
+    (mut placed, (count, right, rebuilt)): (Place, (u64, Option<u64>, bool)),
+) -> Result<(), PdfError> {
+    let listed = options.pages.as_deref();
+    // The new nodes first, then the source's objects.
+    let made = overlay.next();
+    let base = made
+        .checked_add(placed.chain)
+        .ok_or_else(|| PdfError::new(ErrorCode::LimitExceeded, OPERATION))?;
+    let length = (from.file_length()?, source.imported());
+    let mut import = Import {
+        base,
+        end: base
+            .checked_add(source.next().max(from.size()))
+            .ok_or_else(|| PdfError::new(ErrorCode::LimitExceeded, OPERATION))?,
+        groups: groups((from, source.as_ref()), (store, itself))?,
+        links: None,
+        source,
+        store: Arc::clone(from_store),
+    };
+    // Each key a node above them gives a value other than null (7.7.3.4).
+    let given: Vec<&[u8]> = INHERITED
+        .into_iter()
+        .filter(|key| {
+            placed.path.iter().any(|ancestor| {
+                ancestor
+                    .1
+                    .get(key)
+                    .is_some_and(|found| !matches!(found, Object::Null))
+            })
+        })
+        .collect();
+    let above = placed.path.last().ok_or_else(|| objects.malformed())?.0;
+    let parent = Object::Reference(
+        placed
+            .chain
+            .checked_sub(1)
+            .map_or(above, |last| numbered(made, last)),
+    );
+    let mut added = (Vec::new(), Vec::new(), None);
+    // What grows with the pages inserted, held until the overlay takes it.
+    let mut charge = objects.memory();
+    let counts_right = if let Some(indices) = listed {
+        inserted(
+            (&mut import, from, store),
+            (indices, &given, parent),
+            (options.allow_loss, part, fields),
+            (&mut added, &mut charge),
+        )?;
+        true
+    } else {
+        if given.contains(&b"CropBox".as_slice()) {
+            added
+                .0
+                .extend(lowered((objects, overlay), &mut placed.path)?);
+        }
+        grafted(
+            (&mut import, from, fields),
+            (count, &given, parent),
+            (&mut added, &mut charge),
+        )?
+    };
+    let trailer = added.2.take();
+    let changed = grown(
+        (objects, overlay),
+        (placed, count),
+        (made, above),
+        (added, &mut charge),
+    )?;
+    let after = reading.import(Arc::new(import), length, (changed, trailer), OPERATION)?;
+    if let Some(found) = right.filter(|_| counts_right) {
+        overlay.keep_count((after, rebuilt), found.saturating_add(count));
     }
     Ok(())
 }

@@ -6,7 +6,7 @@ use alloc::sync::Arc;
 use core::ops::Range;
 
 use super::{Carried, TOP, Tree, count, index, lenient, readable};
-use crate::forms::{limited, typed, walk};
+use crate::forms::{Fault, limited, typed, walk};
 use crate::limits::{Charge, mapped, reserved};
 use crate::metadata::{text, text_string};
 use crate::objects::ObjectId;
@@ -556,8 +556,8 @@ impl<'doc> Taken<'doc> {
 
 /// The form of a document that fields are inserted into, and what it takes of names.
 pub(crate) struct Target<'doc> {
-    /// The document's catalog.
-    pub catalog: (ObjectId, Object),
+    /// The document's catalog and its object; none where the trailer holds it.
+    pub catalog: (Option<ObjectId>, Object),
     /// The names of the fonts of the form and those its `DA`s name.
     pub fonts: Option<Taken<'doc>>,
     /// The form; none without one.
@@ -581,25 +581,22 @@ impl<'doc> Target<'doc> {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::LossRefused`] for a catalog that is no object or, without `allow_loss`, a form with `XFA`; as [`walk`].
+    /// [`ErrorCode::LossRefused`] without `allow_loss` for a form with `XFA`; as [`walk`].
     pub(crate) fn read(
         (objects, overlay): (Objects<'doc>, &Overlay),
         own: Option<(&Tree, &[Option<Vec<u8>>])>,
         allow_loss: bool,
-    ) -> Result<Self, PdfError> {
-        let refused = || PdfError::new(ErrorCode::LossRefused, objects.operation());
-        let (Some(root), catalog) = overlay.catalog(objects)? else {
-            return Err(refused());
-        };
+    ) -> Result<Self, Fault> {
+        let (root, catalog) = overlay.catalog(objects)?;
         let found = overlay.entry(objects, &catalog, b"AcroForm")?;
         let (mut named, mut known) = (Taken::new(objects), Taken::new(objects));
         let mut path = Path::default();
         let form = matches!(found, Object::Dictionary(_)).then_some(found);
         if let Some(held) = form.as_ref() {
             if !allow_loss && !matches!(overlay.entry(objects, held, b"XFA")?, Object::Null) {
-                return Err(refused());
+                return Err(PdfError::new(ErrorCode::LossRefused, objects.operation()).into());
             }
-            limited(objects, |bounded| {
+            limited(objects, |bounded| -> Result<(), Fault> {
                 let reading = (bounded, overlay);
                 for (name, _) in listing(reading, held)? {
                     named.add(&name, bounded.operation())?;
@@ -641,7 +638,7 @@ impl<'doc> Target<'doc> {
         })
     }
 
-    /// The form, as new object `id`, and the catalog it is in: with `fields` after its `Fields`,
+    /// The form, as new object `id`, and the catalog it is in, object `root`: with `fields` after its `Fields`,
     /// `order` after its `CO`, `fonts` and a true `NeedAppearances` of `own`, the form of the
     /// fields; without one, all of `own` (ISO 32000-2:2020, 12.7.3).
     ///
@@ -653,7 +650,7 @@ impl<'doc> Target<'doc> {
         reading: (Objects<'_>, &Overlay),
         own: &Object,
         (fonts, fields, order): (Object, Vec<Object>, Vec<Object>),
-        id: ObjectId,
+        (id, root): (ObjectId, ObjectId),
     ) -> Result<[(ObjectId, Object); 2], PdfError> {
         let (objects, overlay) = reading;
         let mut form = self.form.unwrap_or_else(|| own.clone());
@@ -689,7 +686,7 @@ impl<'doc> Target<'doc> {
             resources.set(b"Font", Some(Object::Dictionary(all)));
             form.set(b"DR", Some(resources));
         }
-        let (root, mut catalog) = self.catalog;
+        let mut catalog = self.catalog.1;
         catalog.set(b"AcroForm", Some(Object::Reference(id)));
         Ok([(id, form), (root, catalog)])
     }
