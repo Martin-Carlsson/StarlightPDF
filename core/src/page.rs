@@ -224,6 +224,42 @@ impl<'store> Kids<'store> {
         Ok(Self::Stored(node, kids, Box::new(reader), 0))
     }
 
+    /// The kids of `node`, of id `id`, from kid `index` on, at `place` as [`Self::place`] gives it
+    /// and [`Self::window`] there `window`, read as a reader of all of them goes on; by `opened`,
+    /// at their start, where it holds them.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::seek`].
+    #[cfg(feature = "rendering")]
+    fn resume(
+        objects: Objects<'store>,
+        (node, id): (Node, ObjectId),
+        opened: Option<Self>,
+        (index, place, window): (usize, u64, u64),
+    ) -> Result<Self, PdfError> {
+        let Node::Stored(at, kids) = node else {
+            return Ok(Self::Held(id, index));
+        };
+        if let Some(Self::Stored(.., mut reader, _)) = opened
+            && reader.window().0 == window
+        {
+            reader.seek(place);
+            return Ok(Self::Stored(at, kids, reader, index));
+        }
+        let start = if kids.packed().is_some() {
+            place
+        } else {
+            window
+        };
+        let mut reader = objects.reader(At::new(start, kids.packed()))?;
+        if start != place {
+            reader.prime()?;
+            reader.seek(place);
+        }
+        Ok(Self::Stored(at, kids, Box::new(reader), index))
+    }
+
     /// Goes on from kid `index`, at `place` as [`Self::place`] gives it.
     ///
     /// # Errors
@@ -242,6 +278,18 @@ impl<'store> Kids<'store> {
             }
         }
         Ok(())
+    }
+
+    /// Where the bytes of the source held at the next kid start; its place where none are.
+    #[cfg(feature = "rendering")]
+    fn window(&self) -> u64 {
+        match *self {
+            Self::Direct(..) | Self::Held(..) => self.place(),
+            Self::Stored(_, _, ref reader, _) => match reader.window() {
+                (_, 0) => reader.position(),
+                (start, _) => start,
+            },
+        }
     }
 }
 
