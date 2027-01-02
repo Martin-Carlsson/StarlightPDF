@@ -1,5 +1,7 @@
 //! Exif orientation (CIPA DC-008-2019; TIFF 6.0, 2).
 
+use super::tiff::directory::ordered;
+
 /// The Orientation tag (4.6.4 A).
 const ORIENTATION: u16 = 274;
 
@@ -15,13 +17,7 @@ pub(super) fn orientation(tiff: &[u8]) -> u8 {
     };
     let read = |at: usize, count: usize| -> Option<u32> {
         let bytes = tiff.get(at..at.checked_add(count)?)?;
-        Some(if little {
-            bytes.iter().rev().fold(0, |value: u32, byte| {
-                value.wrapping_shl(8) | u32::from(*byte)
-            })
-        } else {
-            super::number(bytes)
-        })
+        Some(ordered(bytes, little))
     };
     let short = |at: usize| u16::try_from(read(at, 2)?).ok();
     let found = || -> Option<u8> {

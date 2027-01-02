@@ -407,6 +407,11 @@ def iccp(profile_: bytes, name: bytes = NAME, method: int = 0) -> bytes:
     return chunk(b"iCCP", name + b"\0" + bytes([method]) + zlib.compress(profile_, 6))
 
 
+def phys(unit: int) -> bytes:
+    """Return a pHYs chunk (11.3.5.3) of 10000 by 5000 pixels a `unit`."""
+    return chunk(b"pHYs", struct.pack(">IIB", 10000, 5000, unit))
+
+
 def valid() -> dict[str, Image]:
     """Return the valid images by name."""
     images = {name: made(name, *size) for name, size in SIZES.items()}
@@ -425,6 +430,9 @@ def valid() -> dict[str, Image]:
         ),
         "icc-grey": Image(5, 3, 8, 0, SAMPLES["icc-grey"], extra=(iccp(GREY_PROFILE),)),
         "icc-rgb": Image(5, 3, 8, 2, SAMPLES["icc-rgb"], extra=(profiled,)),
+        # pHYs (11.3.5.3): 10000 by 5000 a metre, or of no unit.
+        "phys-metre": replace(made("c0-b8", 11, 7, 1), extra=(phys(1),)),
+        "phys-no-unit": replace(made("c0-b8", 11, 7, 1), extra=(phys(0),)),
         "orientation-6": Image(
             6, 4, 8, 2, SAMPLES["orientation-6"], extra=(chunk(b"eXIf", exif(6)),)
         ),

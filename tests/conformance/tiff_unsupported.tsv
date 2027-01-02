@@ -1,0 +1,29 @@
+# operation	arguments	expected
+# As draw_image.tsv says. grey.tif and rgb.tif draw; planar-grey.tif and ycbcr.tif are they but for the field named
+draw_image	tests/corpus/images/grey.tif	read=size	16 16
+draw_image	tests/corpus/images/rgb.tif	read=size	16 16
+# TIFF 6.0, 15: tiles; 8: PlanarConfiguration 2, also of one sample; 10: Modified Huffman; 22: old-style JPEG; 21: YCbCr outside JPEG;
+#   BigTIFF, version 43
+draw_image	tests/corpus/images/tiles.tif	read=size	Unsupported
+draw_image	tests/corpus/images/planar.tif	read=size	Unsupported
+draw_image	tests/corpus/images/planar-grey.tif	read=size	Unsupported
+draw_image	tests/corpus/images/modified-huffman.tif	read=size	Unsupported
+draw_image	tests/corpus/images/old-jpeg.tif	read=size	Unsupported
+draw_image	tests/corpus/images/ycbcr.tif	read=size	Unsupported
+draw_image	tests/corpus/images/bigtiff.tif	read=size	Unsupported
+# Not read either: 23: CIELab; 19: signed samples; an unknown compression; 8: FillOrder 2 but for 1 bit, an extra sample, depths
+#   that differ; 16: inks but CMYK, a dot range but the whole; 11: uncompressed mode, which ISO 32000-2:2020, 7.4.6 lacks; 14:
+#   differencing of a fax
+draw_image	tests/corpus/images/cielab.tif	read=size	Unsupported
+draw_image	tests/corpus/images/signed.tif	read=size	Unsupported
+draw_image	tests/corpus/images/zstd.tif	read=size	Unsupported
+draw_image	tests/corpus/images/fill-order-grey.tif	read=size	Unsupported
+draw_image	tests/corpus/images/extra-sample.tif	read=size	Unsupported
+draw_image	tests/corpus/images/mixed-depths.tif	read=size	Unsupported
+draw_image	tests/corpus/images/ink-set.tif	read=size	Unsupported
+draw_image	tests/corpus/images/dot-range.tif	read=size	Unsupported
+draw_image	tests/corpus/images/g3-uncompressed.tif	read=size	Unsupported
+draw_image	tests/corpus/images/g4-uncompressed.tif	read=size	Unsupported
+draw_image	tests/corpus/images/g4-predictor.tif	read=size	Unsupported
+# A PNG is no TIFF
+draw_image	tests/corpus/images/c0-b8.png	format=Tiff	read=size	Unsupported

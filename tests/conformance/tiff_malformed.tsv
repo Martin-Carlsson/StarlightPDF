@@ -1,0 +1,42 @@
+# operation	arguments	expected
+# As draw_image.tsv says. TIFF 6.0, 2: a chain of directories that returns to itself, or after the frame drawn to an earlier one
+draw_image	tests/corpus/images/loop-self.tif	read=size	Malformed
+draw_image	tests/corpus/images/loop-back.tif	read=size	Malformed
+# 8: a strip that starts, or ends, past the file's end, one whose end passes 2^32, and strips longer together than the file
+draw_image	tests/corpus/images/offset-past-end.tif	read=size	Malformed
+draw_image	tests/corpus/images/length-past-end.tif	read=size	Malformed
+draw_image	tests/corpus/images/offset-wraps.tif	read=size	Malformed
+draw_image	tests/corpus/images/strips-shared.tif	read=size	Malformed
+# 2: no directory, one cut by the file's end, one at an odd offset, fields out of order
+draw_image	tests/corpus/images/directory-none.tif	read=size	Malformed
+draw_image	tests/corpus/images/directory-cut.tif	read=size	Malformed
+draw_image	tests/corpus/images/directory-odd.tif	read=size	Malformed
+draw_image	tests/corpus/images/entries-swapped.tif	read=size	Malformed
+# 8: no StripByteCounts, 1 strip of 2, Orientation 9; 5: a colour map of 5 numbers, not 6
+draw_image	tests/corpus/images/counts-missing.tif	read=size	Malformed
+draw_image	tests/corpus/images/strip-missing.tif	read=size	Malformed
+draw_image	tests/corpus/images/turned-9.tif	read=size	Malformed
+draw_image	tests/corpus/images/color-map-short.tif	read=size	Malformed
+# A strip of other than its rows' bytes: 255 and 257 of 256, uncompressed; 9, PackBits cut short, and a run over two rows; 13, LZW
+#   without its Clear code, and without its end code; RFC 1950, 2.2, a wrong checksum
+draw_image	tests/corpus/images/raw-short.tif	read=size	Malformed
+draw_image	tests/corpus/images/raw-long.tif	read=size	Malformed
+draw_image	tests/corpus/images/packbits-short.tif	read=size	Malformed
+draw_image	tests/corpus/images/packbits-two-rows.tif	read=size	Malformed
+draw_image	tests/corpus/images/lzw-no-clear.tif	read=size	Malformed
+draw_image	tests/corpus/images/lzw-no-end.tif	read=size	Malformed
+draw_image	tests/corpus/images/deflate-checksum.tif	read=size	Malformed
+# Technical Note 2: a strip's JPEG of 8 rows for 16; one whose Adobe marker says YCbCr where the photometric says RGB
+draw_image	tests/corpus/images/jpeg-rows.tif	read=size	Malformed
+draw_image	tests/corpus/images/jpeg-adobe.tif	read=size	Malformed
+# decoded_limit: 100 x 60 bytes of grey meet 6000 and pass 5999; 1728 x 2200 bits of fax are 475200 bytes, though stored in 278
+draw_image	tests/corpus/images/lzw-long.tif	decoded_limit=6000	read=size	100 60
+draw_image	tests/corpus/images/lzw-long.tif	decoded_limit=5999	read=size	LimitExceeded
+draw_image	tests/corpus/images/fax-page.tif	decoded_limit=475200	read=size	1728 2200
+draw_image	tests/corpus/images/fax-page.tif	decoded_limit=475199	read=size	LimitExceeded
+# Before a sample is read: 2048 bytes of damaged LZW, Malformed within the limit
+draw_image	tests/corpus/images/damaged.tif	read=size	Malformed
+draw_image	tests/corpus/images/damaged.tif	decoded_limit=2047	read=size	LimitExceeded
+# 2^32 - 1 square of 4 samples of 16 bits, whose bytes pass 2^64; a 16-bit palette image is 90 bytes as the RGB it becomes, not 30
+draw_image	tests/corpus/images/huge.tif	read=size	LimitExceeded
+draw_image	tests/corpus/images/p3-b16.tif	decoded_limit=89	read=size	LimitExceeded

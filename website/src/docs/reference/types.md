@@ -252,7 +252,22 @@ A match on one line, from [`Document.search`](/docs/features/text). Places are p
 
 An image file format for [`Page.draw_image`](/docs/features/images)'s `format` option; unset detects it: `Arw`, `Avif`, `Bmp`, `Ccitt`, `Cr2`, `Cr3`, `Dds`, `Dicom`, `Dng`, `Dpx`, `Emf`, `Eps`, `Gif`, `Hdr`, `Heif`, `Ico`, `Jbig2`, `Jpeg`, `Jpeg2000`, `JpegXl`, `Nef`, `OpenExr`, `Orf`, `Pcx`, `Png`, `Pnm`, `Psd`, `Qoi`, `Raf`, `Rw2`, `Svg`, `Tga`, `Tiff`, `WebP`, `Wmf`, `Xbm`, `Xpm`.
 
-Only `Jpeg` and `Png` work; the others fail `Unsupported`.
+Only `Jpeg`, `Png` and `Tiff` work; the others fail `Unsupported`.
+
+## ImageFrame
+
+A frame of an image file, from [`image_frames`](/docs/features/images), sized as `Page.draw_image` draws it by default: turned by the file's orientation.
+
+| Field                   | Type          | Description                                           |
+| ----------------------- | ------------- | ----------------------------------------------------- |
+| `width`                 | integer       | Width in pixels.                                      |
+| `height`                | integer       | Height in pixels.                                     |
+| `horizontal_resolution` | float or none | Pixels an inch across; none when the file gives none. |
+| `vertical_resolution`   | float or none | Pixels an inch down; none when the file gives none.   |
+
+## ImageFrames
+
+The [cursor](/docs/concepts/api-model) of [`ImageFrame`](#imageframe) records [`image_frames`](/docs/features/images) returns. It also counts them all: `count()` in Rust, `count` in JavaScript, `len()` in Python.
 
 ## Imposition
 

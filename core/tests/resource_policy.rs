@@ -1,4 +1,4 @@
-//! Resource policies: their options and the depth limit.
+//! Resource policies: their options, the depth limit and the memory budget.
 
 extern crate alloc;
 
@@ -6,9 +6,13 @@ extern crate alloc;
 pub mod pdf;
 
 use alloc::sync::Arc;
+use core::error::Error;
+use std::fs;
 use std::path::PathBuf;
 
-use starlightpdf::document::{Document, OpenOptions, SaveOptions};
+use starlightpdf::arrange::InsertBlankPageOptions;
+use starlightpdf::document::{CreateOptions, Document, OpenOptions, SaveOptions};
+use starlightpdf::drawing::DrawImageOptions;
 use starlightpdf::input::{BytesSourceOptions, Source};
 use starlightpdf::limits::{ResourcePolicy, ResourcePolicyOptions};
 use starlightpdf::output::{MemorySinkOptions, Sink};
@@ -36,6 +40,37 @@ fn a_cache_limit_of_0_is_an_invalid_argument() {
         [Err(ErrorCode::InvalidArgument), Ok(())],
         "cache_limit 0 and 1"
     );
+}
+
+/// A frame of several strips refused for the memory budget leaves the budget as it was: what drew
+/// without it draws after it.
+///
+/// # Errors
+///
+/// If a file cannot be read, a policy is refused, a draw fails otherwise, the one after the refused
+/// one fails or no budget refuses only the large frame.
+#[test]
+fn a_refused_draw_gives_its_memory_back() -> Result<(), Box<dyn Error>> {
+    // Of 2 and of 8 strips.
+    let [small, large] = [image("g4-strips.tif")?, image("g4-black.tif")?];
+    let mut refused = 0_u32;
+    for budget in (1..=256_u64).map(|part| part.saturating_mul(256)) {
+        if drawn(budget, &[&small, &small])? != [Ok(()); 2] {
+            continue;
+        }
+        if let [_, second @ Err(_), third] = *drawn(budget, &[&small, &large, &small])? {
+            if (second, third) != (Err(ErrorCode::BudgetExceeded), Ok(())) {
+                return Err(
+                    format!("a budget of {budget} bytes: {second:?}, then {third:?}").into(),
+                );
+            }
+            refused = refused.saturating_add(1);
+        }
+    }
+    if refused == 0 {
+        return Err("no budget refused the large frame alone".into());
+    }
+    Ok(())
 }
 
 /// The deepest depth limit saves its deepest object.
@@ -115,6 +150,45 @@ fn documents_follow_their_own_policies() {
         Ok([Err(ErrorCode::LimitExceeded), Ok(1)]),
         "12 levels under limits 8 and 16"
     );
+}
+
+/// Draws `images` in order on the page of a new document under a memory budget of `budget` bytes;
+/// nothing where the page does not fit.
+///
+/// # Errors
+///
+/// If the policy is refused.
+fn drawn(budget: u64, images: &[&Source]) -> Result<Vec<Result<(), ErrorCode>>, PdfError> {
+    let mut options = ResourcePolicyOptions::default();
+    options.memory_budget = Some(budget);
+    let policy = ResourcePolicy::new(&options)?;
+    let blank = InsertBlankPageOptions::default();
+    let Ok(page) = Document::create(Some(&policy), &CreateOptions::default())
+        .and_then(|document| document.insert_blank_page(&blank))
+    else {
+        return Ok(Vec::new());
+    };
+    Ok(images
+        .iter()
+        .map(|image| {
+            page.draw_image(image, None, None, &DrawImageOptions::default())
+                .map_err(|error| error.code())
+        })
+        .collect())
+}
+
+/// The image file `name` of the corpus.
+///
+/// # Errors
+///
+/// If it cannot be read.
+fn image(name: &str) -> Result<Source, Box<dyn Error>> {
+    let mut options = BytesSourceOptions::default();
+    options.bytes = Arc::new(fs::read(format!(
+        "{}/../tests/corpus/images/{name}",
+        env!("CARGO_MANIFEST_DIR")
+    ))?);
+    Ok(Source::from_bytes(&options)?)
 }
 
 /// A one-page PDF whose catalog holds a value inside `depth` arrays and dictionaries, the

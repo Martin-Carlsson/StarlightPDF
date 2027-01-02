@@ -19,6 +19,7 @@ BLANK = CORPUS / "render" / "output-blank.pdf"
 MARKLESS = CORPUS / "redact" / "no-marks.pdf"
 STREAMS = CORPUS / "streams" / "filters.pdf"
 ANNOTATED = CORPUS / "redact" / "annotations.pdf"
+IMAGE = CORPUS / "images" / "c0-b1.png"
 # Its first annotation, by its generator: Link, Rect [60 110 90 130] on a page 200
 # high, y down.
 ANNOTATED_LINK = "Link 60 70 30 20"
@@ -251,6 +252,7 @@ class Threads(unittest.TestCase):
         page = document.page(index=0)
         markless = opened(MARKLESS)
         streams = opened(STREAMS)
+        image = starlightpdf.Source.from_bytes(bytes=IMAGE.read_bytes())
         calls: dict[str, Callable[[], object]] = {
             "open": lambda: starlightpdf.Document.open(
                 starlightpdf.Source.from_bytes(bytes=blank)
@@ -262,6 +264,7 @@ class Threads(unittest.TestCase):
             "stream_data": lambda: streams.stream_data(
                 starlightpdf.Sink.in_memory(), STREAM
             ),
+            "image_frames": lambda: code_of(lambda: starlightpdf.image_frames(image)),
         }
         blocked = [name for name, call in calls.items() if not runs_during(call)]
         self.assertFalse(blocked)

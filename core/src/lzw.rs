@@ -137,7 +137,18 @@ impl Encoder {
     }
 }
 
-/// Decodes `LZWDecode` data; the end of the data counts as the EOD code.
+/// The codes `LZWDecode` data must have.
+#[derive(Clone, Copy, Debug)]
+enum Framing {
+    /// The EOD code at the end.
+    End,
+    /// None.
+    Free,
+    /// The clear-table code first.
+    Start,
+}
+
+/// Decodes `LZWDecode` data; the end of the data counts as the EOD code unless framed.
 #[derive(Debug)]
 pub(crate) struct Lzw<P> {
     /// Unread input bits, the last `count` of them.
@@ -150,6 +161,8 @@ pub(crate) struct Lzw<P> {
     early: u16,
     /// Each code's first byte.
     first: Vec<u8>,
+    /// What [`Lzw::framed`] asks for.
+    framing: Framing,
     /// The input.
     input: Buffered<P>,
     /// Each code's last byte.
@@ -218,7 +231,14 @@ impl<P: Pull> Lzw<P> {
     /// [`ErrorCode::Malformed`] for a code past the table or damaged input; from the input, [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     fn fetch(&mut self) -> Result<bool, PdfError> {
         loop {
-            let Some(code) = self.code()?.filter(|&code| code != EOD) else {
+            let read = self.code()?;
+            match self.framing {
+                Framing::Free => {}
+                Framing::Start if read == Some(CLEAR) => self.framing = Framing::End,
+                Framing::End if read.is_some() => {}
+                Framing::End | Framing::Start => return Err(malformed()),
+            }
+            let Some(code) = read.filter(|&code| code != EOD) else {
                 self.done = true;
                 return Ok(false);
             };
@@ -245,6 +265,13 @@ impl<P: Pull> Lzw<P> {
         }
     }
 
+    /// The decoder, failing unless the data starts with the clear-table code and ends with the EOD
+    /// code, as a TIFF's does (TIFF 6.0, 13).
+    pub(crate) const fn framed(mut self) -> Self {
+        self.framing = Framing::Start;
+        self
+    }
+
     /// A decoder of the data read from `inner`; `early_change` widens codes one code early.
     pub(crate) fn new(inner: P, early_change: bool) -> Self {
         let mut first = vec![0; TABLE];
@@ -258,6 +285,7 @@ impl<P: Pull> Lzw<P> {
             done: false,
             early: u16::from(early_change),
             first,
+            framing: Framing::Free,
             input: Buffered::new(inner),
             last,
             next: FIRST,

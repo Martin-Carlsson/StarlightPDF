@@ -45,6 +45,7 @@ FUZZ = {
     "fuzz-signatures",
     "fuzz-structure",
     "fuzz-structure-2",
+    "fuzz-tiff",
 }
 # Fuzz areas whose seeds are every PDF of the corpus.
 PDF_FUZZ = {
@@ -489,6 +490,7 @@ class AreasTest(unittest.TestCase):
                 "fuzz-fonts-3",
             },
             "tests/corpus/fonts/sans.ttf": {"fuzz-fonts-4"},
+            "tests/corpus/images/fax-page.tif": {"fuzz-tiff"},
             "tests/corpus/.gitattributes": set(),
         }
         for path, expected in cases.items():

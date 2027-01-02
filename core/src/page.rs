@@ -625,10 +625,13 @@ impl Page {
         Err(PdfError::new(ErrorCode::NotImplemented, "Page::draw_chart"))
     }
 
-    /// Draws a JPEG or PNG image with its top-left corner at `x`, `y`, at `width` × `height`
-    /// points, one given keeping the ratio, none at 72 DPI, as its Exif orientation shows it
-    /// unless ignored; the file is read again at save (ISO 32000-2:2020, 8.9). `mask` and `layer`
-    /// are not implemented; a `frame` other than 0 is invalid.
+    /// Draws a JPEG, PNG or TIFF image with its top-left corner at `x`, `y`, at `width` × `height`
+    /// points, one given keeping the ratio, none at 72 DPI, as its Exif or TIFF orientation shows
+    /// it unless ignored; the file is read again at save (ISO 32000-2:2020, 8.9).
+    ///
+    /// A TIFF is uncompressed or in `PackBits`, LZW, Deflate, CCITT Group 3 or 4 or JPEG, in strips,
+    /// bilevel, grey, palette, RGB or CMYK without extra samples; fax and JPEG strips are stored
+    /// undecoded. `mask` and `layer` are not implemented; a `frame` the file has not is invalid.
     ///
     /// # Errors
     ///

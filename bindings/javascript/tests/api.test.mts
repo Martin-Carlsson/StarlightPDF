@@ -22,6 +22,15 @@ test("every operation Python has returns a promise", async () => {
   const header = api.headerVersion(await corpus("tests/corpus/header/version-1.7.pdf"));
   ok(header instanceof Promise, "headerVersion");
   deepEqual(await header, [1, 7]);
+  const framing = api.imageFrames(source);
+  ok(framing instanceof Promise, "imageFrames");
+  // `source` is no image.
+  const refused: unknown = await framing.then(
+    () => undefined,
+    (reason: unknown) => reason,
+  );
+  ok(refused instanceof api.PdfError, String(refused));
+  equal(refused.operation, "imageFrames");
   const version = api.libraryVersion();
   ok(version instanceof Promise, "libraryVersion");
   const manifest: { readonly version?: string } = JSON.parse(await readFile(join(pkg, "package.json"), "utf8"));
@@ -191,6 +200,17 @@ test("a cursor's iterable lists everything on each iteration, again and two at o
   deepEqual(
     await runs(page.annotations(), async (annotation) => (await annotation.info()).kind),
     Array(4).fill(["Note", "Note", "Note"]),
+  );
+  // TIFF 6.0, 2: a frame a directory.
+  const frames = await api.imageFrames(await api.Source.fromBytes(await corpus("tests/corpus/images/frames.tif")));
+  equal(frames.count, 3);
+  deepEqual(
+    await runs(frames, async (frame) => Promise.resolve([frame.width, frame.height])),
+    Array(4).fill([
+      [3, 2],
+      [8, 4],
+      [2, 3],
+    ]),
   );
   // 7.5.2: bytes before the header.
   const warned = await runs((await open("tests/corpus/repair/leading-bytes.pdf")).warnings(), async (deviation) =>

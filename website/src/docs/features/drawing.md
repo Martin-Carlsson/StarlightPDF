@@ -319,7 +319,7 @@ def stamp(
 
 | Option        | Type                                     | Default                    | Description                                                   |
 | ------------- | ---------------------------------------- | -------------------------- | ------------------------------------------------------------- |
-| `image`       | [source](/docs/features/sources)         | none                       | A JPEG or PNG file. Give `text` or `image`, not both.         |
+| `image`       | [source](/docs/features/sources)         | none                       | A JPEG, PNG or TIFF file (frame 0). Give this or `text`.      |
 | `text`        | string                                   | none                       | As in `draw_text`, with the placeholders below.               |
 | `pages`       | integer list                             | all                        | Page indexes, stamped once per mention. Empty stamps nothing. |
 | `anchor`      | [`Anchor`](/docs/reference/types#anchor) | `Center`                   | The edge, corner or centre of the page the stamp sits at.     |
