@@ -1,8 +1,10 @@
 //! Resource policies.
 
-use alloc::sync::Arc;
+use alloc::sync::{Arc, Weak};
+use core::fmt::Debug;
 use core::sync::atomic::{AtomicU64, Ordering};
 use std::path::PathBuf;
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use crate::overlay::Object;
 use crate::{ErrorCode, PdfError};
@@ -170,14 +172,11 @@ impl Ledger<'_> {
         else {
             return Ok(());
         };
-        let (budget, used) = self.policy.budget();
         let mut got = 0;
-        let _before = used
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |taken| {
-                got = budget.saturating_sub(taken).min(least.max(STEP));
-                (got >= least).then(|| taken.saturating_add(got))
-            })
-            .map_err(|_taken| PdfError::new(ErrorCode::BudgetExceeded, operation))?;
+        self.policy.claim(operation, |free| {
+            got = free.min(least.max(STEP));
+            (got >= least).then_some(got)
+        })?;
         self.taken = self.taken.saturating_add(got);
         Ok(())
     }
@@ -210,7 +209,7 @@ struct Limits {
     /// Objects per document.
     objects: u64,
     /// Bytes of `budget` taken, by every document opened with the policy.
-    taken: AtomicU64,
+    taken: Taken,
     /// Warnings kept per document.
     warnings: u32,
     /// Work units an operation may take at most.
@@ -224,12 +223,12 @@ pub(crate) struct Policy {
     /// The resource policy it was opened with.
     given: Option<ResourcePolicy>,
     /// Bytes of the default budget taken, opened without one.
-    taken: AtomicU64,
+    taken: Taken,
 }
 
 impl Policy {
     /// The memory budget and the bytes taken of it.
-    fn budget(&self) -> (u64, &AtomicU64) {
+    fn budget(&self) -> (u64, &Taken) {
         self.given
             .as_ref()
             .map_or((DEFAULT_MEMORY_BUDGET, &self.taken), |found| {
@@ -250,6 +249,42 @@ impl Policy {
         }
     }
 
+    /// Takes from the memory budget what `wanted` asks for of the bytes free, what is kept while
+    /// there is room giving way where that is none.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::BudgetExceeded`] where it still is none.
+    fn claim(
+        &self,
+        operation: &'static str,
+        mut wanted: impl FnMut(u64) -> Option<u64>,
+    ) -> Result<(), PdfError> {
+        let (budget, used) = self.budget();
+        let mut claimed = || {
+            used.all
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |taken| {
+                    wanted(budget.saturating_sub(taken)).map(|bytes| taken.saturating_add(bytes))
+                })
+                .is_ok()
+        };
+        if claimed() {
+            return Ok(());
+        }
+        // Collected first: giving up locks what keeps it.
+        let spares: Vec<_> = used.spares.get().map_or_else(Vec::new, |spares| {
+            spares.kept().iter().filter_map(Weak::upgrade).collect()
+        });
+        for spare in spares {
+            spare.give_up();
+        }
+        if claimed() {
+            Ok(())
+        } else {
+            Err(PdfError::new(ErrorCode::BudgetExceeded, operation))
+        }
+    }
+
     /// Bytes one stream may decode to.
     pub(crate) fn decoded_limit(&self) -> u64 {
         self.given
@@ -264,15 +299,31 @@ impl Policy {
             .map_or(DEFAULT_DEPTH_LIMIT, |found| found.limits.depth)
     }
 
-    /// Bytes of the memory budget not taken.
+    /// Bytes of the memory budget not taken, or only while there is room.
     pub(crate) fn free(&self) -> u64 {
         let (budget, used) = self.budget();
-        budget.saturating_sub(used.load(Ordering::Relaxed))
+        budget
+            .saturating_sub(used.all.load(Ordering::Relaxed))
+            .saturating_add(
+                used.spares
+                    .get()
+                    .map_or(0, |spares| spares.bytes.load(Ordering::Relaxed)),
+            )
     }
 
     /// Gives back `bytes` taken from the memory budget.
     pub(crate) fn give(&self, bytes: u64) {
-        let _was = self.budget().1.fetch_sub(bytes, Ordering::Relaxed);
+        let _was = self.budget().1.all.fetch_sub(bytes, Ordering::Relaxed);
+    }
+
+    /// Gives back `bytes` taken by [`Self::take_spare`].
+    #[cfg(feature = "rendering")]
+    pub(crate) fn give_spare(&self, bytes: u64) {
+        // Where there are none yet, none were taken.
+        if let Some(spares) = self.budget().1.spares.get() {
+            let _was = spares.bytes.fetch_sub(bytes, Ordering::Relaxed);
+        }
+        self.give(bytes);
     }
 
     /// A ledger of a read, charging the memory budget.
@@ -288,7 +339,7 @@ impl Policy {
     pub(crate) fn new(given: Option<&ResourcePolicy>) -> Self {
         Self {
             given: given.cloned(),
-            taken: AtomicU64::new(0),
+            taken: Taken::default(),
         }
     }
 
@@ -299,18 +350,39 @@ impl Policy {
             .map_or(DEFAULT_OBJECT_LIMIT, |found| found.limits.objects)
     }
 
+    /// Has `spare` give way where a take does not fit, while it lives.
+    #[cfg(feature = "rendering")]
+    pub(crate) fn spare(&self, spare: Weak<dyn Spare>) {
+        let mut kept = self.budget().1.spares.get_or_init(Box::default).kept();
+        kept.retain(|one| one.strong_count() > 0);
+        kept.push(spare);
+    }
+
     /// Takes `bytes` from the memory budget until given back.
     ///
     /// # Errors
     ///
     /// [`ErrorCode::BudgetExceeded`] where they do not fit.
     pub(crate) fn take(&self, bytes: u64, operation: &'static str) -> Result<(), PdfError> {
+        self.claim(operation, |free| (bytes <= free).then_some(bytes))
+    }
+
+    /// Takes `bytes` from the memory budget where they fit, for a [`Spare`] given to
+    /// [`Self::spare`]; whether they do.
+    #[cfg(feature = "rendering")]
+    pub(crate) fn take_spare(&self, bytes: u64) -> bool {
         let (budget, used) = self.budget();
-        used.try_update(Ordering::Relaxed, Ordering::Relaxed, |taken| {
-            taken.checked_add(bytes).filter(|&all| all <= budget)
-        })
-        .map(|_taken| ())
-        .map_err(|_taken| PdfError::new(ErrorCode::BudgetExceeded, operation))
+        let taken = used
+            .all
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |taken| {
+                taken.checked_add(bytes).filter(|&all| all <= budget)
+            })
+            .is_ok();
+        if taken {
+            let spares = used.spares.get_or_init(Box::default);
+            let _was = spares.bytes.fetch_add(bytes, Ordering::Relaxed);
+        }
+        taken
     }
 
     /// Warnings kept per document.
@@ -376,7 +448,7 @@ impl ResourcePolicy {
                 decoded: options.decoded_limit.unwrap_or(DEFAULT_DECODED_LIMIT),
                 depth: options.depth_limit.unwrap_or(DEFAULT_DEPTH_LIMIT),
                 objects: options.object_limit.unwrap_or(DEFAULT_OBJECT_LIMIT),
-                taken: AtomicU64::new(0),
+                taken: Taken::default(),
                 warnings: options.warning_limit.unwrap_or(DEFAULT_WARNING_LIMIT),
                 #[cfg(feature = "work-count")]
                 work: options.work_limit,
@@ -421,6 +493,37 @@ pub struct ResourcePolicyOptions {
     /// no more bound. For tests only; outside semver.
     #[cfg(feature = "work-count")]
     pub work_limit: Option<u64>,
+}
+
+/// What is kept only while the memory budget has room: it gives way to what is asked for.
+pub(crate) trait Spare: Debug + Send + Sync {
+    /// Gives up what it keeps, and its bytes.
+    fn give_up(&self);
+}
+
+/// What gives way where a take does not fit.
+#[derive(Debug, Default)]
+struct Spares {
+    /// The bytes they hold.
+    bytes: AtomicU64,
+    /// Each, while it lives.
+    kept: Mutex<Vec<Weak<dyn Spare>>>,
+}
+
+impl Spares {
+    /// Each, locked.
+    fn kept(&self) -> MutexGuard<'_, Vec<Weak<dyn Spare>>> {
+        self.kept.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// The bytes taken from a memory budget.
+#[derive(Debug, Default)]
+struct Taken {
+    /// Those taken, `spares`' too.
+    all: AtomicU64,
+    /// What gives way, once there is any; boxed, so that a document without holds little.
+    spares: OnceLock<Box<Spares>>,
 }
 
 /// Bytes `count` entries of a `BTreeMap<K, V>`, or of a `BTreeSet<K>` for `V` `()`, take at most.

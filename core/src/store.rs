@@ -11,13 +11,15 @@ use core::fmt::{self, Debug, Formatter};
 use core::marker::PhantomData;
 use core::mem::take;
 use core::ptr;
-use core::sync::atomic::{AtomicUsize, Ordering as Atomic};
+use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering as Atomic};
 use std::collections::HashSet;
 use std::sync::{Mutex, MutexGuard, PoisonError, RwLock};
 
 use crate::compliance::Deviation;
 use crate::decryption::{self, Handler};
 use crate::input::{self, BytesSourceOptions, Reads, Source};
+#[cfg(feature = "rendering")]
+use crate::limits::Spare;
 use crate::limits::{Charge, Ledger, Policy, ResourcePolicy, mapped, reserved};
 use crate::object_stream::{self, Sequences};
 use crate::objects::{ObjectId, XrefEntry, XrefKind};
@@ -144,6 +146,15 @@ enum After {
     More,
 }
 
+/// What another read of an object stream does.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Again {
+    /// It raises no deviation.
+    Silent,
+    /// It may raise one.
+    Warns,
+}
+
 /// What bounds one operation: its work, and each deviation recorded once.
 #[derive(Default)]
 pub(crate) struct Bounds {
@@ -159,6 +170,9 @@ pub(crate) struct Bounds {
     /// The entries looked up, absent ones too, one a slot by number, where a lookup walked more
     /// than one section or decoded one: bands look them up again.
     pub entries: RefCell<Vec<Recent>>,
+    /// Whether an object stream or a cross-reference section raised a deviation when read: kept,
+    /// it raises none, read again it does.
+    pub frayed: Cell<bool>,
     /// The bytes the object being read may still take.
     pub held: Cell<u64>,
     /// In a save, the bytes its changes hold from their walk to its end, beside what reads hold:
@@ -175,6 +189,8 @@ pub(crate) struct Bounds {
     /// memory budget.
     #[cfg(feature = "rendering")]
     pub leads: Cell<bool>,
+    /// What it reckons while it looks a page's index up, as [`Objects::looking`].
+    pub look: Cell<Option<Look>>,
     /// Where the store keeps the deviations this operation kept, in its warnings.
     pub noted: RefCell<Vec<usize>>,
     /// In a Gray save, the work its walk and conversions may still take beside their own; none
@@ -184,6 +200,8 @@ pub(crate) struct Bounds {
     /// In a save, the work its reads of data a producer
     /// [charges](crate::overlay::Produce::charged) may still take, given at the first.
     pub produced: OnceCell<Cell<u64>>,
+    /// The deviations raised, repeats too.
+    pub raised: Cell<u64>,
     /// In page lookups, the object stream read last and the place read in it: what the store
     /// keeps of one too long to keep whole starts there.
     pub read: Cell<Option<(u32, u64)>>,
@@ -411,6 +429,8 @@ impl Drop for Call {
 
 /// An object stream kept decoded.
 struct Container {
+    /// Whether reading it raised no deviation.
+    clean: bool,
     /// `First` and `N`, once read.
     counts: Option<(u64, u64)>,
     /// Its data decoded, in a save only as far as read.
@@ -436,6 +456,18 @@ impl Container {
             .bytes()
             .saturating_add(members.saturating_mul(size_of::<(u32, u64)>()))
             .saturating_add(decoder)
+    }
+
+    /// The one at `extent`, its data decoded so far `data`, read `clean` or not.
+    const fn new(data: Rc<RefCell<Pieces>>, extent: Extent, clean: bool) -> Self {
+        Self {
+            clean,
+            counts: None,
+            data,
+            extent,
+            members: None,
+            resumed: false,
+        }
     }
 }
 
@@ -585,6 +617,9 @@ pub(crate) struct Decoders<'store> {
 /// (ISO 32000-2:2020, 7.7.3.2).
 pub(crate) type Descent = Vec<(At, At, u64, u32, u32)>;
 
+/// The embedded files' streams, once walked; boxed, so that a document not walked holds little.
+type Embedded = Option<Box<BTreeSet<u32>>>;
+
 /// Where an object stream is.
 #[derive(Clone, Copy, Debug)]
 struct Extent {
@@ -657,6 +692,15 @@ impl Held {
     /// [`Objects::size`] of the document.
     pub(crate) fn size(&self) -> u32 {
         self.store.objects("Held::size").size()
+    }
+
+    /// None yet held of the same document while there is room.
+    #[cfg(feature = "rendering")]
+    pub(crate) fn spared(&self) -> Spared {
+        Spared {
+            bytes: 0,
+            store: Arc::clone(&self.store),
+        }
     }
 
     /// Holds `bytes` more.
@@ -815,6 +859,18 @@ enum Listing {
     Listed(u64, Vec<(u32, u64)>),
     /// Too many to list, or damaged.
     Unlisted,
+}
+
+/// A page index lookup, which leaves out what it read before, and reckons the work of reading all
+/// again.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Look {
+    /// Whether reading all again would have run out of work.
+    past: bool,
+    /// The work of the reads left out and then made; none where none was left out yet.
+    since: Option<u64>,
+    /// The work of the reads left out.
+    tally: u64,
 }
 
 /// A reader of a kept object stream's data at where a member's object starts, and that place.
@@ -1053,7 +1109,7 @@ impl<'store> Objects<'store> {
     ///
     /// [`ErrorCode::Malformed`] for an object stream missing or damaged, [`ErrorCode::Unsupported`] for an object or cross-reference stream in a filter it cannot decode, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn container(self, number: u32) -> Result<(Box<dyn Pull + 'store>, Extent), PdfError> {
-        self.container_unnumbered(number)
+        self.fraying(|| self.container_unnumbered(number))
             .map_err(|error| error.in_container().in_object(number))
     }
 
@@ -1066,6 +1122,7 @@ impl<'store> Objects<'store> {
         self,
         number: u32,
     ) -> Result<(Box<dyn Pull + 'store>, Extent), PdfError> {
+        let raised = self.raises();
         // Only what is kept to its end: past a window, a member read anew moves it there.
         if let Some(found) = self
             .unpacked(number)
@@ -1140,13 +1197,7 @@ impl<'store> Objects<'store> {
                 kept.order.push_back(number);
                 let _replaced = kept.streams.insert(
                     number,
-                    Container {
-                        counts: None,
-                        data: Rc::clone(&held),
-                        extent,
-                        members: None,
-                        resumed: false,
-                    },
+                    Container::new(Rc::clone(&held), extent, self.raises() == raised),
                 );
                 kept.evict(Some(number), CONTAINERS);
                 return Ok((
@@ -1184,6 +1235,21 @@ impl<'store> Objects<'store> {
             store.saturating_add(kept.bytes)
         });
         u64::try_from(total).unwrap_or(u64::MAX)
+    }
+
+    /// Gives up the entry looked up and the dictionary read last.
+    #[cfg(feature = "rendering")]
+    pub(crate) fn cool(self) {
+        *self
+            .store
+            .recent
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+        *self
+            .store
+            .dictionary
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
     }
 
     /// `bytes` of what form fields share, to be kept between calls, counted against the cache limit
@@ -1295,12 +1361,18 @@ impl<'store> Objects<'store> {
         let limit = usize::try_from(self.store.policy.warning_limit()).unwrap_or(usize::MAX);
         // A render reads again for every band, whose count is not the document's.
         if let Some(bounds) = self.bounds {
+            bounds.raised.set(bounds.raised.get().saturating_add(1));
+            if self.past() {
+                return Ok(());
+            }
             let mut warned = bounds.warned.borrow_mut();
             // Past as many as the limit, each clause and message counts once.
             let object = object_number.filter(|_| warned.len() < limit);
             if !warned.insert((clause, message, object)) {
                 return Ok(());
             }
+        } else {
+            let _before = self.store.raised.fetch_add(1, Atomic::Relaxed);
         }
         let mut held = self
             .store
@@ -1440,7 +1512,7 @@ impl<'store> Objects<'store> {
             };
             // Given back when the store drops.
             let _kept = charge.keep(mapped::<u32, ()>(found.len()));
-            held.0 = Some(found);
+            held.0 = Some(Box::new(found));
         }
     }
 
@@ -1621,6 +1693,18 @@ impl<'store> Objects<'store> {
             }
             Some(_) | None => Ok(()),
         }
+    }
+
+    /// What `read` gives, [`Bounds::frayed`] set where it raised a deviation.
+    fn fraying<T>(self, read: impl FnOnce() -> T) -> T {
+        let before = self.raises();
+        let found = read();
+        if let Some(bounds) = self.bounds
+            && bounds.raised.get() != before
+        {
+            bounds.frayed.set(true);
+        }
+        found
     }
 
     /// The value of key `key` of the dictionary at `dictionary`, the last if repeated, reading the
@@ -2056,10 +2140,13 @@ impl<'store> Objects<'store> {
         }
     }
 
-    /// Holds `section`, the cross-reference stream at `offset`'s, unless held: the store's object
-    /// streams for page lookups give way, and the room of the operation shrinks (ISO 32000-2:2020,
+    /// Holds `section`, that at `offset`, unless held or [`Self::past`]: the store's object streams
+    /// for page lookups give way, and the room of the operation shrinks (ISO 32000-2:2020, 7.5.4 and
     /// 7.5.8).
     pub(crate) fn keep_section(self, offset: u64, section: Section) -> Arc<Section> {
+        if self.past() {
+            return Arc::new(section);
+        }
         let mut sections = self
             .store
             .sections
@@ -2178,6 +2265,11 @@ impl<'store> Objects<'store> {
                     After::End
                 } else {
                     After::More
+                },
+                again: if found.clean {
+                    Again::Silent
+                } else {
+                    Again::Warns
                 },
                 back,
                 data: data.into(),
@@ -2376,6 +2468,7 @@ impl<'store> Objects<'store> {
         if self.work().is_some_and(|work| work.left.get() == 0) {
             return Err(PdfError::new(ErrorCode::LimitExceeded, self.operation));
         }
+        let _past = self.past_with(1);
         loop {
             let table = self.scanned.is_none() && !self.store.is_rebuilt();
             let (found, read) = self.checked(id.number, self.looked(id.number)?)?;
@@ -2421,6 +2514,15 @@ impl<'store> Objects<'store> {
         Ok(true)
     }
 
+    /// What `change` gives of what a page index lookup reckons, in one.
+    fn look<T>(self, change: impl FnOnce(&mut Look) -> T) -> Option<T> {
+        let kept = &self.bounds?.look;
+        let mut look = kept.get()?;
+        let found = change(&mut look);
+        kept.set(Some(look));
+        Some(found)
+    }
+
     /// The entry of object `number` the table gives, and whether it gives it after a rebuild;
     /// the rebuilt one where the table is malformed, which rebuilds it, or past the numbers it
     /// declares (ISO 32000-2:2020, 7.5.4, 7.5.6 and 7.5.8).
@@ -2454,7 +2556,7 @@ impl<'store> Objects<'store> {
         if hit.is_some() {
             return Ok((hit, table()));
         }
-        let (found, further) = match xref::entry(self, self.store.newest, number) {
+        let (found, further) = match self.fraying(|| xref::entry(self, self.store.newest, number)) {
             Err(error) if error.code() == ErrorCode::Malformed => {
                 self.repair(&error)?;
                 return Ok((self.rebuilt_entry(number), false));
@@ -2468,6 +2570,41 @@ impl<'store> Objects<'store> {
             self.remember(number, found);
         }
         Ok((found, table()))
+    }
+
+    /// In a page index lookup, what the store keeps of object stream `number`, where reading it
+    /// anew would raise no deviation.
+    fn looked_at(self, number: u32) -> Option<Arc<Unpacked>> {
+        let bounds = self.bounds.filter(|bounds| bounds.look.get().is_some())?;
+        // Shorter than is kept whole, it is read to its end at once, which may raise one.
+        let long = bounds.containers.borrow().lazy.contains(&number);
+        let rebuilt = self.store.is_rebuilt();
+        self.store
+            .cache
+            .streams()
+            .iter()
+            .find(|found| {
+                found.number == number
+                    && found.rebuilt == rebuilt
+                    && found.again == Again::Silent
+                    && (long || found.after == After::End)
+            })
+            .cloned()
+    }
+
+    /// What `read` gives as a page index lookup, which reads what the store keeps of object streams
+    /// and keeps nothing there.
+    #[cfg(feature = "rendering")]
+    pub(crate) fn looking<T>(self, read: impl FnOnce() -> T) -> T {
+        let set = |look| {
+            if let Some(bounds) = self.bounds {
+                bounds.look.set(look);
+            }
+        };
+        set(Some(Look::default()));
+        let found = read();
+        set(None);
+        found
     }
 
     /// The most bytes page lookups keep in the store: [`CONTAINERS`], a quarter of the decoded
@@ -2492,8 +2629,9 @@ impl<'store> Objects<'store> {
     /// [`object_stream::member`] does. The store keeps that data from the member before it on, with
     /// the places of those after, or, `backward`, half of it before the member, as
     /// [`window_start`] places it, [`WINDOW`] bytes at most, as far as [`Self::lookups_most`] leaves room, where it
-    /// read the entries as when `rebuilt`, and whether the member lay `back` before what was kept:
-    /// each member read after would decode it again (ISO 32000-2:2020, 7.5.7).
+    /// read the entries as when `rebuilt`, opening it `again` as given, and whether the member lay
+    /// `back` before what was kept: each member read after would decode it again
+    /// (ISO 32000-2:2020, 7.5.7).
     ///
     /// # Errors
     ///
@@ -2505,7 +2643,9 @@ impl<'store> Objects<'store> {
         (first, count): (u64, u64),
         (entry, number): (XrefEntry, u32),
         (rebuilt, back, backward): (bool, bool, bool),
+        again: Again,
     ) -> Result<Reader<Feeder<'store>>, PdfError> {
+        let raised = self.raises();
         let room = self.lookups_most().min(WINDOW);
         let index = u64::from(entry.index);
         let least = usize::try_from(AHEAD.saturating_mul(2)).unwrap_or(usize::MAX);
@@ -2564,6 +2704,11 @@ impl<'store> Objects<'store> {
         }
         let found = Arc::new(Unpacked {
             after,
+            again: if after == After::Failed || self.raises() != raised {
+                Again::Warns
+            } else {
+                again
+            },
             back,
             data: teed.copy.into(),
             extent,
@@ -3171,7 +3316,7 @@ impl<'store> Objects<'store> {
         // Read before by page lookups as outside renders: not decoded whole first.
         if let Some(bounds) = self
             .bounds
-            .filter(|_| stored.as_ref().is_some_and(|found| found.lazy))
+            .filter(|_| self.unpacking() && stored.as_ref().is_some_and(|found| found.lazy))
         {
             let mut kept = bounds.containers.borrow_mut();
             kept.renew(rebuilt);
@@ -3179,7 +3324,17 @@ impl<'store> Objects<'store> {
                 kept.not_kept(entry.stream);
             }
         }
+        let raised = self.raises();
         let (data, extent) = self.container(entry.stream)?;
+        let repeat = if self.raises() == raised
+            && stored
+                .as_ref()
+                .is_none_or(|found| found.again == Again::Silent)
+        {
+            Again::Silent
+        } else {
+            Again::Warns
+        };
         if let Some((held, start)) = self.member_start(entry, number, resumes)? {
             // Its members' places are known: only its own object is read.
             drop(data);
@@ -3210,12 +3365,14 @@ impl<'store> Objects<'store> {
                 counts,
                 (entry, number),
                 (rebuilt, back, backward),
+                repeat,
             )?
         } else {
             if unkept {
                 // Marked read at `index`, holding nothing: one member read is not kept.
                 self.keep_window(Arc::new(Unpacked {
                     after: After::More,
+                    again: repeat,
                     back: false,
                     data: Arc::from([]),
                     extent,
@@ -3252,16 +3409,9 @@ impl<'store> Objects<'store> {
         }
         let held = Rc::new(RefCell::new(Pieces::default()));
         kept.order.push_back(number);
-        let _replaced = kept.streams.insert(
-            number,
-            Container {
-                counts: None,
-                data: Rc::clone(&held),
-                extent,
-                members: None,
-                resumed: false,
-            },
-        );
+        let _replaced = kept
+            .streams
+            .insert(number, Container::new(Rc::clone(&held), extent, false));
         drop(kept);
         Box::new(Piecewise {
             alone: false,
@@ -3271,6 +3421,28 @@ impl<'store> Objects<'store> {
             position: 0,
             resumes: None,
         })
+    }
+
+    /// Whether a page index lookup that read again all it left out would have run out of work, so
+    /// that what it finds must change nothing for others.
+    pub(crate) fn past(self) -> bool {
+        self.past_with(0)
+    }
+
+    /// [`Self::past`], or would with `more` work.
+    fn past_with(self, more: u64) -> bool {
+        // Elsewhere what a read costs again depends on what is kept.
+        if !self.single() {
+            return false;
+        }
+        let left = self.work().map_or(u64::MAX, Meter::left);
+        self.look(|look| {
+            look.past |= look
+                .since
+                .is_some_and(|since| look.tally.saturating_sub(since).saturating_add(more) > left);
+            look.past
+        })
+        .unwrap_or_default()
     }
 
     /// Its Flate filters where the stream whose dictionary is at `dictionary` has only Flate
@@ -3329,6 +3501,23 @@ impl<'store> Objects<'store> {
             held.purged = given_up;
             held.resumes.retain(|found| !found.stale());
         }
+    }
+
+    /// The deviations the operation raised; none where not counted or [`Bounds::frayed`], so that
+    /// another operation may raise others.
+    #[cfg(feature = "rendering")]
+    pub(crate) fn raised(self) -> Option<u64> {
+        self.bounds
+            .filter(|bounds| !bounds.frayed.get())
+            .map(|bounds| bounds.raised.get())
+    }
+
+    /// The deviations the operation raised, or those raised outside any.
+    pub(crate) fn raises(self) -> u64 {
+        self.bounds.map_or_else(
+            || self.store.raised.load(Atomic::Relaxed),
+            |bounds| bounds.raised.get(),
+        )
     }
 
     /// The object that starts with `token`, read into memory, nesting at most `depth` deep, its
@@ -3500,6 +3689,27 @@ impl<'store> Objects<'store> {
         )
     }
 
+    /// Counts a read a page index lookup left out, of `cost` as [`Self::reckoning`] gives it.
+    #[cfg(feature = "rendering")]
+    pub(crate) fn reckon(self, cost: u64) {
+        let _out = self.look(|look| {
+            let _since = look.since.get_or_insert(0);
+            look.tally = look.tally.saturating_add(cost);
+        });
+    }
+
+    /// What `read` gives, and its work with that of the reads a page index lookup left out in it.
+    #[cfg(feature = "rendering")]
+    pub(crate) fn reckoning<T>(self, read: impl FnOnce() -> T) -> (T, u64) {
+        let reckoned = || {
+            let tally = self.look(|look| look.tally).unwrap_or_default();
+            tally.wrapping_sub(self.work().map_or(u64::MAX, Meter::left))
+        };
+        let begun = reckoned();
+        let found = read();
+        (found, reckoned().wrapping_sub(begun))
+    }
+
     /// Records that the cross-reference stream at `offset` failed with `room`, past it or the
     /// decoded limit.
     pub(crate) fn refuse_section(self, offset: u64, room: usize) {
@@ -3567,6 +3777,9 @@ impl<'store> Objects<'store> {
         if held.1 {
             return Err(PdfError::new(ErrorCode::LimitExceeded, self.operation));
         }
+        if self.past() {
+            return Err(PdfError::new(ErrorCode::LimitExceeded, self.operation));
+        }
         // Recorded before the scan, once, though a scan cut short is done again.
         if !held.0 {
             self.deviation(
@@ -3593,6 +3806,9 @@ impl<'store> Objects<'store> {
                 && self.bounds.is_none()
                 && !self.work().is_some_and(Meter::exhausted);
         })?;
+        if self.past() {
+            return Err(PdfError::new(ErrorCode::LimitExceeded, self.operation));
+        }
         self.store.set_rebuilt(found);
         drop(held);
         Ok(())
@@ -3774,7 +3990,7 @@ impl<'store> Objects<'store> {
     }
 
     /// The bytes of the sections held.
-    fn section_bytes(self) -> usize {
+    pub(crate) fn section_bytes(self) -> usize {
         self.store
             .sections
             .lock()
@@ -3860,6 +4076,12 @@ impl<'store> Objects<'store> {
             bounds.containers.borrow().given_up == 0
                 && bounds.largest.get() <= share(self.decoded_limit(), Some(CACHES))
         })
+    }
+
+    /// Whether one cross-reference table places every object, and no update: a read then costs the
+    /// same again after the same read.
+    fn single(self) -> bool {
+        self.store.single && !self.store.is_rebuilt()
     }
 
     /// One more than the highest object number the cross-reference sections declare or the
@@ -3969,6 +4191,16 @@ impl<'store> Objects<'store> {
         }
     }
 
+    /// Where the trailer dictionary is, where there is one (ISO 32000-2:2020, 7.5.5).
+    #[cfg(feature = "rendering")]
+    pub(crate) const fn trailer_at(self) -> Option<At> {
+        match self.store.trailer {
+            Trailer::Dictionary(at) => Some(at),
+            Trailer::Salvaged(offset, _) => Some(At::new(offset, None)),
+            Trailer::Scanned(..) => None,
+        }
+    }
+
     /// These objects, each object read not held to what one may take, as a split part rebuilds its
     /// pages.
     pub(crate) const fn unchecked(self) -> Self {
@@ -4041,10 +4273,10 @@ impl<'store> Objects<'store> {
     }
 
     /// Object stream `number` as the store keeps it decoded, where [`Self::unpacking`], now the
-    /// last used.
+    /// last used, else as [`Self::looked_at`].
     fn unpacked(self, number: u32) -> Option<Arc<Unpacked>> {
         if !self.unpacking() {
-            return None;
+            return self.looked_at(number);
         }
         let rebuilt = self.store.is_rebuilt();
         self.store.cache.enter();
@@ -4069,6 +4301,16 @@ impl<'store> Objects<'store> {
         self.scanned.is_none() && self.bounds.is_none_or(|bounds| bounds.unpacking)
     }
 
+    /// What `read` gives, a read a page index lookup left out and counted, now made.
+    #[cfg(feature = "rendering")]
+    pub(crate) fn unreckoned<T>(self, read: impl FnOnce() -> T) -> T {
+        // None meanwhile, as its work is counted twice until taken back.
+        let since = self.look(|look| look.since.take()).flatten();
+        let (found, cost) = self.reckoning(read);
+        let _since = self.look(|look| look.since = since.map(|made| made.saturating_add(cost)));
+        found
+    }
+
     /// The header's version (ISO 32000-2:2020, 7.5.2).
     pub(crate) const fn version(self) -> Version {
         self.store.version
@@ -4084,6 +4326,38 @@ impl<'store> Objects<'store> {
             kept.crowded = false;
             wanted
         })
+    }
+
+    /// The object looked up and the dictionary read last, each read again for less; none where not
+    /// [`Self::single`].
+    #[cfg(feature = "rendering")]
+    pub(crate) fn warmth(self) -> Warmth {
+        if !self.single() {
+            return (None, None);
+        }
+        let recent = self
+            .store
+            .recent
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .map(|entry| entry.number);
+        let dictionary = self
+            .store
+            .dictionary
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map(|indexed| indexed.at);
+        (recent, dictionary)
+    }
+
+    /// Whether the operation recorded as many deviations as the warning limit: one it records again
+    /// then counts, once for each clause and message.
+    #[cfg(feature = "rendering")]
+    pub(crate) fn warned_out(self) -> bool {
+        let limit = usize::try_from(self.store.policy.warning_limit()).unwrap_or(usize::MAX);
+        self.bounds
+            .is_some_and(|bounds| bounds.warned.borrow().len() >= limit)
     }
 
     /// All of `data`, of object stream `number`, to be kept in a render's `bounds`, those kept
@@ -4479,6 +4753,45 @@ struct Sections {
     refused: BTreeMap<u64, usize>,
 }
 
+/// Bytes a document holds for a [`Spare`], taken from its memory budget, given back when dropped.
+#[cfg(feature = "rendering")]
+#[derive(Debug)]
+pub(crate) struct Spared {
+    /// The bytes.
+    bytes: u64,
+    /// The document's state.
+    store: Arc<Store>,
+}
+
+#[cfg(feature = "rendering")]
+impl Spared {
+    /// Gives back those held.
+    pub(crate) fn clear(&mut self) {
+        self.store.policy.give_spare(take(&mut self.bytes));
+    }
+
+    /// Has `spare`, which holds them, give way in the memory budget.
+    pub(crate) fn offer(&self, spare: sync::Weak<dyn Spare>) {
+        self.store.policy.spare(spare);
+    }
+
+    /// Holds `bytes` more where they fit; whether they do.
+    pub(crate) fn take(&mut self, bytes: u64) -> bool {
+        let taken = self.store.policy.take_spare(bytes);
+        if taken {
+            self.bytes = self.bytes.saturating_add(bytes);
+        }
+        taken
+    }
+}
+
+#[cfg(feature = "rendering")]
+impl Drop for Spared {
+    fn drop(&mut self) {
+        self.clear();
+    }
+}
+
 /// A document's shared state: its source, limits, where its objects are and its warnings.
 #[derive(Debug)]
 pub(crate) struct Store {
@@ -4497,13 +4810,15 @@ pub(crate) struct Store {
     dictionary: Mutex<Option<Indexed>>,
     /// The streams [`Objects::embedded`] found, once walked, whether the walk failed past a
     /// policy limit and whether the store was rebuilt when it began; held while it walks.
-    embedded: Mutex<(Option<BTreeSet<u32>>, bool, bool)>,
+    embedded: Mutex<(Embedded, bool, bool)>,
     /// The last search for `endstream`: where it started and where it found the keyword.
     endstream: Mutex<Option<(u64, Option<u64>)>>,
     /// The offset of the newest cross-reference section, read on demand unless `rebuilt`.
     newest: u64,
     /// Its limits, and the memory budget reads outside bounds are charged to.
     policy: Policy,
+    /// The deviations raised outside operations with bounds.
+    raised: AtomicU64,
     /// Entries rebuilt by scanning the file, sorted by object number; their capacity is taken from
     /// `policy`'s memory budget until dropped.
     rebuilt: RwLock<Option<Vec<XrefEntry>>>,
@@ -4517,6 +4832,8 @@ pub(crate) struct Store {
     sections: Mutex<Sections>,
     /// The security handler, when encrypted; boxed, so that a document without one holds little.
     security: Option<Box<Handler>>,
+    /// Whether the newest cross-reference section is a table, and no other is linked.
+    single: bool,
     /// The source.
     source: Source,
     /// Whether a deviation fails.
@@ -4584,11 +4901,13 @@ impl Store {
             endstream: Mutex::default(),
             newest: 0,
             policy: limits,
+            raised: AtomicU64::default(),
             rebuilt: RwLock::new(Some(Vec::new())),
             recent: Mutex::default(),
             repairing: Mutex::default(),
             sections: Mutex::default(),
             security: None,
+            single: false,
             source: Source::from_bytes(&BytesSourceOptions {
                 bytes: Arc::new(Vec::new()),
             })?,
@@ -4751,11 +5070,13 @@ impl Store {
             endstream: Mutex::default(),
             newest: 0,
             policy: limits,
+            raised: AtomicU64::default(),
             rebuilt: RwLock::default(),
             recent: Mutex::default(),
             repairing: Mutex::default(),
             sections: Mutex::default(),
             security: None,
+            single: false,
             source: source.clone(),
             strict,
             trailer: Trailer::Scanned(None, None),
@@ -4901,10 +5222,11 @@ impl Store {
         if !xref::is_section(objects, newest).map_err(|error| (true, error))? {
             return Err((true, objects.malformed()));
         }
-        let ((trailer, kept), declared, size) =
+        let ((trailer, kept), declared, size, single) =
             xref::walk(objects, newest).map_err(|error| (false, error))?;
         self.declared = size;
         self.newest = newest;
+        self.single = single;
         self.trailer = Trailer::read((trailer, kept));
         let opened = self.objects(OPEN);
         if kept.is_some() {
@@ -4989,7 +5311,7 @@ impl Drop for Store {
             .get_mut()
             .unwrap_or_else(PoisonError::into_inner)
             .0
-            .as_ref()
+            .as_deref()
             .map_or(0, BTreeSet::len);
         self.policy.give(mapped::<u32, ()>(embedded));
     }
@@ -5071,6 +5393,8 @@ impl Trailer {
 struct Unpacked {
     /// What follows `data`.
     after: After,
+    /// What another read of it as far as kept does.
+    again: Again,
     /// Whether the member whose read placed it lay before what was kept then: read before it
     /// too, the walk runs toward the stream's start.
     back: bool,
@@ -5126,6 +5450,10 @@ impl Unpacked {
         matches!(self.after, After::End) && self.start == 0
     }
 }
+
+/// The number of the object looked up last and the dictionary read last, where kept.
+#[cfg(feature = "rendering")]
+pub(crate) type Warmth = (Option<u32>, Option<At>);
 
 /// A deviation recorded: its clause, message and object number.
 type Warned = (&'static str, &'static str, Option<u32>);
