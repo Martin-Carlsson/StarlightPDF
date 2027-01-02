@@ -47,7 +47,7 @@ use crate::images::RasterFormat;
 use crate::objects::ObjectId;
 use crate::output::Sink;
 use crate::overlay::{Object, Overlay, Reading};
-use crate::page::display::{DEEP, Display, ROTATE, SCALE, display, nearest};
+use crate::page::display::{DEEP, Display, SCALE, display, nearest};
 use crate::page::tree;
 use crate::progress::Progress;
 use crate::render::data::Resolved;
@@ -231,22 +231,19 @@ fn finer(job: &Job<'_>, frame: &Frame, rows: u32, (left, replayed): (u64, u64)) 
 ///
 /// As [`Job::warn`]: [`ErrorCode::Malformed`] under strict, [`ErrorCode::LimitExceeded`] once work runs out, [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
 fn flawed(job: &Job<'_>, shown: &Display) -> Result<(), PdfError> {
-    for (bad, message) in [
-        (shown.missing_media, "MediaBox missing"),
-        (shown.bad_rotate, ROTATE),
-        (shown.bad_unit, "UserUnit not a positive number"),
-    ] {
-        if bad {
-            job.warn("7.7.3.3", message)?;
-        }
-    }
-    Ok(())
+    shown
+        .flaws()
+        .try_for_each(|message| job.warn("7.7.3.3", message))
 }
 
 /// The image of the page `shown`: one factor for both sides, each rounded to the nearest pixel, at
 /// least 1; `None` past what a render may be.
 fn frame(shown: &Display, asked: &Asked) -> Option<Frame> {
-    let [across, down] = shown.size;
+    let [across, down] = if asked.fit.is_some() {
+        shown.size
+    } else {
+        shown.visible
+    };
     let longer = across.max(down);
     let empty = across <= 0 || down <= 0;
     // Pixels are sides times `factor` over `divisor`.

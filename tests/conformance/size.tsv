@@ -1,0 +1,44 @@
+# operation	arguments	expected
+# size page index=: its displayed width and height in points: the crop box clipped to the media box (ISO 32000-2:2020, 14.11.2),
+#   the sides swapped at a Rotate of 90 or 270, times UserUnit (7.7.3.3); numbers as boundary.tsv's. read=warnings: the
+#   document's warning clauses after the read, or none; with details as warnings.tsv's. It takes the page edits of
+#   set_boundary.tsv.
+# 7.7.3.3: no Rotate, 90, 180, 270, and 450, which is 90
+size_bytes	tests/corpus/pages/square.pdf	index=0	200 100
+size_file	tests/corpus/pages/square.pdf	index=0	200 100
+size_bytes	tests/corpus/images/pages.pdf	index=0	100 200
+size_bytes	tests/corpus/images/pages.pdf	index=1	200 100
+size_bytes	tests/corpus/images/pages.pdf	index=2	100 200
+size_bytes	tests/corpus/pages/nested-tree.pdf	index=2	720 540
+size_bytes	tests/corpus/render/output-rotate-90.pdf	index=0	60 100
+# 7.7.3.3: a turn in memory counts
+size_bytes	tests/corpus/pages/square.pdf	rotate_by=0@90	index=0	100 200
+# 7.7.3.3: UserUnit 2 and 3
+size_bytes	tests/corpus/images/pages.pdf	index=5	400 200
+size_bytes	tests/corpus/render/output-user-unit.pdf	index=0	100 100
+size_bytes	tests/corpus/pages/size.pdf	index=9	600 300
+# 14.11.2: a crop box inside the media box, then turned
+size_bytes	tests/corpus/images/pages.pdf	index=3	200 100
+size_bytes	tests/corpus/images/pages.pdf	index=4	100 200
+# 14.11.2: [0 0 200 90] in [10 20 110 100] leaves 100 by 70; [-20 700 700 900] in [0 0 595.5 842] 595.5 by 142, turned by -90
+size_bytes	tests/corpus/render/output-crop-clamped.pdf	index=0	100 70
+size_bytes	tests/corpus/pages/nested-tree.pdf	index=3	142 595.5
+# 7.7.3.3, 14.11.2: [120 50 300 200] in [0 0 200 100] leaves 80 by 50, turned by 90, times 2
+size_bytes	tests/corpus/pages/size.pdf	index=10	100 160
+# 14.11.2: the page has no area where the crop box is outside [0 0 200 100] on both axes, on x only, on y only, or only
+#   touches its right or bottom edge; no fault, so strict reads it without a warning
+size_bytes	tests/corpus/pages/size.pdf	index=0	0 0
+size_bytes	tests/corpus/pages/size.pdf	index=1	0 0
+size_bytes	tests/corpus/pages/size.pdf	index=2	0 0
+size_bytes	tests/corpus/pages/size.pdf	index=3	0 0
+size_bytes	tests/corpus/pages/size.pdf	index=4	0 0
+size_bytes	tests/corpus/pages/size.pdf	index=1	strict	0 0
+size_bytes	tests/corpus/pages/size.pdf	index=1	read=warnings	none
+# 14.11.2: a crop box of 0 by 0; flat, 0 by 100, inside and on the edge; flat and outside
+size_bytes	tests/corpus/pages/size.pdf	index=5	0 0
+size_bytes	tests/corpus/pages/size.pdf	index=6	0 100
+size_bytes	tests/corpus/pages/size.pdf	index=7	0 100
+size_bytes	tests/corpus/pages/size.pdf	index=8	0 0
+# 7.7.3.3: 3 by 2 and 14400 by 1, which size_render.tsv renders
+size_bytes	tests/corpus/render/output-blank.pdf	index=0	3 2
+size_bytes	tests/corpus/render/output-thin.pdf	index=0	14400 1

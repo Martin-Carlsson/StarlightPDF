@@ -112,6 +112,32 @@ def user_unit_huge() -> bytes:
     return write([*pages(f"/MediaBox [0 0 200 100] {unit} /Annots [4 0 R]"), NOTE])
 
 
+def sizes() -> bytes:
+    """Return 200 by 100 pages by CropBox, UserUnit and Rotate (7.7.3.3, 14.11.2).
+
+    CropBox outside on both axes, x, y, touching right, bottom; 0 by 0; flat inside, on
+    the edge, outside.
+    """
+    crops = (
+        "300 300 400 400",
+        "300 10 400 60",
+        "10 200 60 300",
+        "200 0 300 100",
+        "0 -50 200 0",
+        "50 50 50 50",
+        "50 0 50 100",
+        "200 0 200 100",
+        "300 0 300 100",
+    )
+    kids = (
+        *(f"/CropBox [{crop}]" for crop in crops),
+        "/UserUnit 3",
+        "/CropBox [120 50 300 200] /Rotate 90 /UserUnit 2",
+        "/UserUnit 0",
+    )
+    return write(pages(*(f"/MediaBox [0 0 200 100] {kid}" for kid in kids)))
+
+
 def counted(root: int, inner: int) -> bytes:
     """Return pages of 10, 20 and 30 points square, the first two under a node.
 
@@ -275,6 +301,7 @@ def files() -> dict[str, bytes]:
         "pages/scale-shared-quads.pdf": highlighted(
             "4 0 R 5 0 R", *[HIGHLIGHT.format("6 0 R")] * 2, QUADS
         ),
+        "pages/size.pdf": sizes(),
         "pages/square.pdf": square(),
         "pages/user-unit-huge.pdf": user_unit_huge(),
         "split/xfa-form.pdf": xfa_form(),

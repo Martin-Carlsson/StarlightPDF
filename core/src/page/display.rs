@@ -44,21 +44,33 @@ pub(crate) type Affine = [i128; 6];
 /// A page as displayed.
 pub(crate) struct Display {
     /// `Rotate` is not a multiple of 90 and counts as 0.
-    #[cfg(feature = "rendering")]
     pub bad_rotate: bool,
     /// `UserUnit` is not a positive number and counts as 1.
-    #[cfg(feature = "rendering")]
     pub bad_unit: bool,
     /// The map from the page as displayed, in points from its top-left corner, to default user
     /// space.
     pub matrix: Affine,
     /// `MediaBox` is missing and counts as US Letter.
-    #[cfg(feature = "rendering")]
     pub missing_media: bool,
     /// The displayed width and height, in units of default user space.
     pub size: [i128; 2],
     /// Points per unit of default user space.
     pub unit: i128,
+    /// `size`, but 0 by 0 when the crop box is wholly outside the media box.
+    pub visible: [i128; 2],
+}
+
+impl Display {
+    /// What is wrong in the page's entries (ISO 32000-2:2020, 7.7.3.3).
+    pub(crate) fn flaws(&self) -> impl Iterator<Item = &'static str> {
+        [
+            (self.missing_media, "MediaBox missing"),
+            (self.bad_rotate, ROTATE),
+            (self.bad_unit, "UserUnit not a positive number"),
+        ]
+        .into_iter()
+        .filter_map(|(bad, message)| bad.then_some(message))
+    }
 }
 
 /// The values of a page tree node's key and `Parent`, else what it is when not a dictionary:
@@ -122,6 +134,52 @@ pub(crate) fn attribute(
     })
 }
 
+/// The box [`cropped`] gives, and whether the crop box is wholly outside the media box: beyond or
+/// only touching it on an axis, but not flat and on its edge.
+///
+/// # Errors
+///
+/// As [`display`], or `bad`'s.
+fn clipped(
+    objects: Objects<'_>,
+    overlay: &Overlay,
+    dictionary: &Object,
+    bad: impl Fn() -> Result<(), PdfError>,
+) -> Result<([i128; 4], bool), PdfError> {
+    let boxed = |key: &[u8]| {
+        rectangle(
+            objects,
+            overlay,
+            inherited(objects, overlay, dictionary, key)?,
+            &bad,
+        )
+    };
+    let media = boxed(b"MediaBox")?.unwrap_or(LETTER);
+    let [media_left, media_bottom, media_right, media_top] = media;
+    let Some([crop_left, crop_bottom, crop_right, crop_top]) = boxed(b"CropBox")? else {
+        return Ok((media, false));
+    };
+    let low_x = crop_left.max(media_left);
+    let low_y = crop_bottom.max(media_bottom);
+    let apart = |low: i128, high: i128, start: i128, end: i128| {
+        if low == high {
+            high < start || low > end
+        } else {
+            high <= start || low >= end
+        }
+    };
+    Ok((
+        [
+            low_x,
+            low_y,
+            crop_right.min(media_right).max(low_x),
+            crop_top.min(media_top).max(low_y),
+        ],
+        apart(crop_left, crop_right, media_left, media_right)
+            || apart(crop_bottom, crop_top, media_bottom, media_top),
+    ))
+}
+
 /// The crop box of the page `dictionary` clipped to its media box, else the media box, else US
 /// Letter (ISO 32000-2:2020, 7.7.3.3, 14.11.2). A malformed box counts as absent once `bad`
 /// succeeds.
@@ -135,28 +193,7 @@ pub(crate) fn cropped(
     dictionary: &Object,
     bad: impl Fn() -> Result<(), PdfError>,
 ) -> Result<[i128; 4], PdfError> {
-    let boxed = |key: &[u8]| {
-        rectangle(
-            objects,
-            overlay,
-            inherited(objects, overlay, dictionary, key)?,
-            &bad,
-        )
-    };
-    let media = boxed(b"MediaBox")?.unwrap_or(LETTER);
-    let [media_left, media_bottom, media_right, media_top] = media;
-    Ok(
-        boxed(b"CropBox")?.map_or(media, |[crop_left, crop_bottom, crop_right, crop_top]| {
-            let low_x = crop_left.max(media_left);
-            let low_y = crop_bottom.max(media_bottom);
-            [
-                low_x,
-                low_y,
-                crop_right.min(media_right).max(low_x),
-                crop_top.min(media_top).max(low_y),
-            ]
-        }),
-    )
+    Ok(clipped(objects, overlay, dictionary, bad)?.0)
 }
 
 /// `units` as the shortest decimal in points.
@@ -189,7 +226,8 @@ pub(crate) fn display(
     dictionary: &Object,
 ) -> Result<Display, PdfError> {
     let malformed = || objects.malformed();
-    let [left, bottom, right, top] = cropped(objects, overlay, dictionary, || Err(malformed()))?;
+    let ([left, bottom, right, top], outside) =
+        clipped(objects, overlay, dictionary, || Err(malformed()))?;
     let turned = rotation(objects, overlay, dictionary)?;
     let listed = overlay.entry(objects, dictionary, b"UserUnit")?;
     // One so large that a displayed point is no unit counts as wrong.
@@ -202,10 +240,15 @@ pub(crate) fn display(
         .and_then(|square| square.checked_div(unit))
         .ok_or_else(malformed)?;
     let back = step.checked_neg().ok_or_else(malformed)?;
+    // Saturating: a box too large to render still takes an image.
+    let (across, down) = (right.saturating_sub(left), top.saturating_sub(bottom));
+    let size = if matches!(turned.0, 90 | 270) {
+        [down, across]
+    } else {
+        [across, down]
+    };
     Ok(Display {
-        #[cfg(feature = "rendering")]
         bad_rotate: turned.1,
-        #[cfg(feature = "rendering")]
         bad_unit: given.is_none() && !matches!(listed, Object::Null),
         matrix: match turned.0 {
             90 => [0, step, step, 0, left, bottom],
@@ -213,21 +256,13 @@ pub(crate) fn display(
             270 => [0, back, back, 0, right, top],
             _ => [step, 0, 0, back, left, top],
         },
-        #[cfg(feature = "rendering")]
         missing_media: matches!(
             inherited(objects, overlay, dictionary, b"MediaBox")?,
             Object::Null
         ),
-        size: {
-            // Saturating: a box too large to render still takes an image.
-            let (across, down) = (right.saturating_sub(left), top.saturating_sub(bottom));
-            if matches!(turned.0, 90 | 270) {
-                [down, across]
-            } else {
-                [across, down]
-            }
-        },
+        size,
         unit,
+        visible: if outside { [0, 0] } else { size },
     })
 }
 

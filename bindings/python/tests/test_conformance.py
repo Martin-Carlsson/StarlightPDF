@@ -80,7 +80,7 @@ def family_given(family: str, options: list[str]) -> dict[str, str]:
     if family == "impose":
         return parse(options, OPEN | IMPOSE | {"cancel"}, set(), IMPOSE_KIND)
     takes, needs, _ = READS[family]
-    reads = {"read": one_of(IMAGE_READS)} | IMPOSE_KIND
+    reads = {"read": one_of(IMAGE_READS | {"warnings"})} | IMPOSE_KIND
     given = parse(
         options,
         OPEN | takes | {"saved", "part"} | SAVE | SPLIT | IMPOSED,
