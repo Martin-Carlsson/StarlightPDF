@@ -39,6 +39,12 @@ size_bytes	tests/corpus/pages/size.pdf	index=5	0 0
 size_bytes	tests/corpus/pages/size.pdf	index=6	0 100
 size_bytes	tests/corpus/pages/size.pdf	index=7	0 100
 size_bytes	tests/corpus/pages/size.pdf	index=8	0 0
+# 14.11.2: a flat media box, 0 by 100: a crop box starting on it, ending on it, around it; none; outside
+size_bytes	tests/corpus/pages/size.pdf	index=12	0 100
+size_bytes	tests/corpus/pages/size.pdf	index=13	0 100
+size_bytes	tests/corpus/pages/size.pdf	index=14	0 100
+size_bytes	tests/corpus/pages/size.pdf	index=15	0 100
+size_bytes	tests/corpus/pages/size.pdf	index=16	0 0
 # 7.7.3.3: 3 by 2 and 14400 by 1, which size_render.tsv renders
 size_bytes	tests/corpus/render/output-blank.pdf	index=0	3 2
 size_bytes	tests/corpus/render/output-thin.pdf	index=0	14400 1

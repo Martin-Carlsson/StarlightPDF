@@ -134,8 +134,8 @@ pub(crate) fn attribute(
     })
 }
 
-/// The box [`cropped`] gives, whether the crop box is wholly outside the media box: beyond or only
-/// touching it on an axis, but not flat and on its edge, and whether the media box is absent.
+/// The box [`cropped`] gives, whether the crop box is wholly outside the media box: on an axis
+/// beyond it, or only touching it with neither flat, and whether the media box is absent.
 ///
 /// # Errors
 ///
@@ -164,7 +164,7 @@ fn clipped(
     let low_x = crop_left.max(media_left);
     let low_y = crop_bottom.max(media_bottom);
     let apart = |low: i128, high: i128, start: i128, end: i128| {
-        if low == high {
+        if low == high || start == end {
             high < start || low > end
         } else {
             high <= start || low >= end

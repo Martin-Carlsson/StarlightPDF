@@ -116,7 +116,8 @@ def sizes() -> bytes:
     """Return 200 by 100 pages by CropBox, UserUnit and Rotate (7.7.3.3, 14.11.2).
 
     CropBox outside on both axes, x, y, touching right, bottom; 0 by 0; flat inside, on
-    the edge, outside.
+    the edge, outside. Then flat MediaBoxes: CropBox starting on it, ending on it,
+    around it, none, outside.
     """
     crops = (
         "300 300 400 400",
@@ -135,7 +136,14 @@ def sizes() -> bytes:
         "/CropBox [120 50 300 200] /Rotate 90 /UserUnit 2",
         "/UserUnit 0",
     )
-    return write(pages(*(f"/MediaBox [0 0 200 100] {kid}" for kid in kids)))
+    flat = (
+        "/MediaBox [0 0 0 100] /CropBox [0 0 50 100]",
+        "/MediaBox [50 0 50 100] /CropBox [0 0 50 100]",
+        "/MediaBox [50 0 50 100] /CropBox [0 0 200 100]",
+        "/MediaBox [0 0 0 100]",
+        "/MediaBox [0 0 0 100] /CropBox [50 0 90 100]",
+    )
+    return write(pages(*(f"/MediaBox [0 0 200 100] {kid}" for kid in kids), *flat))
 
 
 def counted(root: int, inner: int) -> bytes:

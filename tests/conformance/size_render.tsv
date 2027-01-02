@@ -29,6 +29,8 @@ render_bytes	tests/corpus/pages/size.pdf	index=8	1x1 0,0=ffffff
 # 14.11.2: 0 by 100: flat inside and on the edge
 render_bytes	tests/corpus/pages/size.pdf	index=6	1x100 0,50=ffffff
 render_bytes	tests/corpus/pages/size.pdf	index=7	1x100 0,50=ffffff
+# 14.11.2: 0 by 100: a flat media box, a crop box starting on it
+render_bytes	tests/corpus/pages/size.pdf	index=12	resolution=72	1x100 0,50=ffffff
 # 7.7.3.3: no MediaBox; Rotate 45, then 90.0; UserUnit 0, then 10 to the 13
 render_bytes	tests/corpus/pages/media-box-missing.pdf	612x792 0,0=ffffff
 render_bytes	tests/corpus/pages/nested-tree.pdf	index=4	300x350 0,0=ffffff
