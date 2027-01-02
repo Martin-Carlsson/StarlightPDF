@@ -134,8 +134,8 @@ pub(crate) fn attribute(
     })
 }
 
-/// The box [`cropped`] gives, and whether the crop box is wholly outside the media box: beyond or
-/// only touching it on an axis, but not flat and on its edge.
+/// The box [`cropped`] gives, whether the crop box is wholly outside the media box: beyond or only
+/// touching it on an axis, but not flat and on its edge, and whether the media box is absent.
 ///
 /// # Errors
 ///
@@ -145,7 +145,7 @@ fn clipped(
     overlay: &Overlay,
     dictionary: &Object,
     bad: impl Fn() -> Result<(), PdfError>,
-) -> Result<([i128; 4], bool), PdfError> {
+) -> Result<([i128; 4], bool, bool), PdfError> {
     let boxed = |key: &[u8]| {
         rectangle(
             objects,
@@ -154,10 +154,12 @@ fn clipped(
             &bad,
         )
     };
-    let media = boxed(b"MediaBox")?.unwrap_or(LETTER);
+    let listed = boxed(b"MediaBox")?;
+    let missing = listed.is_none();
+    let media = listed.unwrap_or(LETTER);
     let [media_left, media_bottom, media_right, media_top] = media;
     let Some([crop_left, crop_bottom, crop_right, crop_top]) = boxed(b"CropBox")? else {
-        return Ok((media, false));
+        return Ok((media, false, missing));
     };
     let low_x = crop_left.max(media_left);
     let low_y = crop_bottom.max(media_bottom);
@@ -177,6 +179,7 @@ fn clipped(
         ],
         apart(crop_left, crop_right, media_left, media_right)
             || apart(crop_bottom, crop_top, media_bottom, media_top),
+        missing,
     ))
 }
 
@@ -226,7 +229,7 @@ pub(crate) fn display(
     dictionary: &Object,
 ) -> Result<Display, PdfError> {
     let malformed = || objects.malformed();
-    let ([left, bottom, right, top], outside) =
+    let ([left, bottom, right, top], outside, missing_media) =
         clipped(objects, overlay, dictionary, || Err(malformed()))?;
     let turned = rotation(objects, overlay, dictionary)?;
     let listed = overlay.entry(objects, dictionary, b"UserUnit")?;
@@ -247,6 +250,9 @@ pub(crate) fn display(
     } else {
         [across, down]
     };
+    // `rendering` builds read it twice: `dropped_warnings` counts both.
+    #[cfg(feature = "rendering")]
+    drop(inherited(objects, overlay, dictionary, b"MediaBox")?);
     Ok(Display {
         bad_rotate: turned.1,
         bad_unit: given.is_none() && !matches!(listed, Object::Null),
@@ -256,10 +262,7 @@ pub(crate) fn display(
             270 => [0, back, back, 0, right, top],
             _ => [step, 0, 0, back, left, top],
         },
-        missing_media: matches!(
-            inherited(objects, overlay, dictionary, b"MediaBox")?,
-            Object::Null
-        ),
+        missing_media,
         size,
         unit,
         visible: if outside { [0, 0] } else { size },
