@@ -244,21 +244,22 @@ impl Fit {
         (objects, overlay): (Objects<'_>, &Overlay),
         copy: &Copy,
         (number, field): (u32, &Object),
-    ) -> Result<Dictionary, PdfError> {
-        let mut found = Dictionary::new();
+    ) -> Result<Vec<&(Vec<u8>, Object)>, PdfError> {
+        let mut found = Vec::new();
         let Some(place) = copy.carried.place(number) else {
             return Ok(found);
         };
         for entry in &self.defaults {
-            let missing = match field.get(&entry.0) {
-                Some(given) => {
-                    let value = readable(objects, overlay.direct(objects, given))?;
+            let missing = match field.find(&entry.0) {
+                Some(&Object::Reference(id)) => {
+                    let value = readable(objects, overlay.direct(objects, Object::Reference(id)))?;
                     matches!(value, Some(Object::Null))
                 }
+                Some(given) => matches!(*given, Object::Null),
                 None => copy.carried.is_top(place),
             };
             if missing {
-                found.push(entry.clone());
+                found.push(entry);
             }
         }
         Ok(found)

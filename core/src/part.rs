@@ -1468,18 +1468,18 @@ impl View for Part {
                 },
             },
         };
-        let Some((generation, read)) = found else {
+        let Some((generation, mut read)) = found else {
             return Ok(None);
         };
         let Some(at) = self.position(number) else {
-            let mut cleaned = clean(self, rebuilding, read)?;
+            clean(self, rebuilding, &mut read)?;
             if parent.is_some() {
-                cleaned.set(b"Parent", parent);
+                read.set(b"Parent", parent);
             }
             if let Some(fields) = form {
-                fields.adopt(number, &mut cleaned);
+                fields.adopt(number, &mut read);
             }
-            return Ok(Some((generation, cleaned)));
+            return Ok(Some((generation, read)));
         };
         let (mut page, holder) = self.page(rebuilding, read, at)?;
         let pages = usize::try_from(self.end.saturating_sub(self.first));
@@ -1496,11 +1496,11 @@ impl View for Part {
             .map(Object::Reference)
             .or_else(|| page.get(b"Resources"))
             .filter(|value| target(value).is_some_and(|id| self.pages.tag(id.number) >= NODE));
-        let mut cleaned = clean(self, rebuilding, page)?;
+        clean(self, rebuilding, &mut page)?;
         if shared.is_some() {
-            cleaned.set(b"Resources", shared);
+            page.set(b"Resources", shared);
         }
-        Ok(Some((generation, cleaned)))
+        Ok(Some((generation, page)))
     }
 
     #[cfg(feature = "rendering")]
@@ -1723,7 +1723,7 @@ pub(crate) fn carried(
     Ok(entries)
 }
 
-/// `object` without references to pages, page tree nodes, form fields and widgets not kept, nor an
+/// Rids `object` of references to pages, page tree nodes, form fields and widgets not kept, nor an
 /// `IRT` or `Popup` to their annotations; one to a reference to a widget is one to the widget.
 ///
 /// A `GoTo` action to a page outside it is its next action, or null without one
@@ -1735,65 +1735,52 @@ pub(crate) fn carried(
 pub(crate) fn clean(
     links: &dyn Links,
     objects: Objects<'_>,
-    object: Object,
-) -> Result<Object, PdfError> {
-    Ok(match object {
+    object: &mut Object,
+) -> Result<(), PdfError> {
+    if matches!(*object, Object::Dictionary(_)) && astray_goto(links, objects, object)? {
+        // An action is a dictionary (Table 166, 194): of several next, the first, the
+        // rest lost as allowed.
+        let next = match mem::replace(object, Object::Null).take(b"Next") {
+            Some(Object::Array(items)) => items.into_iter().next(),
+            other => other,
+        };
+        *object = next.unwrap_or(Object::Null);
+        return clean(links, objects, object);
+    }
+    if let Object::Dictionary(ref entries) | Object::Stream(ref entries, _) = *object
+        && entries
+            .iter()
+            .any(|entry| matches!(entry.0.as_slice(), b"A" | b"D" | b"Dest" | b"Subtype"))
+    {
+        link(links, objects, object)?;
+    }
+    match *object {
         Object::Reference(given) => {
             let id = links.led(given);
-            if links.outside(id.number) || links.gone(id.number) {
+            *object = if links.outside(id.number) || links.gone(id.number) {
                 Object::Null
             } else {
                 Object::Reference(id)
+            };
+        }
+        Object::Array(ref mut items) => {
+            for item in items {
+                clean(links, objects, item)?;
             }
         }
-        Object::Array(items) => Object::Array(
-            items
-                .into_iter()
-                .map(|item| clean(links, objects, item))
-                .collect::<Result<_, _>>()?,
-        ),
-        Object::Dictionary(_) if astray_goto(links, objects, &object)? => {
-            // An action is a dictionary (Table 166, 194): of several next, the first, the
-            // rest lost as allowed.
-            let next = match object.take(b"Next") {
-                Some(Object::Array(items)) => items.into_iter().next(),
-                other => other,
-            };
-            clean(links, objects, next.unwrap_or(Object::Null))?
+        Object::Dictionary(ref mut entries) | Object::Stream(ref mut entries, _) => {
+            for entry in entries {
+                clean(links, objects, &mut entry.1)?;
+            }
         }
-        Object::Dictionary(entries) => Object::Dictionary(cleaned(links, objects, entries)?),
-        Object::Stream(entries, data) => Object::Stream(cleaned(links, objects, entries)?, data),
-        other @ (Object::Boolean(_)
+        Object::Boolean(_)
         | Object::Integer(_)
         | Object::Name(_)
         | Object::Null
         | Object::Real(_)
-        | Object::String(_)) => other,
-    })
-}
-
-/// `entries`, links rewritten, values cleaned.
-///
-/// # Errors
-///
-/// Reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
-pub(crate) fn cleaned(
-    links: &dyn Links,
-    objects: Objects<'_>,
-    entries: Dictionary,
-) -> Result<Dictionary, PdfError> {
-    let rewritten = if entries
-        .iter()
-        .any(|entry| matches!(entry.0.as_slice(), b"A" | b"D" | b"Dest" | b"Subtype"))
-    {
-        link(links, objects, entries)?
-    } else {
-        entries
-    };
-    rewritten
-        .into_iter()
-        .map(|(key, value)| Ok((key, clean(links, objects, value)?)))
-        .collect()
+        | Object::String(_) => {}
+    }
+    Ok(())
 }
 
 /// The `Dests` of `catalog` of the document of `objects` and `source`, kept in `kept` once read
@@ -1830,7 +1817,7 @@ pub(crate) fn dests(
 
 /// Whether `key` of `object` refers to an annotation only pages not kept list.
 fn foreign(links: &dyn Links, object: &Object, key: &[u8]) -> bool {
-    matches!(object.get(key), Some(Object::Reference(id)) if links.foreign(id.number))
+    matches!(object.find(key), Some(&Object::Reference(id)) if links.foreign(id.number))
 }
 
 /// Adds to `gathered` the strings by which `page` and its annotations name destinations, as
@@ -1925,7 +1912,7 @@ pub(crate) fn gotos(
 
 /// Whether `object` is a widget annotation (ISO 32000-2:2020, 12.5.6.19).
 fn is_widget(object: &Object) -> bool {
-    matches!(object.get(b"Subtype"), Some(Object::Name(kind)) if kind == b"Widget")
+    matches!(object.find(b"Subtype"), Some(Object::Name(kind)) if kind == b"Widget")
 }
 
 /// The kid of `kids` whose `Limits` hold `key`, searched by them, and its last key; the
@@ -2021,8 +2008,8 @@ fn kind(
     )
 }
 
-/// `entries` with a destination named or to a page kept made explicit, a link to one
-/// outside it without `Dest` and `A`, a widget without its field, which one kept is given after.
+/// Makes a destination of `object` named or to a page kept explicit and rids a link to one outside
+/// it of `Dest` and `A`, a widget of its field, which one kept is given after.
 ///
 /// An `IRT` to an annotation of a page not kept goes with `RT`, a `Popup` to one alone
 /// (ISO 32000-2:2020, 12.3.2, 12.5.6.2, 12.5.6.5, 12.6.4.2, 12.7.4.1).
@@ -2033,15 +2020,14 @@ fn kind(
 pub(crate) fn link(
     links: &dyn Links,
     objects: Objects<'_>,
-    entries: Dictionary,
-) -> Result<Dictionary, PdfError> {
-    let mut object = Object::Dictionary(entries);
-    if let Some(destination) = goto(objects, links.source(), &object)?
+    object: &mut Object,
+) -> Result<(), PdfError> {
+    if let Some(destination) = goto(objects, links.source(), object)?
         && let Some((explicit, false)) = aim(links, objects, destination)?
     {
         object.set(b"D", Some(explicit));
     }
-    let lost = lost(links, objects, &object)? || unnamed(links, objects, &object)?;
+    let lost = lost(links, objects, object)? || unnamed(links, objects, object)?;
     if lost {
         object.set(b"Dest", None);
         object.set(b"A", None);
@@ -2052,20 +2038,17 @@ pub(crate) fn link(
     {
         object.set(b"Dest", Some(explicit));
     }
-    if is_widget(&object) {
+    if is_widget(object) {
         object.set(b"Parent", None);
     }
-    if foreign(links, &object, b"IRT") {
+    if foreign(links, object, b"IRT") {
         object.set(b"IRT", None);
         object.set(b"RT", None);
     }
-    if foreign(links, &object, b"Popup") {
+    if foreign(links, object, b"Popup") {
         object.set(b"Popup", None);
     }
-    let Object::Dictionary(kept) = object else {
-        return Ok(Dictionary::new());
-    };
-    Ok(kept)
+    Ok(())
 }
 
 /// Whether `object`, an annotation, links to a page not kept by its `Dest` or a

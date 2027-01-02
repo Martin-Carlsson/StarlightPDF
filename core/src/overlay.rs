@@ -293,6 +293,24 @@ impl Object {
         self.fit().saturating_add(parts)
     }
 
+    /// The value of `key`, when a dictionary or stream holds it.
+    pub(crate) fn find(&self, key: &[u8]) -> Option<&Self> {
+        match *self {
+            Self::Dictionary(ref entries) | Self::Stream(ref entries, _) => entries
+                .iter()
+                .find(|entry| entry.0 == key)
+                .map(|entry| &entry.1),
+            Self::Array(_)
+            | Self::Boolean(_)
+            | Self::Integer(_)
+            | Self::Name(_)
+            | Self::Null
+            | Self::Real(_)
+            | Self::Reference(_)
+            | Self::String(_) => None,
+        }
+    }
+
     /// As [`Self::compact`], but not in the parts of an array, a dictionary or a stream.
     fn fit(&mut self) -> u64 {
         match *self {
@@ -307,22 +325,9 @@ impl Object {
         }
     }
 
-    /// The value of `key`, when a dictionary or stream holds it.
+    /// A copy of [`Self::find`]'s value.
     pub(crate) fn get(&self, key: &[u8]) -> Option<Self> {
-        match *self {
-            Self::Dictionary(ref entries) | Self::Stream(ref entries, _) => entries
-                .iter()
-                .find(|entry| entry.0 == key)
-                .map(|entry| entry.1.clone()),
-            Self::Array(_)
-            | Self::Boolean(_)
-            | Self::Integer(_)
-            | Self::Name(_)
-            | Self::Null
-            | Self::Real(_)
-            | Self::Reference(_)
-            | Self::String(_) => None,
-        }
+        self.find(key).cloned()
     }
 
     /// The bytes it holds beside itself, of a stream's data those held here.
@@ -369,23 +374,12 @@ impl Object {
 
     /// Sets `key` of a dictionary or stream to `value`, or with `None` removes it.
     pub(crate) fn set(&mut self, key: &[u8], value: Option<Self>) {
-        let edit = |mut entries: Dictionary| {
+        if let Self::Dictionary(ref mut entries) | Self::Stream(ref mut entries, _) = *self {
             entries.retain(|entry| entry.0 != key);
-            entries.extend(value.map(|found| (key.to_vec(), found)));
-            entries
-        };
-        *self = match replace(self, Self::Null) {
-            Self::Dictionary(entries) => Self::Dictionary(edit(entries)),
-            Self::Stream(entries, data) => Self::Stream(edit(entries), data),
-            other @ (Self::Array(_)
-            | Self::Boolean(_)
-            | Self::Integer(_)
-            | Self::Name(_)
-            | Self::Null
-            | Self::Real(_)
-            | Self::Reference(_)
-            | Self::String(_)) => other,
-        };
+            if let Some(found) = value {
+                entries.push((key.to_vec(), found));
+            }
+        }
     }
 
     /// The object in canonical PDF syntax, as [`Document::object`](crate::document::Document::object)
@@ -807,7 +801,13 @@ impl Overlay {
         objects: Objects<'_>,
         number: u32,
     ) -> Result<Option<(u16, Object)>, PdfError> {
-        self.get_in(objects, number, None, &mut Sequences::default())
+        if self.view.is_some() {
+            return self.get_in(objects, number, None, &mut Sequences::default());
+        }
+        let edits = self.edits();
+        let (edited, import) = (edits.edited(number), edits.imported(number));
+        drop(edits);
+        import.map_or_else(|| Ok(edited), |found| found.object(objects, number))
     }
 
     /// [`Self::get`], of a dictionary or stream only the entries `keys`, so that a large one held

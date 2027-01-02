@@ -116,9 +116,9 @@ impl<'doc> Fields<'doc> {
                 (copy.carried.fields().collect(), &mut listed),
                 (copy.carried.order(), &mut order),
             ] {
-                let moved = repointed(import.shift(from, Object::Array(items))?, &|number| {
-                    copy.numbers.get(&number).copied()
-                });
+                let mut moved = Object::Array(items);
+                import.shift(from, &mut moved)?;
+                repoint(&mut moved, &|number| copy.numbers.get(&number).copied());
                 if let Object::Array(found) = moved {
                     charge.reserve(all, found.len(), OPERATION)?;
                     all.extend(found);
@@ -318,10 +318,10 @@ impl Import {
         for (local, alone) in form.iter().flat_map(|kept| kept.0.carried.objects()) {
             if alone
                 && let Some(made) = self.renumbered(self.base.saturating_add(local))
-                && let Some((_, field)) = self.written(from, local)?
+                && let Some((_, mut field)) = self.written(from, local)?
             {
-                let moved = repointed(field, &|number| self.renumbered(number));
-                add(added, charge, (made, moved))?;
+                repoint(&mut field, &|number| self.renumbered(number));
+                add(added, charge, (made, field))?;
             }
         }
         Ok(())
@@ -357,12 +357,12 @@ impl Import {
     /// # Errors
     ///
     /// As [`clean`] and [`stream::length`]: reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
-    fn moved(&self, from: Objects<'_>, object: Object) -> Result<Object, PdfError> {
-        let cleaned = match self.links.as_ref() {
-            Some(links) => clean(links, from, object)?,
-            None => object,
-        };
-        self.shift(from, cleaned)
+    fn moved(&self, from: Objects<'_>, mut object: Object) -> Result<Object, PdfError> {
+        if let Some(links) = self.links.as_ref() {
+            clean(links, from, &mut object)?;
+        }
+        self.shift(from, &mut object)?;
+        Ok(object)
     }
 
     /// Object `number`, as numbered here, read as `objects` reads, and its generation; `None`
@@ -393,48 +393,45 @@ impl Import {
         form.0.numbers.get(&number).copied()
     }
 
-    /// `object` with each reference moved by the base, one past its numbers null, one to a group
-    /// of `groups` kept, a stream's stored data read from it (ISO 32000-2:2020, 7.3.10).
+    /// Moves each reference in `object` by the base, makes one past its numbers null, keeps one to a
+    /// group of `groups`, and has a stream's stored data read from it (ISO 32000-2:2020, 7.3.10).
     ///
     /// # Errors
     ///
     /// As [`stream::length`]: [`ErrorCode::Malformed`] for a damaged object or one no stream, [`ErrorCode::Unsupported`] for a crypt filter it cannot use, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget.
-    fn shift(&self, from: Objects<'_>, object: Object) -> Result<Object, PdfError> {
+    fn shift(&self, from: Objects<'_>, object: &mut Object) -> Result<(), PdfError> {
         let size = self.end.saturating_sub(self.base);
-        Ok(match object {
-            Object::Reference(id) if id.number == 0 || id.number >= size => Object::Null,
-            Object::Reference(id) if self.groups.0.binary_search(&id.number).is_ok() => {
-                Object::Reference(id)
+        match *object {
+            Object::Reference(id) if id.number == 0 || id.number >= size => *object = Object::Null,
+            Object::Reference(ref mut id) => {
+                if self.groups.0.binary_search(&id.number).is_err() {
+                    id.number = self.base.saturating_add(id.number);
+                }
             }
-            Object::Reference(id) => Object::Reference(ObjectId {
-                generation: id.generation,
-                number: self.base.saturating_add(id.number),
-            }),
-            Object::Array(items) => Object::Array(
-                items
-                    .into_iter()
-                    .map(|item| self.shift(from, item))
-                    .collect::<Result<_, _>>()?,
-            ),
-            Object::Dictionary(entries) => Object::Dictionary(self.shift_entries(from, entries)?),
-            Object::Stream(entries, data) => {
-                let kept = Box::new(match *data {
-                    Data::Stored(id) => Data::Produced(Arc::new(Stored {
+            Object::Array(ref mut items) => {
+                for item in items {
+                    self.shift(from, item)?;
+                }
+            }
+            Object::Dictionary(ref mut entries) => self.shift_entries(from, entries)?,
+            Object::Stream(ref mut entries, ref mut data) => {
+                if let Data::Stored(id) = **data {
+                    **data = Data::Produced(Arc::new(Stored {
                         id,
                         length: stream::length(from, Data::Stored(id))?,
                         store: Arc::clone(&self.store),
-                    })),
-                    other @ (Data::Bytes(_) | Data::Produced(_)) => other,
-                });
-                Object::Stream(self.shift_entries(from, entries)?, kept)
+                    }));
+                }
+                self.shift_entries(from, entries)?;
             }
-            other @ (Object::Boolean(_)
+            Object::Boolean(_)
             | Object::Integer(_)
             | Object::Name(_)
             | Object::Null
             | Object::Real(_)
-            | Object::String(_)) => other,
-        })
+            | Object::String(_) => {}
+        }
+        Ok(())
     }
 
     /// [`Self::shift`] of each value of `entries`, but a kid one past its numbers to its free object
@@ -443,36 +440,26 @@ impl Import {
     /// # Errors
     ///
     /// As [`Self::shift`].
-    fn shift_entries(
-        &self,
-        from: Objects<'_>,
-        entries: Dictionary,
-    ) -> Result<Dictionary, PdfError> {
+    fn shift_entries(&self, from: Objects<'_>, entries: &mut Dictionary) -> Result<(), PdfError> {
         let size = self.end.saturating_sub(self.base);
-        let kid = |kid: Object| {
-            if let Object::Reference(id) = kid
-                && (id.number == 0 || id.number >= size)
+        for entry in entries {
+            if entry.0 == b"Kids"
+                && let Object::Array(ref mut kids) = entry.1
             {
-                return Ok(Object::Reference(ObjectId {
-                    generation: id.generation,
-                    number: self.base,
-                }));
+                for kid in kids {
+                    if let Object::Reference(ref mut id) = *kid
+                        && (id.number == 0 || id.number >= size)
+                    {
+                        id.number = self.base;
+                    } else {
+                        self.shift(from, kid)?;
+                    }
+                }
+            } else {
+                self.shift(from, &mut entry.1)?;
             }
-            self.shift(from, kid)
-        };
-        entries
-            .into_iter()
-            .map(|(key, value)| {
-                let moved = if key == b"Kids"
-                    && let Object::Array(kids) = value
-                {
-                    Object::Array(kids.into_iter().map(kid).collect::<Result<_, _>>()?)
-                } else {
-                    self.shift(from, value)?
-                };
-                Ok((key, moved))
-            })
-            .collect()
+        }
+        Ok(())
     }
 
     /// Swaps the form fields its links keep with those of `later` at `at`, where any.
@@ -515,14 +502,14 @@ impl Import {
             return Ok(None);
         };
         let missing = form.1.missing(reading, &form.0, (local, &object))?;
-        let fitted = form.1.fitted(reading, &form.0, (local, object))?;
-        let mut field = clean(links, from, fitted)?;
+        let mut field = form.1.fitted(reading, &form.0, (local, object))?;
+        clean(links, from, &mut field)?;
         form.0.carried.adopt(local, &mut field);
-        let mut moved = self.shift(from, field)?;
-        for (key, value) in missing {
-            moved.set(&key, Some(value));
+        self.shift(from, &mut field)?;
+        for entry in missing {
+            field.set(&entry.0, Some(entry.1.clone()));
         }
-        Ok(Some((generation, moved)))
+        Ok(Some((generation, field)))
     }
 }
 
@@ -814,7 +801,7 @@ fn annotations(
     }
     let mut list = Vec::new();
     for item in items {
-        let (renamed, written) = if let Object::Reference(annotation) = item {
+        let (renamed, mut copied) = if let Object::Reference(annotation) = item {
             (
                 Some(
                     *renumbered
@@ -829,11 +816,11 @@ fn annotations(
         } else {
             (None, import.moved(from, item)?)
         };
-        let mut copied = repointed(written, &|number| {
+        repoint(&mut copied, &|number| {
             let made = renumbered.get(&number).copied();
             made.or_else(|| import.renumbered(number))
         });
-        if copied.get(b"P").is_some() {
+        if copied.find(b"P").is_some() {
             copied.set(b"P", Some(Object::Reference(copy)));
         }
         match renamed {
@@ -1235,7 +1222,7 @@ fn inserted(
             }
         } else {
             let copy = fresh(&mut next)?;
-            moved = repointed(moved, &|number| import.renumbered(number));
+            repoint(&mut moved, &|number| import.renumbered(number));
             if let Some(list) = annotations(
                 (import, from),
                 (&page, copy),
@@ -1564,29 +1551,27 @@ fn read(
     )))
 }
 
-/// `object` with each reference to an object `renumbered` gives another to that.
-fn repointed(object: Object, renumbered: &dyn Fn(u32) -> Option<ObjectId>) -> Object {
-    match object {
-        Object::Reference(id) => Object::Reference(renumbered(id.number).unwrap_or(id)),
-        Object::Array(items) => Object::Array(
-            items
-                .into_iter()
-                .map(|item| repointed(item, renumbered))
-                .collect(),
-        ),
-        Object::Dictionary(entries) => Object::Dictionary(
-            entries
-                .into_iter()
-                .map(|(key, value)| (key, repointed(value, renumbered)))
-                .collect(),
-        ),
-        other @ (Object::Boolean(_)
+/// Has each reference in `object` to an object `renumbered` gives another be to that.
+fn repoint(object: &mut Object, renumbered: &dyn Fn(u32) -> Option<ObjectId>) {
+    match *object {
+        Object::Reference(ref mut id) => *id = renumbered(id.number).unwrap_or(*id),
+        Object::Array(ref mut items) => {
+            for item in items {
+                repoint(item, renumbered);
+            }
+        }
+        Object::Dictionary(ref mut entries) => {
+            for entry in entries {
+                repoint(&mut entry.1, renumbered);
+            }
+        }
+        Object::Boolean(_)
         | Object::Integer(_)
         | Object::Name(_)
         | Object::Null
         | Object::Real(_)
         | Object::Stream(..)
-        | Object::String(_)) => other,
+        | Object::String(_) => {}
     }
 }
 

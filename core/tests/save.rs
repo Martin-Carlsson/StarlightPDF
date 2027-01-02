@@ -42,6 +42,8 @@ use starlightpdf::edit::ApplyRedactionsOptions;
 use starlightpdf::input::{
     BytesSourceOptions, FileSourceOptions, ReadAt, ReadAtSourceOptions, Source,
 };
+#[cfg(feature = "rendering")]
+use starlightpdf::limits::{ResourcePolicy, ResourcePolicyOptions};
 use starlightpdf::metadata::SetInfoDictionaryOptions;
 use starlightpdf::navigation::AddBookmarkOptions;
 use starlightpdf::objects::{ObjectId, ObjectOptions, StreamDataOptions};
@@ -1025,6 +1027,50 @@ fn a_gray_save_of_chained_forms_fits_a_small_stack() -> Result<(), String> {
     saved.map_err(|error| failure(&error))
 }
 
+/// A Gray save that also downsamples images is refused where its content takes more work than
+/// allowed.
+///
+/// A page lists 4,000 times a widget of 1,000 numbers without an appearance
+/// (ISO 32000-2:2020, 12.5.5).
+///
+/// # Errors
+///
+/// If a call fails or the save ends otherwise.
+#[cfg(feature = "rendering")]
+#[test]
+fn a_gray_save_past_its_work_is_refused() -> Result<(), String> {
+    let objects = [
+        String::from("<< /Type /Catalog /Pages 2 0 R >>"),
+        String::from("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 9 9] >>"),
+        format!(
+            "<< /Type /Page /Parent 2 0 R /Annots [{}] >>",
+            "4 0 R ".repeat(4_000)
+        ),
+        format!(
+            "<< /Subtype /Widget /Rect [0 0 9 9] /Numbers [{}] >>",
+            "0 ".repeat(1_000)
+        ),
+    ];
+    let mut source = BytesSourceOptions::default();
+    source.bytes = Arc::new(pdf::file("1.7", " \n", &objects));
+    let mut limits = ResourcePolicyOptions::default();
+    limits.decoded_limit = Some(0x10_0000);
+    let document = Source::from_bytes(&source)
+        .and_then(|found| {
+            let policy = ResourcePolicy::new(&limits)?;
+            Document::open(&found, Some(&policy), &OpenOptions::default())
+        })
+        .map_err(|error| failure(&error))?;
+    let mut options = SaveOptions::default();
+    options.color_space = Some(ColorSpace::Gray);
+    options.image_resolution = Some(1);
+    let sink = Sink::in_memory(&MemorySinkOptions::default()).map_err(|error| failure(&error))?;
+    let got = document
+        .save(&sink, None, &options)
+        .map_or_else(|error| error.code().name(), |_report| "ok");
+    ensure(got == ErrorCode::LimitExceeded.name(), got)
+}
+
 /// A document opened with the owner password saves by default to a file that opens with the
 /// source's passwords (ISO 32000-2:2020, 7.6.4.3).
 ///
@@ -1466,6 +1512,54 @@ fn an_aes_save_decrypts_to_the_same_objects() -> Result<(), String> {
             };
             checked().map_err(|error| format!("{path}, {}: {error}", cipher.name()))?;
         }
+    }
+    Ok(())
+}
+
+/// A Gray save greys an appearance that only a repair during it finds, for a widget met before.
+///
+/// Both pages' widget has its `AP` in object 9, past the table, and the offset of the second page or
+/// of its content is wrong (ISO 32000-2:2020, 7.5.4, 10.4.2.2, 12.5.5).
+///
+/// # Errors
+///
+/// If a call fails or the appearance's red is not the grey 0.3.
+#[cfg(feature = "rendering")]
+#[test]
+fn an_appearance_a_repair_finds_during_a_gray_save_is_greyed() -> Result<(), String> {
+    let page = |content: u32| {
+        format!("<< /Type /Page /Parent 2 0 R /Contents {content} 0 R /Annots [5 0 R] >>")
+    };
+    let objects = [
+        String::from("<< /Type /Catalog /Pages 2 0 R >>"),
+        String::from("<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 9 9] >>"),
+        page(6),
+        page(7),
+        String::from("<< /Subtype /Widget /Rect [0 0 9 9] /AP 9 0 R >>"),
+        String::from("<< /Length 12 >>\nstream\n0 0 9 9 re f\nendstream"),
+        String::from("<< /Length 12 >>\nstream\n0 0 9 9 re f\nendstream"),
+        // Object 9 follows in the same entry, so the table ends before it.
+        String::from(
+            "<< /Subtype /Form /BBox [0 0 9 9] /Length 21 >>\nstream\n1 0 0 rg 0 0 9 9 re f\nendstream\nendobj\n9 0 obj\n<< /N 8 0 R >>",
+        ),
+    ];
+    let (bytes, offsets) = pdf::laid("1.7", " \n", &objects);
+    let laid = String::from_utf8(bytes).map_err(|error| error.to_string())?;
+    let mut options = SaveOptions::default();
+    options.color_space = Some(ColorSpace::Gray);
+    for wrong in [4_usize, 7] {
+        let offset = offsets.get(wrong - 1).ok_or("no offset")?;
+        let file = laid.replace(
+            &format!("{offset:010} 00000 n"),
+            &format!("{:010} 00000 n", offset + 7),
+        );
+        let document = opened(file.into_bytes(), "").map_err(|error| failure(&error))?;
+        let streams = inflated(&parse(&saved(&document, &options)?)?)?;
+        ensure(
+            streams.iter().any(|data| holds(data, "0.3 g"))
+                && !streams.iter().any(|data| holds(data, " rg")),
+            &format!("offset {wrong} wrong: the appearance is not grey"),
+        )?;
     }
     Ok(())
 }
