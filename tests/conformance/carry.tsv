@@ -84,11 +84,32 @@ fields_bytes	tests/corpus/forms/carry-inline.pdf	by=Pages	count=1	part=1	object=
 fields_file	tests/corpus/forms/carry-inline.pdf	by=Pages	count=1	part=1	object=AcroForm/Fields/0/Kids/0/Kids	[<<>>]
 fields_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-inline.pdf	pages=1	object=AcroForm/Fields/0/Kids/0/Kids	[<<>>]
 fields_file	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-inline.pdf	pages=1	object=AcroForm/Fields/0/Kids/0/Kids	[<<>>]
+#   and of a widget, or a kid, that is under several fields: each is carried
+fields_bytes	tests/corpus/forms/carry-shared.pdf	by=Ranges	starts=1	part=0	First | Second | Third
+fields_file	tests/corpus/forms/carry-shared.pdf	by=Ranges	starts=1	part=0	First | Second | Third
+fields_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-shared.pdf	pages=1	First | Second | Third
+fields_file	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-shared.pdf	pages=1	First | Second | Third
+# 7.3.10, 12.7.4.1: a widget is the annotation its page lists, where either is listed by an object that is a reference to it
+fields_bytes	tests/corpus/forms/carry-led.pdf	by=Pages	count=1	part=0	Plain | Listed
+fields_file	tests/corpus/forms/carry-led.pdf	by=Pages	count=1	part=0	Plain | Listed
+fields_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-led.pdf	pages=0	Plain | Listed
+fields_file	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-led.pdf	pages=0	Plain | Listed
+fields_bytes	tests/corpus/forms/carry-led.pdf	by=Pages	count=2	part=0	object=Pages/Kids/0/Annots/0/Parent	<<Plain>>
+fields_file	tests/corpus/forms/carry-led.pdf	by=Pages	count=2	part=0	object=Pages/Kids/0/Annots/0/Parent	<<Plain>>
+fields_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-led.pdf	by=Pages	count=1	part=2	object=Pages/Kids/0/Annots/0/Parent	<<Plain>>
+fields_file	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-led.pdf	by=Pages	count=1	part=2	object=Pages/Kids/0/Annots/0/Parent	<<Plain>>
+fields_bytes	tests/corpus/forms/carry-led.pdf	by=Pages	count=2	part=0	delete=Plain	object=Pages/Kids/0/Annots	[<<>>]
+fields_file	tests/corpus/forms/carry-led.pdf	by=Pages	count=2	part=0	delete=Plain	object=Pages/Kids/0/Annots	[<<>>]
 # But every page copied carries every field
 fields_bytes	tests/corpus/forms/carry-source.pdf	by=Pages	count=3	part=0	show=value	Name value=Ada | Both value=Two | Group.one value=Shared | Group.two value=Shared | Far value=FARVALUE | Loose value=LOOSEVALUE | Stray value=STRAYVALUE | Sign value= | Act value= | Total value=0 | Sum value=7
 fields_file	tests/corpus/forms/carry-source.pdf	by=Pages	count=3	part=0	show=value	Name value=Ada | Both value=Two | Group.one value=Shared | Group.two value=Shared | Far value=FARVALUE | Loose value=LOOSEVALUE | Stray value=STRAYVALUE | Sign value= | Act value= | Total value=0 | Sum value=7
 fields_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-source.pdf	show=value	Name value=Ada | Both value=Two | Group.one value=Shared | Group.two value=Shared | Far value=FARVALUE | Loose value=LOOSEVALUE | Stray value=STRAYVALUE | Sign value= | Act value= | Total value=0 | Sum value=7
 fields_file	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-source.pdf	show=value	Name value=Ada | Both value=Two | Group.one value=Shared | Group.two value=Shared | Far value=FARVALUE | Loose value=LOOSEVALUE | Stray value=STRAYVALUE | Sign value= | Act value= | Total value=0 | Sum value=7
+# 12.7.5.2.4: and every kid, one for each entry of Opt, also those that are dictionaries in Kids
+fields_bytes	tests/corpus/forms/carry-mixed.pdf	by=Pages	count=1	part=0	object=AcroForm/Fields/0/Kids	[<<>> <<>> <<>>]
+fields_file	tests/corpus/forms/carry-mixed.pdf	by=Pages	count=1	part=0	object=AcroForm/Fields/0/Kids	[<<>> <<>> <<>>]
+fields_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-mixed.pdf	object=AcroForm/Fields/0/Kids	[<<>> <<>> <<>>]
+fields_file	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-mixed.pdf	object=AcroForm/Fields/0/Kids	[<<>> <<>> <<>>]
 # Item 4. 12.7.4.3: Name, without a DA or Q, is centred, red, in the source's SLBox, whose glyph, 16 points high, fills
 #   the widget's middle; also where the target's /Box is SLBar, whose glyph, 6 points high, stays below it
 fields_bytes	tests/corpus/forms/carry-source.pdf	by=Pages	count=1	part=0	set=Name=A	render=0	200x200 30,30=ffffff 100,30=ff0000 170,30=ffffff
@@ -193,6 +214,11 @@ fields_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-signed
 fields_file	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-signed.pdf	pages=3	Other
 fields_bytes	tests/corpus/forms/carry-kids.pdf	by=Pages	count=1	part=2	LossRefused
 fields_file	tests/corpus/forms/carry-kids.pdf	by=Pages	count=1	part=2	LossRefused
+# 12.7.4.1, 12.7.5.5: so is one whose widget another field has too
+fields_bytes	tests/corpus/forms/carry-shared.pdf	by=Pages	count=1	part=0	LossRefused
+fields_file	tests/corpus/forms/carry-shared.pdf	by=Pages	count=1	part=0	LossRefused
+fields_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-shared.pdf	pages=0	LossRefused
+fields_file	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-shared.pdf	pages=0	LossRefused
 # 7.3.10, 12.7.5.5: one of a V that refers to null or a missing object is not signed, and carried without it
 fields_bytes	tests/corpus/forms/carry-signed.pdf	by=Ranges	starts=2,3	part=0	saved	Void
 fields_file	tests/corpus/forms/carry-signed.pdf	by=Ranges	starts=2,3	part=0	saved	Void
@@ -200,6 +226,10 @@ fields_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-signed
 fields_file	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-signed.pdf	pages=2	saved	Void
 fields_bytes	tests/corpus/forms/carry-kids.pdf	by=Ranges	starts=3	part=0	saved	Blank
 fields_file	tests/corpus/forms/carry-kids.pdf	by=Ranges	starts=3	part=0	saved	Blank
+fields_bytes	tests/corpus/forms/carry-void.pdf	by=Pages	count=1	part=0	saved	Deal | Note
+fields_file	tests/corpus/forms/carry-void.pdf	by=Pages	count=1	part=0	saved	Deal | Note
+fields_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-void.pdf	saved	Deal | Note
+fields_file	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-void.pdf	saved	Deal | Note
 # Or left out, its appearance, green at y 60 to 100, kept, and no signature for a save to break (12.8.1)
 fields_bytes	tests/corpus/forms/carry-signed.pdf	by=Ranges	starts=0,1	allow_loss	part=0	saved	show=value	Name value=Ada
 fields_file	tests/corpus/forms/carry-signed.pdf	by=Ranges	starts=0,1	allow_loss	part=0	saved	show=value	Name value=Ada
@@ -335,6 +365,15 @@ fields_bytes	tests/corpus/forms/carry-target.pdf	from=tests/corpus/forms/carry-s
 fields_file	tests/corpus/forms/carry-target.pdf	from=tests/corpus/forms/carry-source.pdf	pages=0	by=Pages	count=1	part=1	show=value	Name+1 value=Ada | Both value=Two | Group+1.one value=Shared | Sign value= | Act value= | Total value=0
 fields_bytes	tests/corpus/forms/carry-target.pdf	strict	from=tests/corpus/forms/carry-source.pdf	pages=0	saved	by=Pages	count=1	part=1	show=value	Name+1 value=Ada | Both value=Two | Group+1.one value=Shared | Sign value= | Act value= | Total value=0
 fields_file	tests/corpus/forms/carry-target.pdf	strict	from=tests/corpus/forms/carry-source.pdf	pages=0	saved	by=Pages	count=1	part=1	show=value	Name+1 value=Ada | Both value=Two | Group+1.one value=Shared | Sign value= | Act value= | Total value=0
+# 7.3.10, 12.7.4.1: pages listed again have widgets of their own, also where a kid is an object that is a reference to one
+fields_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-referred.pdf	pages=0,1,0,1	by=Pages	count=1	part=4	show=value	Deep+1 value=Low | Flat+1 value=One
+fields_file	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-referred.pdf	pages=0,1,0,1	by=Pages	count=1	part=4	show=value	Deep+1 value=Low | Flat+1 value=One
+fields_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-referred.pdf	pages=0,1,0,1	object=AcroForm/Fields/3/Kids/0/Parent	<<Flat+1>>
+fields_file	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-referred.pdf	pages=0,1,0,1	object=AcroForm/Fields/3/Kids/0/Parent	<<Flat+1>>
+fields_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-led.pdf	pages=0,0	by=Pages	count=1	part=3	object=Pages/Kids/0/Annots/0/Parent	<<Plain+1>>
+fields_file	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-led.pdf	pages=0,0	by=Pages	count=1	part=3	object=Pages/Kids/0/Annots/0/Parent	<<Plain+1>>
+fields_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-led.pdf	pages=0,0	by=Pages	count=1	part=3	object=Pages/Kids/0/Annots/1/Parent	<<Listed+1>>
+fields_file	tests/corpus/insert/target.pdf	from=tests/corpus/forms/carry-led.pdf	pages=0,0	by=Pages	count=1	part=3	object=Pages/Kids/0/Annots/1/Parent	<<Listed+1>>
 # Item 11. 12.7.3: impose still refuses a form, also one whose fields are on no page (impose.tsv has one whose are)
 impose_bytes	tests/corpus/forms/chained.pdf	LossRefused
 impose_file	tests/corpus/forms/chained.pdf	LossRefused

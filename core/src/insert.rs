@@ -10,9 +10,9 @@ use std::sync::Mutex;
 
 use crate::arrange::InsertPagesOptions;
 use crate::carry::fit::{Copy, Fit, Names, Target};
-use crate::carry::{self, Carried, Tree};
+use crate::carry::{self, Carried, Ends, Tree};
 use crate::document::{Placed, place};
-use crate::forms::{Fault, outgrown};
+use crate::forms::{Fault, limited, outgrown};
 use crate::limits::{Charge, mapped};
 use crate::objects::ObjectId;
 use crate::overlay::{Data, Dictionary, Object, Overlay, Produce, Reading, stored_generation};
@@ -164,19 +164,20 @@ impl<'doc> Fields<'doc> {
     }
 
     /// What each mention of the pages `indices`, `wanted` sorted and each once, keeps: the first
-    /// mentions of all, the second of those with one, and so on. `pages` are the source's and
-    /// `owners` a [`part::Owners`] of them.
+    /// mentions of all, the second of those with one, and so on. `pages` are those of the source,
+    /// which `reading` reads, and `owners` a [`part::Owners`] of them.
     ///
     /// # Errors
     ///
-    /// As [`carry::Source::carried`].
+    /// As [`carry::Source::new`] and [`carry::Source::carried`].
     fn copies(
         &self,
+        reading: (Objects<'_>, &Overlay),
         (pages, owners): (&Pages, &[(u32, u32)]),
         (indices, wanted): (&[u32], &[u32]),
         charge: &mut Charge<'_>,
     ) -> Result<Vec<Carried>, PdfError> {
-        let form = carry::Source::new(Arc::clone(&self.tree), owners, self.store, OPERATION)?;
+        let form = carry::Source::new(Arc::clone(&self.tree), reading, owners, self.store)?;
         let whole = u32::try_from(wanted.len()).is_ok_and(|count| count == pages.count());
         let (mut left, mut made) = (Vec::new(), Vec::new());
         charge.reserve(&mut left, wanted.len(), OPERATION)?;
@@ -237,30 +238,35 @@ impl<'doc> Fields<'doc> {
     }
 
     /// The objects of the form that the pages of the document of `from` and `source` list as
-    /// annotations, ascending, each once.
+    /// annotations, ascending, each once; each annotation is followed once.
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::BudgetExceeded`] past the memory budget; as [`Leaves::next`].
+    /// [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::LimitExceeded`] out of work; as [`Leaves::next`].
     fn widgets(&self, from: Objects<'_>, source: &Overlay) -> Result<Vec<u32>, PdfError> {
-        let (mut found, mut charge) = (Vec::new(), self.objects.memory());
+        let (mut found, mut ends) = (BTreeSet::new(), Ends::new(self.objects));
+        let mut charge = self.objects.memory();
         let mut leaves = Leaves::new(from, source)?;
-        while let Some(id) = leaves.next(from, source)? {
-            let page = source.resolve(from, id)?;
-            if let Object::Array(items) = source.entry(from, &page, b"Annots")? {
+        limited(from, |objects| {
+            while let Some(id) = leaves.next(from, source)? {
+                let page = source.resolve(from, id)?;
+                let Object::Array(items) = source.entry(from, &page, b"Annots")? else {
+                    continue;
+                };
                 for item in items {
-                    if let Object::Reference(annotation) = item
-                        && self.tree.holds(annotation.number)
-                    {
-                        charge.reserve(&mut found, 1, OPERATION)?;
-                        found.push(annotation.number);
+                    if let Object::Reference(annotation) = item {
+                        let reading = (from, objects, source);
+                        let number = ends.lead(&self.tree, reading, annotation)?.number;
+                        if self.tree.holds(number) && !found.contains(&number) {
+                            charge.take(mapped::<u32, ()>(1), OPERATION)?;
+                            let _new: bool = found.insert(number);
+                        }
                     }
                 }
             }
-        }
-        found.sort_unstable();
-        found.dedup();
-        Ok(found)
+            Ok::<_, PdfError>(())
+        })?;
+        Ok(found.into_iter().collect())
     }
 }
 
@@ -592,6 +598,10 @@ impl Links for Inserted {
         })
     }
 
+    fn led(&self, id: ObjectId) -> ObjectId {
+        self.form.as_ref().map_or(id, |form| form.0.carried.led(id))
+    }
+
     fn outside(&self, number: u32) -> bool {
         self.kept.as_ref().is_some_and(|kept| {
             kept.left.binary_search(&number).is_ok() || kept.nodes.0.binary_search(&number).is_ok()
@@ -781,9 +791,16 @@ fn annotations(
     next: &mut u32,
     (added, charge): (&mut Added, &mut Charge<'_>),
 ) -> Result<Option<Object>, PdfError> {
-    let Object::Array(items) = import.source.entry(from, page, b"Annots")? else {
+    let Object::Array(mut items) = import.source.entry(from, page, b"Annots")? else {
         return Ok(None);
     };
+    if let Some(form) = import.links.as_ref().and_then(|links| links.form.as_ref()) {
+        for item in &mut items {
+            if let Object::Reference(ref mut id) = *item {
+                *id = form.0.carried.lead(*id);
+            }
+        }
+    }
     let mut renumbered = BTreeMap::new();
     for item in &items {
         if let Object::Reference(annotation) = *item {
@@ -1172,7 +1189,12 @@ fn inserted(
     let mut next = import.end;
     let mut later = match fields {
         Some(carried) => carried
-            .copies((&pages, listed), (indices, &wanted), charge)
+            .copies(
+                (from, &source),
+                (&pages, listed),
+                (indices, &wanted),
+                charge,
+            )
             .map_err(Fault::from)
             .and_then(|copies| {
                 let out = (&mut *added, &mut *charge);

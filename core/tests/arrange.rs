@@ -1688,6 +1688,65 @@ fn imposing_reads_no_content() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// Inserting pages of a document with form fields follows each annotation that is a reference once,
+/// however many pages list it or mentions insert its page (ISO 32000-2:2020, 7.3.10, 12.7.4.1).
+///
+/// # Errors
+///
+/// If a call fails or 16 pages or mentions read over twice what one does.
+#[test]
+fn inserted_annotations_are_followed_once() -> Result<(), Box<dyn Error>> {
+    const LISTED: usize = 64;
+    const LENGTH: usize = 16;
+    const FIRST: usize = 6;
+    // `LISTED` chains of `LENGTH` references, each to an annotation, all but their first watched.
+    let end = FIRST + LISTED * (LENGTH + 1);
+    let watched = FIRST + LISTED..end;
+    let read = |pages: usize, mentions: Option<usize>| -> Result<usize, Box<dyn Error>> {
+        let refs = |numbers: Range<usize>| -> String {
+            let each: Vec<String> = numbers.map(|number| format!("{number} 0 R")).collect();
+            each.join(" ")
+        };
+        let mut objects = vec![
+            String::from("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R] >> >>"),
+            format!(
+                "<< /Type /Pages /MediaBox [0 0 9 9] /Count {pages} /Kids [{}] >>",
+                refs(end..end + pages)
+            ),
+            format!("[{}]", refs(FIRST..FIRST + LISTED)),
+            String::from("<< /FT /Sig /T (Signed) /V << /Type /Sig >> >>"),
+            String::from("<< /FT /Tx /T (Name) >>"),
+        ];
+        objects.extend((FIRST + LISTED..end).map(|next| format!("{next} 0 R")));
+        objects.resize(
+            end - 1,
+            String::from("<< /Type /Annot /Subtype /Text /Rect [0 0 9 9] >>"),
+        );
+        objects.resize(
+            end + pages - 1,
+            String::from("<< /Type /Page /Parent 2 0 R /Annots 3 0 R >>"),
+        );
+        let counted = Arc::new(Counted::new(&objects, watched.clone()));
+        let source = open_counted(&counted)?;
+        let mut options = InsertPagesOptions::default();
+        options.allow_loss = true;
+        options.pages = mentions.map(|count| vec![0; count]);
+        let target = Document::create(None, &CreateOptions::default())?;
+        let before = counted.watched_served.load(Ordering::Relaxed);
+        target.insert_pages(&source, &options)?;
+        Ok(counted.watched_served.load(Ordering::Relaxed) - before)
+    };
+    for [one, many] in [
+        [read(1, None)?, read(16, None)?],
+        [read(1, Some(1))?, read(1, Some(16))?],
+    ] {
+        if one == 0 || many > one * 2 {
+            return Err(format!("{many} bytes read, {one} for one").into());
+        }
+    }
+    Ok(())
+}
+
 /// Reading an inserted page's encrypted content reads the source as reading it there does,
 /// decrypting it once and not again from its start for each piece read (ISO 32000-2:2020, 7.6.3).
 ///

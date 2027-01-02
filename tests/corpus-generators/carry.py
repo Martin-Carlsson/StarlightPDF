@@ -367,6 +367,118 @@ def parted() -> bytes:
     return doc.finish(f"/Fields [{refs(fields)}]", [box(200, 200)] * 2)
 
 
+def shared() -> bytes:
+    """Return fields that share widgets, under a kid without a T or not (12.7.4.1).
+
+    Of two pages of 200 by 200. Page 1: the widget of Seal's kid, Seal signed, is Note's
+    kid too. Page 2: First and Second have one kid, whose widget is Third's kid too.
+    """
+    objects = Objects()
+    doc = Form(objects, 2)
+    sealed, kid = objects.new(), objects.new()
+    over, under = (
+        doc.on(page, widget(WIDE, f"/Parent {at} 0 R"))
+        for page, at in zip(doc.pages, (sealed, kid), strict=True)
+    )
+    objects.put(sealed, f"<< /Kids [{over} 0 R] >>")
+    objects.put(kid, f"<< /Kids [{under} 0 R] >>")
+    seal = f"{SIG} /T (Seal) /V {objects.add(SIGNATURE)} 0 R"
+    fields = [
+        objects.add(f"<< {entries} /Kids [{below} 0 R] >>")
+        for entries, below in (
+            (seal, sealed),
+            (f"{TX} /T (Note)", over),
+            (f"{TX} /T (First)", kid),
+            (f"{TX} /T (Second)", kid),
+            (f"{TX} /T (Third)", under),
+        )
+    ]
+    return doc.finish(f"/Fields [{refs(fields)}]", [box(200, 200)] * 2)
+
+
+def referred() -> bytes:
+    """Return fields whose kid is an object that is a reference (7.3.10, 12.7.4.1).
+
+    Deep's refers to a kid without a T that has a widget on each of two pages of 200 by
+    200; Flat's, which page 1 lists, to a widget.
+    """
+    objects = Objects()
+    doc = Form(objects, 2)
+    deep, flat, kid = (objects.new() for _ in range(3))
+    below = [doc.on(page, widget(WIDE, f"/Parent {kid} 0 R")) for page in doc.pages]
+    objects.put(
+        kid,
+        f"{objects.add(f'<< /Parent {deep} 0 R /Kids [{refs(below)}] >>')} 0 R",
+    )
+    shown = objects.add(widget("20 100 180 140", f"/Parent {flat} 0 R"))
+    only = doc.on(doc.pages[0], f"{shown} 0 R")
+    objects.put(deep, f"<< {TX} /T (Deep) /V (Low) /Kids [{kid} 0 R] >>")
+    objects.put(flat, f"<< {TX} /T (Flat) /V (One) /Kids [{only} 0 R] >>")
+    return doc.finish(f"/Fields [{refs([deep, flat])}]", [box(200, 200)] * 2)
+
+
+def mixed() -> bytes:
+    """Return Pick, a radio group of Opt One, Two and Three (12.7.5.2.4).
+
+    Its kids: a widget and a kid with one on a page of 200 by 200, both dictionaries in
+    its Kids, and a reference to a widget on that page.
+    """
+    objects = Objects()
+    doc = Form(objects, 1)
+    (page,) = doc.pages
+    pick = objects.new()
+    green = painted(objects, "0 1 0 rg 0 0 40 40 re f", 40, 40)
+    red = painted(objects, "1 0 0 rg 0 0 40 40 re f", 40, 40)
+    first, second, third = (
+        widget(f"20 {y} 60 {y + 40}", f"/AS /Off {states(state, green, red)}")
+        for y, state in ((150, "a"), (100, "b"), (50, "c"))
+    )
+    kids = f"{first} << /Kids [{doc.on(page, second)} 0 R] >> {doc.on(page, third)} 0 R"
+    objects.put(
+        pick,
+        f"<< {BTN} /Ff {RADIO} /T (Pick) /Opt [(One) (Two) (Three)] /Kids [{kids}] >>",
+    )
+    return doc.finish(f"/Fields [{pick} 0 R]", [box(200, 200)])
+
+
+def void() -> bytes:
+    """Return Deal and Note, on a page of 200 by 200, that share a widget (12.7.4.1).
+
+    Its V is a missing object (7.3.10). Deal, a signature field, has it under a kid
+    without a T.
+    """
+    objects = Objects()
+    doc = Form(objects, 1)
+    (page,) = doc.pages
+    kid = objects.new()
+    both = doc.on(page, widget(WIDE, f"/Parent {kid} 0 R /V 999 0 R"))
+    objects.put(kid, f"<< /Kids [{both} 0 R] >>")
+    fields = [
+        objects.add(f"<< {SIG} /T (Deal) /Kids [{kid} 0 R] >>"),
+        objects.add(f"<< {TX} /T (Note) /Kids [{both} 0 R] >>"),
+    ]
+    return doc.finish(f"/Fields [{refs(fields)}]", [box(200, 200)])
+
+
+def led() -> bytes:
+    """Return fields of a widget on the first of two pages of 200 by 200 (7.3.10).
+
+    Plain's kid is an object that is a reference to the annotation; Listed's is what
+    the page's annotation, an object that is a reference, refers to.
+    """
+    objects = Objects()
+    doc = Form(objects, 2)
+    page, _ = doc.pages
+    plain, listed = objects.new(), objects.new()
+    shown = doc.on(page, widget(WIDE, f"/Parent {plain} 0 R"))
+    kid = objects.add(f"{shown} 0 R")
+    objects.put(plain, f"<< {TX} /T (Plain) /V (One) /Kids [{kid} 0 R] >>")
+    own = objects.add(widget("20 100 180 140", f"/Parent {listed} 0 R"))
+    _ = doc.on(page, f"{own} 0 R")
+    objects.put(listed, f"<< {TX} /T (Listed) /V (Two) /Kids [{own} 0 R] >>")
+    return doc.finish(f"/Fields [{refs([plain, listed])}]", [box(200, 200)] * 2)
+
+
 def files() -> dict[str, bytes]:
     """Return each file by its path under tests/corpus."""
     return {
@@ -378,13 +490,18 @@ def files() -> dict[str, bytes]:
         "forms/carry-dotted.pdf": dotted(),
         "forms/carry-inline.pdf": inline(),
         "forms/carry-kids.pdf": kids(),
+        "forms/carry-led.pdf": led(),
         "forms/carry-merged.pdf": merged(),
+        "forms/carry-mixed.pdf": mixed(),
         "forms/carry-nested.pdf": nested(),
         "forms/carry-options.pdf": options(),
         "forms/carry-parted.pdf": parted(),
+        "forms/carry-referred.pdf": referred(),
+        "forms/carry-shared.pdf": shared(),
         "forms/carry-signed-unplaced.pdf": unplaced(),
         "forms/carry-signed.pdf": signed(),
         "forms/carry-source.pdf": source(),
         "forms/carry-target.pdf": target(),
         "forms/carry-untyped.pdf": untyped(),
+        "forms/carry-void.pdf": void(),
     }

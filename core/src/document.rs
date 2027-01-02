@@ -1810,7 +1810,8 @@ impl Document {
         let form = Tree::read(reads, None, options.allow_loss)?
             .map(|tree| {
                 let owners = pages.owners(objects, &self.overlay, &self.store)?;
-                carry::Source::new(Arc::new(tree), &owners.0, &self.store, SPLIT)
+                let from = (objects, &*self.overlay);
+                carry::Source::new(Arc::new(tree), from, &owners.0, &self.store)
             })
             .transpose()
             .map_err(|error| Fault::from(error).refused(options.allow_loss))?;

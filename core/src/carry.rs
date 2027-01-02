@@ -5,7 +5,7 @@
 
 pub(crate) mod fit;
 
-use alloc::collections::BTreeSet;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::sync::Arc;
 use core::ops::Range;
 
@@ -34,8 +34,8 @@ const MERGED: u16 = 1 << 1;
 /// The mark of a node with an `Opt` of its own.
 const OPTED: u16 = 1 << 2;
 
-/// The mark of a field or widget whose `Kids` are not kept as written: some were reached before, or one
-/// is no object and has kids.
+/// The mark of a field or widget whose `Kids` are not kept as written: it is under some, or one is no
+/// object and has kids.
 const REMADE: u16 = 1 << 8;
 
 /// The mark of a node whose type, as a save reads it, is `Sig`.
@@ -59,9 +59,14 @@ const VOID: u16 = 1 << 9;
 /// The mark of a widget in an entry, beside a node's place.
 const WIDGET: u32 = 1 << 31;
 
+/// Objects that are references, by number, and the object at the end of each.
+type Aliases = Vec<(ObjectId, ObjectId)>;
+
 /// The fields and widgets of a [`Tree`] that a part or a copy keeps.
 #[derive(Debug)]
 pub(crate) struct Carried {
+    /// As [`Source`]'s, where pages of one are kept.
+    aliases: Option<Arc<(Aliases, Held)>>,
     /// Each node kept, after its parent's place, ascending; with what all take of the memory
     /// budget.
     kids: (Vec<(u32, u32)>, Held),
@@ -155,13 +160,28 @@ impl Carried {
         self.widgets.get(from..until).unwrap_or_default()
     }
 
-    /// The kids that are the widgets at `places`: each its object, or one that is no object with the
-    /// kids kept alone; none for one without (ISO 32000-2:2020, 12.7.4.1).
+    /// The widget that object `id`, which a page lists, is a reference to; else `id`.
+    pub(crate) fn lead(&self, id: ObjectId) -> ObjectId {
+        self.aliases
+            .as_deref()
+            .map_or(id, |aliases| end(&aliases.0, id))
+    }
+
+    /// The widget that object `id`, a kid of a field, is a reference to; else `id`.
+    pub(crate) fn led(&self, id: ObjectId) -> ObjectId {
+        end(&self.tree.aliases, id)
+    }
+
+    /// The kids that are the widgets at `places`: each its object, or one that is no object, of its
+    /// kids those kept alone (ISO 32000-2:2020, 12.7.4.1).
     fn listed(&self, places: &[u32]) -> Vec<Object> {
         let kid = |&at: &u32| {
             let widget = self.tree.widgets.get(index(at))?;
             if widget.id.number != 0 {
                 return Some(Object::Reference(widget.id));
+            }
+            if let Some(whole) = self.tree.loose(at) {
+                return Some(whole.clone());
             }
             let mut node = self.tree.inner(at)?.node.clone()?;
             let kids = self.listed(self.kept(&self.tree.under(at)));
@@ -253,8 +273,11 @@ impl Carried {
             }
         }
         numbers.sort_unstable();
-        // An object is one node at most, and a widget of the first field that lists it.
-        numbers.dedup_by_key(|entry| (entry.0, entry.1 & WIDGET));
+        // An object is one node at most, or a widget of the first field that lists it or has it
+        // under a kid; both, where a field lists it.
+        numbers.dedup_by(|entry, first| {
+            entry.0 == first.0 && (first.1 & WIDGET != 0 || entry.1 & !WIDGET >= tree.direct)
+        });
         let left = |number: u32| coded(&numbers, number).next().is_none();
         held.reserve(
             &mut shown,
@@ -263,6 +286,7 @@ impl Carried {
         )?;
         shown.extend(listed.iter().filter(|&&number| left(number)));
         Ok(Self {
+            aliases: None,
             kids: (kids, held),
             numbers,
             shown,
@@ -394,6 +418,71 @@ impl Carried {
     }
 }
 
+/// Where annotations that are references end, each object read once (ISO 32000-2:2020, 7.3.10).
+pub(crate) struct Ends<'doc> {
+    /// What it takes of the memory budget.
+    charge: Charge<'doc>,
+    /// Each object read, by number and generation, with the one it ends at and the references
+    /// between; none for one without an end.
+    known: BTreeMap<(u32, u16), Option<(ObjectId, u32)>>,
+}
+
+impl<'doc> Ends<'doc> {
+    /// The node or widget of `tree` that `id` is or ends at, in the document of `unbounded` and
+    /// `overlay`; else `id`. Each object read takes a unit of the work of `objects`, no more, as it
+    /// is read once.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::LimitExceeded`] out of work; as [`readable`].
+    pub(crate) fn lead(
+        &mut self,
+        tree: &Tree,
+        (unbounded, objects, overlay): (Objects<'_>, Objects<'_>, &Overlay),
+        id: ObjectId,
+    ) -> Result<ObjectId, PdfError> {
+        let (mut at, mut path) = (id, Vec::new());
+        let mut end = loop {
+            if tree.holds(at.number) {
+                break Some((at, 0));
+            }
+            let key = (at.number, at.generation);
+            if let Some(&found) = self.known.get(&key) {
+                break found;
+            }
+            self.charge.take(
+                mapped::<(u32, u16), Option<(ObjectId, u32)>>(1),
+                objects.operation(),
+            )?;
+            // None until its end is found, so that a loop has none.
+            let _none = self.known.insert(key, None);
+            spend(objects, 1)?;
+            let Some(Object::Reference(next)) = readable(objects, overlay.resolve(unbounded, at))?
+            else {
+                break None;
+            };
+            self.charge.reserve(&mut path, 1, objects.operation())?;
+            path.push(key);
+            at = next;
+        };
+        for key in path.into_iter().rev() {
+            end = end.map(|found| (found.0, found.1.saturating_add(1)));
+            let _none = self.known.insert(key, end);
+        }
+        Ok(end
+            .filter(|found| found.1 < objects.depth_limit())
+            .map_or(id, |found| found.0))
+    }
+
+    /// None known, charged as `objects` reads.
+    pub(crate) const fn new(objects: Objects<'doc>) -> Self {
+        Self {
+            charge: objects.memory(),
+            known: BTreeMap::new(),
+        }
+    }
+}
+
 /// A kid, without a `T`, of a field or of another such kid, that has kids (ISO 32000-2:2020,
 /// 12.7.4.1).
 #[derive(Debug)]
@@ -433,6 +522,9 @@ struct Node {
 /// A document's form fields and the pages that list them.
 #[derive(Debug)]
 pub(crate) struct Source {
+    /// Each annotation that is a reference to an object of the tree; with what they take of the
+    /// memory budget.
+    aliases: Arc<(Aliases, Held)>,
     /// Each page that lists an object of the tree, by index, and the object's number, ascending;
     /// with what they take of the memory budget.
     listed: (Vec<(u32, u32)>, Held),
@@ -463,30 +555,56 @@ impl Source {
         }
         numbers.sort_unstable();
         numbers.dedup();
-        Carried::new((&self.tree, store), &numbers, flags, operation)
+        let mut kept = Carried::new((&self.tree, store), &numbers, flags, operation)?;
+        kept.aliases = Some(Arc::clone(&self.aliases));
+        Ok(kept)
     }
 
-    /// The fields `tree` and the pages that list them, of `owners`, a
-    /// [`part::Owners`](crate::part::Owners).
+    /// The fields `tree` of the document of `objects` and `overlay` and the pages that list them,
+    /// of `owners`, a [`part::Owners`](crate::part::Owners); each annotation is followed once.
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::BudgetExceeded`] past the memory budget of `store`'s document.
+    /// [`ErrorCode::BudgetExceeded`] past the memory budget of `store`'s document, [`ErrorCode::LimitExceeded`] out of work; as [`Ends::lead`].
     pub(crate) fn new(
         tree: Arc<Tree>,
+        (unbounded, overlay): (Objects<'_>, &Overlay),
         owners: &[(u32, u32)],
         store: &Arc<Store>,
-        operation: &'static str,
     ) -> Result<Self, PdfError> {
+        let operation = unbounded.operation();
         let (mut held, mut listed) = (store.hold(0, operation)?, Vec::new());
-        for &(number, page) in owners {
-            if tree.holds(number) {
-                held.reserve(&mut listed, 1, operation)?;
-                listed.push((page, number));
+        let (mut room, mut aliases) = (store.hold(0, operation)?, Vec::new());
+        let mut ends = Ends::new(unbounded);
+        limited(unbounded, |objects| {
+            for pages in owners.chunk_by(|before, after| before.0 == after.0) {
+                let Some(&(number, _)) = pages.first() else {
+                    continue;
+                };
+                let widget = if !tree.holds(number)
+                    && let Some(Some(generation)) =
+                        readable(objects, overlay.generation(objects, number))?
+                {
+                    let id = ObjectId { generation, number };
+                    let end = ends.lead(&tree, (unbounded, objects, overlay), id)?;
+                    if end != id {
+                        room.reserve(&mut aliases, 1, operation)?;
+                        aliases.push((id, end));
+                    }
+                    end.number
+                } else {
+                    number
+                };
+                if tree.holds(widget) {
+                    held.reserve(&mut listed, pages.len(), operation)?;
+                    listed.extend(pages.iter().map(|owner| (owner.1, widget)));
+                }
             }
-        }
+            Ok::<_, PdfError>(())
+        })?;
         listed.sort_unstable();
         Ok(Self {
+            aliases: Arc::new((aliases, room)),
             listed: (listed, held),
             tree,
         })
@@ -497,6 +615,8 @@ impl Source {
 /// (ISO 32000-2:2020, 12.7.3, 12.7.4.1).
 #[derive(Debug)]
 pub(crate) struct Tree {
+    /// Each kid that is an object that is a reference, and the object at its end, by number.
+    aliases: Aliases,
     /// Whether what cannot be read under a field without fields is left out.
     allow_loss: bool,
     /// How many of the widgets are kids of fields, or fields themselves.
@@ -509,6 +629,8 @@ pub(crate) struct Tree {
     held: Held,
     /// The widgets that have kids, by place.
     inner: Vec<Inner>,
+    /// The kids that are no object and have no kids, by place.
+    loose: Vec<(u32, Object)>,
     /// The nodes of more than [`MANY`] kids, by place.
     many: Vec<Many>,
     /// Whether the form's `NeedAppearances` is true.
@@ -618,8 +740,8 @@ impl Tree {
         Ok(())
     }
 
-    /// Adds `kid`, at `level`, as a widget `under` what it is a kid of, and the fonts its `DA` names to
-    /// `names`; gives its dictionary.
+    /// Adds the kid `id`, number 0 for one that is no object, of dictionary `node` and at `level`, as a
+    /// widget `under` what it is a kid of, and the fonts its `DA` names to `names`.
     ///
     /// # Errors
     ///
@@ -627,44 +749,36 @@ impl Tree {
     fn add_widget(
         &mut self,
         (objects, overlay): (Objects<'_>, &Overlay),
-        (kid, level, under): (&Object, usize, Widget),
+        ((id, node), level, under): ((ObjectId, &Object), usize, Widget),
         names: Option<&mut Names<'_>>,
-    ) -> Result<Object, PdfError> {
+    ) -> Result<(), PdfError> {
         let operation = objects.operation();
         spend(objects, 1)?;
         let place = count(self.widgets.len());
         if place >= WIDGET {
             return Err(PdfError::new(ErrorCode::LimitExceeded, operation));
         }
-        let read = overlay.ended(objects, kid.clone());
-        let end = read.as_ref().ok().and_then(|found| found.1);
-        let node = self.given(objects, read.map(|found| found.0))?;
         if let Some(found) = names {
-            found.fonts.name((objects, overlay), &node)?;
+            found.fonts.name((objects, overlay), node)?;
         }
-        let id = if let Object::Reference(own) = *kid {
+        // One that is no object is not rewritten as read.
+        let fixed = id.number == 0;
+        if !fixed {
             self.held.reserve(&mut self.entries, 1, operation)?;
-            self.entries.push((own.number, place | WIDGET));
-            own
-        } else {
-            ObjectId {
-                generation: 0,
-                number: 0,
-            }
-        };
-        // One that is no object, or a reference to one, is not rewritten as read.
-        let fixed = end != Some(id);
-        let mut marks = signing((objects, overlay), &node, (under.marks, false))?;
+            self.entries.push((id.number, place | WIDGET));
+        }
+        let mut marks = signing((objects, overlay), node, (under.marks, false))?;
         if fixed && marks & VOID != 0 {
             marks |= SIGNED;
         }
-        let kids = self.given(objects, overlay.entry(objects, &node, b"Kids"))?;
-        if matches!(kids, Object::Array(ref items) if !items.is_empty()) {
-            if id.number == 0 {
+        let kids = self.given(objects, overlay.entry(objects, node, b"Kids"))?;
+        let above = matches!(kids, Object::Array(ref items) if !items.is_empty());
+        if above {
+            if fixed {
                 let field = self.nodes.get_mut(index(under.field));
                 let up = self.widgets.get_mut(index(under.up));
-                let above = up.map(|found| &mut found.marks);
-                if let Some(found) = above.or_else(|| field.map(|found| &mut found.marks)) {
+                let marked = up.map(|found| &mut found.marks);
+                if let Some(found) = marked.or_else(|| field.map(|found| &mut found.marks)) {
                     *found |= REMADE;
                 }
             }
@@ -678,9 +792,14 @@ impl Tree {
                 place,
             });
         }
+        if !above && fixed {
+            self.held.take(node.held(), operation)?;
+            self.held.reserve(&mut self.loose, 1, operation)?;
+            self.loose.push((place, node.clone()));
+        }
         self.held.reserve(&mut self.widgets, 1, operation)?;
         self.widgets.push(Widget { id, marks, ..under });
-        Ok(node)
+        Ok(())
     }
 
     /// Adds the widgets of the terminal field `reached`, the node at `place`: one per kid, else
@@ -736,8 +855,9 @@ impl Tree {
         self.held
             .reserve(&mut self.entries, kids.len(), operation)?;
         for (at, kid) in kids.iter().enumerate() {
-            let below = (kid, reached.level.saturating_add(1), under);
-            let widget = self.add_widget((objects, overlay), below, names.as_deref_mut())?;
+            let (id, widget) = self.kid((objects, overlay), kid)?;
+            let below = ((id, &widget), reached.level.saturating_add(1), under);
+            self.add_widget((objects, overlay), below, names.as_deref_mut())?;
             if options.is_some() {
                 positional = positional && placed((objects, overlay), &widget, at)?;
             }
@@ -769,19 +889,19 @@ impl Tree {
         Ok(())
     }
 
-    /// Adds what is under the widgets that have kids, each object once; the fonts their `DA`s name to
-    /// `names` (ISO 32000-2:2020, 12.7.4.1).
+    /// Adds what is under the widgets that have kids, but what is above it: an object under several
+    /// once under each, within the work and memory allowed; the fonts their `DA`s name to `names`
+    /// (ISO 32000-2:2020, 12.7.4.1).
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::LimitExceeded`] for nesting past the depth limit; as [`Self::add_widget`].
+    /// [`ErrorCode::LimitExceeded`] for nesting past the depth limit or out of work; as [`Self::add_widget`].
     fn descend(
         &mut self,
         (objects, overlay): (Objects<'_>, &Overlay),
         mut names: Option<&mut Names<'_>>,
     ) -> Result<(), Fault> {
-        let (operation, known) = (objects.operation(), self.entries.len());
-        let (mut seen, mut charge) = (BTreeSet::new(), objects.memory());
+        let operation = objects.operation();
         let depth = usize::try_from(objects.depth_limit()).unwrap_or(usize::MAX);
         let mut next = 0;
         while let Some(inner) = self.inner.get_mut(next) {
@@ -809,22 +929,19 @@ impl Tree {
             } else {
                 Vec::new()
             };
+            let path = self.path(place);
+            spend(objects, u64::from(count(path.len())))?;
             for kid in &kids {
-                if let Object::Reference(id) = *kid {
-                    let walked = self.entries.get(..known).unwrap_or_default();
-                    if seen.contains(&id.number) || coded(walked, id.number).next().is_some() {
-                        spend(objects, 1)?;
-                        if let Some(found) = self.widgets.get_mut(index(place)) {
-                            found.marks |= REMADE;
-                        }
-                        continue;
+                let (id, read) = self.kid((objects, overlay), kid)?;
+                if id.number != 0 && path.binary_search(&id.number).is_ok() {
+                    spend(objects, 1)?;
+                    if let Some(found) = self.widgets.get_mut(index(place)) {
+                        found.marks |= REMADE;
                     }
-                    charge.take(mapped::<u32, ()>(1), operation)?;
-                    let _new: bool = seen.insert(id.number);
+                    continue;
                 }
-                let kid_under = (kid, level.saturating_add(1), under);
-                let _kid: Object =
-                    self.add_widget((objects, overlay), kid_under, names.as_deref_mut())?;
+                let kid_under = ((id, &read), level.saturating_add(1), under);
+                self.add_widget((objects, overlay), kid_under, names.as_deref_mut())?;
             }
             if fixed || kids.len() > MANY {
                 node.set(b"Kids", None);
@@ -838,6 +955,8 @@ impl Tree {
             next = next.saturating_add(1);
         }
         self.entries.sort_unstable();
+        self.aliases.sort_unstable_by_key(|entry| entry.0.number);
+        self.aliases.dedup();
         Ok(())
     }
 
@@ -930,6 +1049,41 @@ impl Tree {
         self.marks(place) & mark != 0
     }
 
+    /// The object that `kid`, of the document of `objects` and `overlay`, ends at, number 0 for none,
+    /// and its dictionary (ISO 32000-2:2020, 7.3.10).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::BudgetExceeded`] past the memory budget; what cannot be read, unless left out.
+    fn kid(
+        &mut self,
+        (objects, overlay): (Objects<'_>, &Overlay),
+        kid: &Object,
+    ) -> Result<(ObjectId, Object), PdfError> {
+        let read = overlay.ended(objects, kid.clone());
+        let end = read.as_ref().ok().and_then(|found| found.1);
+        let node = self.given(objects, read.map(|found| found.0))?;
+        let Object::Reference(own) = *kid else {
+            return Ok((ObjectId::default(), node));
+        };
+        let id = end.unwrap_or(own);
+        if id != own {
+            self.held
+                .reserve(&mut self.aliases, 1, objects.operation())?;
+            self.aliases.push((own, id));
+        }
+        Ok((id, node))
+    }
+
+    /// The kid at `place`, where it is no object and has no kids.
+    fn loose(&self, place: u32) -> Option<&Object> {
+        let at = self.loose.partition_point(|entry| entry.0 < place);
+        self.loose
+            .get(at)
+            .filter(|entry| entry.0 == place)
+            .map(|entry| &entry.1)
+    }
+
     /// Marks the last node `mark`.
     fn mark(&mut self, mark: u16) {
         if let Some(node) = self.nodes.last_mut() {
@@ -995,6 +1149,21 @@ impl Tree {
         )
     }
 
+    /// The numbers of the widget at `place` and of what it is under, as many as its level, sorted.
+    fn path(&self, place: u32) -> Vec<u32> {
+        let (mut path, mut up, mut field) = (Vec::new(), place, TOP);
+        while let Some(widget) = self.widgets.get(index(up)) {
+            path.push(widget.id.number);
+            (up, field) = (widget.up, widget.field);
+        }
+        while let Some(node) = self.node(field) {
+            path.push(node.id.number);
+            field = node.parent;
+        }
+        path.sort_unstable();
+        path
+    }
+
     /// The places of the widgets that are kids of the node at `place`, or itself.
     fn range(&self, place: u32) -> Range<u32> {
         let first = |at: u32| self.node(at).map_or(self.direct, |node| node.first);
@@ -1016,12 +1185,14 @@ impl Tree {
     ) -> Result<Option<Self>, PdfError> {
         let operation = unbounded.operation();
         let mut tree = Self {
+            aliases: Vec::new(),
             allow_loss,
             direct: 0,
             entries: Vec::new(),
             form: Dictionary::new(),
             held: store.hold(0, operation)?,
             inner: Vec::new(),
+            loose: Vec::new(),
             many: Vec::new(),
             needed: false,
             nodes: Vec::new(),
@@ -1039,6 +1210,7 @@ impl Tree {
             tree.entries.sort_unstable();
             tree.direct = count(tree.widgets.len());
             tree.descend((objects, overlay), names)?;
+            tree.void();
             for key in [b"DA".as_slice(), b"DR", b"Q"] {
                 if let Some(value) = form.get(key) {
                     tree.held.take(value.held(), operation)?;
@@ -1103,6 +1275,30 @@ impl Tree {
         Ok(false)
     }
 
+    /// Marks each node and widget of an object marked [`VOID`] so, as one not under a signature field
+    /// is not (ISO 32000-2:2020, 7.3.7).
+    fn void(&mut self) {
+        let (nodes, widgets) = (&mut self.nodes, &mut self.widgets);
+        for same in self.entries.chunk_by(|before, after| before.0 == after.0) {
+            let mut void = 0;
+            for mark in [false, true] {
+                for &(_, code) in same {
+                    let marks = if code & WIDGET == 0 {
+                        nodes.get_mut(index(code)).map(|found| &mut found.marks)
+                    } else {
+                        widgets
+                            .get_mut(index(code & !WIDGET))
+                            .map(|found| &mut found.marks)
+                    };
+                    if let Some(found) = marks {
+                        void |= *found & VOID;
+                        *found |= if mark { void } else { 0 };
+                    }
+                }
+            }
+        }
+    }
+
     /// The place of the widget that `code`, of an entry, is.
     fn widget(&self, code: u32) -> Option<u32> {
         self.node(code).map_or(Some(code & !WIDGET), |node| {
@@ -1137,6 +1333,15 @@ fn coded(entries: &[(u32, u32)], key: u32) -> impl Iterator<Item = u32> + '_ {
 /// `length` as a count or place.
 fn count(length: usize) -> u32 {
     u32::try_from(length).unwrap_or(u32::MAX)
+}
+
+/// The object at the end of `id` in `aliases`; `id` where not in them.
+fn end(aliases: &Aliases, id: ObjectId) -> ObjectId {
+    let at = aliases.partition_point(|entry| entry.0.number < id.number);
+    aliases
+        .get(at)
+        .filter(|entry| entry.0 == id)
+        .map_or(id, |entry| entry.1)
 }
 
 /// `place` as an index.
@@ -1185,10 +1390,7 @@ fn placed(
 /// # Errors
 ///
 /// `read`'s where the source fails, memory or work runs out or the document changed.
-fn readable(
-    objects: Objects<'_>,
-    read: Result<Object, PdfError>,
-) -> Result<Option<Object>, PdfError> {
+fn readable<T>(objects: Objects<'_>, read: Result<T, PdfError>) -> Result<Option<T>, PdfError> {
     match read {
         Err(error)
             if matches!(

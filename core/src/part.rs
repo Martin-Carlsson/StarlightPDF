@@ -349,6 +349,9 @@ pub(crate) trait Links {
     /// Whether object `number` is a page of the document.
     fn is_page(&self, number: u32) -> bool;
 
+    /// The widget that object `id`, a kid of a form field, is a reference to; else `id`.
+    fn led(&self, id: ObjectId) -> ObjectId;
+
     /// Whether object `number` is a page or page tree node of the document not kept.
     fn outside(&self, number: u32) -> bool;
 
@@ -1374,6 +1377,10 @@ impl Links for Part {
         self.pages.page(number).is_some()
     }
 
+    fn led(&self, id: ObjectId) -> ObjectId {
+        self.form.as_deref().map_or(id, |form| form.led(id))
+    }
+
     fn outside(&self, number: u32) -> bool {
         self.pages.tag(number) != 0 && self.position(number).is_none()
     }
@@ -1717,7 +1724,7 @@ pub(crate) fn carried(
 }
 
 /// `object` without references to pages, page tree nodes, form fields and widgets not kept, nor an
-/// `IRT` or `Popup` to their annotations.
+/// `IRT` or `Popup` to their annotations; one to a reference to a widget is one to the widget.
 ///
 /// A `GoTo` action to a page outside it is its next action, or null without one
 /// (ISO 32000-2:2020, 12.5.6.2, 12.6.2, 12.6.4.2).
@@ -1731,7 +1738,14 @@ pub(crate) fn clean(
     object: Object,
 ) -> Result<Object, PdfError> {
     Ok(match object {
-        Object::Reference(id) if links.outside(id.number) || links.gone(id.number) => Object::Null,
+        Object::Reference(given) => {
+            let id = links.led(given);
+            if links.outside(id.number) || links.gone(id.number) {
+                Object::Null
+            } else {
+                Object::Reference(id)
+            }
+        }
         Object::Array(items) => Object::Array(
             items
                 .into_iter()
@@ -1754,7 +1768,6 @@ pub(crate) fn clean(
         | Object::Name(_)
         | Object::Null
         | Object::Real(_)
-        | Object::Reference(_)
         | Object::String(_)) => other,
     })
 }
