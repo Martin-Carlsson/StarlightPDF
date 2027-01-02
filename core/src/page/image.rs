@@ -9,9 +9,10 @@ use super::Page;
 use super::append::{Resource, Stamp, append, opacity};
 use super::display::{Affine, SCALE, decimal, fixed};
 use crate::drawing::{BlendMode, DrawImageOptions};
+use crate::images::ImageFormat;
 use crate::input::Source;
 use crate::objects::ObjectId;
-use crate::overlay::{Data, Dictionary, Object, Overlay, Produce};
+use crate::overlay::{Data, Dictionary, Object, Overlay, Produce, Reading};
 use crate::pull::Pull;
 use crate::raster::{self, Fax, Filter, Image, Profile};
 use crate::store::Objects;
@@ -161,7 +162,10 @@ impl Picture {
                 .transpose()
         };
         let size = (length(options.width)?, length(options.height)?);
-        if options.frame != 0 && !raster::several(source)? {
+        let other = options
+            .format
+            .is_some_and(|format| format != ImageFormat::Tiff);
+        if options.frame != 0 && (other || !raster::several(source)?) {
             return Err(invalid());
         }
         let shown = opacity(options.opacity, operation)?;
@@ -217,7 +221,7 @@ fn by_samples(image: &Image, [xu, yu, xv, yv, x0, y0]: Affine) -> Option<Affine>
 ///
 /// # Errors
 ///
-/// [`ErrorCode::InvalidArgument`] for a corner not finite or out of range, else as [`Picture::read`] and [`Picture::append`].
+/// [`ErrorCode::InvalidArgument`] for a corner not finite or out of range, [`ErrorCode::StaleHandle`] for an image of strips once the document changed, else as [`Picture::read`] and [`Picture::append`].
 pub(super) fn draw(
     page: &Page,
     source: &Source,
@@ -226,7 +230,15 @@ pub(super) fn draw(
     let [Some(left), Some(top)] = [options.x, options.y].map(fixed) else {
         return Err(PdfError::new(ErrorCode::InvalidArgument, DRAW));
     };
-    Picture::read(page.store.objects(DRAW), source, options)?.append(page, [left, top], None)
+    let picture = Picture::read(page.store.objects(DRAW), source, options)?;
+    if picture.image.strips() == 1 {
+        return picture.append(page, [left, top], None);
+    }
+    // Strips are paid for one by one: a failure drops the stage, which gives all back.
+    let reading = Reading::new(&page.overlay);
+    let stage = Arc::new(reading.stage(&page.store, DRAW)?);
+    picture.append(&Page::new(page.id, &page.store, &stage), [left, top], None)?;
+    reading.merge(&stage, DRAW)
 }
 
 /// The entry `key` of a dictionary.

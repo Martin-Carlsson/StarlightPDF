@@ -11,8 +11,8 @@ draw_image	tests/corpus/images/frames-tiled.tif	read=size	3 2
 draw_image	tests/corpus/images/frames-tiled.tif	frame=1	read=size	Unsupported
 # The loop after the second frame comes before a frame past the last
 draw_image	tests/corpus/images/loop-back.tif	frame=9	read=size	Malformed
-# Other files hold one frame, whatever format= says; a TIFF read as a JPEG is none (ITU-T T.81, B.2.1)
+# Other files hold one frame, whatever format= says, as does a TIFF read as another format
 draw_image	tests/corpus/images/baseline-rgb.jpg	frame=1	read=size	InvalidArgument
 draw_image	tests/corpus/images/c2-b8.png	format=Tiff	frame=1	read=size	InvalidArgument
 draw_image	tests/corpus/images/frames.tif	format=Tiff	frame=1	read=size	8 4
-draw_image	tests/corpus/images/frames.tif	format=Jpeg	frame=1	read=size	Malformed
+draw_image	tests/corpus/images/frames.tif	format=Jpeg	frame=1	read=size	InvalidArgument
