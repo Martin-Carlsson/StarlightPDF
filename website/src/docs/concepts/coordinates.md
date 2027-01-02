@@ -98,6 +98,7 @@ These use displayed coordinates:
 - `x`, `y`, `width` and the sizes of [`Page.draw_text`](/docs/features/drawing).
 - `x`, `y`, `width`, `height` and `font_size` of [`Page.edit_text`](/docs/features/text).
 - `margin`, `width`, `height` and `font_size` of [`Document.stamp`](/docs/features/drawing).
+- [`Size`](/docs/reference/types#size) from [`Page.size`](/docs/features/pages).
 - The pixels of [`Page.render`](/docs/features/render).
 
 A displayed coordinate holds only for the rotation and crop box it was read under. Rotate the page 90 degrees and the "A" above reads at x 717.6, y 72; its boundary does not change.

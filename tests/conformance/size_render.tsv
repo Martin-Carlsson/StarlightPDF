@@ -1,0 +1,39 @@
+# operation	arguments	expected
+# render is described in render.tsv. At resolution= (default 72) the image has max(1, size x resolution / 72) pixels a side,
+#   rounded to nearest, halves up; the sizes are those size.tsv and size_flawed.tsv give (ISO 32000-2:2020, 7.7.3.3, 8.3.2.3,
+#   14.11.2).
+# 200 by 100: 277.8 by 138.9
+render_bytes	tests/corpus/pages/square.pdf	index=0	resolution=100	278x139 60,75=ff0000 200,75=ffffff
+# 7.7.3.3: 60 by 100, turned: 83.3 by 138.9
+render_bytes	tests/corpus/render/output-rotate-90.pdf	resolution=100	83x139 14,14=ff0000 70,14=00ff00
+# 7.7.3.3: UserUnit 2, 100 by 100: 138.9; UserUnit 3, 600 by 300: 416.7 by 208.3
+render_bytes	tests/corpus/render/output-user-unit.pdf	resolution=100	139x139 35,70=ff0000 110,70=ffffff
+render_bytes	tests/corpus/pages/size.pdf	index=9	resolution=50	417x208 0,0=ffffff
+# 14.11.2: clipped, 100 by 70: 138.9 by 97.2; clipped, turned and UserUnit 2, 100 by 160: 138.9 by 222.2
+render_bytes	tests/corpus/render/output-crop-clamped.pdf	resolution=100	139x97 14,83=ff0000 125,14=00ff00
+render_bytes	tests/corpus/pages/size.pdf	index=10	resolution=100	139x222 0,0=ffffff
+# 3 by 2: 1.5 by 1, then 2.5 by 1.7
+render_bytes	tests/corpus/render/output-blank.pdf	resolution=36	2x1 0,0=ffffff
+render_bytes	tests/corpus/render/output-blank.pdf	resolution=60	3x2 0,0=ffffff
+# 14400 by 1: 3600 by 0.25
+render_bytes	tests/corpus/render/output-thin.pdf	resolution=18	3600x1 3000,0=ffffff
+# 14.11.2: 0 by 0: a crop box outside on both axes, on x only, on y only, touching the right or bottom edge, of 0 by 0, flat and
+#   outside
+render_bytes	tests/corpus/pages/size.pdf	index=0	1x1 0,0=ffffff
+render_bytes	tests/corpus/pages/size.pdf	index=1	1x1 0,0=ffffff
+render_bytes	tests/corpus/pages/size.pdf	index=2	1x1 0,0=ffffff
+render_bytes	tests/corpus/pages/size.pdf	index=3	1x1 0,0=ffffff
+render_bytes	tests/corpus/pages/size.pdf	index=4	1x1 0,0=ffffff
+render_bytes	tests/corpus/pages/size.pdf	index=5	1x1 0,0=ffffff
+render_bytes	tests/corpus/pages/size.pdf	index=8	1x1 0,0=ffffff
+# 14.11.2: 0 by 100: flat inside and on the edge
+render_bytes	tests/corpus/pages/size.pdf	index=6	1x100 0,50=ffffff
+render_bytes	tests/corpus/pages/size.pdf	index=7	1x100 0,50=ffffff
+# 14.11.2: 0 by 100: a flat media box, a crop box starting on it
+render_bytes	tests/corpus/pages/size.pdf	index=12	resolution=72	1x100 0,50=ffffff
+# 7.7.3.3: no MediaBox; Rotate 45, then 90.0; UserUnit 0, then 10 to the 13
+render_bytes	tests/corpus/pages/media-box-missing.pdf	612x792 0,0=ffffff
+render_bytes	tests/corpus/pages/nested-tree.pdf	index=4	300x350 0,0=ffffff
+render_bytes	tests/corpus/pages/rotate-real.pdf	index=0	792x612 0,0=ffffff
+render_bytes	tests/corpus/pages/size.pdf	index=11	200x100 0,0=ffffff
+render_bytes	tests/corpus/pages/user-unit-huge.pdf	200x100 150,50=ffffff

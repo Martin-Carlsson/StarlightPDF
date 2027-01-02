@@ -72,6 +72,7 @@ fn read(document: &Document) {
             drop(page.boundary(&boundary));
         }
         drop(page.rotation());
+        drop(page.size());
         drop(page.id());
         if let Ok(annotations) = page.annotations() {
             for _ in 0..ANNOTATIONS {

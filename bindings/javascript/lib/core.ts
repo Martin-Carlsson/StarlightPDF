@@ -37,6 +37,7 @@ import type {
   SetAnnotationInfoOptions,
   SetBoundaryOptions,
   SignatureInfo,
+  Size,
   SplitOptions,
   StampOptions,
   TextSpan,
@@ -173,6 +174,7 @@ export interface Signatures {
   signatureInfo: [number, SignatureInfo];
   signatures: [number, number];
   sink: [undefined, number];
+  size: [number, Size];
   source: [Blob | Uint8Array, number];
   split: [{ document: number; options: SplitOptions }, number];
   stamp: [
@@ -510,6 +512,9 @@ const operations: { [K in Name]: (arg: Signatures[K][0]) => Signatures[K][1] } =
   },
   sink() {
     return hold(sinks, Sink.inMemory());
+  },
+  size(page) {
+    return get(pages, page).size();
   },
   source(input) {
     const size = BigInt(input instanceof Blob ? input.size : input.length);

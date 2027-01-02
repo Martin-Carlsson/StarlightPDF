@@ -574,6 +574,20 @@ impl Page {
         Err(PdfError::new(ErrorCode::NotImplemented, "Page::delete"))
     }
 
+    /// The page as displayed.
+    ///
+    /// # Errors
+    ///
+    /// As [`Page::user_space_matrix`].
+    fn displayed(&self, objects: Objects<'_>) -> Result<display::Display, PdfError> {
+        let numbered = |error: PdfError| error.in_object(self.id.number);
+        let dictionary = self.overlay.resolve(objects, self.id).map_err(numbered)?;
+        if !matches!(dictionary, Object::Dictionary(_)) {
+            return Err(numbered(objects.malformed()));
+        }
+        display::display(objects, &self.overlay, &dictionary).map_err(numbered)
+    }
+
     /// Draws a barcode or QR code.
     ///
     /// Not implemented: fails with [`ErrorCode::NotImplemented`].
@@ -973,6 +987,37 @@ impl Page {
         Err(PdfError::new(ErrorCode::NotImplemented, "Page::shapes"))
     }
 
+    /// The size as displayed, in points: the crop box clipped to the media box, turned by `Rotate`,
+    /// times `UserUnit` (ISO 32000-2:2020, 7.7.3.3, 14.11.2); 0 by 0 with the crop box wholly
+    /// outside. Unless strict, a missing `MediaBox` is US Letter, a wrong `Rotate` is as in
+    /// [`Page::rotation`] and a wrong `UserUnit` is 1, each with a warning.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`] also for a size out of range, [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
+    pub fn size(&self) -> Result<Size, PdfError> {
+        /// The operation.
+        const SIZE: &str = "Page::size";
+        self.overlay.ensure_open(SIZE)?;
+        let (_call, objects) = self.store.call(SIZE);
+        let shown = self.displayed(objects)?;
+        for message in shown.flaws() {
+            objects.deviation("7.7.3.3", message, Some(self.id.number), None)?;
+        }
+        let points = |side: i128| {
+            display::product(side, shown.unit)
+                .map(|units| display::decimal(units).parse().unwrap_or_default())
+                .ok_or_else(|| {
+                    PdfError::new(ErrorCode::LimitExceeded, SIZE).in_object(self.id.number)
+                })
+        };
+        let [width, height] = shown.visible;
+        Ok(Size {
+            height: points(height)?,
+            width: points(width)?,
+        })
+    }
+
     /// Places `other` over or under this page.
     ///
     /// Not implemented: fails with [`ErrorCode::NotImplemented`].
@@ -1070,13 +1115,8 @@ impl Page {
         const USER_SPACE_MATRIX: &str = "Page::user_space_matrix";
         self.overlay.ensure_open(USER_SPACE_MATRIX)?;
         let (_call, objects) = self.store.call(USER_SPACE_MATRIX);
-        let numbered = |error: PdfError| error.in_object(self.id.number);
-        let dictionary = self.overlay.resolve(objects, self.id).map_err(numbered)?;
-        if !matches!(dictionary, Object::Dictionary(_)) {
-            return Err(numbered(objects.malformed()));
-        }
-        let [m11, m12, m21, m22, dx, dy] = display::display(objects, &self.overlay, &dictionary)
-            .map_err(numbered)?
+        let [m11, m12, m21, m22, dx, dy] = self
+            .displayed(objects)?
             .matrix
             .map(|units| display::decimal(units).parse().unwrap_or_default());
         Ok(Matrix {
@@ -1185,6 +1225,16 @@ pub struct SetTransitionOptions {
     pub duration: Option<f64>,
     /// The effect.
     pub style: TransitionStyle,
+}
+
+/// A page's size in points.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct Size {
+    /// The height.
+    pub height: f64,
+    /// The width.
+    pub width: f64,
 }
 
 /// Where a lookup through the overlay stopped in a node (ISO 32000-2:2020, 7.7.3.2).
