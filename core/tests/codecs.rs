@@ -46,6 +46,9 @@ const QE: [u32; 47] = [
 /// The grey levels of the quarters of [`quarters_codestream`].
 const QUARTERS: [u8; 4] = [0x28, 0x80, 0xC8, 0xFF];
 
+/// A bitmap's rows, its black pixels true.
+type Bitmap = Vec<Vec<bool>>;
+
 /// The MQ encoder (ITU-T T.88, E.2); a context is its state and, in bit 7, its MPS.
 struct Encoder {
     /// The A register.
@@ -59,6 +62,29 @@ struct Encoder {
 }
 
 impl Encoder {
+    /// `bitmap` as a generic region of template 0, its adaptive pixels at their nominal places (6.2.5.3, 6.2.5.7).
+    fn bitmap(&mut self, contexts: &mut [u8], bitmap: &[Vec<bool>]) {
+        let pixel = |row: &[bool], x: usize| usize::from(row.get(x).copied().unwrap_or_default());
+        let [mut far, mut near] = [&[][..]; 2];
+        for row in bitmap {
+            // The pixels from x - 2 to x + 2 two rows up, x - 3 to x + 3 one row up and x - 4 to x - 1.
+            let mut above = pixel(far, 0).wrapping_shl(1) | pixel(far, 1);
+            let mut over = (0..3).fold(0, |found: usize, x| found.wrapping_shl(1) | pixel(near, x));
+            let mut before = 0_usize;
+            for (x, &black) in row.iter().enumerate() {
+                above = (above.wrapping_shl(1) | pixel(far, x.wrapping_add(2))) & 0x1F;
+                over = (over.wrapping_shl(1) | pixel(near, x.wrapping_add(3))) & 0x7F;
+                let pixels = above.wrapping_shl(11) | over.wrapping_shl(4) | before;
+                if let Some(context) = contexts.get_mut(pixels) {
+                    self.encode(context, black);
+                }
+                before = (before.wrapping_shl(1) | usize::from(black)) & 0xF;
+            }
+            far = near;
+            near = row;
+        }
+    }
+
     /// BYTEOUT (E.2.7).
     fn byte_out(&mut self) {
         let last = self.out.last().copied().unwrap_or_default();
@@ -146,15 +172,34 @@ impl Encoder {
         self.out.split_off(1)
     }
 
-    /// `value`, under 4, or OOB for none, with `contexts` (A.2).
-    fn integer(&mut self, contexts: &mut [u8; 512], value: Option<u8>) {
-        let number = value.unwrap_or_default();
+    /// `value`, or OOB for none, with `contexts` (A.2).
+    fn integer(&mut self, contexts: &mut [u8; 512], value: Option<i64>) {
+        let size = value.unwrap_or_default().unsigned_abs();
+        // Table A.1: the prefix and its length, the range's least value and the bits above it.
+        let (prefix, length, least, width) = match size {
+            0..4 => (0, 1, 0, 2),
+            4..20 => (0b10, 2, 4, 4),
+            20..84 => (0b110, 3, 20, 6),
+            84..340 => (0b1110, 4, 84, 8),
+            340..4436 => (0b1_1110, 5, 340, 12),
+            _ => (0b1_1111, 5, 4436, 32),
+        };
+        // S; OOB is a negative 0.
+        let sign = u64::from(value.is_none_or(i64::is_negative));
+        let code =
+            (sign.wrapping_shl(length) | prefix).wrapping_shl(width) | size.wrapping_sub(least);
         let mut previous = 1_usize;
-        for bit in [value.is_none(), false, number & 2 != 0, number & 1 != 0] {
+        for shift in (0..=length.wrapping_add(width)).rev() {
+            let bit = code.wrapping_shr(shift) & 1 != 0;
             if let Some(context) = contexts.get_mut(previous) {
                 self.encode(context, bit);
             }
-            previous = previous.wrapping_shl(1) | usize::from(bit);
+            let next = previous.wrapping_shl(1) | usize::from(bit);
+            previous = if previous < 256 {
+                next
+            } else {
+                next & 511 | 256
+            };
         }
     }
 
@@ -167,6 +212,28 @@ impl Encoder {
             out: vec![0],
         }
     }
+
+    /// The symbol ID `id` of 8 bits, with `contexts` (A.3).
+    fn symbol(&mut self, contexts: &mut [u8; 256], id: usize) {
+        let mut previous = 1_usize;
+        for shift in (0_u32..8).rev() {
+            let bit = id.wrapping_shr(shift) & 1;
+            if let Some(context) = contexts.get_mut(previous) {
+                self.encode(context, bit != 0);
+            }
+            previous = previous.wrapping_shl(1) | bit;
+        }
+    }
+}
+
+/// A symbol a text region places.
+struct Instance {
+    /// Its number in the dictionary.
+    symbol: usize,
+    /// The column of its left edge.
+    x: i64,
+    /// The row of its top edge.
+    y: i64,
 }
 
 /// What a test returns.
@@ -265,6 +332,11 @@ fn dct_lost_restart_keeps_later_intervals_in_place() -> Outcome {
         return Err(format!("with RST1 lost {lost:?}").into());
     }
     Ok(())
+}
+
+/// The length of `items`.
+fn extent<T>(items: &[T]) -> i64 {
+    i64::try_from(items.len()).unwrap_or_default()
 }
 
 /// A 16 x 2 CCITT image of `code` under `parameters`, opened under `strict`.
@@ -406,7 +478,12 @@ fn grey(frame: u8, [width, height]: [u8; 2], quant: &[u8], rest: &[Vec<u8>]) -> 
 
 /// A one-page PDF of 100 x 100 points that the image of `dictionary`'s entries and `data` fills.
 fn image_page(dictionary: &str, data: &[u8]) -> Vec<u8> {
-    let content = "100 0 0 100 0 0 cm /I Do";
+    image_page_of(["100", "100"], dictionary, data)
+}
+
+/// A one-page PDF of `width` x `height` points that the image of `dictionary`'s entries and `data` fills.
+fn image_page_of([width, height]: [&str; 2], dictionary: &str, data: &[u8]) -> Vec<u8> {
+    let content = format!("{width} 0 0 {height} 0 0 cm /I Do");
     let image = format!(
         "<< /Type /XObject /Subtype /Image {dictionary} /Length {} >>\nstream\n",
         data.len()
@@ -414,43 +491,24 @@ fn image_page(dictionary: &str, data: &[u8]) -> Vec<u8> {
     let objects: [Vec<u8>; 5] = [
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
-        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /XObject << /I 5 0 R >> >> \
-          /Contents 4 0 R >>"
-            .to_vec(),
-        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()).into_bytes(),
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width} {height}] \
+             /Resources << /XObject << /I 5 0 R >> >> /Contents 4 0 R >>"
+        )
+        .into_bytes(),
+        format!(
+            "<< /Length {} >>\nstream\n{content}\nendstream",
+            content.len()
+        )
+        .into_bytes(),
         [image.as_bytes(), data, b"\nendstream"].concat(),
     ];
     pdf::file("2.0", " \n", &objects)
 }
 
-/// The JBIG2 data of an 8 x 8 page, its pixels by default `default`, and `segments` (ITU-T T.88, 7.2, 7.4.8).
-///
-/// Each segment is a type, the numbers of those it refers to, at most 7, and data, of page 1; the page information is
-/// number 0.
+/// [`jbig2_of`] an 8 x 8 page.
 fn jbig2(default: u8, segments: &[(u8, &[u8], Vec<u8>)]) -> Vec<u8> {
-    // Width, height, two resolutions, flags (bit 2 the default) and striping.
-    let information = [
-        &[0, 0, 0, 8, 0, 0, 0, 8][..],
-        &[0; 8],
-        &[default.wrapping_shl(2), 0, 0],
-    ]
-    .concat();
-    let page: (u8, &[u8], Vec<u8>) = (48, &[], information);
-    let mut bytes = Vec::new();
-    for (number, &(kind, referred, ref data)) in (0_u8..).zip(iter::once(&page).chain(segments)) {
-        let length = u32::try_from(data.len()).unwrap_or(u32::MAX);
-        let count = u8::try_from(referred.len())
-            .unwrap_or_default()
-            .wrapping_shl(5);
-        bytes.extend([0, 0, 0, number, kind, count]);
-        bytes.extend(referred);
-        bytes.push(1);
-        for shift in [24_u32, 16, 8, 0] {
-            bytes.push(u8::try_from(length.wrapping_shr(shift) & 0xFF).unwrap_or_default());
-        }
-        bytes.extend(data);
-    }
-    bytes
+    jbig2_of([8, 8], default, segments)
 }
 
 /// A text region may place far more instances than bytes (ITU-T T.88, 6.4.5, 7.4.3): arithmetic coded, repeats take
@@ -615,6 +673,100 @@ fn jbig2_exported_symbols_fit_a_tight_limit() -> Outcome {
     Ok(())
 }
 
+/// The JBIG2 data of a page of `size`, its pixels by default `default`, and `segments` (ITU-T T.88, 7.2, 7.4.8).
+///
+/// Each segment is a type, the numbers of those it refers to, at most 7, and data, of page 1; the page information is
+/// number 0.
+fn jbig2_of(size: [u32; 2], default: u8, segments: &[(u8, &[u8], Vec<u8>)]) -> Vec<u8> {
+    // Width, height, two resolutions, flags (bit 2 the default) and striping.
+    let information = [
+        size.map(word).as_flattened(),
+        &[0; 8],
+        &[default.wrapping_shl(2), 0, 0],
+    ]
+    .concat();
+    let page: (u8, &[u8], Vec<u8>) = (48, &[], information);
+    let mut bytes = Vec::new();
+    for (number, &(kind, referred, ref data)) in (0_u8..).zip(iter::once(&page).chain(segments)) {
+        let length = u32::try_from(data.len()).unwrap_or(u32::MAX);
+        let count = u8::try_from(referred.len())
+            .unwrap_or_default()
+            .wrapping_shl(5);
+        bytes.extend([0, 0, 0, number, kind, count]);
+        bytes.extend(referred);
+        bytes.push(1);
+        bytes.extend(word(length));
+        bytes.extend(data);
+    }
+    bytes
+}
+
+/// Each symbol of a text region costs its own size, not the dictionary's largest: a scan renders with every symbol
+/// where its text region places it (ITU-T T.88, 6.4.5), at 72 and 300 dpi.
+///
+/// 2,700 instances of 200 small symbols; the dictionary's one of 1700 x 1100 is not placed. Black pixels are the mask's
+/// 0 samples, which it paints (ISO 32000-2:2020, 7.4.7, 8.9.6.2).
+///
+/// # Errors
+///
+/// If a call fails or a pixel is not as placed.
+#[test]
+fn jbig2_scan_with_one_large_symbol_renders() -> Outcome {
+    let symbols = scan_symbols();
+    let mut instances = Vec::new();
+    for (number, symbol) in (0_i64..2700).zip((0..200).cycle().step_by(7)) {
+        let [row, column] = [number.div_euclid(45), number.rem_euclid(45)];
+        instances.push(Instance {
+            symbol,
+            x: column
+                .wrapping_mul(54)
+                .wrapping_add(row.wrapping_mul(7).wrapping_add(column).rem_euclid(10))
+                .wrapping_add(25),
+            y: row.wrapping_mul(56).wrapping_add(80),
+        });
+    }
+    let file = scan_page(&symbols, &instances);
+    let mut options = RenderOptions::default();
+    options.resolution = Some(72);
+    let screen = rendered_with(file.clone(), &options, None)?;
+    options.resolution = Some(300);
+    let print = rendered_with(file, &options, None)?;
+
+    let mut page = scan_rules();
+    for instance in &instances {
+        let [left, top] = [usize::try_from(instance.x)?, usize::try_from(instance.y)?];
+        let symbol = symbols.get(instance.symbol).ok_or("no such symbol")?;
+        for (row, line) in page.iter_mut().skip(top).zip(symbol) {
+            for (pixel, black) in row.iter_mut().skip(left).zip(line) {
+                *pixel |= black;
+            }
+        }
+        // The first pixels at 72 dpi, 25 / 6 wide, over a pixel within the symbol's solid top and right of it.
+        let right = left.saturating_add(symbol.first().map_or(0, Vec::len));
+        let [inside, outside, y] =
+            [left, right, top].map(|edge| edge.saturating_add(1).saturating_mul(6).div_ceil(25));
+        let found = levels(&screen, y, [inside, outside]);
+        if found != [Some(0), Some(0xFF)] {
+            return Err(format!("72 dpi, symbol at {left}, {top}: {found:?}").into());
+        }
+    }
+    if [print.width, print.height] != [2480, 3508] {
+        return Err(format!("300 dpi: {} x {}", print.width, print.height).into());
+    }
+    for (y, row) in page.iter().enumerate() {
+        let found = levels(&print, y, 0..2480);
+        let wanted = row.iter().map(|black| Some(if *black { 0 } else { 0xFF }));
+        if let Some(x) = found
+            .into_iter()
+            .zip(wanted)
+            .position(|(have, want)| have != want)
+        {
+            return Err(format!("300 dpi: pixel {x}, {y}").into());
+        }
+    }
+    Ok(())
+}
+
 /// Patterns of a pattern dictionary hold only what they take (ITU-T T.88, 6.7.5, 7.4.4).
 ///
 /// 2047 of 32 x 32, MMR coded, fit a decoded limit of 4 MB, and the 8 x 8 page stays black, its pixels' default.
@@ -632,6 +784,29 @@ fn jbig2_small_patterns_fit_a_tight_limit() -> Outcome {
     let found = levels(&image, 50, [50]);
     if found != [Some(0)] {
         return Err(format!("page {found:?}").into());
+    }
+    Ok(())
+}
+
+/// A text region of more symbol pixels than an image may cost is refused (ITU-T T.88, 6.4.5): 20,000 instances, each
+/// of 1700 x 1100.
+///
+/// # Errors
+///
+/// If opening fails or rendering does not fail `LimitExceeded`.
+#[test]
+fn jbig2_text_region_of_large_symbols_is_refused() -> Outcome {
+    let mut instances = Vec::new();
+    for number in 0_i64..20_000 {
+        instances.push(Instance {
+            symbol: 200,
+            x: number.rem_euclid(100).wrapping_mul(7),
+            y: number.div_euclid(100).wrapping_mul(12),
+        });
+    }
+    let found = refused(scan_page(&scan_symbols(), &instances))?;
+    if found != Some(ErrorCode::LimitExceeded) {
+        return Err(format!("code {found:?}").into());
     }
     Ok(())
 }
@@ -907,6 +1082,117 @@ fn scan(band: [u8; 2], approximation: u8, data: &[u8]) -> Vec<u8> {
     bytes
 }
 
+/// An A4 page that a scan fills: a 2480 x 3508 JBIG2 mask of [`scan_rules`] in a generic region, a dictionary of
+/// `symbols` and a text region of `instances`, those of a row together, left to right or not.
+///
+/// Arithmetic coded, template 0.
+fn scan_page(symbols: &[Bitmap], instances: &[Instance]) -> Vec<u8> {
+    // The adaptive pixels' nominal places (ITU-T T.88, 6.2.5.3).
+    let adaptive = [3, 0xFF, 0xFD, 0xFF, 2, 0xFE, 0xFE, 0xFE];
+    // The whole page, OR (7.4.1).
+    let whole = [[2480, 3508].map(word).as_flattened(), &[0; 9]].concat();
+
+    // 7.4.6.
+    let mut coder = Encoder::new();
+    coder.bitmap(&mut vec![0; 0x1_0000], &scan_rules());
+    let generic = [&*whole, &[0], &adaptive, &coder.finish()].concat();
+
+    // 7.4.2: no flags, the symbols exported and the new ones; then 6.5.5, a class for each height.
+    let count = word(u32::try_from(symbols.len()).unwrap_or_default());
+    coder = Encoder::new();
+    let mut pixels = vec![0; 0x1_0000];
+    let [mut heights, mut widths, mut exports] = [[0; 512]; 3];
+    let mut height = 0;
+    for class in symbols.chunk_by(|one, next| one.len() == next.len()) {
+        let tall = class.first().map_or(0, |symbol| extent(symbol));
+        coder.integer(&mut heights, Some(tall.wrapping_sub(height)));
+        height = tall;
+        let mut width = 0;
+        for symbol in class {
+            let wide = symbol.first().map_or(0, |row| extent(row));
+            coder.integer(&mut widths, Some(wide.wrapping_sub(width)));
+            width = wide;
+            coder.bitmap(&mut pixels, symbol);
+        }
+        coder.integer(&mut widths, None);
+    }
+    // None not exported, then all exported (6.5.10).
+    coder.integer(&mut exports, Some(0));
+    coder.integer(&mut exports, Some(extent(symbols)));
+    let dictionary = [&[0, 0][..], &adaptive, &count, &count, &coder.finish()].concat();
+
+    // 7.4.3: top left reference corner, OR, strips of 1; then 6.4.5, its first strip's T from 0.
+    coder = Encoder::new();
+    let [mut strips, mut firsts, mut steps] = [[0; 512]; 3];
+    let mut ids = [0; 256];
+    coder.integer(&mut strips, Some(0));
+    let [mut strip, mut first] = [0; 2];
+    for row in instances.chunk_by(|one, next| one.y == next.y) {
+        let mut last = None;
+        for instance in row {
+            if let Some(edge) = last {
+                coder.integer(&mut steps, Some(instance.x.wrapping_sub(edge)));
+            } else {
+                coder.integer(&mut strips, Some(instance.y.wrapping_sub(strip)));
+                coder.integer(&mut firsts, Some(instance.x.wrapping_sub(first)));
+                strip = instance.y;
+                first = instance.x;
+            }
+            coder.symbol(&mut ids, instance.symbol);
+            let line = symbols
+                .get(instance.symbol)
+                .and_then(|symbol| symbol.first());
+            let wide = line.map_or(0, |top| extent(top));
+            last = Some(instance.x.wrapping_add(wide).wrapping_sub(1));
+        }
+        coder.integer(&mut steps, None);
+    }
+    let placed = word(u32::try_from(instances.len()).unwrap_or_default());
+    let text = [&*whole, &[0, 0x10], &placed, &coder.finish()].concat();
+
+    image_page_of(
+        ["595.2", "841.92"],
+        "/Width 2480 /Height 3508 /ImageMask true /BitsPerComponent 1 /Filter /JBIG2Decode",
+        &jbig2_of(
+            [2480, 3508],
+            0,
+            &[(38, &[], generic), (0, &[], dictionary), (6, &[2], text)],
+        ),
+    )
+}
+
+/// A 2480 x 3508 page of a rule above its text and one below.
+fn scan_rules() -> Bitmap {
+    (0_u32..3508)
+        .map(|y| {
+            let ruled = matches!(y, 20..32 | 3440..3452);
+            (0_u32..2480)
+                .map(|x| ruled && (100..2380).contains(&x))
+                .collect()
+        })
+        .collect()
+}
+
+/// 200 symbols of 20 to 26 x 24, no two alike, and a black one of 1700 x 1100.
+///
+/// The top half of a small one is solid; below, its number in binary is two rows of four cells of 5 x 6.
+fn scan_symbols() -> Vec<Bitmap> {
+    let mut symbols = Vec::new();
+    for number in 0_usize..200 {
+        let width = number.rem_euclid(7).saturating_add(20);
+        let mut symbol = vec![vec![true; width]; 12];
+        for half in [number.wrapping_shr(4), number] {
+            let cells = [8, 4, 2, 1].map(|bit| [half & bit != 0; 5]);
+            let mut row = cells.as_flattened().to_vec();
+            row.resize(width, false);
+            symbol.extend(vec![row; 6]);
+        }
+        symbols.push(symbol);
+    }
+    symbols.push(vec![vec![true; 1700]; 1100]);
+    symbols
+}
+
 /// A marker segment of under 254 bytes: `FF`, the marker, the length and the body (ITU-T T.81, B.1.1.4).
 fn segment(marker: u8, body: &[u8]) -> Vec<u8> {
     let length = u8::try_from(body.len().saturating_add(2)).unwrap_or(u8::MAX);
@@ -922,4 +1208,9 @@ fn table(kind: u8, counts: &[u8], symbols: &[u8]) -> Vec<u8> {
     body.resize(17, 0);
     body.extend(symbols);
     segment(0xC4, &body)
+}
+
+/// `value` in 4 bytes, the high one first.
+fn word(value: u32) -> [u8; 4] {
+    [24, 16, 8, 0].map(|shift| u8::try_from(value.wrapping_shr(shift) & 0xFF).unwrap_or_default())
 }

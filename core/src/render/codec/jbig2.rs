@@ -1,8 +1,8 @@
 //! `JBIG2Decode` through hayro-jbig2, behind a guard (ISO 32000-2:2020, 7.4.7; ITU-T T.88).
 //!
 //! The decoder's memory limit misses some of what it holds and nothing limits its work, so its
-//! segments are walked first as it walks them: the headers bound all but symbol dictionaries,
-//! which are scanned.
+//! segments are walked first as it walks them: the headers bound all but symbol dictionaries and
+//! text regions, which are scanned.
 
 use alloc::collections::BTreeMap;
 use hayro_jbig2::{DecodeError, DecodeSettings, Globals, Page};
@@ -27,7 +27,7 @@ const SEGMENT: u64 = 512;
 /// The most segments, the globals' included.
 const SEGMENTS: usize = 0x1_0000;
 
-/// The most work of one image, of about 2.5 ns a unit: a 1200 dpi A4 page still fits.
+/// The most work of one image, of at most about 4 ns a unit: a 1200 dpi A4 page still fits.
 const WORK: u64 = 0x2000_0000;
 
 /// The code tables and symbol dictionaries of one part, by segment number.
@@ -101,12 +101,45 @@ fn body<'data>(meter: &Meter<'_, '_>, segment: &Segment<'data>) -> Result<&'data
 /// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
 /// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) by the progress callback or
 /// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, as
-/// [`guard`].
+/// [`guard`], [`decoded`], [`Meter::settle`] and [`Job::warn`].
 pub(crate) fn decode(job: &Job<'_>, data: &[u8], globals: Option<&[u8]>) -> Result<Held, PdfError> {
     let shared = globals.filter(|part| !part.is_empty());
-    if guard(job, data, shared)? {
+    let mut meter = Meter::new(job, codec::most(job), WORK);
+    let guarded = guard(&mut meter, job, data, shared);
+    let cut = matches!(guarded, Ok(true));
+    let found = guarded.and_then(|_cut| {
+        if cut && job.objects.strict() {
+            Err(job.objects.malformed())
+        } else {
+            decoded(job, data, shared)
+        }
+    });
+    if found.as_ref().is_err_and(|error| {
+        !matches!(
+            error.code(),
+            crate::ErrorCode::Cancelled | crate::ErrorCode::StaleHandle
+        )
+    }) {
+        meter.settle()?;
+    }
+    // Once settled: an image refused has no warning.
+    if cut {
         job.warn("7.4.7", "JBIG2 data damaged or short")?;
     }
+    found
+}
+
+/// [`decode`], once guarded.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for damaged data,
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the bytes or work,
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) by the progress callback or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, as
+/// [`codec::filled`].
+fn decoded(job: &Job<'_>, data: &[u8], shared: Option<&[u8]>) -> Result<Held, PdfError> {
     let settings = DecodeSettings {
         cancel: None,
         memory_limit: Some(usize::try_from(codec::most(job)).unwrap_or(usize::MAX)),
@@ -119,11 +152,11 @@ pub(crate) fn decode(job: &Job<'_>, data: &[u8], globals: Option<&[u8]>) -> Resu
             job.objects.malformed()
         }
     };
-    let decoded = shared
+    let common = shared
         .map(|part| Globals::new(part, &settings))
         .transpose()
         .map_err(failed)?;
-    let page = Page::new_embedded(data, decoded.as_ref(), &settings).map_err(failed)?;
+    let page = Page::new_embedded(data, common.as_ref(), &settings).map_err(failed)?;
     let (width, height) = (page.width(), page.height());
     let stride = width.div_ceil(8);
     let size = u64::from(stride).saturating_mul(u64::from(height));
@@ -181,20 +214,24 @@ fn default_pixels(flags: u8, adaptive: &[u8]) -> bool {
 /// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) by the progress callback or
 /// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, as
 /// [`walk`], [`region`] and [`symbols::dictionary`].
-fn guard(job: &Job<'_>, data: &[u8], globals: Option<&[u8]>) -> Result<bool, PdfError> {
-    let mut meter = Meter::new(job, codec::most(job), WORK);
+fn guard(
+    meter: &mut Meter<'_, '_>,
+    job: &Job<'_>,
+    data: &[u8],
+    globals: Option<&[u8]>,
+) -> Result<bool, PdfError> {
     meter.keep(BASE)?;
     let mut shared = Vec::new();
     let mut own = Vec::new();
     let mut cut = if let Some(part) = globals {
         codec::admitted(job, part)?;
-        walk(&mut meter, part, &mut shared, SEGMENTS)?
+        walk(meter, part, &mut shared, SEGMENTS)?
     } else {
         false
     };
     codec::admitted(job, data)?;
     let left = SEGMENTS.saturating_sub(shared.len());
-    cut |= walk(&mut meter, data, &mut own, left)?;
+    cut |= walk(meter, data, &mut own, left)?;
     let every = || shared.iter().chain(own.iter());
     let mut stripes = 0_u32;
     for segment in every().filter(|found| found.kind == 50 && found.body.len() == 4) {
@@ -207,8 +244,8 @@ fn guard(job: &Job<'_>, data: &[u8], globals: Option<&[u8]>) -> Result<bool, Pdf
     };
     for segment in every() {
         match segment.kind {
-            48 => paged(&mut meter, &mut largest, segment.body, stripes)?,
-            16 => patterned(&mut meter, &mut largest, segment.body)?,
+            48 => paged(meter, &mut largest, segment.body, stripes)?,
+            16 => patterned(meter, &mut largest, segment.body)?,
             _ => {}
         }
     }
@@ -219,14 +256,14 @@ fn guard(job: &Job<'_>, data: &[u8], globals: Option<&[u8]>) -> Result<bool, Pdf
             segment.kind,
             4 | 6 | 7 | 20 | 22 | 23 | 36 | 38 | 39 | 40 | 42 | 43
         ) {
-            passing = passing.max(region(&mut meter, &largest, segment)?);
+            passing = passing.max(region(meter, &largest, segment)?);
         }
     }
     meter.keep(passing)?;
     if every().any(|found| matches!(found.kind, 0 | 4 | 6 | 7 | 53)) {
         let standard = Standard::new().ok_or_else(|| meter.malformed())?;
-        let outer = scanned(&mut meter, &standard, &shared, None)?;
-        let _inner: Known = scanned(&mut meter, &standard, &own, Some(&outer))?;
+        let outer = scanned(meter, &standard, &shared, None)?;
+        let _inner: Known = scanned(meter, &standard, &own, Some(&outer))?;
     }
     Ok(cut)
 }
