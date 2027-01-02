@@ -103,6 +103,24 @@ rect = page.boundary(kind="Media")
 sys.stdout.write(f"{rect.x} {rect.y} {rect.width} {rect.height}\n")
 ```
 
+### Read the displayed size
+
+`size` is in points, after the crop box, the rotation and `UserUnit`. Use it to size a
+[render](/docs/features/render) before making it.
+
+```rust
+let displayed = page.size()?;
+writeln!(io::stdout(), "{} x {}", displayed.width, displayed.height)?; // 612 x 792
+```
+```ts
+const displayed = await page.size();
+console.log(`${displayed.width} x ${displayed.height}`); // 612 x 792
+```
+```python
+displayed = page.size
+sys.stdout.write(f"{displayed.width} x {displayed.height}\n")  # 612.0 x 792.0
+```
+
 ### Rotate
 
 `rotate_by` turns clockwise from the current rotation; `set_rotation` sets it.
@@ -316,6 +334,28 @@ def rotation(self) -> int
 
 A stored real multiple of 90 reads as that integer and any other value as 0, each with a warning; under `strict`,
 an error.
+
+### `Page.size`
+
+The size as displayed, in points: the crop box clipped to the media box, turned by the rotation, times `UserUnit`
+(ISO 32000-2:2020, 7.7.3.3, 14.11.2).
+
+```rust
+pub fn size(&self) -> Result<Size, PdfError>
+```
+```ts
+size(): Promise<Size>
+```
+```python
+@property
+def size(self) -> Size
+```
+
+Returns a [`Size`](/docs/reference/types#size), 0 by 0 when the crop box is wholly outside the media box.
+[`render`](/docs/features/render) at `resolution` gives `size` × `resolution` / 72 pixels a side, rounded to nearest,
+halves up, and at least 1. A page without a media box is US Letter (612 × 792), a wrong `Rotate` reads as in `rotation`
+and a `UserUnit` not above 0 counts as 1, each with a warning; under `strict`, an error. Fails with `LimitExceeded` for
+a size out of range.
 
 ### `Page.rotate_by`
 

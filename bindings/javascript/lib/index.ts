@@ -144,6 +144,7 @@ function unloaded<K extends Name>(name: K, arg: Signatures[K][0], why: string): 
     signatureInfo: "Signature.info",
     signatures: "Document.signatures",
     sink: "Sink.inMemory",
+    size: "Page.size",
     source: arg instanceof Blob ? "Source.fromBlob" : "Source.fromBytes",
     split: "Document.split",
     stamp: "Document.stamp",
@@ -489,6 +490,12 @@ export interface Rect {
   readonly width: number;
   readonly x: number;
   readonly y: number;
+}
+
+/** A page's size in points. */
+export interface Size {
+  readonly height: number;
+  readonly width: number;
 }
 
 /** An affine transform: x' = m11·x + m21·y + dx, y' = m12·x + m22·y + dy. */
@@ -1485,6 +1492,14 @@ export class Page {
   /** Sets the rotation clockwise to `degrees`: 0, 90, 180 or 270. */
   async setRotation(options: { readonly degrees: number }): Promise<void> {
     return call("setRotation", { options, page: handles.get(this) ?? 0 });
+  }
+
+  /**
+   * The size as displayed, in points: the crop box clipped to the media box, turned by the rotation, times `UserUnit`; 0
+   * by 0 with the crop box wholly outside.
+   */
+  async size(): Promise<Size> {
+    return call("size", handles.get(this) ?? 0);
   }
 
   /** The text spans as the page shows them now: in content order, or with `readingOrder` in reading order. */
