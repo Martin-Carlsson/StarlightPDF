@@ -5,7 +5,8 @@ ISO 32000-2:2020, 12.5.5, 12.7.3, 12.7.4, 12.7.5 and 12.7.9.
 Text appearances use SLBox, an embedded Type 1 font whose letters, digits and é are
 squares: each advances 1000 and fills 100 to 900 across and 0 to 800 up, in units of
 1/1000 em; its space is empty and it has no other glyph. Old appearances are green
-blocks; a button's on state is green, its off state red.
+blocks; a button's on state is green, its off state red. no-ap files hold fields
+without an appearance stream.
 """
 
 from pdf import flate, stream, write
@@ -25,12 +26,16 @@ SQUARE = b"\xef\xfa\x7c\x0d\x8b\x04\xf9\xb4\x06\xf9\xb4\x07\xfd\xb4\x06\x09\x0e"
 EMPTY = b"\x8b\xfa\x7c\x0d\x0e"
 # The form's default appearance: SLBox, 20 points, red.
 DA = "/DA (/Box 20 Tf 1 0 0 rg)"
+# A field's own: SLBox, 30 points, red and blue.
+RED, BLUE = "/DA (/Box 30 Tf 1 0 0 rg)", "/DA (/Box 30 Tf 0 0 1 rg)"
+# A widget's background, yellow (12.5.6.19).
+YELLOW = "/MK << /BG [1 1 0] >>"
 TX = "/FT /Tx"
 BTN = "/FT /Btn"
 CH = "/FT /Ch"
 # Field flags (12.7.4.1, 12.7.5).
 READ_ONLY, REQUIRED = 1, 2
-MULTILINE = 1 << 12
+MULTILINE, PASSWORD = 1 << 12, 1 << 13
 RADIO, PUSHBUTTON = 1 << 15, 1 << 16
 COMBO, EDIT, MULTI_SELECT = 1 << 17, 1 << 18, 1 << 21
 COMB, RICH_TEXT = 1 << 24, 1 << 25
@@ -149,14 +154,14 @@ def font(objects: Objects, name: str = "SLBox", glyph: bytes = SQUARE) -> int:
 
     Return its number.
     """
-    number, descriptor, file = objects.new(), objects.new(), objects.new()
+    number = objects.new()
+    return objects.put(number, direct_font(objects, name, glyph))
+
+
+def direct_font(objects: Objects, name: str = "SLBox", glyph: bytes = SQUARE) -> str:
+    """Add what font `name` refers to; return it, as `font` adds it (9.6.2)."""
+    descriptor, file = objects.new(), objects.new()
     widths = " ".join(["1000"] * (LAST - FIRST + 1))
-    objects.put(
-        number,
-        f"<< /Type /Font /Subtype /Type1 /BaseFont /{name} /FirstChar {FIRST} "
-        f"/LastChar {LAST} /Widths [{widths}] /Encoding /WinAnsiEncoding "
-        f"/FontDescriptor {descriptor} 0 R >>",
-    )
     objects.put(
         descriptor,
         f"<< /Type /FontDescriptor /FontName /{name} /Flags 32 /FontBBox [0 0 1000 "
@@ -164,12 +169,21 @@ def font(objects: Objects, name: str = "SLBox", glyph: bytes = SQUARE) -> int:
         f"/FontFile {file} 0 R >>",
     )
     objects.put(file, program(name, glyph))
-    return number
+    return (
+        f"<< /Type /Font /Subtype /Type1 /BaseFont /{name} /FirstChar {FIRST} "
+        f"/LastChar {LAST} /Widths [{widths}] /Encoding /WinAnsiEncoding "
+        f"/FontDescriptor {descriptor} 0 R >>"
+    )
+
+
+def fonts(objects: Objects, extra: str = "") -> str:
+    """Return a form's DR of SLBox as /Box, and `extra` fonts (12.7.3)."""
+    return f"/DR << /Font << /Box {font(objects)} 0 R{extra} >> >>"
 
 
 def resources(objects: Objects, extra: str = "") -> str:
-    """Return a form's DA and DR of SLBox as /Box, and `extra` fonts (12.7.3)."""
-    return f"{DA} /DR << /Font << /Box {font(objects)} 0 R{extra} >> >>"
+    """Return a form's DA and its DR as `fonts` gives it (12.7.3)."""
+    return f"{DA} {fonts(objects, extra)}"
 
 
 def painted(objects: Objects, data: str, width: int, height: int) -> int:
@@ -970,6 +984,285 @@ def calculated() -> bytes:
     )
 
 
+def no_ap_text() -> bytes:
+    """Return single-line text fields of value Z without AP, 200 by 400 (12.7.4.3).
+
+    Each 160 by 40 at x 20, its own DA SLBox at 30 points, red: Left, Centre and
+    Right (Q 0 to 2; Right's V in UTF-16BE) at y 340, 290 and 240; Framed, blue, Q 1,
+    of a yellow background and a green border 4 wide, at 190; Long, 100 wide, of 8 Z,
+    at 140; Streamed, its V a text stream, at 90.
+    """
+    objects = Objects()
+    doc = Form(objects, 1)
+    (page,) = doc.pages
+    entries = fonts(objects)
+    streamed = objects.add(stream("<< ", b"Z"))
+    framed = "/MK << /BG [1 1 0] /BC [0 1 0] >> /BS << /W 4 >>"
+    rest = [
+        ("Left", "20 340 180 380", f"{RED} /Q 0 /V (Z)"),
+        ("Centre", "20 290 180 330", f"{RED} /Q 1 /V (Z)"),
+        ("Right", "20 240 180 280", f"{RED} /Q 2 /V {utf16('Z')}"),
+        ("Framed", "20 190 180 230", f"{BLUE} /Q 1 /V (Z) {framed}"),
+        ("Long", "20 140 120 180", f"{RED} /V (ZZZZZZZZ)"),
+        ("Streamed", "20 90 180 130", f"{RED} /V {streamed} 0 R"),
+    ]
+    fields = [
+        doc.on(page, widget(rect, f"{TX} /T ({name}) {own}"))
+        for name, rect, own in rest
+    ]
+    return doc.finish(f"/Fields [{refs(fields)}] {entries}", [box(200, 400)])
+
+
+def no_ap_inherited() -> bytes:
+    """Return text fields without AP that inherit, 200 by 500 (12.7.4.1, 12.7.4.3).
+
+    The form's DA is SLBox at 30 points, red, its Q 2. Each is 160 wide at x 20, of
+    value Z: Form, with neither, 40 high at y 440; Family, its DA blue, its Q 1, whose
+    kids are Named, with nothing of its own, at 390, and Inner, Q 0, whose one widget
+    is at 340; Multi, multiline, Q 0, of value ZZZZ ZZZZ, 80 high at 250; Tall and
+    Short, blue at size 0, Q 1, 60 high at 180 and 24 high at 146; one without T or
+    Parent, blue, Q 0, 40 high at 90; Word, its V the name Z, red, Q 1, 40 high at 40.
+    """
+    objects = Objects()
+    doc = Form(objects, 1)
+    (page,) = doc.pages
+    entries = f"{RED} /Q 2 {fonts(objects)}"
+    plain = doc.on(page, widget("20 440 180 480", f"{TX} /T (Form) /V (Z)"))
+    family, inner = objects.new(), objects.new()
+    named = doc.on(page, widget("20 390 180 430", f"/Parent {family} 0 R /T (Named)"))
+    bare = doc.on(page, widget("20 340 180 380", f"/Parent {inner} 0 R"))
+    objects.put(inner, f"<< /Parent {family} 0 R /T (Inner) /Q 0 /Kids [{bare} 0 R] >>")
+    objects.put(
+        family,
+        f"<< {TX} /T (Family) /V (Z) {BLUE} /Q 1 /Kids [{refs([named, inner])}] >>",
+    )
+    multi = doc.on(
+        page,
+        widget(
+            "20 250 180 330", f"{TX} /T (Multi) /Ff {MULTILINE} /Q 0 /V (ZZZZ ZZZZ)"
+        ),
+    )
+    sized = [
+        doc.on(
+            page,
+            widget(rect, f"{TX} /T ({name}) /DA (/Box 0 Tf 0 0 1 rg) /Q 1 /V (Z)"),
+        )
+        for name, rect in (("Tall", "20 180 180 240"), ("Short", "20 146 180 170"))
+    ]
+    nameless = doc.on(page, widget("20 90 180 130", f"{TX} {BLUE} /Q 0 /V (Z)"))
+    word = doc.on(page, widget("20 40 180 80", f"{TX} /T (Word) {RED} /Q 1 /V /Z"))
+    fields = [plain, family, multi, *sized, nameless, word]
+    return doc.finish(f"/Fields [{refs(fields)}] {entries}", [box(200, 500)])
+
+
+def no_ap_choice() -> bytes:
+    """Return choice fields of a value without AP, 400 by 300, DA red at 20 (12.7.5.4).
+
+    Color, a dropdown of export values r and g shown as Red and Green, r chosen, 160
+    by 40 at 20 240; Edit, editable, of Red and Blue, its value Teal, at 20 190;
+    Fruits, a multi-select list of Apple, Banana and Cherry, the first and last
+    chosen, 160 by 80 at 20 80; Single, a list of the same from Banana on (TI),
+    Cherry chosen, on yellow, 160 by 60 at 20 10. Of a V that is a name: Word, a
+    dropdown of Red and Blue, Blue chosen, 160 by 40 at 220 240; Words, a list of the
+    fruits, Banana chosen, 160 by 80 at 220 80.
+    """
+    objects = Objects()
+    doc = Form(objects, 1)
+    (page,) = doc.pages
+    entries = resources(objects)
+    fruits = "/Opt [(Apple) (Banana) (Cherry)]"
+    rest = [
+        (
+            "Color",
+            "20 240 180 280",
+            f"/Ff {COMBO} /Opt [[(r) (Red)] [(g) (Green)]] /V (r)",
+        ),
+        ("Edit", "20 190 180 230", f"/Ff {COMBO | EDIT} /Opt [(Red) (Blue)] /V (Teal)"),
+        (
+            "Fruits",
+            "20 80 180 160",
+            f"/Ff {MULTI_SELECT} {fruits} /V [(Apple) (Cherry)]",
+        ),
+        ("Single", "20 10 180 70", f"{fruits} /TI 1 /V (Cherry) {YELLOW}"),
+        ("Word", "220 240 380 280", f"/Ff {COMBO} /Opt [(Red) (Blue)] /V /Blue"),
+        ("Words", "220 80 380 160", f"{fruits} /V /Banana"),
+    ]
+    fields = [
+        doc.on(page, widget(rect, f"{CH} /T ({name}) {own}"))
+        for name, rect, own in rest
+    ]
+    return doc.finish(f"/Fields [{refs(fields)}] {entries}", [box(400, 300)])
+
+
+def no_ap_missing_font() -> bytes:
+    """Return Gone, a text field without AP whose DA font DR lacks (12.7.4.3).
+
+    Its value is I, centred, red at 100 points, 160 by 120 at 20 40 of 200 by 200.
+    """
+    objects = Objects()
+    doc = Form(objects, 1)
+    (page,) = doc.pages
+    gone = doc.on(
+        page,
+        widget(
+            "20 40 180 160", f"{TX} /T (Gone) /DA (/Gone 100 Tf 1 0 0 rg) /Q 1 /V (I)"
+        ),
+    )
+    return doc.finish(f"/Fields [{gone} 0 R] {fonts(objects)}", [box(200, 200)])
+
+
+def no_ap_undrawable() -> bytes:
+    """Return fields of a value that cannot be drawn, without AP, 200 by 300 (12.7.5).
+
+    Each has a yellow background; the form has no DA. Text fields of value Z, 160 by
+    40 at x 20: Comb, of MaxLen 4, at y 240; Rich, rich text, at 190; Plain, without
+    DA, at 140. Check, a checkbox of value Off, 40 square at 20 90; Size, radio
+    buttons, M on, two widgets 40 square at 20 40 and 100 40.
+    """
+    objects = Objects()
+    doc = Form(objects, 1)
+    (page,) = doc.pages
+    entries = fonts(objects)
+    rest = [
+        ("Comb", 240, f"{RED} /Ff {COMB} /MaxLen 4"),
+        ("Rich", 190, f"{RED} /Ff {RICH_TEXT} /RV (<body><p>Z</p></body>)"),
+        ("Plain", 140, ""),
+    ]
+    fields = [
+        doc.on(
+            page,
+            widget(f"20 {y} 180 {y + 40}", f"{TX} /T ({name}) /V (Z) {own} {YELLOW}"),
+        )
+        for name, y, own in rest
+    ]
+    check = doc.on(
+        page, widget("20 90 60 130", f"{BTN} /T (Check) /V /Off /AS /Off {YELLOW}")
+    )
+    size = objects.new()
+    kids = [
+        doc.on(
+            page,
+            widget(f"{x} 40 {x + 40} 80", f"/Parent {size} 0 R /AS /{on} {YELLOW}"),
+        )
+        for x, on in ((20, "M"), (100, "Off"))
+    ]
+    objects.put(size, f"<< {BTN} /Ff {RADIO} /T (Size) /V /M /Kids [{refs(kids)}] >>")
+    fields += [check, size]
+    return doc.finish(f"/Fields [{refs(fields)}] {entries}", [box(200, 300)])
+
+
+def no_ap_unreadable() -> bytes:
+    """Return text fields of a value not to be shown, without AP, 200 square (12.7.5.3).
+
+    Each is 160 by 40 at x 20, DA red, on yellow: Secret, a password field of value Z,
+    at y 140; Coded, its V a text stream of a filter that does not exist, at 90;
+    Typed, its V an integer, at 40.
+    """
+    objects = Objects()
+    doc = Form(objects, 1)
+    (page,) = doc.pages
+    entries = fonts(objects)
+    coded = objects.add(stream("<< /Filter /NoSuchDecode ", b"Z"))
+    rest = [
+        ("Secret", 140, f"/Ff {PASSWORD} /V (Z)"),
+        ("Coded", 90, f"/V {coded} 0 R"),
+        ("Typed", 40, "/V 5"),
+    ]
+    fields = [
+        doc.on(
+            page,
+            widget(f"20 {y} 180 {y + 40}", f"{TX} /T ({name}) {RED} {own} {YELLOW}"),
+        )
+        for name, y, own in rest
+    ]
+    return doc.finish(f"/Fields [{refs(fields)}] {entries}", [box(200, 200)])
+
+
+def no_ap_xfa() -> bytes:
+    """Return Name, a text field of value Z without AP, in a form of XFA (12.7.9).
+
+    It is 160 by 40 at 20 30 of 200 by 100, on yellow.
+    """
+    objects = Objects()
+    doc = Form(objects, 1)
+    (page,) = doc.pages
+    xfa = objects.add(stream("<< ", XDP))
+    name = doc.on(page, widget("20 30 180 70", f"{TX} /T (Name) {RED} /V (Z) {YELLOW}"))
+    return doc.finish(
+        f"/Fields [{name} 0 R] {fonts(objects)} /XFA {xfa} 0 R", [box(200, 100)]
+    )
+
+
+def no_ap_as_today() -> bytes:
+    """Return text fields whose V is not drawn, 200 by 300 (12.5.3, 12.5.5, 12.7.5.3).
+
+    Each is 160 by 40 at x 20, DA red, on yellow: Shown, of value ZZZZ, its AP a green
+    block, at y 240; Stateless, of value Z, its AP an empty dictionary, at 190; Unset,
+    without V or AP, at 140; Empty, its V the empty string, at 90; Hidden, of value Z,
+    its flag Hidden set, at 40; Hollow, its V an empty text stream, 30 high at 5.
+    """
+    objects = Objects()
+    doc = Form(objects, 1)
+    (page,) = doc.pages
+    entries = fonts(objects)
+    old = block(objects, 160, 40)
+    rest = [
+        ("Shown", 240, f"/V (ZZZZ) {shows(old)}"),
+        ("Stateless", 190, "/V (Z) /AP << >>"),
+        ("Unset", 140, ""),
+        ("Empty", 90, "/V ()"),
+    ]
+    fields = [
+        doc.on(
+            page,
+            widget(f"20 {y} 180 {y + 40}", f"{TX} /T ({name}) {RED} {own} {YELLOW}"),
+        )
+        for name, y, own in rest
+    ]
+    hidden = (
+        "<< /Type /Annot /Subtype /Widget /Rect [20 40 180 80] /F 2 "
+        f"{TX} /T (Hidden) {RED} /V (Z) {YELLOW} >>"
+    )
+    fields.append(doc.on(page, hidden))
+    empty = objects.add(stream("<< ", b""))
+    hollow = f"{TX} /T (Hollow) {RED} /V {empty} 0 R {YELLOW}"
+    fields.append(doc.on(page, widget("20 5 180 35", hollow)))
+    return doc.finish(f"/Fields [{refs(fields)}] {entries}", [box(200, 300)])
+
+
+def no_ap_many(da: str, value: str) -> bytes:
+    """Return 500 text fields of `value` without AP, 500 by 500 (12.7.4.3).
+
+    Each is 20 by 25, of Q 1, 25 a row from the bottom left. The form's DA is `da`,
+    its DR's only font SLBox as /Box, given directly.
+    """
+    objects = Objects()
+    doc = Form(objects, 1)
+    (page,) = doc.pages
+    fields = []
+    for at in range(500):
+        x, y = at % 25 * 20, at // 25 * 25
+        own = f"{TX} /T (f{at}) /V ({value})"
+        fields.append(doc.on(page, widget(f"{x} {y} {x + 20} {y + 25}", own)))
+    entries = f"/DA ({da}) /Q 1 /DR << /Font << /Box {direct_font(objects)} >> >>"
+    return doc.finish(f"/Fields [{refs(fields)}] {entries}", [box(500, 500)])
+
+
+def no_ap_long_style() -> bytes:
+    """Return Long, a text field whose DA is 50,000 numbers, 200 by 200 (12.7.4.3).
+
+    Without AP, of value Z, 160 by 40 at 20 20, it is listed in Annots 6,000 times.
+    """
+    objects = Objects()
+    doc = Form(objects, 1)
+    (page,) = doc.pages
+    given = objects.add(f"({'1 ' * 50_000})")
+    own = f"{TX} /T (Long) /DA {given} 0 R /V (Z)"
+    field = doc.on(page, widget("20 20 180 60", own))
+    doc.annots[page] *= 6_000
+    return doc.finish(f"/Fields [{field} 0 R]", [box(200, 200)])
+
+
 def files() -> dict[str, bytes]:
     """Return each file by its path under tests/corpus."""
     return {
@@ -985,6 +1278,17 @@ def files() -> dict[str, bytes]:
         "forms/kinds.pdf": kinds(),
         "forms/loop.pdf": loop(),
         "forms/many-states.pdf": many_states(),
+        "forms/no-ap-as-today.pdf": no_ap_as_today(),
+        "forms/no-ap-choice.pdf": no_ap_choice(),
+        "forms/no-ap-inherited.pdf": no_ap_inherited(),
+        "forms/no-ap-long-style.pdf": no_ap_long_style(),
+        "forms/no-ap-many-direct.pdf": no_ap_many("/Box 20 Tf 1 0 0 rg", "Z"),
+        "forms/no-ap-many-missing.pdf": no_ap_many("/Gone 100 Tf 1 0 0 rg", "I"),
+        "forms/no-ap-missing-font.pdf": no_ap_missing_font(),
+        "forms/no-ap-text.pdf": no_ap_text(),
+        "forms/no-ap-undrawable.pdf": no_ap_undrawable(),
+        "forms/no-ap-unreadable.pdf": no_ap_unreadable(),
+        "forms/no-ap-xfa.pdf": no_ap_xfa(),
         "forms/odd-states.pdf": odd_states(),
         "forms/on-states.pdf": on_states(),
         "forms/shared-appearances.pdf": shared_appearances(),

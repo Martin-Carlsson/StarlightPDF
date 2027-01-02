@@ -122,6 +122,7 @@ suites!(
     page_tsv,
     protect_tsv,
     redact_tsv,
+    render_fields_tsv,
     render_tsv,
     replace_text_arguments_tsv,
     replace_text_failures_tsv,

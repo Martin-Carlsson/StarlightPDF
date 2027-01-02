@@ -4,17 +4,19 @@
 use alloc::rc::Rc;
 use alloc::sync::Arc;
 use core::cell::{Cell, RefCell};
+use core::slice;
 
 use crate::annotations::number;
 use crate::forms::Listed;
 use crate::limits::Charge;
 use crate::overlay::{Data, Object, Overlay, Reading};
 use crate::page::display::decimal;
-use crate::render::data::{self, Scope};
+use crate::render::data::{self, Category, Scope};
 use crate::render::fixed::{Fixed, quotient};
 use crate::render::geometry::{Area, Matrix};
+use crate::render::interpret::content::OPERAND_WORK;
 use crate::render::interpret::state::State;
-use crate::render::interpret::{Caches, Run};
+use crate::render::interpret::{Caches, Run, enter};
 use crate::render::job::{Job, Pace};
 use crate::render::plane::Planes;
 use crate::render::surface::Surface;
@@ -28,13 +30,16 @@ use crate::{ErrorCode, PdfError};
 /// Work of a character laid out or a code read.
 const CHARACTER_WORK: u64 = 16;
 
+/// The font a fallback face draws, and its name in [`fallback`].
+const FALLBACK: &[u8] = b"Helvetica";
+
 /// The fill of a list's selected lines.
 const HIGHLIGHT: &str = "0.6 0.75 0.85 rg";
 
 /// The size of a list's text where `DA` gives 0, and the largest wrapped text is fitted to.
 const LARGEST: i64 = 12;
 
-/// The operation errors name.
+/// The operation errors of [`appearances`] name.
 const OPERATION: &str = "Field::set_value";
 
 /// Space kept inside a widget's box, in points.
@@ -82,7 +87,7 @@ impl Face {
                     .map_err(|_absent| job.unsupported())?;
                 *self.codes.get(at).ok_or_else(|| job.unsupported())?
             };
-            charge.reserve(&mut found, 1, OPERATION)?;
+            charge.reserve(&mut found, 1, job.objects.operation())?;
             found.push(glyph);
         }
         Ok(found)
@@ -114,6 +119,19 @@ enum Operand {
     Number(Fixed),
 }
 
+/// The resources appearances are drawn with in a pass, so that each font given directly is loaded
+/// once; none until needed.
+#[derive(Default)]
+pub(crate) struct Scopes {
+    /// Those of [`fallback`].
+    fallback: Option<Rc<Scope>>,
+    /// Those of the form's `DR` `Font`.
+    fonts: Option<Rc<Scope>>,
+}
+
+/// What an appearance shows: text and whether it is multiline, or else a list.
+type Shown<'shown> = ((&'shown str, bool), Option<Listed<'shown>>);
+
 /// What a default appearance sets: its font's name and size and its colour operator.
 struct Style {
     /// The colour operator and its operands, written.
@@ -136,6 +154,50 @@ fn advance(job: &Job<'_>, glyphs: &[Glyph]) -> Result<Fixed, PdfError> {
         .fold(Fixed::default(), |sum, glyph| sum.plus(glyph.2)))
 }
 
+/// A normal appearance of `widget` alone, as [`appearances`] makes it but without `Resources`, in
+/// `run`, which reads and counts it and is left with them, kept in `scopes`.
+///
+/// And whether a fallback face stands in for a font `fonts` lacks (ISO 32000-2:2020, 12.7.4.3).
+///
+/// # Errors
+///
+/// As [`appearances`], but [`ErrorCode::Malformed`] and, where references do not end, [`ErrorCode::LimitExceeded`] for a damaged font; [`ErrorCode::Cancelled`] when cancelled.
+pub(crate) fn appearance(
+    run: &mut Run<'_, '_>,
+    scopes: &mut Scopes,
+    (given, fonts, quadding): (&[u8], &Object, i64),
+    widget: &Object,
+    shown: Shown<'_>,
+) -> Result<(Object, bool), PdfError> {
+    let job = run.job;
+    let mut style = parsed(job, given, OPERAND_WORK)?;
+    let lacking = matches!(*data::entry(job, fonts, &style.name)?.value(), Object::Null);
+    let kept = if lacking {
+        style.name = FALLBACK.to_vec();
+        &mut scopes.fallback
+    } else {
+        &mut scopes.fonts
+    };
+    let scope = if let Some(ref found) = *kept {
+        Rc::clone(found)
+    } else {
+        let listed = if lacking { fallback() } else { fonts.clone() };
+        let resources = Object::Dictionary(vec![(b"Font".to_vec(), listed)]);
+        let made = Rc::new(Scope::new(data::made(job, resources, None)?));
+        Rc::clone(kept.insert(made))
+    };
+    run.scope = Rc::clone(&scope);
+    let listed = data::listed(job, &scope, Category::Font)?;
+    let placed = (run.state.matrix, None);
+    let face = enter(run, placed, (None, 0), |inside| {
+        face(inside, listed.value(), &style.name)
+    })?;
+    let widgets = slice::from_ref(widget);
+    let mut made = drawn_all(job, widgets, (&face, &style, quadding), (None, shown))?;
+    let found = made.pop().ok_or_else(|| job.unsupported())?;
+    Ok((found, lacking))
+}
+
 /// A new normal appearance for each of `widgets`, showing `shown`: text, wrapped where multiline,
 /// else a list.
 ///
@@ -149,7 +211,7 @@ pub(crate) fn appearances(
     (store, overlay): (&Store, &Arc<Overlay>),
     (given, fonts, quadding): (&[u8], &Object, i64),
     widgets: &[Object],
-    shown: ((&str, bool), Option<Listed<'_>>),
+    shown: Shown<'_>,
 ) -> Result<Vec<Object>, PdfError> {
     let bounds = Bounds::default();
     let unbounded = store.objects(OPERATION);
@@ -173,7 +235,7 @@ pub(crate) fn appearances(
         usage: RenderUsage::Display,
         work: pace.work,
     };
-    let style = parsed(&job, given)?;
+    let style = parsed(&job, given, 1)?;
     let mut caches = Caches::default();
     let mut surface = Surface::new(&job, Area::default(), None)?;
     let mut run = Run {
@@ -195,25 +257,12 @@ pub(crate) fn appearances(
         }
     })?;
     let font = fonts.get(&style.name).unwrap_or(Object::Null);
-    let mut charge = objects.memory();
-    let (text, listed) = shown;
-    let encoded = if listed.is_none() {
-        face.encoded(&job, &mut charge, text)?
-    } else {
-        Vec::new()
-    };
-    let mut made = Vec::new();
-    charge.reserve(&mut made, widgets.len(), OPERATION)?;
-    for widget in widgets {
-        let drawing = (&face, &style, quadding);
-        let content = drawn(&job, widget, drawing, (&encoded, text.1, listed))?;
-        charge.take(
-            u64::try_from(content.0.len()).unwrap_or(u64::MAX),
-            OPERATION,
-        )?;
-        made.push(stream(content, &font, &style.name));
-    }
-    Ok(made)
+    drawn_all(
+        &job,
+        widgets,
+        (&face, &style, quadding),
+        (Some(&font), shown),
+    )
 }
 
 /// The colour operator `fill` (`g`, `rg`, `k`), else its stroking one, of the colour array
@@ -308,6 +357,37 @@ fn drawn(
     Ok((out, [width, height], turns))
 }
 
+/// The normal appearance of each of `widgets`, showing `shown` as [`drawn`] does, as [`stream`]
+/// makes it with `font`.
+///
+/// # Errors
+///
+/// As [`Face::encoded`] and [`drawn`].
+fn drawn_all(
+    job: &Job<'_>,
+    widgets: &[Object],
+    drawing: (&Face, &Style, i64),
+    (font, (text, listed)): (Option<&Object>, Shown<'_>),
+) -> Result<Vec<Object>, PdfError> {
+    let (operation, mut charge) = (job.objects.operation(), job.objects.memory());
+    let encoded = if listed.is_none() {
+        drawing.0.encoded(job, &mut charge, text)?
+    } else {
+        Vec::new()
+    };
+    let mut made = Vec::new();
+    charge.reserve(&mut made, widgets.len(), operation)?;
+    for widget in widgets {
+        let content = drawn(job, widget, drawing, (&encoded, text.1, listed))?;
+        charge.take(
+            u64::try_from(content.0.len()).unwrap_or(u64::MAX),
+            operation,
+        )?;
+        made.push(stream(content, font, &drawing.1.name));
+    }
+    Ok(made)
+}
+
 /// The font named `name` in `fonts` as text in it is laid out.
 ///
 /// Each character one of its 256 codes shows, as `ToUnicode` or its encoding gives it, with a
@@ -336,7 +416,7 @@ fn face(run: &mut Run<'_, '_>, fonts: &Object, name: &[u8]) -> Result<Face, PdfE
     let divisor = loaded.divisor();
     let mut charge = job.objects.memory();
     let mut codes = Vec::new();
-    charge.reserve(&mut codes, 256, OPERATION)?;
+    charge.reserve(&mut codes, 256, job.objects.operation())?;
     for byte in 0..=u8::MAX {
         job.spend(CHARACTER_WORK)?;
         let Some(code) = loaded.next(job, &[byte])? else {
@@ -367,6 +447,19 @@ fn face(run: &mut Run<'_, '_>, fonts: &Object, name: &[u8]) -> Result<Face, PdfE
         codes,
         extent: texts.extent(),
     })
+}
+
+/// Fonts of one named [`FALLBACK`] that a fallback face draws, in `WinAnsiEncoding`
+/// (ISO 32000-2:2020, 9.6.2.2, 9.6.5).
+fn fallback() -> Object {
+    let named = |key: &[u8], name: &[u8]| (key.to_vec(), Object::Name(name.to_vec()));
+    let font = Object::Dictionary(vec![
+        named(b"Type", b"Font"),
+        named(b"Subtype", b"Type1"),
+        named(b"BaseFont", FALLBACK),
+        named(b"Encoding", b"WinAnsiEncoding"),
+    ]);
+    Object::Dictionary(vec![(FALLBACK.to_vec(), font)])
 }
 
 /// The largest size from [`LARGEST`] down to [`SMALLEST`] at which `encoded`, wrapped to the
@@ -454,7 +547,7 @@ fn line(
     baseline: Fixed,
 ) -> Result<Line, PdfError> {
     let mut bytes = Vec::new();
-    charge.reserve(&mut bytes, codes.len(), OPERATION)?;
+    charge.reserve(&mut bytes, codes.len(), job.objects.operation())?;
     bytes.extend(codes.iter().map(|glyph| glyph.1));
     Ok((bytes, advance(job, codes)?, baseline))
 }
@@ -501,7 +594,7 @@ fn list_lines(
         }
         let codes = face.encoded(job, charge, (&option.1, false))?;
         let made = line(job, charge, &codes, line_top.minus(ascent.times(size)))?;
-        charge.reserve(&mut lines, 1, OPERATION)?;
+        charge.reserve(&mut lines, 1, job.objects.operation())?;
         lines.push(made);
         line_top = line_top.minus(size);
     }
@@ -518,20 +611,20 @@ fn magnitude(value: Fixed) -> Fixed {
 }
 
 /// The font, size and colour the default appearance `given` sets, its last `Tf` and colour
-/// operator; a malformed end ends it (ISO 32000-2:2020, 12.7.4.3).
+/// operator; a malformed end ends it; each token is `cost` work (ISO 32000-2:2020, 12.7.4.3).
 ///
 /// # Errors
 ///
 /// [`ErrorCode::Unsupported`] for no `Tf`, as [`Job::spend`].
-fn parsed(job: &Job<'_>, given: &[u8]) -> Result<Style, PdfError> {
-    let mut reader = Reader::new(Feeder::new(Box::new(given)), 0, OPERATION);
+fn parsed(job: &Job<'_>, given: &[u8], cost: u64) -> Result<Style, PdfError> {
+    let mut reader = Reader::new(Feeder::new(Box::new(given)), 0, job.objects.operation());
     reader.set_content();
     let (mut operands, mut font, mut colour) = (Vec::new(), None, String::new());
     while reader.skip_space().is_ok() {
         let Ok(Some(token)) = reader.next_token() else {
             break;
         };
-        job.spend(1)?;
+        job.spend(cost)?;
         match token {
             Token::Integer(found) => operands.push(Operand::Number(Fixed::from_i64(found))),
             Token::Real(found) => operands.push(Operand::Number(Fixed::from_f64(found))),
@@ -599,9 +692,13 @@ fn set_colour(word: &[u8], operands: &[Operand]) -> Option<String> {
     Some(made)
 }
 
-/// A form `XObject` of the content, size and quarter turns `drawn`, its font `font` named `name`
-/// (ISO 32000-2:2020, 8.10.2, 12.5.5).
-fn stream((content, size, turns): (String, [Fixed; 2], i64), font: &Object, name: &[u8]) -> Object {
+/// A form `XObject` of the content, size and quarter turns `drawn`, its font `font` named `name`;
+/// without `Resources` where there is none (ISO 32000-2:2020, 8.10.2, 12.5.5).
+fn stream(
+    (content, size, turns): (String, [Fixed; 2], i64),
+    font: Option<&Object>,
+    name: &[u8],
+) -> Object {
     let none = Object::Integer(0);
     let [width, height] = size.map(|side| number(units(side)));
     let mut entries = vec![
@@ -611,14 +708,16 @@ fn stream((content, size, turns): (String, [Fixed; 2], i64), font: &Object, name
             b"BBox".to_vec(),
             Object::Array(vec![none.clone(), none.clone(), width, height]),
         ),
-        (
+    ];
+    if let Some(given) = font {
+        entries.push((
             b"Resources".to_vec(),
             Object::Dictionary(vec![(
                 b"Font".to_vec(),
-                Object::Dictionary(vec![(name.to_vec(), font.clone())]),
+                Object::Dictionary(vec![(name.to_vec(), given.clone())]),
             )]),
-        ),
-    ];
+        ));
+    }
     let terms: Option<[i64; 4]> = match turns {
         1 => Some([0, 1, -1, 0]),
         2 => Some([-1, 0, 0, -1]),
@@ -683,7 +782,7 @@ fn text_lines(
         }
         let codes = encoded.get(from..to).unwrap_or_default();
         let made = line(job, charge, codes, baseline)?;
-        charge.reserve(&mut lines, 1, OPERATION)?;
+        charge.reserve(&mut lines, 1, job.objects.operation())?;
         lines.push(made);
         baseline = baseline.minus(size);
     }
@@ -723,13 +822,13 @@ fn wrapped(
         job.spend(CHARACTER_WORK)?;
         let next = at.saturating_add(1);
         if character == '\n' {
-            charge.reserve(&mut lines, 1, OPERATION)?;
+            charge.reserve(&mut lines, 1, job.objects.operation())?;
             lines.push((start, at));
             (start, at, width, space) = (next, next, Fixed::default(), None);
             continue;
         }
         if limit.is_some_and(|most| width.plus(across) > most) && at > start {
-            charge.reserve(&mut lines, 1, OPERATION)?;
+            charge.reserve(&mut lines, 1, job.objects.operation())?;
             if let Some((place, through)) = space.take() {
                 lines.push((start, place));
                 start = place.saturating_add(1);
@@ -746,7 +845,7 @@ fn wrapped(
         }
         at = next;
     }
-    charge.reserve(&mut lines, 1, OPERATION)?;
+    charge.reserve(&mut lines, 1, job.objects.operation())?;
     lines.push((start, glyphs.len()));
     Ok(lines)
 }
