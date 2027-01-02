@@ -70,6 +70,7 @@ FILES = {
     "logo.png": "images/c6-b8.png",
     "photo.jpg": "images/baseline-rgb.jpg",
     "photos.pdf": "optimize/images-resolution.pdf",
+    "scan.tif": "images/frames.tif",
     "signed.pdf": "save/signed.pdf",
     "with-bookmarks.pdf": "bookmarks/read.pdf",
 }

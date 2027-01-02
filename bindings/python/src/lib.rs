@@ -2246,7 +2246,7 @@ impl Page {
     ///
     /// # Errors
     ///
-    /// A `TypeError` for an unknown keyword or a value of the wrong type; a `ValueError` for an unknown name; else a `PdfError` from [`page::Page::draw_image`]: [`ErrorCode::NotImplemented`] for `mask`, [`ErrorCode::InvalidArgument`] for a size, place or opacity not valid, a `frame` other than 0 or an integer out of range, [`ErrorCode::BudgetExceeded`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
+    /// A `TypeError` for an unknown keyword or a value of the wrong type; a `ValueError` for an unknown name; else a `PdfError` from [`page::Page::draw_image`]: [`ErrorCode::NotImplemented`] for `mask`, [`ErrorCode::InvalidArgument`] for a size, place or opacity not valid, a `frame` past the last or an integer out of range, [`ErrorCode::BudgetExceeded`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     #[pyo3(signature = (image, mask = None, layer = None, **keywords))]
     fn draw_image(
         &self,

@@ -97,12 +97,12 @@ Design decisions are recorded in [`.architecture-decisions/`](.architecture-deci
   - 👨‍💻 Common raster: JPEG, PNG, GIF, BMP, TIFF
   - 💤 Modern raster: WebP, HEIC/HEIF, AVIF, JPEG XL, JPEG 2000
   - 💤 Vector: SVG, EPS, EMF, WMF
-  - 💤 Scanning and fax: JBIG2, CCITT Group 3 and 4, multi-page TIFF
+  - 👨‍💻 Scanning and fax: JBIG2, CCITT Group 3 and 4, multi-page TIFF
   - 💤 Camera RAW: DNG, CR2, CR3, NEF, ARW, ORF, RAF, RW2
   - 💤 Professional and print: PSD, OpenEXR, Radiance HDR, DPX
   - 💤 Medical: DICOM
   - 💤 Legacy and other: ICO, TGA, PCX, PNM (PBM, PGM, PPM), XBM, XPM, DDS, QOI
-- 👨‍💻 **Image handling:** EXIF orientation, ICC color profiles, HDR and 10-bit to standard conversion, multi-image files (HEIF sequences, multi-page TIFF), Live Photo stills
+- 👨‍💻 **Image handling:** EXIF orientation, ICC color profiles, HDR and 10-bit to standard conversion, multi-image files (HEIF sequences, multi-page TIFF), frame sizes and resolutions, Live Photo stills
 - 💤 **Layout engine:** paragraphs, tables, lists, columns, automatic page breaks, headers, footers, page numbers
 - 💤 **Generators:** table of contents, barcodes, QR codes, charts
 - 💤 **Conversion in:** from HTML and CSS, Markdown, Office documents, templates, and images (JPEG, PNG, TIFF, HEIC/HEIF), including many images into one PDF

@@ -188,5 +188,10 @@ name = "search"
 path = "fuzz_targets/search.rs"
 test = false
 
+[[bin]]
+name = "tiff"
+path = "fuzz_targets/tiff.rs"
+test = false
+
 [lints]
 workspace = true

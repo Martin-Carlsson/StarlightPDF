@@ -52,6 +52,10 @@ _Avoid_: change set, diff
 A document `split` gives: a run of the split document's pages under a page tree of its own.
 _Avoid_: chunk, piece, sub-document
 
+**Frame**:
+One of the images in an image file; a TIFF or HEIF file can hold several.
+_Avoid_: page, subfile
+
 **Handle**:
 What `Document`, `Page` and the rest are: a reference-counted, thread-safe reference. It never holds decoded data.
 _Avoid_: pointer
