@@ -2,7 +2,7 @@
 import type { ResizeBox } from "@ui-sdk/core";
 import type { Document, Field, FieldInfo, PdfError } from "starlightpdf";
 import { type DeskFile, pristine } from "../desk/file.ts";
-import { FORM, openSource, type PdfSource } from "../desk/source.ts";
+import { openSource, type PdfSource } from "../desk/source.ts";
 import { loadLibrary, plainly } from "../library.ts";
 import { named, refusedOf } from "../tools/characters.ts";
 import { isButton, UNFIT, whyEmpty, whyNever } from "./fillable.ts";
@@ -33,11 +33,9 @@ export interface SourceField {
   readonly why: string | null;
 }
 
-/** Whether `file`, of a PDF that had a form, is rebuilt without it as its pages have changed. */
-export function lostForm(file: DeskFile): boolean {
-  return (
-    pristine(file) === null && file.pages.some(({ source }) => source.kind === "pdf" && source.loses.includes(FORM))
-  );
+/** Whether `file`, of a PDF with a form, has other pages than it: only a form as opened is filled. */
+export function shutForm(file: DeskFile): boolean {
+  return pristine(file) === null && file.pages.some(({ source }) => source.kind === "pdf" && source.formed);
 }
 
 /** Whether `value` has the checkbox or radio group `field` on; none is off, but for a state of the empty name. */

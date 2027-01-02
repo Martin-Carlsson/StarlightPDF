@@ -59,32 +59,12 @@ export async function insertPages(api, environment, file, args) {
     made === null
       ? await api.Document.create(policy)
       : await api.Document.open(made, policy, Object.fromEntries(opening));
-  const [changed, count] = [await target.hasChanges(), await target.pageCount()];
-  let added = target;
-  if (from !== "itself") {
-    const other = await sourceOf(api, environment, file, from);
-    if (typeof other === "string") {
-      return other;
-    }
-    added = await open(api, other, new Map(password === undefined ? [] : [["password", password]]));
+  const other = from === "itself" ? target : await sourceOf(api, environment, file, from);
+  if (typeof other === "string") {
+    return other;
   }
-  const [index, pages] = [given.get("index"), given.get("pages")];
-  const chosen = {
-    ...(given.has("allow_loss") ? { allowLoss: true } : {}),
-    ...(index === undefined ? {} : { index: integer(index, U32) }),
-    ...(pages === undefined ? {} : { pages: listOf((item) => integer(item, U32), ",", true)(pages) }),
-  };
-  try {
-    await target.insertPages(added, chosen);
-  } catch (error) {
-    if (
-      error instanceof api.PdfError &&
-      ((await target.hasChanges()) !== changed || (await target.pageCount()) !== count)
-    ) {
-      throw new Error(`failing with ${error.code}, the insert changed the target`);
-    }
-    throw error;
-  }
+  const opened = new Map(password === undefined ? [] : [["password", password]]);
+  await add(api, target, from === "itself" ? target : await open(api, other, opened), given);
   const bytes = await twice(api, target, new Map(), opening);
   // An unencrypted result opens with any password, so without one it must fail (7.6.4.4).
   if (opening.size > 0) {
@@ -97,6 +77,32 @@ export async function insertPages(api, environment, file, args) {
     }
   }
   return described(api, await reopen(api, bytes, opening));
+}
+
+/**
+ * Inserts the pages of `source` into `target` as `pages=`, `index=` and `allow_loss` of `given` say; a failed insert
+ * must leave the target unchanged.
+ * @type {(api: Api, target: Document, source: Document, given: Map<string, string>) => Promise<void>}
+ */
+export async function add(api, target, source, given) {
+  const [changed, count] = [await target.hasChanges(), await target.pageCount()];
+  const [index, pages] = [given.get("index"), given.get("pages")];
+  const chosen = {
+    ...(given.has("allow_loss") ? { allowLoss: true } : {}),
+    ...(index === undefined ? {} : { index: integer(index, U32) }),
+    ...(pages === undefined ? {} : { pages: listOf((item) => integer(item, U32), ",", true)(pages) }),
+  };
+  try {
+    await target.insertPages(source, chosen);
+  } catch (error) {
+    if (
+      error instanceof api.PdfError &&
+      ((await target.hasChanges()) !== changed || (await target.pageCount()) !== count)
+    ) {
+      throw new Error(`failing with ${error.code}, the insert changed the target`);
+    }
+    throw error;
+  }
 }
 
 /**

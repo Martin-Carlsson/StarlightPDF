@@ -653,6 +653,43 @@ fn a_part_leaves_out_shared_resources_only_other_pages_use() -> Result<(), Box<d
     kept(&two(false)?.split(&by_pages(1))?.next()?.ok_or("no part")?)
 }
 
+/// A part whose fields do not fit the memory budget is refused, as the split was before it kept
+/// them; allowed, it fails of the budget.
+///
+/// # Errors
+///
+/// If a call fails or an answer is another.
+#[test]
+fn a_part_without_memory_for_its_fields_is_refused() -> Result<(), Box<dyn Error>> {
+    let mut file = FileSourceOptions::default();
+    file.file = PathBuf::from(format!("{CORPUS}/forms/carry-source.pdf"));
+    let source = Source::from_file(&file)?;
+    let first = |budget: u64, allow_loss: bool| {
+        let mut limits = ResourcePolicyOptions::default();
+        limits.memory_budget = Some(budget);
+        let policy = ResourcePolicy::new(&limits)?;
+        let mut options = by_pages(1);
+        options.allow_loss = allow_loss;
+        let parts =
+            Document::open(&source, Some(&policy), &OpenOptions::default())?.split(&options)?;
+        Ok::<_, PdfError>(parts.next().err().map(|error| error.code()))
+    };
+    let mut refused = 0_usize;
+    for budget in (256..8192).step_by(256) {
+        if let Ok(Some(allowed)) = first(budget, true) {
+            let code = first(budget, false)?;
+            if allowed != ErrorCode::BudgetExceeded || code != Some(ErrorCode::LossRefused) {
+                return Err(format!("{budget}: {code:?}, allowed {allowed:?}").into());
+            }
+            refused = refused.saturating_add(1);
+        }
+    }
+    if refused == 0 {
+        return Err("no budget for the split alone".into());
+    }
+    Ok(())
+}
+
 /// A part's page an image is drawn on keeps its boundaries and rotation, before saving and after
 /// (ISO 32000-2:2020, 7.7.3.4, 8.9.5).
 ///
@@ -1651,6 +1688,65 @@ fn imposing_reads_no_content() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// Inserting pages of a document with form fields follows each annotation that is a reference once,
+/// however many pages list it or mentions insert its page (ISO 32000-2:2020, 7.3.10, 12.7.4.1).
+///
+/// # Errors
+///
+/// If a call fails or 16 pages or mentions read over twice what one does.
+#[test]
+fn inserted_annotations_are_followed_once() -> Result<(), Box<dyn Error>> {
+    const LISTED: usize = 64;
+    const LENGTH: usize = 16;
+    const FIRST: usize = 6;
+    // `LISTED` chains of `LENGTH` references, each to an annotation, all but their first watched.
+    let end = FIRST + LISTED * (LENGTH + 1);
+    let watched = FIRST + LISTED..end;
+    let read = |pages: usize, mentions: Option<usize>| -> Result<usize, Box<dyn Error>> {
+        let refs = |numbers: Range<usize>| -> String {
+            let each: Vec<String> = numbers.map(|number| format!("{number} 0 R")).collect();
+            each.join(" ")
+        };
+        let mut objects = vec![
+            String::from("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R] >> >>"),
+            format!(
+                "<< /Type /Pages /MediaBox [0 0 9 9] /Count {pages} /Kids [{}] >>",
+                refs(end..end + pages)
+            ),
+            format!("[{}]", refs(FIRST..FIRST + LISTED)),
+            String::from("<< /FT /Sig /T (Signed) /V << /Type /Sig >> >>"),
+            String::from("<< /FT /Tx /T (Name) >>"),
+        ];
+        objects.extend((FIRST + LISTED..end).map(|next| format!("{next} 0 R")));
+        objects.resize(
+            end - 1,
+            String::from("<< /Type /Annot /Subtype /Text /Rect [0 0 9 9] >>"),
+        );
+        objects.resize(
+            end + pages - 1,
+            String::from("<< /Type /Page /Parent 2 0 R /Annots 3 0 R >>"),
+        );
+        let counted = Arc::new(Counted::new(&objects, watched.clone()));
+        let source = open_counted(&counted)?;
+        let mut options = InsertPagesOptions::default();
+        options.allow_loss = true;
+        options.pages = mentions.map(|count| vec![0; count]);
+        let target = Document::create(None, &CreateOptions::default())?;
+        let before = counted.watched_served.load(Ordering::Relaxed);
+        target.insert_pages(&source, &options)?;
+        Ok(counted.watched_served.load(Ordering::Relaxed) - before)
+    };
+    for [one, many] in [
+        [read(1, None)?, read(16, None)?],
+        [read(1, Some(1))?, read(1, Some(16))?],
+    ] {
+        if one == 0 || many > one * 2 {
+            return Err(format!("{many} bytes read, {one} for one").into());
+        }
+    }
+    Ok(())
+}
+
 /// Reading an inserted page's encrypted content reads the source as reading it there does,
 /// decrypting it once and not again from its start for each piece read (ISO 32000-2:2020, 7.6.3).
 ///
@@ -1691,6 +1787,55 @@ fn inserted_content_reads_the_source_once() -> Result<(), Box<dyn Error>> {
     }
     if read[1] > read[0].saturating_mul(2) {
         return Err(format!("{} bytes read, {} in the source", read[1], read[0]).into());
+    }
+    Ok(())
+}
+
+/// Inserting form fields, also into their own document, and saving them each read them once.
+///
+/// Their names clash; saving their source reads them for signatures too (ISO 32000-2:2020, 12.7.4).
+///
+/// # Errors
+///
+/// If a call fails, a field is missing, inserting reads over 1.5 times what listing does or saving
+/// over 0.75 times what saving the source does.
+#[test]
+fn inserted_fields_are_read_once_a_call() -> Result<(), Box<dyn Error>> {
+    const FIELDS: usize = 512;
+    let numbers: Vec<_> = (4..FIELDS + 4).map(|at| format!("{at} 0 R")).collect();
+    let mut objects = vec![
+        format!(
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [{}] >> >>",
+            numbers.join(" ")
+        ),
+        String::from("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+        String::from("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] >>"),
+    ];
+    objects.extend((0..FIELDS).map(|at| format!("<< /FT /Tx /T (f{at}) /V (Ada) >>")));
+    let counted = Arc::new(Counted::new(&objects, 4..FIELDS + 4));
+    let source = open_counted(&counted)?;
+    let target = opened(counted.bytes.clone())?;
+    let served = || counted.watched_served.load(Ordering::Relaxed);
+    let start = served();
+    drop(source.fields()?);
+    let listed = served();
+    target.insert_pages(&source, &InsertPagesOptions::default())?;
+    let inserted = served();
+    drop(saved(&source)?);
+    let kept = served();
+    let fields = saved(&target)?.fields()?;
+    let again = served();
+    source.insert_pages(&source, &InsertPagesOptions::default())?;
+    let itself = served() - again;
+    let mut count = 0_usize;
+    while fields.next()?.is_some() {
+        count += 1;
+    }
+    let (list, insert) = (listed - start, inserted - listed);
+    let (save, resave) = (kept - inserted, again - kept);
+    if count != FIELDS * 2 || insert.max(itself) * 2 > list * 3 || resave * 4 > save * 3 {
+        let read = [list, insert, itself, save, resave];
+        return Err(format!("{count} fields; read {read:?}").into());
     }
     Ok(())
 }

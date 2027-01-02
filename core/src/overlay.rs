@@ -295,6 +295,24 @@ impl Object {
         self.fit().saturating_add(parts)
     }
 
+    /// The value of `key`, when a dictionary or stream holds it.
+    pub(crate) fn find(&self, key: &[u8]) -> Option<&Self> {
+        match *self {
+            Self::Dictionary(ref entries) | Self::Stream(ref entries, _) => entries
+                .iter()
+                .find(|entry| entry.0 == key)
+                .map(|entry| &entry.1),
+            Self::Array(_)
+            | Self::Boolean(_)
+            | Self::Integer(_)
+            | Self::Name(_)
+            | Self::Null
+            | Self::Real(_)
+            | Self::Reference(_)
+            | Self::String(_) => None,
+        }
+    }
+
     /// As [`Self::compact`], but not in the parts of an array, a dictionary or a stream.
     fn fit(&mut self) -> u64 {
         match *self {
@@ -309,22 +327,9 @@ impl Object {
         }
     }
 
-    /// The value of `key`, when a dictionary or stream holds it.
+    /// A copy of [`Self::find`]'s value.
     pub(crate) fn get(&self, key: &[u8]) -> Option<Self> {
-        match *self {
-            Self::Dictionary(ref entries) | Self::Stream(ref entries, _) => entries
-                .iter()
-                .find(|entry| entry.0 == key)
-                .map(|entry| entry.1.clone()),
-            Self::Array(_)
-            | Self::Boolean(_)
-            | Self::Integer(_)
-            | Self::Name(_)
-            | Self::Null
-            | Self::Real(_)
-            | Self::Reference(_)
-            | Self::String(_) => None,
-        }
+        self.find(key).cloned()
     }
 
     /// The bytes it holds beside itself, of a stream's data those held here.
@@ -371,23 +376,12 @@ impl Object {
 
     /// Sets `key` of a dictionary or stream to `value`, or with `None` removes it.
     pub(crate) fn set(&mut self, key: &[u8], value: Option<Self>) {
-        let edit = |mut entries: Dictionary| {
+        if let Self::Dictionary(ref mut entries) | Self::Stream(ref mut entries, _) = *self {
             entries.retain(|entry| entry.0 != key);
-            entries.extend(value.map(|found| (key.to_vec(), found)));
-            entries
-        };
-        *self = match replace(self, Self::Null) {
-            Self::Dictionary(entries) => Self::Dictionary(edit(entries)),
-            Self::Stream(entries, data) => Self::Stream(edit(entries), data),
-            other @ (Self::Array(_)
-            | Self::Boolean(_)
-            | Self::Integer(_)
-            | Self::Name(_)
-            | Self::Null
-            | Self::Real(_)
-            | Self::Reference(_)
-            | Self::String(_)) => other,
-        };
+            if let Some(found) = value {
+                entries.push((key.to_vec(), found));
+            }
+        }
     }
 
     /// The object in canonical PDF syntax, as [`Document::object`](crate::document::Document::object)
@@ -809,7 +803,13 @@ impl Overlay {
         objects: Objects<'_>,
         number: u32,
     ) -> Result<Option<(u16, Object)>, PdfError> {
-        self.get_in(objects, number, None, &mut Sequences::default())
+        if self.view.is_some() {
+            return self.get_in(objects, number, None, &mut Sequences::default());
+        }
+        let edits = self.edits();
+        let (edited, import) = (edits.edited(number), edits.imported(number));
+        drop(edits);
+        import.map_or_else(|| Ok(edited), |found| found.object(objects, number))
     }
 
     /// [`Self::get`], of a dictionary or stream only the entries `keys`, so that a large one held
@@ -1495,6 +1495,14 @@ impl Overlay {
             .is_some_and(|kept| kept.1 == rebuilt && kept.3 == Some(changes))
     }
 
+    /// Whether object `number` is a form field of an import, unchanged here, that is
+    /// [`Import::unsigned`].
+    pub(crate) fn unsigned(&self, number: u32) -> bool {
+        self.edits()
+            .imported(number)
+            .is_some_and(|import| import.unsigned(number))
+    }
+
     /// Whether objects are seen through a view.
     pub(crate) const fn viewed(&self) -> bool {
         self.view.is_some()
@@ -1687,7 +1695,8 @@ impl Reading {
         }
     }
 
-    /// Adds `import` and sets `objects` at once, as one change; nothing once the overlay changed.
+    /// Adds `import` and sets `objects`, and `trailer` where given, at once, as one change; nothing
+    /// once the overlay changed.
     /// Counts `length`, the bytes of its file and of the files imported into it, as the file's and
     /// the larger of those and of the files imported here: an insert of a document into itself, or
     /// of one holding the same imports, counts them once. The changes made since the overlay began.
@@ -1700,7 +1709,7 @@ impl Reading {
         &self,
         import: Arc<Import>,
         (file, imported): (u64, u64),
-        objects: Vec<(ObjectId, Object)>,
+        (objects, trailer): (Vec<(ObjectId, Object)>, Option<Dictionary>),
         operation: &'static str,
     ) -> Result<u64, PdfError> {
         let viewed = self.overlay.view.as_deref().map_or(0, View::imported);
@@ -1722,6 +1731,9 @@ impl Reading {
         for (id, object) in objects {
             edits.next = edits.next.max(id.number.saturating_add(1));
             edits.put(id.number, (id.generation, object, 0), operation)?;
+        }
+        if let Some(changed) = trailer {
+            edits.trailer = Some(Box::new(changed));
         }
         // After every number in use, so the imports stay in order.
         let extra = edits.extra.get_or_insert_default();

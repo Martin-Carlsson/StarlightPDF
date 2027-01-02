@@ -5,14 +5,14 @@ use std::collections::HashMap;
 
 use starlightpdf::ErrorCode;
 use starlightpdf::arrange::InsertPagesOptions;
-use starlightpdf::document::{CreateOptions, Document, OpenOptions, PageOptions, SaveOptions};
-use starlightpdf::limits::{ResourcePolicy, ResourcePolicyOptions};
+use starlightpdf::document::{CreateOptions, Document, PageOptions, SaveOptions};
+use starlightpdf::limits::ResourcePolicyOptions;
 use starlightpdf::objects::ObjectId;
 use starlightpdf::page::{Boundary, BoundaryOptions};
 
 use crate::{
-    Case, Failure, Object, entry, failed, integer, object_at, policy, reopen, resolve, source,
-    stream_bytes, string_bytes, text, tokens, twice,
+    Case, Failure, Object, entry, failed, integer, object_at, open, policy, reopen, resolve,
+    source, stream_bytes, string_bytes, text, tokens, twice,
 };
 
 /// Most ancestors looked through for an inherited entry, and levels of a name tree.
@@ -34,9 +34,9 @@ const KEYS: [&str; 6] = [
 /// White-space bytes (ISO 32000-2:2020, 7.2.3).
 const WHITE: &[u8] = b"\0\t\n\x0C\r ";
 
-/// What an insert case asks.
+/// What an insert case, or an insert step of a fields case, asks.
 #[derive(Default)]
-struct Request {
+pub(crate) struct Request {
     /// `from=`: a path, or `itself`.
     from: String,
     /// `index=`, `pages=` and `allow_loss`.
@@ -45,6 +45,41 @@ struct Request {
     password: String,
     /// `memory_budget=`, the target's, when given.
     policy: Option<ResourcePolicyOptions>,
+}
+
+impl Request {
+    /// Inserts the pages it names into `target` and gives their source, opened with `case`'s options; `None` when that
+    /// is `target` itself.
+    ///
+    /// # Errors
+    ///
+    /// The failure of the first call that fails, or a case failure if the source cannot be read or a failed insert
+    /// changed the target.
+    pub(crate) fn insert(
+        &self,
+        target: &Document,
+        file: bool,
+        case: &Case,
+    ) -> Result<Option<Document>, Failure> {
+        let other = if self.from == "itself" {
+            None
+        } else {
+            let made = source(&self.from, file).map_err(Failure::Case)??;
+            Some(open(&made, case)?)
+        };
+        let (changed, count) = (target.has_changes()?, target.page_count()?);
+        let outcome = target.insert_pages(other.as_ref().unwrap_or(target), &self.options);
+        if let Err(error) = outcome {
+            if target.has_changes()? != changed || target.page_count()? != count {
+                return Err(Failure::Case(format!(
+                    "failing with {}, the insert changed the target",
+                    error.code().name()
+                )));
+            }
+            return Err(Failure::Pdf(error));
+        }
+        Ok(other)
+    }
 }
 
 /// Inserts the pages of `from=` into the file at `relative`, or `-` for a new document, as the case
@@ -242,39 +277,22 @@ fn inherited(document: &Document, page: &Object, key: &str) -> Result<Option<Obj
 /// The failure of the first call that fails, or a case failure if the source cannot be read, two
 /// saves differ, a failed insert changed the target or the result cannot be described.
 fn inserted(file: bool, relative: &str, request: &Request) -> Result<String, Failure> {
-    let limits = policy(request.policy.as_ref())?;
-    let itself = request.from == "itself";
+    let mut from = Case::default();
+    request.password.clone_into(&mut from.password);
     let mut case = Case::default();
-    if itself {
+    if request.from == "itself" {
         request.password.clone_into(&mut case.password);
     }
     let target = if relative == "-" {
+        let limits = policy(request.policy.as_ref())?;
         Document::create(limits.as_ref(), &CreateOptions::default())?
     } else {
-        opened(relative, file, &case.password, limits.as_ref())?
+        let mut limited = Case::default();
+        case.password.clone_into(&mut limited.password);
+        limited.policy.clone_from(&request.policy);
+        open(&source(relative, file).map_err(Failure::Case)??, &limited)?
     };
-    let changed = target.has_changes()?;
-    let count = target.page_count()?;
-    let outcome = if itself {
-        target.insert_pages(&target, &request.options)
-    } else {
-        let from = opened(
-            &request.from,
-            file,
-            &request.password,
-            policy(None)?.as_ref(),
-        )?;
-        target.insert_pages(&from, &request.options)
-    };
-    if let Err(error) = outcome {
-        if target.has_changes()? != changed || target.page_count()? != count {
-            return Err(Failure::Case(format!(
-                "failing with {}, the insert changed the target",
-                error.code().name()
-            )));
-        }
-        return Err(Failure::Pdf(error));
-    }
+    drop(request.insert(&target, file, &from)?);
     let bytes = twice(&target, &SaveOptions::default(), None, &case)?;
     // An unencrypted result opens with any password, so without one it must fail (7.6.4.4).
     if !case.password.is_empty()
@@ -382,26 +400,8 @@ fn led(
     Ok(found)
 }
 
-/// Opens the file at `relative` from its path when `file`, else its bytes, with `password` under
-/// `policy`.
-///
-/// # Errors
-///
-/// The failure of opening it, or a case failure when its bytes cannot be read.
-fn opened(
-    relative: &str,
-    file: bool,
-    password: &str,
-    policy: Option<&ResourcePolicy>,
-) -> Result<Document, Failure> {
-    let made = source(relative, file).map_err(Failure::Case)??;
-    let mut options = OpenOptions::default();
-    password.clone_into(&mut options.password);
-    Ok(Document::open(&made, policy, &options)?)
-}
-
 /// The request `args` give, each key once; `None` for a bad one.
-fn parsed(args: &[&str]) -> Option<Request> {
+pub(crate) fn parsed(args: &[&str]) -> Option<Request> {
     let mut request = Request::default();
     let mut seen = Vec::new();
     for &arg in args {

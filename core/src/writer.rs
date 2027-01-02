@@ -14,7 +14,7 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::sync::Arc;
 use core::cell::{Cell, RefCell};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::io;
+use std::io::{self, Write as _};
 use std::sync::{Mutex, PoisonError};
 
 use crate::annotations;
@@ -1592,7 +1592,7 @@ fn value(text: &mut Vec<u8>, object: Object, numbers: &mut dyn Numbering) -> Res
             }
             text.extend_from_slice(b">>");
         }
-        Object::Integer(number) => text.extend_from_slice(number.to_string().as_bytes()),
+        Object::Integer(number) => drop(write!(text, "{number}")),
         Object::Name(bytes) => {
             text.push(b'/');
             name(text, &bytes);
@@ -1609,8 +1609,7 @@ fn value(text: &mut Vec<u8>, object: Object, numbers: &mut dyn Numbering) -> Res
             text.extend_from_slice(real.as_bytes());
         }
         Object::Reference(id) => match numbers.reference(id)? {
-            Some(found) => text
-                .extend_from_slice(format!("{} {} R", found.number, found.generation).as_bytes()),
+            Some(found) => drop(write!(text, "{} {} R", found.number, found.generation)),
             None => text.extend_from_slice(b"null"),
         },
         Object::String(bytes) => {

@@ -1,6 +1,7 @@
-// Runs `fields_*` cases: form fields listed, read, filled, deleted, saved and read back (ISO 32000-2:2020, 12.7).
+// Runs `fields_*` cases: form fields listed, read, filled, deleted, inserted, split, saved and read back (ISO 32000-2:2020, 12.7).
+import { add } from "./insert.mjs";
 import { decode } from "./decode.mjs";
-import { listing } from "./redact.mjs";
+import { foundText, listing } from "./redact.mjs";
 import { PIXELS, matched, missing } from "./render.mjs";
 import {
   U32,
@@ -8,6 +9,8 @@ import {
   entry,
   integer,
   open,
+  parse,
+  picked,
   reopen,
   resolve,
   rounded,
@@ -19,8 +22,8 @@ import {
 /**
  * @import { Api, Document, Field, FieldInfo } from "../api.mts"
  * @import { Environment, Obj } from "../runner.mjs"
- * @typedef {{ annotations: number } | { count: true } | { names: true } | { object: string } | { render: number } | { show: string[] } | { warnings: true }} Read
- * @typedef {{ delete: string } | { saved: true } | { set: [string, string] } | { stale: "delete" | "info" }} Step
+ * @typedef {{ annotations: number } | { count: true } | { from: true } | { holds: string } | { names: true } | { object: string } | { render: number } | { show: string[] } | { warnings: true }} Read
+ * @typedef {{ delete: string } | { insert: Map<string, string> } | { part: Map<string, string> } | { saved: true } | { set: [string, string] } | { stale: "delete" | "info" }} Step
  */
 
 /** Most fields a case lists: past them the library missed a cycle. */
@@ -28,6 +31,12 @@ const MOST = 10_000;
 
 /** Deepest chain of references an object read follows. */
 const NESTING = 8;
+
+/** What follows a `from=`, up to its `=`. */
+const INSERTING = ["allow_loss", "index=", "pages="];
+
+/** What follows a `by=`, up to its `=`. */
+const SPLITTING = ["allow_loss", "count=", "part=", "starts="];
 
 /** Each `show=` property. */
 const PROPERTIES = [
@@ -90,19 +99,41 @@ function decodedText(bytes) {
   }).join("");
 }
 
+/** The keys and values of the `from=` or `by=` at `at` in `args` and what follows it, and where that ends. @type {(args: string[], at: number) => [Map<string, string>, number]} */
+function grouped(args, at) {
+  const inserting = args[at]?.startsWith("from=") === true;
+  const keys = inserting ? INSERTING : SPLITTING;
+  let end = at + 1;
+  while (keys.includes(/^[^=]*=?/u.exec(args[end] ?? "")?.[0] ?? "")) {
+    end += 1;
+  }
+  const first = inserting ? "from" : "by";
+  const takes = new Set([first, ...keys.map((key) => key.replace("=", ""))]);
+  return [parse(args.slice(at, end), takes, inserting ? [first] : [first, "part"]), end];
+}
+
 /** The steps and read `args` give, the open options going to `given`. @type {(args: string[], given: Map<string, string>) => [Step[], Read]} */
 function parsed(args, given) {
   /** @type {Step[]} */
   const steps = [];
   /** @type {Read | undefined} */
   let read;
-  for (const arg of args) {
+  let next = 0;
+  while (next < args.length) {
+    const arg = args[next] ?? "";
     const bad = new Error(`bad argument '${arg}'`);
     if (read !== undefined) {
       throw bad;
     }
     const at = arg.indexOf("=");
     const [key, value] = at === -1 ? [arg, undefined] : [arg.slice(0, at), arg.slice(at + 1)];
+    if ((key === "from" || key === "by") && value !== undefined) {
+      const [given, end] = grouped(args, next);
+      steps.push(key === "from" ? { insert: given } : { part: given });
+      next = end;
+      continue;
+    }
+    next += 1;
     if (key === "strict" && value === undefined && !given.has("strict")) {
       given.set("strict", "");
     } else if (key === "depth_limit" && value !== undefined) {
@@ -120,6 +151,10 @@ function parsed(args, given) {
       read = { count: true };
     } else if (key === "warnings" && value === undefined) {
       read = { warnings: true };
+    } else if (key === "warnings" && value === "from") {
+      read = { from: true };
+    } else if (key === "holds" && value !== undefined && value !== "") {
+      read = { holds: value };
     } else if (key === "show" && value !== undefined && value.split(",").every((name) => PROPERTIES.includes(name))) {
       read = { show: value.split(",") };
     } else if (key === "object" && value !== undefined && value !== "") {
@@ -162,6 +197,8 @@ export async function fields(api, environment, file, args, expected) {
   let document = await open(api, made, given);
   /** @type {Field | undefined} */
   let deleted;
+  /** @type {Document | undefined} */
+  let inserted;
   for (const step of steps) {
     if ("set" in step) {
       const [name, value] = step.set;
@@ -192,12 +229,35 @@ export async function fields(api, environment, file, args, expected) {
         throw new Error("stale= before any delete=");
       }
       await (step.stale === "delete" ? deleted.delete() : deleted.info());
+    } else if ("insert" in step) {
+      const origin = step.insert.get("from") ?? "";
+      if (origin === "itself") {
+        inserted = undefined;
+      } else {
+        const other = await sourceOf(api, environment, file, origin);
+        if (typeof other === "string") {
+          return other;
+        }
+        inserted = await open(api, other, given);
+      }
+      await add(api, document, inserted ?? document, step.insert);
+    } else if ("part" in step) {
+      document = await picked(document, step.part);
     } else {
       document = await reopen(api, await twice(api, document, new Map(), given), given);
     }
   }
   if ("annotations" in read) {
     return (await listing(document, read.annotations))[0];
+  }
+  if ("from" in read) {
+    if (inserted === undefined) {
+      throw new Error("warnings=from without a from= but itself");
+    }
+    return warned(inserted);
+  }
+  if ("holds" in read) {
+    return foundText(await twice(api, document, new Map(), given), new TextEncoder().encode(read.holds));
   }
   if ("object" in read) {
     return object(document, read.object);
@@ -251,12 +311,18 @@ async function listed(document, read) {
     }
   }
   if ("warnings" in read) {
-    for await (const warning of document.warnings()) {
-      found.push(warning.clause);
-    }
-    return found.join(";") || "none";
+    return warned(document);
   }
   return "count" in read ? String(count) : found.join(" | ") || "-";
+}
+
+/** The clauses of the warnings of `document`, `;`-joined; `none` for none. @type {(document: Document) => Promise<string>} */
+async function warned(document) {
+  const clauses = [];
+  for await (const warning of document.warnings()) {
+    clauses.push(warning.clause);
+  }
+  return clauses.join(";") || "none";
 }
 
 /** `info`'s name, then ` <property>=<value>` for each of `shown`. @type {(info: FieldInfo, shown: string[]) => string} */

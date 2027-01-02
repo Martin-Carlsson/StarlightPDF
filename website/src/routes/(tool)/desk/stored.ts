@@ -100,6 +100,8 @@ const isSource = either(
       encrypted: flag,
       // Earlier `fillable`, which did not count tick boxes and radio buttons.
       fills: either(flag, missing),
+      // Not in what an earlier version of the page kept, when a form was always among what it `loses`.
+      formed: either(flag, missing),
       kind: word("pdf"),
       loses: list(text),
       moreProblems: whole,
@@ -138,6 +140,7 @@ const isDesk = shape({ files: Array.isArray, sources: Array.isArray, version: wo
 const UNKNOWN = {
   addable: false,
   fillable: false,
+  formed: false,
   loses: [],
   moreProblems: 0,
   outline: [],
@@ -164,13 +167,14 @@ function packSource(source: Source): StoredSource {
     return { id, kind: "image", name, size, sizes, type };
   }
   const { asks, broken, encrypted, optimizations, repaired, seal } = source;
-  const { addable, fillable, loses, moreProblems, outline, problems, signed } = asks ? UNKNOWN : source;
+  const { addable, fillable, formed, loses, moreProblems, outline, problems, signed } = asks ? UNKNOWN : source;
   return {
     addable,
     asks,
     broken,
     encrypted,
     fills: toldForms().get(id) ?? fillable ?? undefined,
+    formed,
     id,
     kind: "pdf",
     loses,
@@ -283,7 +287,8 @@ async function revive(stored: StoredSource, get: (id: string) => Promise<Blob | 
     ...pdf,
     addable: pdf.addable ?? false,
     blob: bytes,
-    fillable: fills ?? (pdf.loses.includes(FORM) ? null : false),
+    fillable: fills ?? null,
+    formed: pdf.formed ?? pdf.loses.includes(FORM),
     password: undefined,
     // One that is gone is told of once it is to be opened.
     seal: seal && { blob: copy ?? new Blob(), id: seal.id, text: null },

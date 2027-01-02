@@ -64,6 +64,9 @@ const DECODER: usize = 0xC000;
 /// The keyword after a stream's data (ISO 32000-2:2020, 7.3.8.1).
 const ENDSTREAM: &[u8] = b"endstream";
 
+/// The most entries of a dictionary whose keys are compared each with each.
+const FEW: usize = 16;
+
 /// Bytes charged for an entry of [`Bounds::ends`]: more than the 64-bit size of its key and value
 /// in tree nodes partly full.
 #[cfg(feature = "rendering")]
@@ -5549,6 +5552,16 @@ pub(crate) const fn allowed(objects: Objects<'_>, work: u64) -> u64 {
 /// `entries` with each key once, at its last value's place and with that value
 /// (ISO 32000-2:2020, 7.3.7).
 fn last_values(entries: Vec<(Vec<u8>, Object)>) -> Vec<(Vec<u8>, Object)> {
+    // Few are compared faster than sorted.
+    let few = entries.len() <= FEW;
+    if few
+        && (1..).zip(&entries).all(|(next, entry)| {
+            let mut later = entries.iter().skip(next);
+            later.all(|other| other.0 != entry.0)
+        })
+    {
+        return entries;
+    }
     let mut order: Vec<usize> = (0..entries.len()).collect();
     order.sort_by(|&left, &right| {
         let key = |at: usize| entries.get(at).map(|entry| entry.0.as_slice());

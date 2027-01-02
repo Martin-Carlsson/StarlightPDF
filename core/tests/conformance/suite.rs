@@ -46,6 +46,7 @@ suites!(
     bookmarks_tsv,
     boundary_tsv,
     cache_limit_tsv,
+    carry_tsv,
     catalog_tsv,
     close_tsv,
     convert_tsv,

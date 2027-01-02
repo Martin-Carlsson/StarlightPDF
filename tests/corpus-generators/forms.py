@@ -113,21 +113,22 @@ def refs(numbers: list[int]) -> str:
     return " ".join(f"{number} 0 R" for number in numbers)
 
 
-def program() -> bytes:
-    """Return the font file of SLBox (Adobe Type 1 Font Format 7.1)."""
+def program(name: str, glyph: bytes) -> bytes:
+    """Return font file `name`, each letter `glyph` (Adobe Type 1 Font Format 7.1)."""
     clear = (
-        b"%!PS-AdobeFont-1.0: SLBox 001\n12 dict begin\n/FontName /SLBox def\n"
-        b"/PaintType 0 def\n/FontType 1 def\n"
+        f"%!PS-AdobeFont-1.0: {name} 001\n12 dict begin\n".encode()
+        + f"/FontName /{name} def\n".encode()
+        + b"/PaintType 0 def\n/FontType 1 def\n"
         b"/FontMatrix [0.001 0 0 0.001 0 0] readonly def\n"
         b"/Encoding StandardEncoding def\n/FontBBox {0 0 1000 1000} readonly def\n"
         b"currentdict end\ncurrentfile eexec\n"
     )
     glyphs = [(".notdef", EMPTY), ("space", EMPTY)]
-    glyphs += [(name, SQUARE) for name in FILLED]
+    glyphs += [(letter, glyph) for letter in FILLED]
     strings = b""
-    for name, charstring in glyphs:
+    for letter, charstring in glyphs:
         coded = encrypt(b"\0\0\0\0" + charstring, 4330)
-        strings += f"/{name} {len(coded)} RD ".encode() + coded + b" ND\n"
+        strings += f"/{letter} {len(coded)} RD ".encode() + coded + b" ND\n"
     private = (
         b"\0\0\0\0dup /Private 9 dict dup begin\n"
         b"/RD{string currentfile exch readstring pop}executeonly def\n"
@@ -148,25 +149,28 @@ def program() -> bytes:
     )
 
 
-def font(objects: Objects) -> int:
-    """Add SLBox, WinAnsiEncoding, embedded; return its font's number (9.6.2)."""
+def font(objects: Objects, name: str = "SLBox", glyph: bytes = SQUARE) -> int:
+    """Add font `name`, each letter `glyph`, WinAnsiEncoding, embedded (9.6.2).
+
+    Return its number.
+    """
     number = objects.new()
-    return objects.put(number, direct_font(objects))
+    return objects.put(number, direct_font(objects, name, glyph))
 
 
-def direct_font(objects: Objects) -> str:
-    """Add what SLBox refers to; return its font, as `font` adds it (9.6.2)."""
+def direct_font(objects: Objects, name: str = "SLBox", glyph: bytes = SQUARE) -> str:
+    """Add what font `name` refers to; return it, as `font` adds it (9.6.2)."""
     descriptor, file = objects.new(), objects.new()
     widths = " ".join(["1000"] * (LAST - FIRST + 1))
     objects.put(
         descriptor,
-        "<< /Type /FontDescriptor /FontName /SLBox /Flags 32 /FontBBox [0 0 1000 "
+        f"<< /Type /FontDescriptor /FontName /{name} /Flags 32 /FontBBox [0 0 1000 "
         "1000] /ItalicAngle 0 /Ascent 800 /Descent 0 /CapHeight 800 /StemV 80 "
         f"/FontFile {file} 0 R >>",
     )
-    objects.put(file, program())
+    objects.put(file, program(name, glyph))
     return (
-        f"<< /Type /Font /Subtype /Type1 /BaseFont /SLBox /FirstChar {FIRST} "
+        f"<< /Type /Font /Subtype /Type1 /BaseFont /{name} /FirstChar {FIRST} "
         f"/LastChar {LAST} /Widths [{widths}] /Encoding /WinAnsiEncoding "
         f"/FontDescriptor {descriptor} 0 R >>"
     )

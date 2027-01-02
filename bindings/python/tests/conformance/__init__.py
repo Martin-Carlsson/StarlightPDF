@@ -17,7 +17,7 @@ from conformance import decode, lzw
 from conformance.sfnt import sfnt_checksums
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable, Iterator, Mapping
 
     # The stub's names of each kind.
     from starlightpdf import (
@@ -1185,15 +1185,15 @@ class SplitOptions(TypedDict, total=False):
 
 def split(
     document: starlightpdf.Document, given: dict[str, str]
-) -> list[starlightpdf.Document]:
-    """Return the parts of `document` split as `given` says, only those."""
+) -> Iterator[starlightpdf.Document]:
+    """Give the parts of `document` split as `given` says, only those."""
     values: dict[str, Callable[[str], object]] = {
         "allow_loss": flag,
         "by": str,
         "count": integer,
         "starts": integers,
     }
-    return list(document.split(**cast("SplitOptions", chosen(given, values))))
+    return iter(document.split(**cast("SplitOptions", chosen(given, values))))
 
 
 def picked(

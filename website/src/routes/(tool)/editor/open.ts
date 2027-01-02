@@ -3,9 +3,8 @@ import { desk } from "../desk/desk.svelte.ts";
 import { type DeskFile, pristine } from "../desk/file.ts";
 import { stillThere } from "../desk/focus.ts";
 import { isFillable } from "../desk/forms.svelte.ts";
-import { FORM } from "../desk/source.ts";
 import type { Edit } from "./edits.ts";
-import { lostForm } from "./fields.ts";
+import { shutForm } from "./fields.ts";
 import { type Mode, Session } from "./session.svelte.ts";
 
 /** The dialog of editor/Editor.svelte. */
@@ -25,11 +24,10 @@ export function whyNoForm(): string | null {
   if (targets.some(hasForm)) {
     return null;
   }
-  // One whose pages have changed is rebuilt without it.
-  if (targets.some(lostForm)) {
-    return "Its pages have changed, so its form is lost";
+  if (targets.some(shutForm)) {
+    return "Its pages have changed, so its form cannot be filled here";
   }
-  if (targets.some((file) => pristine(file)?.loses.includes(FORM))) {
+  if (targets.some((file) => pristine(file)?.formed)) {
     return "Only fields that cannot be filled here yet";
   }
   return targets.length < desk.files.length ? "No form in what is selected or unlocked" : "No file has a form";

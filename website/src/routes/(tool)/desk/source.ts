@@ -62,6 +62,8 @@ interface Inside {
   addable: boolean;
   /** Whether it has a field of a kind that can be filled here; null if the device did not keep it (forms.svelte.ts). */
   fillable: boolean | null;
+  /** Whether it has a form. */
+  formed: boolean;
   /** What a file rebuilt from its pages leaves out besides bookmarks and its password, by name. */
   loses: readonly string[];
   /** How many more problems there are than `problems` holds. */
@@ -296,7 +298,8 @@ async function insideOf(pdf: Document, id: string, encrypted: boolean): Promise<
   const loses = await lossesOf(pdf, encrypted);
   return {
     addable: signed && (await takesMore(pdf)),
-    fillable: loses.includes(FORM) && (await hasFillable(pdf)),
+    fillable: await hasFillable(pdf),
+    formed: loses.includes(FORM) || (await hasFields(pdf)),
     loses,
     moreProblems: await pdf.droppedWarnings(),
     outline: await readOutline(pdf, id),

@@ -71,6 +71,27 @@ def insert_pages(kind: str, args: list[str]) -> str:
         if path == "-"
         else starlightpdf.Document.open(source(kind, path), policy, password=password)
     )
+    other = {"password": given["password"]} if "password" in given else {}
+    add(
+        target,
+        None if itself else open_document(source(kind, given["from"]), other),
+        given,
+    )
+    data = twice(target, {}, opening)
+    if opening:
+        locked(data)
+    return described(reopen(data, opening))
+
+
+def add(
+    target: starlightpdf.Document,
+    other: starlightpdf.Document | None,
+    given: dict[str, str],
+) -> None:
+    """Insert pages of `other`, else of `target` itself, into `target` as `given` says.
+
+    A failed insert must leave the target unchanged.
+    """
     changed = target.has_changes
     count = target.page_count
     chosen = InsertOptions()
@@ -80,22 +101,13 @@ def insert_pages(kind: str, args: list[str]) -> str:
         chosen["index"] = integer(given["index"], U32)
     if "pages" in given:
         chosen["pages"] = integers(given["pages"], most=U32)
-    if itself:
-        added = target
-    else:
-        other = {"password": given["password"]} if "password" in given else {}
-        added = open_document(source(kind, given["from"]), other)
     try:
-        target.insert_pages(added, **chosen)
+        target.insert_pages(target if other is None else other, **chosen)
     except starlightpdf.PdfError as error:
         if target.has_changes != changed or target.page_count != count:
             msg = f"failing with {error.code}, the insert changed the target"
             raise ValueError(msg) from error
         raise
-    data = twice(target, {}, opening)
-    if opening:
-        locked(data)
-    return described(reopen(data, opening))
 
 
 def locked(data: bytes) -> None:

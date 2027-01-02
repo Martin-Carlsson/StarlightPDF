@@ -1072,8 +1072,8 @@ export async function reopen(api, bytes, given) {
   return open(api, await api.Source.fromBytes(bytes), opening);
 }
 
-/** The parts of `document` split by the split options `given`. @type {(document: Document, given: Map<string, string>) => Promise<Document[]>} */
-async function split(document, given) {
+/** The parts of `document` split by the split options `given`, each made when asked for. @type {(document: Document, given: Map<string, string>) => AsyncIterable<Document>} */
+function split(document, given) {
   const [by, count, starts] = [given.get("by"), given.get("count"), given.get("starts")];
   /** @type {SplitOptions} */
   const options = {
@@ -1082,21 +1082,20 @@ async function split(document, given) {
     ...(count === undefined ? {} : { count: integer(count) }),
     ...(starts === undefined ? {} : { starts: listOf(integer, ",", true)(starts) }),
   };
-  const parts = [];
-  for await (const part of document.split(options)) {
-    parts.push(part);
-  }
-  return parts;
+  return document.split(options);
 }
 
 /** Part `part=` of `document` split as `given` says. @type {(document: Document, given: Map<string, string>) => Promise<Document>} */
 export async function picked(document, given) {
   const index = integer(given.get("part"));
-  const part = (await split(document, given))[index];
-  if (part === undefined) {
-    throw new Error(`no part ${index}`);
+  let at = 0;
+  for await (const part of split(document, given)) {
+    if (at === index) {
+      return part;
+    }
+    at += 1;
   }
-  return part;
+  throw new Error(`no part ${index}`);
 }
 
 /** The impose options `given`. @type {(given: Map<string, string>) => ImposeOptions} */
@@ -1222,9 +1221,10 @@ async function perform(api, environment, file, name, args, expected) {
     return report.brokenSignatures.join(",") || "ok";
   }
   if (name === "split") {
-    const counts = await Promise.all(
-      (await split(document, given)).map(async (part) => String(await part.pageCount())),
-    );
+    const counts = [];
+    for await (const part of split(document, given)) {
+      counts.push(await part.pageCount());
+    }
     return counts.join(" ") || "none";
   }
   if (name === "impose") {
