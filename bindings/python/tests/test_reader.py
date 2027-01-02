@@ -242,6 +242,12 @@ def image_drawn(source: starlightpdf.Source) -> tuple[object, Callable[[], objec
     return source, lambda: saved(other)
 
 
+def frames_held(source: starlightpdf.Source) -> tuple[object, Callable[[], object]]:
+    """Return `source` and a call reading the frame of its image."""
+    frames = starlightpdf.image_frames(source)
+    return source, lambda: next(frames)
+
+
 def page_rendered(document: starlightpdf.Document) -> Callable[[], object]:
     """Return a call rendering page 0, which reads its content."""
     return lambda: rendered(document, 0)
@@ -776,6 +782,15 @@ class Reader(unittest.TestCase):
         gc.collect()
         self.assertIsNone(collected())
 
+    def test_file_object_holding_its_frames_is_collected(self) -> None:
+        """A file object holding the frames of the image in it is collected."""
+        reader = FileObject(lengthy_jpeg())
+        reader.held = starlightpdf.image_frames(starlightpdf.Source.from_reader(reader))
+        collected = weakref.ref(reader)
+        del reader
+        gc.collect()
+        self.assertIsNone(collected())
+
     def test_collection_spares_file_object_still_read(self) -> None:
         """Collecting a file object's cycle spares what still reads through it."""
         long = lengthy()
@@ -785,6 +800,7 @@ class Reader(unittest.TestCase):
             "page": (long, page_held),
             "inserted pages": (long, pages_inserted),
             "image": (lengthy_jpeg(), image_drawn),
+            "image frames": (lengthy_jpeg(), frames_held),
         }
         for name, (data, hold) in cases.items():
             with self.subTest(name):

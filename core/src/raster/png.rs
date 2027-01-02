@@ -1,7 +1,7 @@
 //! PNG files (ISO/IEC 15948:2004): IDAT data kept as `FlateDecode` with PNG predictors, or decoded
 //! to unfiltered samples and a soft mask (ISO 32000-2:2020, 7.4.4.4, 8.9.3, 11.6.5.3).
 
-use super::{Cursor, Image, Profile, READ, STEP, exif, malformed};
+use super::{Cursor, Image, Layout, Measure, Profile, READ, STEP, exif, malformed, per_inch};
 use crate::inflate::Inflate;
 use crate::input::Source;
 use crate::predictor::Predictor;
@@ -680,11 +680,70 @@ const fn keep(kind: &[u8]) -> usize {
     }
 }
 
+/// The size, orientation and resolution of the PNG in `source`, the last of its pHYs chunk
+/// (11.3.5.3); its image data is skipped.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged file or chunk read, [`ErrorCode::Io`] if the source fails.
+pub(super) fn measure(source: &Source) -> Result<Measure, PdfError> {
+    let mut cursor = Cursor::new(source, 0);
+    let png = start(&mut cursor)?;
+    let mut orientation = None;
+    let mut resolution = None;
+    let mut before_data = true;
+    loop {
+        let (length, kind) = next(&mut cursor)?;
+        match &kind {
+            b"IEND" => break,
+            b"eXIf" if orientation.is_none() => {
+                let data = chunk(&mut cursor, &kind, length, EXIF_HEAD)?;
+                orientation = Some(exif::orientation(&data));
+            }
+            b"pHYs" => {
+                let data = chunk(&mut cursor, &kind, length, 9)?;
+                if length != 9 || !before_data || resolution.is_some() {
+                    return Err(malformed());
+                }
+                resolution = Some(parse_resolution(&data)?);
+            }
+            _ => {
+                before_data &= kind != *b"IDAT";
+                // Its CRC too.
+                cursor.skip(u64::from(length).saturating_add(4));
+            }
+        }
+    }
+    Ok(Measure {
+        height: png.height,
+        orientation: orientation.unwrap_or(1),
+        resolution: resolution.flatten(),
+        width: png.width,
+    })
+}
+
+/// The length and type of the chunk at `cursor` (5.3).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a cut or invalid one, [`ErrorCode::Io`] if the source fails.
+fn next(cursor: &mut Cursor<'_>) -> Result<(u32, [u8; 4]), PdfError> {
+    let mut header = [0; 8];
+    // One cut in its type is not alphabetic.
+    let _: usize = cursor.fill(&mut header)?;
+    let [l0, l1, l2, l3, k0, k1, k2, k3] = header;
+    let (length, kind) = (number(&[l0, l1, l2, l3]), [k0, k1, k2, k3]);
+    if length > MAX || !kind.iter().all(u8::is_ascii_alphabetic) {
+        return Err(malformed());
+    }
+    Ok((length, kind))
+}
+
 /// Parses IHDR's data (11.2.2).
 ///
 /// # Errors
 ///
-/// [`ErrorCode::Malformed`] for a short or invalid header, [`ErrorCode::LimitExceeded`] for a width past [`MAX_WIDTH`].
+/// [`ErrorCode::Malformed`] for a short or invalid header.
 fn parse_header(data: &[u8]) -> Result<Png, PdfError> {
     let Some(
         &[
@@ -723,9 +782,6 @@ fn parse_header(data: &[u8]) -> Result<Png, PdfError> {
     {
         return Err(malformed());
     }
-    if width > MAX_WIDTH {
-        return Err(PdfError::new(ErrorCode::LimitExceeded, READ));
-    }
     Ok(Png {
         alpha: None,
         bits,
@@ -737,6 +793,25 @@ fn parse_header(data: &[u8]) -> Result<Png, PdfError> {
         key: None,
         width,
     })
+}
+
+/// Parses a pHYs chunk's data (11.3.5.3): columns and rows an inch; `None` of no unit.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a cut one, an unknown unit or none a metre.
+fn parse_resolution(data: &[u8]) -> Result<Option<[f64; 2]>, PdfError> {
+    let &[x0, x1, x2, x3, y0, y1, y2, y3, unit] = data else {
+        return Err(malformed());
+    };
+    let counts = [number(&[x0, x1, x2, x3]), number(&[y0, y1, y2, y3])];
+    match unit {
+        0 => Ok(None),
+        1 if counts.iter().all(|count| (1..=MAX).contains(count)) => Ok(Some(
+            counts.map(|count| per_inch([count, 1], [254, 10_000])),
+        )),
+        _ => Err(malformed()),
+    }
 }
 
 /// Sets pixel `index` of `bits` bits, packed from the most significant bit, to `value`.
@@ -758,27 +833,16 @@ fn put(row: &mut [u8], index: u32, bits: u32, value: u16) -> Option<()> {
 /// [`ErrorCode::Malformed`] for a damaged file or profile, [`ErrorCode::Unsupported`] for an unknown critical chunk, [`ErrorCode::LimitExceeded`] for a width past [`MAX_WIDTH`] or samples or a profile past `limit`, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the source fails.
 pub(super) fn read(source: &Source, limit: u64) -> Result<Image, PdfError> {
     let mut cursor = Cursor::new(source, 0);
-    let mut signature = [0; 8];
-    if cursor.fill(&mut signature)? != signature.len() || signature != SIGNATURE {
-        return Err(malformed());
+    let mut png = start(&mut cursor)?;
+    if png.width > MAX_WIDTH {
+        return Err(PdfError::new(ErrorCode::LimitExceeded, READ));
     }
-    let mut header = [0; 8];
-    if cursor.fill(&mut header)? != header.len() || header != *b"\0\0\0\x0DIHDR" {
-        return Err(malformed());
-    }
-    let mut png = parse_header(&chunk(&mut cursor, b"IHDR", 13, 13)?)?;
     let mut chunks = Chunks::default();
     loop {
-        // A cut file fails at the chunk's CRC.
-        let _: usize = cursor.fill(&mut header)?;
-        let length = number(header.get(..4).unwrap_or_default());
-        let kind = header.get(4..).unwrap_or_default();
-        if length > MAX || !kind.iter().all(u8::is_ascii_alphabetic) {
-            return Err(malformed());
-        }
+        let (length, kind) = next(&mut cursor)?;
         let at = cursor.offset().saturating_sub(8);
-        let data = chunk(&mut cursor, kind, length, keep(kind))?;
-        if !chunks.take(&png, kind, at, length, data)? {
+        let data = chunk(&mut cursor, &kind, length, keep(&kind))?;
+        if !chunks.take(&png, &kind, at, length, data)? {
             break;
         }
     }
@@ -823,21 +887,23 @@ pub(super) fn read(source: &Source, limit: u64) -> Result<Image, PdfError> {
         Ok(())
     })?;
     png.decoded = png.interlaced || png.alpha_channel();
-    let width = png.width;
+    let length = if png.decoded {
+        png.samples_length()
+    } else {
+        idat_length
+    };
+    let (bits_stored, width) = (png.bits, png.width);
+    let height = png.height;
     Ok(Image {
-        bits: png.bits,
+        bits: bits_stored,
         components,
         dropped_profile: embedded && kept.is_none(),
-        height: png.height,
+        height,
         inverted: false,
-        length: if png.decoded {
-            png.samples_length()
-        } else {
-            idat_length
-        },
+        layout: Layout::Png(png),
+        length,
         orientation: orientation.unwrap_or(1),
         palette: palette.filter(|_| indexed),
-        png: Some(png),
         profile: kept,
         source: source.clone(),
         width,
@@ -874,4 +940,21 @@ fn sample(row: &[u8], index: u32, bits: u32) -> Option<u16> {
 /// [`ErrorCode::LimitExceeded`] for a `length` past `usize`.
 fn size(length: u64) -> Result<usize, PdfError> {
     usize::try_from(length).map_err(|_error| PdfError::new(ErrorCode::LimitExceeded, READ))
+}
+
+/// Reads the signature and header (5.2, 11.2.2) at `cursor`.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a cut or damaged one, [`ErrorCode::Io`] if the source fails.
+fn start(cursor: &mut Cursor<'_>) -> Result<Png, PdfError> {
+    let mut signature = [0; 8];
+    if cursor.fill(&mut signature)? != signature.len() || signature != SIGNATURE {
+        return Err(malformed());
+    }
+    let mut header = [0; 8];
+    if cursor.fill(&mut header)? != header.len() || header != *b"\0\0\0\x0DIHDR" {
+        return Err(malformed());
+    }
+    parse_header(&chunk(cursor, b"IHDR", 13, 13)?)
 }

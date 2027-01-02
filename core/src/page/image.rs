@@ -13,7 +13,7 @@ use crate::input::Source;
 use crate::objects::ObjectId;
 use crate::overlay::{Data, Dictionary, Object, Overlay, Produce};
 use crate::pull::Pull;
-use crate::raster::{self, Filter, Image, Profile};
+use crate::raster::{self, Fax, Filter, Image, Profile};
 use crate::store::Objects;
 use crate::{ErrorCode, PdfError};
 
@@ -23,8 +23,8 @@ const DRAW: &str = "Page::draw_image";
 /// A stream of an image file.
 #[derive(Clone, Copy, Debug)]
 enum Kind {
-    /// The samples.
-    Data,
+    /// The samples of a strip, 0 where the image is one.
+    Data(usize),
     /// The soft mask's samples.
     Mask,
     /// The ICC profile.
@@ -48,14 +48,14 @@ impl Produce for Part {
     #[cfg(feature = "rendering")]
     fn held(&self) -> u64 {
         match self.kind {
-            Kind::Data | Kind::Mask => self.image.held(),
+            Kind::Data(_) | Kind::Mask => self.image.held(),
             Kind::Profile => 0,
         }
     }
 
     fn length(&self, _asking: Objects<'_>) -> Result<u64, PdfError> {
         Ok(match self.kind {
-            Kind::Data => self.image.length(),
+            Kind::Data(strip) => self.image.length(strip),
             Kind::Mask => self.image.mask().map_or(0, |mask| mask.1),
             Kind::Profile => self.image.profile().map_or(0, Profile::length),
         })
@@ -66,7 +66,7 @@ impl Produce for Part {
         _asking: Objects<'asking>,
     ) -> Result<Box<dyn Pull + 'asking>, PdfError> {
         Ok(match self.kind {
-            Kind::Data => self.image.data(),
+            Kind::Data(strip) => self.image.data(strip),
             Kind::Mask => self.image.mask_data(),
             Kind::Profile => self.image.profile_data(),
         })
@@ -89,7 +89,7 @@ pub(super) struct Picture {
     opacity: f64,
     /// The operation errors name.
     operation: &'static str,
-    /// The Exif orientation it is shown in.
+    /// The Exif or TIFF orientation it is shown in.
     orientation: u8,
     /// Its displayed width and height.
     sides: [i128; 2],
@@ -97,7 +97,7 @@ pub(super) struct Picture {
 
 impl Picture {
     /// Draws it on `page` with its top-left corner at `corner`, as `stamp` says where given
-    /// (ISO 32000-2:2020, 8.8, 8.9.5): an image `XObject` painted as [`append`] does.
+    /// (ISO 32000-2:2020, 8.8, 8.9.5): an `XObject` painted as [`append`] does.
     ///
     /// # Errors
     ///
@@ -108,7 +108,15 @@ impl Picture {
         corner: [i128; 2],
         stamp: Option<Stamp<'_, '_>>,
     ) -> Result<(), PdfError> {
+        let strips = self.image.strips();
         let placed = place(self.orientation, self.sides, corner)
+            .and_then(|matrix| {
+                if strips == 1 {
+                    Some(matrix)
+                } else {
+                    by_samples(&self.image, matrix)
+                }
+            })
             .ok_or_else(|| PdfError::new(ErrorCode::LimitExceeded, self.operation))?;
         append(
             page,
@@ -121,7 +129,7 @@ impl Picture {
             (
                 &[Resource {
                     category: b"XObject",
-                    count: 3,
+                    count: strips.saturating_add(2),
                     make: &|| {
                         xobject(&page.overlay, &self.image, self.operation).map(Object::Reference)
                     },
@@ -139,7 +147,7 @@ impl Picture {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::InvalidArgument`] for a size not positive, not finite or out of range, an opacity outside 0 to 1, or a `frame` other than 0, [`ErrorCode::NotSeekable`] for a forward-only source, [`ErrorCode::Unsupported`] for an image format or feature not read, [`ErrorCode::Malformed`] for a damaged image file or, under strict, an ICC profile not of its colour space, [`ErrorCode::LimitExceeded`] past a limit or the fixed-point range, [`ErrorCode::Io`] if a source fails, [`ErrorCode::BudgetExceeded`] out of memory.
+    /// [`ErrorCode::InvalidArgument`] for a size not positive, not finite or out of range, an opacity outside 0 to 1, or a `frame` the file has not, [`ErrorCode::NotSeekable`] for a forward-only source, [`ErrorCode::Unsupported`] for an image format or feature not read, [`ErrorCode::Malformed`] for a damaged image file or, under strict, an ICC profile not of its colour space, [`ErrorCode::LimitExceeded`] past a limit or the fixed-point range, [`ErrorCode::Io`] if a source fails, [`ErrorCode::BudgetExceeded`] out of memory.
     pub(super) fn read(
         objects: Objects<'_>,
         source: &Source,
@@ -153,11 +161,15 @@ impl Picture {
                 .transpose()
         };
         let size = (length(options.width)?, length(options.height)?);
-        if options.frame != 0 {
+        if options.frame != 0 && !raster::several(source)? {
             return Err(invalid());
         }
         let shown = opacity(options.opacity, operation)?;
-        let image = raster::read(source, options.format, objects.decoded_limit())?;
+        let image = raster::read(
+            source,
+            (options.format, options.frame),
+            objects.decoded_limit(),
+        )?;
         if image.dropped_profile() {
             objects.deviation(
                 "8.6.5.5",
@@ -188,6 +200,19 @@ impl Picture {
     }
 }
 
+/// `matrix`, of the unit square, for a square of the samples of `image`.
+fn by_samples(image: &Image, [xu, yu, xv, yv, x0, y0]: Affine) -> Option<Affine> {
+    let (columns, rows) = (i128::from(image.width()), i128::from(image.height()));
+    Some([
+        xu.checked_div(columns)?,
+        yu.checked_div(columns)?,
+        xv.checked_div(rows)?,
+        yv.checked_div(rows)?,
+        x0,
+        y0,
+    ])
+}
+
 /// Draws the image file in `source` on `page` as `options` say.
 ///
 /// # Errors
@@ -204,8 +229,111 @@ pub(super) fn draw(
     Picture::read(page.store.objects(DRAW), source, options)?.append(page, [left, top], None)
 }
 
+/// The entry `key` of a dictionary.
+fn entry(key: &[u8], value: Object) -> (Vec<u8>, Object) {
+    (key.to_vec(), value)
+}
+
+/// The filter of strip `strip` of `image` and its parameters; none for unfiltered samples (ISO
+/// 32000-2:2020, 7.4.4.4, 7.4.6, 7.4.8).
+fn filtered(image: &Image, strip: usize) -> Dictionary {
+    let number = |value: u32| Object::Integer(i64::from(value));
+    let (filter, parameters) = match image.filter() {
+        None => return Vec::new(),
+        Some(Filter::Ccitt { black_is_one, fax }) => {
+            let rows = image.rows(strip);
+            let coding = match fax {
+                Fax::Group3 => number(0),
+                // Any number of lines may follow one coded alone.
+                Fax::Group3Mixed => number(rows),
+                Fax::Group4 => Object::Integer(-1),
+            };
+            let parameters = vec![
+                entry(b"K", coding),
+                entry(b"Columns", number(image.width())),
+                entry(b"Rows", number(rows)),
+                entry(b"EndOfLine", Object::Boolean(!matches!(fax, Fax::Group4))),
+                entry(b"EndOfBlock", Object::Boolean(false)),
+                entry(b"BlackIs1", Object::Boolean(black_is_one)),
+            ];
+            (&b"CCITTFaxDecode"[..], parameters)
+        }
+        Some(Filter::Dct { transform }) => (
+            &b"DCTDecode"[..],
+            transform
+                .map(|applies| entry(b"ColorTransform", number(u32::from(applies))))
+                .into_iter()
+                .collect(),
+        ),
+        Some(Filter::Png { colors }) => (
+            &b"FlateDecode"[..],
+            vec![
+                entry(b"Predictor", number(15)),
+                entry(b"Colors", number(u32::from(colors))),
+                entry(b"BitsPerComponent", number(u32::from(image.bits()))),
+                entry(b"Columns", number(image.width())),
+            ],
+        ),
+    };
+    let mut entries = vec![entry(b"Filter", name(filter))];
+    if !parameters.is_empty() {
+        entries.push(entry(b"DecodeParms", Object::Dictionary(parameters)));
+    }
+    entries
+}
+
+/// Adds the strips of `image`, each as `strip` gives it, and a form `XObject` that paints them.
+///
+/// A sample is a unit, so that strips meet at whole numbers, and the form a transparency group, so
+/// that an opacity applies to them as one image (ISO 32000-2:2020, 8.10.1, 11.4.7, 11.6.6).
+///
+/// # Errors
+///
+/// [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::LimitExceeded`] out of object numbers.
+fn form(
+    overlay: &Overlay,
+    image: &Image,
+    strip: &dyn Fn(usize) -> Object,
+    operation: &'static str,
+) -> Result<ObjectId, PdfError> {
+    let count = image.strips();
+    // All first, so that a failure adds none.
+    for index in 0..count {
+        overlay.pay(&strip(index), None, operation)?;
+    }
+    let width = image.width();
+    let mut bottom = image.height();
+    let mut content = String::new();
+    let mut listed = Vec::new();
+    for index in 0..count {
+        let label = format!("Im{index}");
+        let rows = image.rows(index);
+        bottom = bottom.saturating_sub(rows);
+        let painted = format!("q {width} 0 0 {rows} 0 {bottom} cm /{label} Do Q\n");
+        content.push_str(&painted);
+        let id = overlay.add(strip(index), operation)?;
+        listed.push((label.into_bytes(), Object::Reference(id)));
+    }
+    let corners = [0, 0, width, image.height()].map(|side| Object::Integer(i64::from(side)));
+    let group = vec![entry(b"S", name(b"Transparency"))];
+    let resources = vec![entry(b"XObject", Object::Dictionary(listed))];
+    let entries = vec![
+        entry(b"Subtype", name(b"Form")),
+        entry(b"BBox", Object::Array(corners.to_vec())),
+        entry(b"Group", Object::Dictionary(group)),
+        entry(b"Resources", Object::Dictionary(resources)),
+    ];
+    let data = Data::Bytes(content.into_bytes().into());
+    overlay.add(Object::Stream(entries, Box::new(data)), operation)
+}
+
+/// The name `bytes`.
+fn name(bytes: &[u8]) -> Object {
+    Object::Name(bytes.to_vec())
+}
+
 /// The `cm` operands that paint the unit square as an image shown in Exif `orientation`
-/// (CIPA DC-008-2019, 4.6.4 A).
+/// (CIPA DC-008-2019, 4.6.4 A), which a TIFF's is (TIFF 6.0, 8).
 ///
 /// Its top-left corner at `corner` and of the `sides` across and down on the page as displayed;
 /// `None` past the fixed-point range.
@@ -253,12 +381,13 @@ fn sides(image: &Image, orientation: u8, size: (Option<i128>, Option<i128>)) -> 
     })
 }
 
-/// Adds `shared` as an image `XObject`, with its soft mask and ICC profile, its data read from the
-/// file at save (ISO 32000-2:2020, 7.4.4.4, 7.4.8, 8.6.5.5, 8.6.6.3, 8.9.5, 11.6.5.3).
+/// Adds `shared` as an image `XObject`, or a form `XObject` of its strips, with its soft mask and ICC
+/// profile, its data read from the file at save (ISO 32000-2:2020, 7.4.8, 8.6.5.5, 8.6.6.3, 8.9.5,
+/// 11.6.5.3).
 ///
 /// # Errors
 ///
-/// [`ErrorCode::Malformed`] for a palette of fewer than three bytes, [`ErrorCode::LimitExceeded`] out of object numbers.
+/// [`ErrorCode::Malformed`] for a palette of fewer than three bytes, [`ErrorCode::LimitExceeded`] out of object numbers, [`ErrorCode::BudgetExceeded`] out of memory.
 fn xobject(
     overlay: &Overlay,
     shared: &Arc<Image>,
@@ -270,8 +399,6 @@ fn xobject(
             kind,
         })))
     };
-    let name = |bytes: &[u8]| Object::Name(bytes.to_vec());
-    let entry = |key: &[u8], value| (key.to_vec(), value);
     let components = shared.components();
     let base = match shared.profile() {
         Some(profile) => {
@@ -305,48 +432,38 @@ fn xobject(
         }
         None => base,
     };
-    let (width, height) = (
-        Object::Integer(i64::from(shared.width())),
-        Object::Integer(i64::from(shared.height())),
-    );
-    let bits = Object::Integer(i64::from(shared.bits()));
-    let head = |family: Object, depth: Object| {
+    let head = |rows: u32, family: Object, depth: u8| {
         vec![
             entry(b"Subtype", name(b"Image")),
-            entry(b"Width", width.clone()),
-            entry(b"Height", height.clone()),
+            entry(b"Width", Object::Integer(i64::from(shared.width()))),
+            entry(b"Height", Object::Integer(i64::from(rows))),
             entry(b"ColorSpace", family),
-            entry(b"BitsPerComponent", depth),
+            entry(b"BitsPerComponent", Object::Integer(i64::from(depth))),
         ]
     };
-    let mut entries: Dictionary = head(space, bits.clone());
-    if shared.decode_inverted() {
-        let pairs = iter::repeat([Object::Integer(1), Object::Integer(0)]);
-        entries.push(entry(
-            b"Decode",
-            Object::Array(pairs.take(usize::from(components)).flatten().collect()),
-        ));
-    }
-    if let Some((mask_bits, _)) = shared.mask() {
-        let mask = head(name(b"DeviceGray"), Object::Integer(i64::from(mask_bits)));
-        let stream = overlay.add(Object::Stream(mask, part(Kind::Mask)), operation)?;
-        entries.push(entry(b"SMask", Object::Reference(stream)));
-    }
-    match shared.filter() {
-        Some(Filter::Dct) => entries.push(entry(b"Filter", name(b"DCTDecode"))),
-        Some(Filter::Png { colors }) => {
-            entries.push(entry(b"Filter", name(b"FlateDecode")));
+    let soft = match shared.mask() {
+        Some((mask_bits, _)) => {
+            let mask = head(shared.height(), name(b"DeviceGray"), mask_bits);
+            Some(overlay.add(Object::Stream(mask, part(Kind::Mask)), operation)?)
+        }
+        None => None,
+    };
+    let strip = |index| {
+        let mut entries: Dictionary = head(shared.rows(index), space.clone(), shared.bits());
+        if shared.decode_inverted() {
+            let pairs = iter::repeat([Object::Integer(1), Object::Integer(0)]);
             entries.push(entry(
-                b"DecodeParms",
-                Object::Dictionary(vec![
-                    entry(b"Predictor", Object::Integer(15)),
-                    entry(b"Colors", Object::Integer(i64::from(colors))),
-                    entry(b"BitsPerComponent", bits),
-                    entry(b"Columns", width),
-                ]),
+                b"Decode",
+                Object::Array(pairs.take(usize::from(components)).flatten().collect()),
             ));
         }
-        None => {}
+        entries.extend(soft.map(|mask| entry(b"SMask", Object::Reference(mask))));
+        entries.extend(filtered(shared, index));
+        Object::Stream(entries, part(Kind::Data(index)))
+    };
+    if shared.strips() == 1 {
+        overlay.add(strip(0), operation)
+    } else {
+        form(overlay, shared, &strip, operation)
     }
-    overlay.add(Object::Stream(entries, part(Kind::Data)), operation)
 }

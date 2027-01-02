@@ -203,7 +203,8 @@ pub struct DrawChartOptions {
 
 /// Options for [`Page::draw_image`](crate::page::Page::draw_image).
 ///
-/// EXIF orientation applies, ICC profiles are kept, and a Live Photo's still is its HEIC image.
+/// EXIF and TIFF orientation applies, ICC profiles but a TIFF's are kept, and a Live Photo's still is
+/// its HEIC image.
 #[derive(Clone, Copy, Debug, Default)]
 #[non_exhaustive]
 pub struct DrawImageOptions {
@@ -213,7 +214,7 @@ pub struct DrawImageOptions {
     pub frame: u32,
     /// Points; `None`: from `width`, or the image's height at 72 DPI.
     pub height: Option<f64>,
-    /// Ignore EXIF orientation.
+    /// Ignore EXIF and TIFF orientation.
     pub ignore_orientation: bool,
     /// `None`: 1.
     pub opacity: Option<f64>,

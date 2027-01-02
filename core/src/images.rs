@@ -1,12 +1,17 @@
 //! Images.
 
 use alloc::sync::Arc;
+use std::sync::{Mutex, PoisonError};
 
 use crate::input::Source;
 use crate::layers::Layer;
 use crate::names::names;
 use crate::output::Sink;
+use crate::raster::Frames;
 use crate::{ErrorCode, PdfError};
+
+/// The operation reading frames names in errors.
+const FRAMES: &str = "image_frames";
 
 /// Options for [`Image::delete`].
 #[derive(Clone, Copy, Debug, Default)]
@@ -243,10 +248,12 @@ pub struct ImageFrame {
 /// The frames of an image file, one at a time.
 #[derive(Clone, Debug)]
 pub struct ImageFrames {
-    /// Reference to the shared state.
-    _shared: Arc<()>,
     /// How many there are.
     count: u32,
+    /// Those not yet read, shared by clones.
+    frames: Arc<Mutex<Frames>>,
+    /// The file.
+    source: Source,
 }
 
 impl ImageFrames {
@@ -256,15 +263,20 @@ impl ImageFrames {
         self.count
     }
 
-    /// The next frame, or `None` after the last.
-    ///
-    /// Not implemented: fails with [`ErrorCode::NotImplemented`].
+    /// The next frame, or `None` after the last. After one fails, the next call goes on with the
+    /// following one.
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::NotImplemented`], [`ErrorCode::Io`], [`ErrorCode::Malformed`], [`ErrorCode::Unsupported`].
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::Busy`] inside a read of the file, [`ErrorCode::Io`], [`ErrorCode::Malformed`], [`ErrorCode::Unsupported`].
     pub fn next(&self) -> Result<Option<ImageFrame>, PdfError> {
-        Err(PdfError::new(ErrorCode::NotImplemented, "image_frames"))
+        // That read may hold the lock.
+        self.source.ensure_free(FRAMES)?;
+        self.frames
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .next()
+            .map_err(|error| error.in_operation(FRAMES))
     }
 }
 
@@ -360,12 +372,14 @@ pub struct WriteImageOptions {
 
 /// The frames of the image file `image`, a JPEG, PNG or TIFF, read without decoding samples.
 ///
-/// Not implemented: fails with [`ErrorCode::NotImplemented`].
-///
 /// # Errors
 ///
-/// [`ErrorCode::NotImplemented`], [`ErrorCode::Io`], [`ErrorCode::Malformed`], [`ErrorCode::NotSeekable`], [`ErrorCode::Unsupported`].
+/// [`ErrorCode::Busy`] inside a read of the file, [`ErrorCode::Io`], [`ErrorCode::Malformed`], [`ErrorCode::NotSeekable`] for a forward-only `image`, [`ErrorCode::Unsupported`].
 pub fn image_frames(image: &Source) -> Result<ImageFrames, PdfError> {
-    let _: &Source = image;
-    Err(PdfError::new(ErrorCode::NotImplemented, "image_frames"))
+    let frames = Frames::new(image).map_err(|error| error.in_operation(FRAMES))?;
+    Ok(ImageFrames {
+        count: frames.left(),
+        frames: Arc::new(Mutex::new(frames)),
+        source: image.clone(),
+    })
 }
