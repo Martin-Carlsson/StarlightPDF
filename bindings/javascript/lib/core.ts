@@ -20,6 +20,7 @@ import type {
   FinalizeSignatureOptions,
   FontInfo,
   Hit,
+  ImageFrame,
   ImposeOptions,
   InfoDictionary,
   InsertBlankPageOptions,
@@ -57,6 +58,7 @@ import init, {
   Fields,
   Font,
   Hits,
+  ImageFrames,
   Page,
   PendingSignature,
   ResourcePolicy,
@@ -67,6 +69,7 @@ import init, {
   TextSpans,
   capabilities,
   headerVersion,
+  imageFrames,
   libraryVersion,
   unsupported,
 } from "./wasm/starlightpdf_javascript.js";
@@ -112,6 +115,7 @@ export interface Signatures {
   free: [number, undefined];
   hasChanges: [number, boolean];
   headerVersion: [Uint8Array, [number, number]];
+  imageFrames: [number, { count: number; cursor: number }];
   impose: [{ document: number; options: ImposeOptions; progress: Callback<[number, number]> | null }, number];
   infoDictionary: [number, InfoDictionary];
   insertBlankPage: [{ document: number; options: InsertBlankPageOptions }, number];
@@ -122,6 +126,7 @@ export interface Signatures {
   nextBookmark: [number, number | null];
   nextField: [number, number | null];
   nextHit: [number, Hit | null];
+  nextImageFrame: [number, ImageFrame | null];
   nextPart: [number, number | null];
   nextSignature: [number, number | null];
   nextSpan: [number, TextSpan | null];
@@ -217,6 +222,7 @@ const fields = new Map<number, Field>();
 const forms = new Map<number, Fields>();
 const fonts = new Map<number, Font>();
 const hits = new Map<number, Hits>();
+const frames = new Map<number, ImageFrames>();
 const signatures = new Map<number, Signature>();
 const signatureLists = new Map<number, SignatureList>();
 const pendings = new Map<number, PendingSignature>();
@@ -238,6 +244,7 @@ const held: Map<number, { free(): void }>[] = [
   forms,
   fonts,
   hits,
+  frames,
   signatures,
   signatureLists,
   pendings,
@@ -371,6 +378,10 @@ const operations: { [K in Name]: (arg: Signatures[K][0]) => Signatures[K][1] } =
     const [major = 0, minor = 0] = headerVersion(bytes);
     return [major, minor];
   },
+  imageFrames(image) {
+    const found = imageFrames(get(sources, image));
+    return { count: found.count(), cursor: hold(frames, found) };
+  },
   impose({ document, options, progress }) {
     const imposed = get(documents, document);
     // Added last, as the core forgets it whatever then fails.
@@ -405,6 +416,9 @@ const operations: { [K in Name]: (arg: Signatures[K][0]) => Signatures[K][1] } =
   },
   nextHit(cursor) {
     return get(hits, cursor).next() ?? null;
+  },
+  nextImageFrame(cursor) {
+    return get(frames, cursor).next() ?? null;
   },
   nextPart(cursor) {
     const part = get(parts, cursor).next();

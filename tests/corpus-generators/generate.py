@@ -62,6 +62,7 @@ import signatures
 import split
 import stamp
 import text
+import tiff
 import unread
 import xref
 
@@ -130,6 +131,7 @@ def main() -> None:
         split.files(),
         stamp.files(),
         text.files(),
+        tiff.files(),
         unread.files(),
         xref.files(),
     ):

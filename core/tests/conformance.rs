@@ -20,6 +20,8 @@ mod edit;
 mod fonts;
 #[path = "conformance/forms.rs"]
 mod forms;
+#[path = "conformance/images.rs"]
+mod images;
 #[path = "conformance/insert.rs"]
 mod insert;
 #[path = "conformance/lzw.rs"]
@@ -162,10 +164,11 @@ const FLAGS: [&str; 17] = [
 ];
 
 /// Each `format=` value.
-const FORMATS: [(ImageFormat, &str); 3] = [
+const FORMATS: [(ImageFormat, &str); 4] = [
     (ImageFormat::Gif, "Gif"),
     (ImageFormat::Jpeg, "Jpeg"),
     (ImageFormat::Png, "Png"),
+    (ImageFormat::Tiff, "Tiff"),
 ];
 
 /// Signalled when a case stops running.
@@ -181,6 +184,9 @@ const GRAY_KEPT: [&str; 7] = [
     "tests/corpus/optimize/gray-split-default.pdf",
     "tests/corpus/optimize/gray-split-named.pdf",
 ];
+
+/// The CTM relative to default user space where no `cm` is in effect.
+const IDENTITY: [f64; 6] = [1.0_f64, 0.0_f64, 0.0_f64, 1.0_f64, 0.0_f64, 0.0_f64];
 
 /// The impose options' keys.
 const IMPOSE: [&str; 7] = [
@@ -625,6 +631,9 @@ fn call(operation: &str, args: &[&str], expected: &str) -> Result<String, String
             ),
         );
     }
+    if operation == "image_frames" {
+        return images::frames(args, expected);
+    }
     if matches!(
         operation,
         "add_font" | "draw_path" | "draw_text" | "edit_text" | "replace_text" | "stamp"
@@ -1031,7 +1040,8 @@ fn drawn(path: &str, case: &Case, expected: &str) -> Result<String, Failure> {
         turned(&document, case)?;
         (document, page)
     };
-    if !READS.contains(&case.read.as_str()) && case.read != "render" {
+    let read = case.read.strip_prefix("form_").unwrap_or(&case.read);
+    if !READS.contains(&read) && case.read != "render" {
         return Err(Failure::Case(format!(
             "draw_image cannot read {}",
             case.read
@@ -1415,16 +1425,24 @@ fn ids(value: &str) -> Option<Vec<ObjectId>> {
         .collect()
 }
 
-/// What `read` gives of the image the last `Do` paints on kid `index` of `document`'s root page tree node.
+/// What `read` gives of the image the last `Do` paints on kid `index` of `document`'s root page tree node; `form_` and a
+/// read, what [`images::form`] gives of the form it paints.
 ///
 /// # Errors
 ///
 /// The failure of the first call that fails, or a case failure if the page paints no image the runner can read.
 fn image_read(document: &Document, index: u32, read: &str) -> Result<String, Failure> {
     let page = kid(document, index)?;
-    let (label, ctm) = painted(document, page.clone())?;
-    let id = xobject(document, page, &label)?;
-    image_value(document, id, read, Some(&ctm))
+    let paints = painted(&content(document, page.clone())?, IDENTITY)?;
+    let Some(&(ref label, ctm)) = paints.last() else {
+        return Err(Failure::Case(String::from("no Do in the page's content")));
+    };
+    let id = xobject(document, page, label)?;
+    if let Some(way) = read.strip_prefix("form_") {
+        return images::form(document, id, way, ctm);
+    }
+    let ctms: Vec<String> = paints.iter().map(|paint| shown(paint.1)).collect();
+    image_value(document, id, read, Some(&ctms.join(";")))
 }
 
 /// What `read` gives of the image `id`; `matrix` is `ctm`, which only a drawn image has.
@@ -1954,56 +1972,28 @@ fn paged(family: &str, case: &Case, document: &Document) -> Result<String, Failu
     }
 }
 
-/// The name the last `Do` in `page`'s content paints, and the CTM in effect at each `Do` relative to default user space,
-/// `;`-separated.
+/// The name each `Do` in `content` paints and the CTM in effect at it, which starts as `current`.
 ///
-/// The CTM is the product of every `cm` in effect (ISO 32000-2:2020, 8.3.4, 8.4.4), each number rounded to 4 fraction
-/// digits.
+/// The CTM is the product of every `cm` in effect (ISO 32000-2:2020, 8.3.4, 8.4.4).
 ///
 /// # Errors
 ///
-/// The failure of the first call that fails, or a case failure for a bad `cm` or `Do`, or no `Do`.
-fn painted(document: &Document, page: Object) -> Result<(String, String), Failure> {
-    let text = content(document, page)?;
+/// A case failure for a bad `cm` or `Do`, or no `Do`.
+fn painted(content: &str, mut current: [f64; 6]) -> Result<Vec<(String, [f64; 6])>, Failure> {
     let mut states: Vec<[f64; 6]> = Vec::new();
-    let mut current = [1.0_f64, 0.0_f64, 0.0_f64, 1.0_f64, 0.0_f64, 0.0_f64];
     let mut operands: Vec<String> = Vec::new();
-    let mut last = None;
-    let mut ctms = Vec::new();
-    for token in tokens(&text) {
+    let mut found = Vec::new();
+    for token in tokens(content) {
         match token.as_str() {
             "q" => states.push(current),
             "Q" => current = states.pop().unwrap_or(current),
-            "cm" => {
-                let values: Vec<f64> = operands
-                    .iter()
-                    .rev()
-                    .take(6)
-                    .rev()
-                    .filter_map(|operand| operand.parse().ok())
-                    .collect();
-                let [ma, mb, mc, md, me, mf] = *values.as_slice() else {
-                    return Err(Failure::Case(String::from("cm takes 6 numbers")));
-                };
-                let [ca, cb, cc, cd, ce, cf] = current;
-                current = [
-                    ma.mul_add(ca, mb.mul_add(cc, 0.0)),
-                    ma.mul_add(cb, mb.mul_add(cd, 0.0)),
-                    mc.mul_add(ca, md.mul_add(cc, 0.0)),
-                    mc.mul_add(cb, md.mul_add(cd, 0.0)),
-                    me.mul_add(ca, mf.mul_add(cc, ce)),
-                    me.mul_add(cb, mf.mul_add(cd, cf)),
-                ];
-            }
+            "cm" => current = within_ctm(&operands, current)?,
             "Do" => {
                 let label = operands
                     .last()
-                    .and_then(|operand| operand.strip_prefix('/'));
-                last =
-                    Some(String::from(label.ok_or_else(|| {
-                        Failure::Case(String::from("Do takes a name"))
-                    })?));
-                ctms.push(current.map(round).join(" "));
+                    .and_then(|operand| operand.strip_prefix('/'))
+                    .ok_or_else(|| Failure::Case(String::from("Do takes a name")))?;
+                found.push((String::from(label), current));
             }
             _ => {}
         }
@@ -2014,8 +2004,10 @@ fn painted(document: &Document, page: Object) -> Result<(String, String), Failur
             operands.push(token);
         }
     }
-    let label = last.ok_or_else(|| Failure::Case(String::from("no Do in the page's content")))?;
-    Ok((label, ctms.join(";")))
+    if found.is_empty() {
+        return Err(Failure::Case(String::from("no Do in the content")));
+    }
+    Ok(found)
 }
 
 /// Parses `args`, accepting only the keys in `takes`, each once but `page=` and the page edits.
@@ -2572,7 +2564,7 @@ fn set(case: &mut Case, key: &str, value: &str) -> Option<()> {
         "mask" => case.mask = text(),
         "on" => case.on = text(),
         "read" => {
-            (READS.contains(&value)
+            (READS.contains(&value.strip_prefix("form_").unwrap_or(value))
                 || matches!(value, "layout" | "render" | "size" | "update" | "warnings"))
             .then_some(())?;
             case.read = String::from(value);
@@ -2769,6 +2761,11 @@ pub(crate) fn sheets(
         )));
     }
     Ok(result)
+}
+
+/// `ctm` as its six numbers, each as [`round`] gives it.
+fn shown(ctm: [f64; 6]) -> String {
+    ctm.map(round).join(" ")
 }
 
 /// Closes `document` when `case` gives `closed`.
@@ -3393,6 +3390,33 @@ fn within(expected: &str, word: &str) -> bool {
             !tolerance.is_empty() && tolerance.bytes().all(|byte| byte.is_ascii_digit())
         })
     })
+}
+
+/// The matrix the last six of `operands` are, concatenated to `ctm` (ISO 32000-2:2020, 8.3.4).
+///
+/// # Errors
+///
+/// A case failure unless there are six, all numbers.
+fn within_ctm(operands: &[String], ctm: [f64; 6]) -> Result<[f64; 6], Failure> {
+    let values: Vec<f64> = operands
+        .iter()
+        .rev()
+        .take(6)
+        .rev()
+        .filter_map(|operand| operand.parse().ok())
+        .collect();
+    let [ma, mb, mc, md, me, mf] = *values.as_slice() else {
+        return Err(Failure::Case(String::from("a matrix takes 6 numbers")));
+    };
+    let [ca, cb, cc, cd, ce, cf] = ctm;
+    Ok([
+        ma.mul_add(ca, mb.mul_add(cc, 0.0)),
+        ma.mul_add(cb, mb.mul_add(cd, 0.0)),
+        mc.mul_add(ca, md.mul_add(cc, 0.0)),
+        mc.mul_add(cb, md.mul_add(cd, 0.0)),
+        me.mul_add(ca, mf.mul_add(cc, ce)),
+        me.mul_add(cb, mf.mul_add(cd, cf)),
+    ])
 }
 
 /// The `XObject` `label` names in `page`'s resources.

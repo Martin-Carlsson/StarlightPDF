@@ -1759,7 +1759,11 @@ impl Reading {
         if edits.changes != self.changes {
             return Err(PdfError::new(ErrorCode::StaleHandle, operation));
         }
-        edits.touch();
+        if made.changes < TOUCH {
+            edits.leave();
+        } else {
+            edits.touch();
+        }
         edits.next = edits.next.max(made.next);
         // An entry paid for twice pays for a later one.
         edits.paid.0 = edits.paid.0.saturating_add(replace(&mut made.paid.0, 0));

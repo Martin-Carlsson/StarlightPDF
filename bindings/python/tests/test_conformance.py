@@ -31,6 +31,7 @@ from conformance import (
     combine,
     created,
     decode,
+    failed,
     header_version,
     imposed,
     inserted,
@@ -54,6 +55,7 @@ from conformance.draw import draw, drawn, stamped
 from conformance.edit import edit_text
 from conformance.fonts import add_font
 from conformance.forms import fields
+from conformance.images import frames
 from conformance.insert import insert_pages
 from conformance.optimize import layout, size, update
 from conformance.redact import annotate, redact
@@ -210,13 +212,14 @@ EXPECTING: dict[str, tuple[Callable[[str, list[str], str], str], str]] = {
     for name, kind in table.items()
 }
 # So does a draw, edit, replacement or stamp: its read=render, and an error leaving
-# the document unchanged.
+# the document unchanged. So does a read of frames, for an error's details.
 DRAWS: dict[str, Callable[[list[str], str], str]] = {
     "add_font": add_font,
     "draw_image": drawn,
     "draw_path": functools.partial(draw, "draw_path"),
     "draw_text": functools.partial(draw, "draw_text"),
     "edit_text": edit_text,
+    "image_frames": frames,
     "replace_text": replace_text,
     "stamp": stamped,
     # And a conversion, whose output is escaped text.
@@ -229,16 +232,6 @@ DRAWS: dict[str, Callable[[list[str], str], str]] = {
 
 class SuiteError(Exception):
     """A case failed."""
-
-
-def failed(error: starlightpdf.PdfError, expected: str) -> str:
-    """`error`'s code, then its known object number and offset if `expected` has any."""
-    if not re.match(r"\S+ (?:object|offset)=", expected):
-        return error.code
-    details = (("object", error.object_number), ("offset", error.offset))
-    return error.code + "".join(
-        f" {key}={value}" for key, value in details if value is not None
-    )
 
 
 def check(operation: str, args: list[str], expected: str) -> str | None:

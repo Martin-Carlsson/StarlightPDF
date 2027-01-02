@@ -44,7 +44,7 @@
 //!   - **Professional and print:** [`images::ImageFormat`].
 //!   - **Medical:** [`images::ImageFormat`].
 //!   - **Legacy and other:** [`images::ImageFormat`].
-//! - **Image handling:** [`drawing::DrawImageOptions`].
+//! - **Image handling:** [`drawing::DrawImageOptions`], [`images::image_frames`].
 //! - **Layout engine:** [`document::Document::convert_from`], [`document::ConvertFromOptions`].
 //! - **Generators:** [`document::Document::insert_toc`], [`page::Page::draw_barcode`], [`page::Page::draw_chart`].
 //! - **Conversion in:** [`document::Document::convert_from`], [`document::InputFormat`].

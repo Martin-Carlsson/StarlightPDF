@@ -1,0 +1,44 @@
+# operation	arguments	expected
+# image_frames FILE: how many frames the image file holds, then each, ;-separated, as Width Height Horizontal Vertical: pixels, and
+#   pixels an inch rounded to 4 fraction digits, - where the file gives none, all as shown by default. A failing call's code comes
+#   after the frames read before it.
+# TIFF 6.0, 2, 8: a fax page; 3 frames: 601/2 by 150 of no unit named, so an inch, 100 by 50 a centimetre of 1/2.54 inch, no
+#   resolution; ResolutionUnit 1 is no unit
+image_frames	tests/corpus/images/fax-page.tif	1;1728 2200 204 196
+image_frames	tests/corpus/images/frames.tif	3;3 2 300.5 150;8 4 254 127;2 3 - -
+image_frames	tests/corpus/images/resolution-no-unit.tif	1;16 16 - -
+# Orientation 6 turns 3 x 2 of 300 by 150
+image_frames	tests/corpus/images/turned-6.tif	1;2 3 150 300
+# No sample is decoded: the strip is damaged, and 2^32 - 1 pixels square are past any limit
+image_frames	tests/corpus/images/damaged.tif	1;64 32 - -
+image_frames	tests/corpus/images/huge.tif	1;4294967295 4294967295 - -
+# What only a draw needs is not asked: an extra sample (TIFF 6.0, 18)
+image_frames	tests/corpus/images/extra-sample.tif	1;4 4 - -
+# ITU-T T.871, 10.1: JFIF density an inch; a centimetre, turned by Exif; of no unit; no JFIF
+image_frames	tests/corpus/images/jfif-inch.jpg	1;13 9 300 150
+image_frames	tests/corpus/images/jfif-centimetre.jpg	1;4 6 127 254
+image_frames	tests/corpus/images/baseline-grey.jpg	1;13 9 - -
+image_frames	tests/corpus/images/baseline-cmyk.jpg	1;13 9 - -
+# ISO/IEC 15948:2004, 11.3.5.3: pHYs of 10000 by 5000 a metre; of no unit; none, turned by eXIf; and over IDAT data that does not
+#   inflate
+image_frames	tests/corpus/images/phys-metre.png	1;11 7 254 127
+image_frames	tests/corpus/images/phys-no-unit.png	1;11 7 - -
+image_frames	tests/corpus/images/orientation-6.png	1;4 6 - -
+image_frames	tests/corpus/images/damaged.png	1;4 4 - -
+# Unsupported: as tiff_unsupported.tsv, a frame once it is read; and other formats
+image_frames	tests/corpus/images/frames-tiled.tif	2;3 2 - -;Unsupported
+image_frames	tests/corpus/images/planar.tif	1;Unsupported
+image_frames	tests/corpus/images/modified-huffman.tif	1;Unsupported
+image_frames	tests/corpus/images/old-jpeg.tif	1;Unsupported
+image_frames	tests/corpus/images/ycbcr.tif	1;Unsupported
+image_frames	tests/corpus/images/bigtiff.tif	Unsupported
+image_frames	tests/corpus/images/other.gif	Unsupported
+# Malformed: the chain, walked for the count; a strip outside the file; one resolution alone, or of denominator 0 (TIFF 6.0, 8); a
+#   density of 0 (ITU-T T.871, 10.1); a JPEG of width 0
+image_frames	tests/corpus/images/loop-back.tif	Malformed
+image_frames	tests/corpus/images/offset-past-end.tif	1;Malformed
+image_frames	tests/corpus/images/length-past-end.tif	1;Malformed
+image_frames	tests/corpus/images/resolution-alone.tif	1;Malformed
+image_frames	tests/corpus/images/resolution-zero.tif	1;Malformed
+image_frames	tests/corpus/images/jfif-zero.jpg	1;Malformed
+image_frames	tests/corpus/images/width-zero.jpg	1;Malformed

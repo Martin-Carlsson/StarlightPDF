@@ -12,6 +12,8 @@
 #   packed MSB-first, each padded to a byte, 16-bit samples big-endian); mask_samples_sha256: the same of its SMask, or none;
 #   icc_sha256: of the decoded ICCBased profile stream, or none; decode: the Decode numbers space-separated, or none (8.9.5.2).
 #   Hashes are SHA-256 (FIPS 180-4), lowercase hex.
+# form_ and one of the above but render: of each image the form that Do paints instead paints, in order, ;-separated; the form's
+#   Matrix counts into matrix (8.10.1).
 # render: the page as draw_path.tsv says of it, reopened strict. A draw that fails gives its code as there.
 # ISO 32000-2:2020, 7.4.8: a JPEG (ITU-T T.81 baseline SOF0 or progressive SOF2) is embedded with its bytes unchanged under DCTDecode;
 #   1, 3 or 4 components give DeviceGray, DeviceRGB or DeviceCMYK (8.9.5.1). The CMYK files carry an Adobe APP14 marker, transform 0,

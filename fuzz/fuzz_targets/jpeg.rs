@@ -1,4 +1,5 @@
-//! Draws arbitrary bytes as a JPEG on a new page and saves the document.
+//! Draws arbitrary bytes as a JPEG on a new page and saves the document, and reads every frame of the bytes as an image
+//! file.
 
 #![no_main]
 
@@ -11,7 +12,7 @@ use alloc::sync::Arc;
 use starlightpdf::arrange::InsertBlankPageOptions;
 use starlightpdf::document::{CreateOptions, Document, SaveOptions};
 use starlightpdf::drawing::DrawImageOptions;
-use starlightpdf::images::ImageFormat;
+use starlightpdf::images::{ImageFormat, image_frames};
 use starlightpdf::input::{BytesSourceOptions, Source};
 use starlightpdf::limits::ResourcePolicy;
 use starlightpdf::output::{MemorySinkOptions, Sink};
@@ -33,4 +34,12 @@ libfuzzer_sys::fuzz_target!(|data: &[u8]| {
             &SaveOptions::default(),
         )
     }));
+    let Ok(frames) = Source::from_bytes(&source).and_then(|file| image_frames(&file)) else {
+        return;
+    };
+    let mut read = 0_u32;
+    while let Ok(Some(_)) = frames.next() {
+        read = read.saturating_add(1);
+        assert!(read <= frames.count(), "more frames than counted");
+    }
 });

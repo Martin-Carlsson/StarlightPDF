@@ -98,7 +98,7 @@ BLEND_MODES = {
 }
 DIRECTIONS = {"Auto", "LeftToRight", "RightToLeft", "Vertical"}
 FILL_RULES = {"EvenOdd", "NonZero"}
-FORMATS = {"Gif", "Jpeg", "Png"}
+FORMATS = {"Gif", "Jpeg", "Png", "Tiff"}
 SIZE = {"page_height", "page_width"}
 IMAGE = SIZE | {
     "decoded_limit",
@@ -360,7 +360,8 @@ def resaved(
 def drawn(args: list[str], expected: str) -> str:
     """Draw the image first in `args` `draws=` times on a page; save, reopen, read."""
     path, *options = args
-    values = {"format": one_of(FORMATS), "read": one_of(IMAGE_READS | {"render"})}
+    reads = IMAGE_READS | {f"form_{way}" for way in IMAGE_READS} | {"render"}
+    values = {"format": one_of(FORMATS), "read": one_of(reads)}
     given = parse(options, IMAGE | EDITS, {"read"}, values)
     index = integer(given.get("index", "0"))
     if "on" in given:

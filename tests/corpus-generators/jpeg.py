@@ -10,8 +10,14 @@ from metadata import GREY_PROFILE, RGB_PROFILE, exif
 
 SOI, EOI = b"\xff\xd8", b"\xff\xd9"
 
-# Version 1.01, aspect ratio 1:1, no thumbnail (JFIF 1.02).
-JFIF = segment(0xE0, b"JFIF\0" + struct.pack(">BBBHHBB", 1, 1, 0, 1, 1, 0, 0))
+
+def jfif(unit: int, x: int, y: int) -> bytes:
+    """Return version 1.01, density `x` by `y` a `unit`, no thumbnail (JFIF 1.02)."""
+    return segment(0xE0, b"JFIF\0" + struct.pack(">BBBHHBB", 1, 1, unit, x, y, 0, 0))
+
+
+# Aspect ratio 1:1.
+JFIF = jfif(0, 1, 1)
 # Version 100, no flags, no colour transform: CMYK as is.
 ADOBE = segment(0xEE, b"Adobe" + struct.pack(">HHHB", 100, 0, 0, 0))
 
@@ -221,6 +227,15 @@ def files() -> dict[str, bytes]:
         # An RGB profile on a grey image; a profile shorter than its header.
         "icc-mismatch": grey(JFIF + icc(1, 1, RGB_PROFILE), jpegscans.BASELINE_GREY),
         "icc-short": grey(JFIF + icc(1, 1, RGB_PROFILE[:50]), jpegscans.BASELINE_GREY),
+        # 300 by 150 an inch; 100 by 50 a centimetre, turned by Exif; 0 an inch.
+        "jfif-inch": grey(jfif(1, 300, 150), jpegscans.BASELINE_GREY),
+        "jfif-centimetre": colour(
+            jfif(2, 100, 50) + segment(0xE1, b"Exif\0\0" + exif(6)),
+            jpegscans.ORIENTATION,
+            height=4,
+            width=6,
+        ),
+        "jfif-zero": grey(jfif(1, 0, 0), jpegscans.BASELINE_GREY),
         # TIFF's 42 as 43.
         "exif-magic": colour(
             JFIF + segment(0xE1, b"Exif\0\0" + exif(6, magic=43)),

@@ -1,0 +1,22 @@
+# operation	arguments	expected
+# As draw_image.tsv says. TIFF 6.0, 11; ITU-T T.4, T.6; ISO 32000-2:2020, 7.4.6: a strip's bytes, those of the file, under
+#   CCITTFaxDecode: Group 4, and Group 3 with fill bits before each EOL (T4Options 4)
+draw_image	tests/corpus/images/g4.tif	read=filter	CCITTFaxDecode
+draw_image	tests/corpus/images/g4.tif	read=raw_sha256	2c04ada3c9f004febfbbffcca3bbd82898fd749224239c378afbfbc759e61de6
+draw_image	tests/corpus/images/g3-filled.tif	read=filter	CCITTFaxDecode
+draw_image	tests/corpus/images/g3-filled.tif	read=raw_sha256	32fae6cbf1d4c61eaa7f05ebb41fc03cd2479640547e9455f56a885038a3e976
+# 11: each strip is coded alone, so several are an image each, in a form, from the top; 8 x 4 in strips of 2 rows
+draw_image	tests/corpus/images/g4-strips.tif	read=form_filter	CCITTFaxDecode;CCITTFaxDecode
+draw_image	tests/corpus/images/g4-strips.tif	read=form_raw_sha256	3c17695f7f07bb6538b4f208787496134529399c19f00634a960b7295566a8d2;93f2781833b2d43a6e9e91938735fb151570fcfb72e72a4d368904d10018a96e
+draw_image	tests/corpus/images/g4-strips.tif	page_width=8	page_height=4	read=form_matrix	8 0 0 2 0 2;8 0 0 2 0 0
+draw_image	tests/corpus/images/g4-strips.tif	page_width=8	page_height=4	read=render	8x4 0,0=ffffff 3,0=ffffff 4,0=000000 7,0=000000 3,1=ffffff 4,1=000000 0,2=ffffff 7,2=ffffff 4,3=ffffff 5,3=000000 7,3=000000
+# Group 3 of one dimension, then of two (T4Options 1)
+draw_image	tests/corpus/images/g3-strips.tif	read=form_raw_sha256	46d5dd6f81c77271c447e23ddf6fd294f2f26b49d24df3ca4ec267a95b758903;a143d79fdee97f8621b759a404b5dc6c3ffd7893f569e4716012fb016bc2ecfc
+draw_image	tests/corpus/images/g3-strips.tif	page_width=8	page_height=4	read=render	8x4 0,0=ffffff 3,0=ffffff 4,0=000000 7,0=000000 3,1=ffffff 4,1=000000 0,2=ffffff 7,2=ffffff 4,3=ffffff 5,3=000000 7,3=000000
+draw_image	tests/corpus/images/g3-2d-strips.tif	read=form_raw_sha256	b77ecfb5a36ccc0e2057e05e6a4f3cfd0751e61938af6c5f3602ca485ea86d1d;7d3ed97f97f81979fca75badda799af5f7506ec3e4cc74fec22f471213bba304
+draw_image	tests/corpus/images/g3-2d-strips.tif	page_width=8	page_height=4	read=render	8x4 0,0=ffffff 3,0=ffffff 4,0=000000 7,0=000000 3,1=ffffff 4,1=000000 0,2=ffffff 7,2=ffffff 4,3=ffffff 5,3=000000 7,3=000000
+# ISO 32000-2:2020, 10.7.4: 8 black strips of 3 rows whose edges fall inside page pixels show no seam: a row a point, the pixels of
+#   each edge; strips of 1.875 points; and, half opaque (11.6.4.4), strips of 0.625 points, one grey as one image would be
+draw_image	tests/corpus/images/g4-black.tif	page_width=20	page_height=40	x=5	y=4.4	read=render	20x40 8,7=000000 8,10=000000 8,13=000000 8,16=000000 8,19=000000 8,22=000000 8,25=000000 8,2=ffffff 8,30=ffffff
+draw_image	tests/corpus/images/g4-black.tif	page_width=20	page_height=40	x=5	y=4.4	width=8	height=15	read=render	20x40 8,5=000000 8,6=000000 8,7=000000 8,8=000000 8,9=000000 8,10=000000 8,11=000000 8,12=000000 8,13=000000 8,14=000000 8,15=000000 8,16=000000 8,17=000000 8,18=000000 8,2=ffffff 8,21=ffffff
+draw_image	tests/corpus/images/g4-black.tif	page_width=20	page_height=40	x=5	y=4.4	width=8	height=5	opacity=0.5	read=render	20x40 8,5=7f7f7f~1 8,6=7f7f7f~1 8,7=7f7f7f~1 8,8=7f7f7f~1 8,2=ffffff 8,11=ffffff
