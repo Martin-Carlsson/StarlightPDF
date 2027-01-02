@@ -296,7 +296,7 @@ impl Job<'_> {
     /// # Errors
     ///
     /// As [`Self::warn`].
-    fn warn_in(
+    pub(crate) fn warn_in(
         &self,
         clause: &'static str,
         message: &'static str,

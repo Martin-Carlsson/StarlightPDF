@@ -1,11 +1,13 @@
 //! Annotations' appearance streams (ISO 32000-2:2020, 12.5.3, 12.5.5).
 
+use alloc::rc::Rc;
+
 use crate::PdfError;
 use crate::overlay::Object;
 use crate::render::data::{self, Resolved};
 use crate::render::fixed::Fixed;
 use crate::render::geometry::{Matrix, Point};
-use crate::render::interpret::{Run, layers, state, xobject};
+use crate::render::interpret::{Run, fields, layers, state, xobject};
 use crate::render::job;
 use crate::rendering::RenderUsage;
 
@@ -44,11 +46,15 @@ pub(crate) fn draw(run: &mut Run<'_, '_>, dictionary: &Resolved) -> Result<(), P
         return job.warn("12.5.2", message);
     };
     let initial = Box::new(run.state.clone());
+    let scope = Rc::clone(&run.scope);
+    let mut kept = fields::Kept::default();
     for (index, item) in (0_u64..).zip(items) {
         job.spend(job::NESTING_WORK)?;
         run.caches.at = index;
-        let drawn = data::resolve(job, item).and_then(|annotation| one(run, annotation.value()));
+        let drawn =
+            data::resolve(job, item).and_then(|annotation| one(run, &annotation, &mut kept));
         run.state.clone_from(&initial);
+        run.scope = Rc::clone(&scope);
         let _drawn: Option<()> = job.tolerate(
             drawn,
             "12.5.5",
@@ -58,13 +64,18 @@ pub(crate) fn draw(run: &mut Run<'_, '_>, dictionary: &Resolved) -> Result<(), P
     Ok(())
 }
 
-/// Draws `annotation`.
+/// Draws `annotated`, a field's widget without an appearance as [`fields::appearance`] makes it with
+/// what is `kept`; leaves the state and resources as they then are.
 ///
 /// # Errors
 ///
 /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged annotation or appearance, else those of reading and drawing it: [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded), [`ErrorCode::Io`](crate::ErrorCode::Io), [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded), [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported), [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
-fn one(run: &mut Run<'_, '_>, annotation: &Object) -> Result<(), PdfError> {
-    let job = run.job;
+fn one(
+    run: &mut Run<'_, '_>,
+    annotated: &Resolved,
+    kept: &mut fields::Kept,
+) -> Result<(), PdfError> {
+    let (job, annotation) = (run.job, annotated.value());
     if matches!(annotation, Object::Null) {
         return Ok(());
     }
@@ -77,7 +88,17 @@ fn one(run: &mut Run<'_, '_>, annotation: &Object) -> Result<(), PdfError> {
     if !shown(job.usage, flags, kind.value()) || !layers::allows(run, annotation)? {
         return Ok(());
     }
-    let Some(stream) = selected(run, annotation)? else {
+    let widget = matches!(*kind.value(), Object::Name(ref name) if name == b"Widget");
+    let appearances = value(b"AP")?;
+    let found = if widget && matches!(*appearances.value(), Object::Null) {
+        if flags & NO_ROTATE == 0 && fields::passed(run, annotation)? {
+            return Ok(());
+        }
+        fields::appearance(run, annotated, kept)?
+    } else {
+        selected(run, annotation, &appearances)?
+    };
+    let Some(stream) = found else {
         return Ok(());
     };
     if !layers::allows(run, stream.value())? {
@@ -128,14 +149,17 @@ pub(crate) fn placement(from: [Fixed; 4], onto: [Fixed; 4]) -> Option<Matrix> {
     })
 }
 
-/// The normal appearance, by `AS` where there are several; none to draw is none.
+/// The normal appearance of `appearances`, by `AS` where there are several; none to draw is none.
 ///
 /// # Errors
 ///
 /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for an appearance that is no stream, else as [`data::entry`]: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed), [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded), [`ErrorCode::Io`](crate::ErrorCode::Io), [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded), [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported), [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
-fn selected(run: &Run<'_, '_>, annotation: &Object) -> Result<Option<Resolved>, PdfError> {
+fn selected(
+    run: &Run<'_, '_>,
+    annotation: &Object,
+    appearances: &Resolved,
+) -> Result<Option<Resolved>, PdfError> {
     let job = run.job;
-    let appearances = data::entry(job, annotation, b"AP")?;
     let mut found = data::entry(job, appearances.value(), b"N")?;
     if matches!(*found.value(), Object::Dictionary(_)) {
         let chosen = data::entry(job, annotation, b"AS")?;
