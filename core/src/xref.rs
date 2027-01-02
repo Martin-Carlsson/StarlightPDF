@@ -199,7 +199,7 @@ fn fits(bytes: &[u8; 21], read: usize, step: u64) -> bool {
 ///
 /// [`ErrorCode::Malformed`] for a damaged section or trailer, a loop in the `Prev` chain, [`ErrorCode::Unsupported`] for a stream in an image or unknown filter, [`ErrorCode::LimitExceeded`] past a limit or a field wider than 8 bytes, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget.
 pub(crate) fn in_use(objects: Objects<'_>, newest: u64) -> Result<u64, PdfError> {
-    walk_for(objects, newest, Want::Count).map(|(_, used, _)| used)
+    walk_for(objects, newest, Want::Count).map(|(_, used, ..)| used)
 }
 
 /// Whether a cross-reference table or stream starts at `offset` (ISO 32000-2:2020, 7.5.4 and 7.5.8).
@@ -986,13 +986,17 @@ fn table_trailer(objects: Objects<'_>, offset: u64) -> Result<At, PdfError> {
 /// # Errors
 ///
 /// [`ErrorCode::Malformed`] for a damaged section or trailer, a loop in the `Prev` chain or, when strict, table entries not 20 bytes, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget.
-pub(crate) fn walk(objects: Objects<'_>, newest: u64) -> Result<(TrailerAt, u64, u64), PdfError> {
+pub(crate) fn walk(
+    objects: Objects<'_>,
+    newest: u64,
+) -> Result<(TrailerAt, u64, u64, bool), PdfError> {
     walk_for(objects, newest, Want::Trailer)
 }
 
-/// The newest trailer, with the entries before its damage where damaged, the sum over the
-/// sections along the `Prev` chain of what `want` counts and one more than the highest object
-/// number they declare.
+/// What the sections along the `Prev` chain hold together.
+///
+/// The newest trailer, with the entries before its damage where damaged, the sum of what `want`
+/// counts, one more than the highest object number declared, and whether they are one table.
 ///
 /// # Errors
 ///
@@ -1001,7 +1005,7 @@ fn walk_for(
     objects: Objects<'_>,
     newest: u64,
     want: Want,
-) -> Result<(TrailerAt, u64, u64), PdfError> {
+) -> Result<(TrailerAt, u64, u64, bool), PdfError> {
     let mut chain = Chain::new(newest);
     let mut offset = newest;
     let (mut first, mut kept) = (None, None);
@@ -1032,12 +1036,11 @@ fn walk_for(
             total = total.saturating_add(more);
             size = size.max(beyond);
         }
-        match offset_at(objects, (trailer, kept.filter(|_| at_newest)), b"Prev")? {
-            Some(prev) => {
-                chain.step(prev, objects.operation())?;
-                offset = prev;
-            }
-            None => return Ok(((newest_trailer, kept), total, size)),
-        }
+        let Some(prev) = offset_at(objects, (trailer, kept.filter(|_| at_newest)), b"Prev")? else {
+            let single = at_newest && linked.is_none() && is_table(objects, newest)?;
+            return Ok(((newest_trailer, kept), total, size, single));
+        };
+        chain.step(prev, objects.operation())?;
+        offset = prev;
     }
 }

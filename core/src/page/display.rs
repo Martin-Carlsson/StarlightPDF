@@ -408,7 +408,9 @@ pub(crate) fn node_entries(
         });
     }
     let rebuilt = objects.rebuilt();
-    if let Some(entries) = overlay.kept_node(rebuilt, id, key) {
+    if !objects.past()
+        && let Some(entries) = overlay.kept_node(rebuilt, id, key)
+    {
         return Ok(Ok(entries));
     }
     Ok(match objects.resolve(id)? {
@@ -424,6 +426,7 @@ pub(crate) fn node_entries(
                 .is_some_and(|length| length >= LARGE_NODE)
                 && entries.0.as_ref().is_none_or(small)
                 && entries.1.as_ref().is_none_or(small)
+                && !objects.past()
             {
                 overlay.keep_node(rebuilt, (id, key), entries.clone());
             }

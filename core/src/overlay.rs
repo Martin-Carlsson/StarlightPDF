@@ -20,6 +20,8 @@ use crate::limits::{mapped, reserved};
 use crate::object_stream::Sequences;
 use crate::objects::{ObjectId, XrefKind};
 use crate::page::tree::Cursor;
+#[cfg(feature = "rendering")]
+use crate::page::tree::Scans;
 use crate::page::{Ladders, Stop};
 use crate::part::Pages;
 use crate::pull::Pull;
@@ -1001,6 +1003,13 @@ impl Overlay {
         });
     }
 
+    /// Keeps the scans of page index lookups begun after `changes` changes of the page tree with the
+    /// store's rebuilt state `rebuilt`, for [`Self::scans`].
+    #[cfg(feature = "rendering")]
+    pub(crate) fn keep_scans(&self, (changes, rebuilt): (u64, bool), scans: Arc<Scans>) {
+        self.walk(|walked| walked.scans = Some((changes, rebuilt, scans)));
+    }
+
     /// Keeps that a walk begun after `changes` changes with the store's rebuilt state `rebuilt`
     /// found a wrong `Count` at node `number`, 0 for a root written in the catalog, or a kid
     /// `number` skipped, and the deviation's `message`, unless one was kept then or later.
@@ -1270,6 +1279,19 @@ impl Overlay {
     /// [`ErrorCode::BudgetExceeded`] where they do not fit.
     pub(crate) fn room(&self, more: usize, operation: &'static str) -> Result<(), PdfError> {
         self.edits().room(more, operation)
+    }
+
+    /// The scans page index lookups keep, taken as [`Self::ladders`] takes ladders, else none yet.
+    #[cfg(feature = "rendering")]
+    pub(crate) fn scans(&self, rebuilt: bool) -> Arc<Scans> {
+        let changes = self.tree_changes();
+        self.walked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_mut()
+            .and_then(|walked| walked.scans.take())
+            .filter(|kept| kept.0 == changes && kept.1 == rebuilt)
+            .map_or_else(|| Scans::new(self.edits().paid.1.spared()), |kept| kept.2)
     }
 
     /// Replaces object `id`; a later added object takes a number after it.
@@ -1920,6 +1942,10 @@ struct Walked {
     nodes: (bool, VecDeque<Node>),
     /// The page index, with the changes and whether the store was rebuilt when its read began.
     pages: Option<(u64, bool, Arc<Pages>)>,
+    /// The scans page index lookups keep, with the page tree's changes and whether the store was
+    /// rebuilt when the last began.
+    #[cfg(feature = "rendering")]
+    scans: Option<(u64, bool, Arc<Scans>)>,
     /// The first node a walk found a wrong `Count` at, by number, 0 for a root written in the
     /// catalog, or kid it skipped, with the changes and whether the store was rebuilt when it
     /// began, and the deviation's message.
