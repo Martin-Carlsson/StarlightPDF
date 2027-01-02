@@ -373,6 +373,26 @@ def rotation(
     return str(shown.rotation)
 
 
+def page_size(
+    document: starlightpdf.Document, given: dict[str, str], close: Close
+) -> str:
+    """Give the page's size as `width height`; `close` before.
+
+    With `read=warnings`, `warnings` after it instead.
+    """
+    if given.get("read", "warnings") != "warnings" or (
+        "details" in given and "read" not in given
+    ):
+        msg = "size takes read=warnings, and details only with it"
+        raise ValueError(msg)
+    shown = page(document, given)
+    close()
+    found = shown.size
+    if "read" in given:
+        return warnings(document, given)
+    return f"{number(found.width)} {number(found.height)}"
+
+
 def user_space_matrix(
     document: starlightpdf.Document, given: dict[str, str], close: Close
 ) -> str:
@@ -651,6 +671,11 @@ READS: dict[
         boundary,
     ),
     "rotation": ({"closed", "counted", "index", *EDITS}, {"index"}, rotation),
+    "size": (
+        {"closed", "counted", "details", "index", "read", *EDITS},
+        {"index"},
+        page_size,
+    ),
     "user_space_matrix": (
         {"closed", "counted", "index", *EDITS},
         {"index"},

@@ -39,6 +39,8 @@ const question = createAlertDialogController<Plan, "confirm">();
 /** How many pages have text that cannot be read. */
 const dark = $derived(finder.gaps.length + finder.unreadable.length);
 
+const redactable = $derived(finder.found.filter((found) => !finder.fixed.includes(found)));
+
 /** The files among `made` in which `wanted` is still found, or may be, and where. */
 function leftIn(made: Iterable<DeskFile>, wanted: string): Failure[] {
   return [...made].flatMap(({ name, pages }) =>
@@ -59,7 +61,7 @@ async function ask(): Promise<void> {
   const { wanted } = finder;
   let ready: Plan | undefined;
   await desk.run("Preparing", async (job) => {
-    ready = await plan(job, finder.found);
+    ready = await plan(job, redactable);
     refuseFailed("Redacting", ready.failed);
   });
   // Unless something else is looked for by now.
@@ -110,7 +112,14 @@ async function apply({ matches, work }: Plan, wanted: string): Promise<void> {
 }
 </script>
 
-<Tip label="Redact matches" plain why={blocked} onclick={ask}>Redact matches…</Tip>
+<Tip
+  label="Redact matches"
+  plain
+  why={blocked ?? (redactable.length === 0 ? "Nothing can be redacted on the pages with matches" : null)}
+  onclick={ask}
+>
+  Redact matches…
+</Tip>
 
 <AlertDialog controller={question}>
   <AlertDialogBackdrop />
@@ -133,6 +142,13 @@ async function apply({ matches, work }: Plan, wanted: string): Promise<void> {
         </p>
         {#if dark > 0}
           <p>Text on {counted(dark, "page")} cannot be read: matches in it stay.</p>
+        {/if}
+        {#if finder.fixed.length > 0}
+          <p>
+            Nothing can be redacted on
+            {namesOf(finder.fixed.map(({ file, index }) => ({ name: `${file.name}, page ${index + 1}` })))}: matches
+            there stay.
+          </p>
         {/if}
         {#if !payload.whole}
           <p>Some annotations cannot be read; any that are redaction marks may still be applied.</p>

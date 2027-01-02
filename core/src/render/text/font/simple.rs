@@ -36,7 +36,7 @@ const ALIASES: [(&[u8], &[u8]); 12] = [
 const DIFFERENCES: usize = 512;
 
 /// The warning of `Widths` that cannot be used.
-const MALFORMED: &str = "a font's Widths are malformed";
+pub(super) const MALFORMED: &str = "a font's Widths are malformed";
 
 /// The longest name a reader takes (Annex C).
 const NAME: usize = 127;

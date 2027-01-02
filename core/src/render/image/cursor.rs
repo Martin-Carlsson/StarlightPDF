@@ -631,8 +631,21 @@ pub(super) struct Key {
     pub indices: bool,
     /// It is a mask.
     pub mask: bool,
-    /// The size it was decoded toward.
-    pub toward: [u32; 2],
+    /// The size it was decoded toward; none: it is left out, as it or its mask is in a coding not
+    /// read.
+    pub toward: Option<[u32; 2]>,
+}
+
+impl Key {
+    /// The key of the image `id` left out.
+    pub(super) const fn unread(id: ObjectId) -> Self {
+        Self {
+            id,
+            indices: false,
+            mask: false,
+            toward: None,
+        }
+    }
 }
 
 /// The rows of a stream.

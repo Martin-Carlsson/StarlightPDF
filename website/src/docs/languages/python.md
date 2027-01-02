@@ -32,7 +32,7 @@ with Document.open(Source.from_file("input.pdf")) as document:
 | Object       | Properties                                                                                                                                |
 | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------- |
 | `Document`   | `page_count`, `version`, `has_changes`, `encryption`, `info_dictionary`, `catalog`, `bookmarks`, `fields`, `warnings`, `dropped_warnings` |
-| `Page`       | `id`, `rotation`, `annotations`                                                                                                           |
+| `Page`       | `id`, `rotation`, `size`, `annotations`                                                                                                   |
 | `Bookmark`   | `children`, `info`                                                                                                                        |
 | `Annotation` | `info`                                                                                                                                    |
 | `Field`      | `info`                                                                                                                                    |

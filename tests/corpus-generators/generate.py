@@ -37,6 +37,7 @@ import impose
 import insert
 import jpeg
 import kids
+import lost
 import malformed
 import masks
 import mesh
@@ -60,6 +61,7 @@ import signatures
 import split
 import stamp
 import text
+import unread
 import xref
 
 
@@ -102,6 +104,7 @@ def main() -> None:
         insert.files(),
         jpeg.files(),
         kids.files(),
+        lost.files(),
         malformed.files(),
         masks.files(),
         mesh.files(),
@@ -125,6 +128,7 @@ def main() -> None:
         split.files(),
         stamp.files(),
         text.files(),
+        unread.files(),
         xref.files(),
     ):
         for name, data in family.items():

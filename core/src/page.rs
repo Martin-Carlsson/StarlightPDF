@@ -455,7 +455,7 @@ impl Page {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::CapabilityMissing`] without rendering built in, [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`] also past the work limit, [`ErrorCode::Malformed`] also for a warning under strict, [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`] for a Type 3 font's code without a width, vertical writing, and under strict text that makes [`Page::render`] fail so.
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::CapabilityMissing`] without rendering built in, [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`] also past the work limit, [`ErrorCode::Malformed`] also for a warning under strict, [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`] for a Type 3 font's code without a width in `Widths` that are given, and under strict vertical writing and text that makes [`Page::render`] fail so.
     pub fn blocks(&self, options: &BlocksOptions) -> Result<Blocks, PdfError> {
         /// The operation.
         const BLOCKS: &str = "Page::blocks";
@@ -524,6 +524,20 @@ impl Page {
     pub fn delete(&self, options: &DeletePageOptions) -> Result<(), PdfError> {
         let _: &DeletePageOptions = options;
         Err(PdfError::new(ErrorCode::NotImplemented, "Page::delete"))
+    }
+
+    /// The page as displayed.
+    ///
+    /// # Errors
+    ///
+    /// As [`Page::user_space_matrix`].
+    fn displayed(&self, objects: Objects<'_>) -> Result<display::Display, PdfError> {
+        let numbered = |error: PdfError| error.in_object(self.id.number);
+        let dictionary = self.overlay.resolve(objects, self.id).map_err(numbered)?;
+        if !matches!(dictionary, Object::Dictionary(_)) {
+            return Err(numbered(objects.malformed()));
+        }
+        display::display(objects, &self.overlay, &dictionary).map_err(numbered)
     }
 
     /// Draws a barcode or QR code.
@@ -645,8 +659,8 @@ impl Page {
     /// Vertical text is not implemented. A box holding no character, or a control character other
     /// than U+000A in `text`, is [`ErrorCode::InvalidArgument`]; a new character neither its font nor
     /// a fallback has, or of a script that needs its own shaping engine, text or a color that cannot
-    /// be set again, and a paragraph to wrap again two of whose lines share a baseline,
-    /// [`ErrorCode::Unsupported`]. A failure changes nothing.
+    /// be set again, a paragraph to wrap again two of whose lines share a baseline, and text on the
+    /// page in a Type 3 font without `Widths`, [`ErrorCode::Unsupported`]. A failure changes nothing.
     ///
     /// # Errors
     ///
@@ -775,12 +789,13 @@ impl Page {
 
     /// Rasterizes the page with its annotations and fields, as displayed, on opaque white. Sides
     /// round to whole pixels, at least 1 and at most 65,536, in JPEG 65,535. What is damaged,
-    /// missing or past a cap in the content is left out with a warning. `progress` counts the
-    /// image's rows, 0 of 0 while the page is prepared and its rows not yet known.
+    /// missing or past a cap in the content, or an image in a coding not read, is left out with a
+    /// warning. `progress` counts the image's rows, 0 of 0 while the page is prepared and its rows
+    /// not yet known.
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::Busy`] while the sink is in use, [`ErrorCode::Cancelled`], [`ErrorCode::CapabilityMissing`] without rendering built in, [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`] also past the work limit, a size, 8 levels of supplied `CMap` files, or under strict a cap, [`ErrorCode::Malformed`] also for a warning under strict or a supplied `CMap` file that is none, [`ErrorCode::NotImplemented`] for CMYK, TIFF, HEIF and hidden layers, [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`] for a Type 3 font's code without a width, image codings that are not read, and under strict text in a simple font that is not embedded without `Widths` or a standard font's name, in a composite one that is not embedded or of a predefined `CMap` other than Identity not supplied, or of a glyph its fallback font lacks.
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::Busy`] while the sink is in use, [`ErrorCode::Cancelled`], [`ErrorCode::CapabilityMissing`] without rendering built in, [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`] also past the work limit, a size, 8 levels of supplied `CMap` files, or under strict a cap, [`ErrorCode::Malformed`] also for a warning under strict or a supplied `CMap` file that is none, [`ErrorCode::NotImplemented`] for CMYK, TIFF, HEIF and hidden layers, [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`] for a Type 3 font's code without a width in `Widths` that are given, and under strict an image in a coding not read and text in a simple font that is not embedded without `Widths` or a standard font's name, in a composite one that is not embedded or of a predefined `CMap` other than Identity not supplied, or of a glyph its fallback font lacks.
     pub fn render(
         &self,
         sink: &Sink,
@@ -924,6 +939,37 @@ impl Page {
         Err(PdfError::new(ErrorCode::NotImplemented, "Page::shapes"))
     }
 
+    /// The size as displayed, in points: the crop box clipped to the media box, turned by `Rotate`,
+    /// times `UserUnit` (ISO 32000-2:2020, 7.7.3.3, 14.11.2); 0 by 0 with the crop box wholly
+    /// outside. Unless strict, a missing `MediaBox` is US Letter, a wrong `Rotate` is as in
+    /// [`Page::rotation`] and a wrong `UserUnit` is 1, each with a warning.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`] also for a size out of range, [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
+    pub fn size(&self) -> Result<Size, PdfError> {
+        /// The operation.
+        const SIZE: &str = "Page::size";
+        self.overlay.ensure_open(SIZE)?;
+        let (_call, objects) = self.store.call(SIZE);
+        let shown = self.displayed(objects)?;
+        for message in shown.flaws() {
+            objects.deviation("7.7.3.3", message, Some(self.id.number), None)?;
+        }
+        let points = |side: i128| {
+            display::product(side, shown.unit)
+                .map(|units| display::decimal(units).parse().unwrap_or_default())
+                .ok_or_else(|| {
+                    PdfError::new(ErrorCode::LimitExceeded, SIZE).in_object(self.id.number)
+                })
+        };
+        let [width, height] = shown.visible;
+        Ok(Size {
+            height: points(height)?,
+            width: points(width)?,
+        })
+    }
+
     /// Places `other` over or under this page.
     ///
     /// Not implemented: fails with [`ErrorCode::NotImplemented`].
@@ -960,7 +1006,7 @@ impl Page {
     ///
     /// # Errors
     ///
-    /// As [`Page::blocks`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::CapabilityMissing`] without rendering built in, [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`] also past the work limit, [`ErrorCode::Malformed`] also for a warning under strict, [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`] for a Type 3 font's code without a width, vertical writing, and under strict text that makes [`Page::render`] fail so.
+    /// As [`Page::blocks`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::CapabilityMissing`] without rendering built in, [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`] also past the work limit, [`ErrorCode::Malformed`] also for a warning under strict, [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`] for a Type 3 font's code without a width in `Widths` that are given, and under strict vertical writing and text that makes [`Page::render`] fail so.
     pub fn text(&self, options: &TextOptions) -> Result<TextSpans, PdfError> {
         /// The operation.
         const TEXT: &str = "Page::text";
@@ -1021,13 +1067,8 @@ impl Page {
         const USER_SPACE_MATRIX: &str = "Page::user_space_matrix";
         self.overlay.ensure_open(USER_SPACE_MATRIX)?;
         let (_call, objects) = self.store.call(USER_SPACE_MATRIX);
-        let numbered = |error: PdfError| error.in_object(self.id.number);
-        let dictionary = self.overlay.resolve(objects, self.id).map_err(numbered)?;
-        if !matches!(dictionary, Object::Dictionary(_)) {
-            return Err(numbered(objects.malformed()));
-        }
-        let [m11, m12, m21, m22, dx, dy] = display::display(objects, &self.overlay, &dictionary)
-            .map_err(numbered)?
+        let [m11, m12, m21, m22, dx, dy] = self
+            .displayed(objects)?
             .matrix
             .map(|units| display::decimal(units).parse().unwrap_or_default());
         Ok(Matrix {
@@ -1136,6 +1177,16 @@ pub struct SetTransitionOptions {
     pub duration: Option<f64>,
     /// The effect.
     pub style: TransitionStyle,
+}
+
+/// A page's size in points.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct Size {
+    /// The height.
+    pub height: f64,
+    /// The width.
+    pub width: f64,
 }
 
 /// Where a lookup through the overlay stopped in a node (ISO 32000-2:2020, 7.7.3.2).

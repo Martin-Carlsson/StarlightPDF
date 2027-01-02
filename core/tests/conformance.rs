@@ -1070,7 +1070,7 @@ fn edit_number(text: &str) -> Option<f64> {
 fn edited(family: &str) -> &'static [&'static str] {
     if matches!(
         family,
-        "object" | "rotation" | "boundary" | "warnings" | "user_space_matrix"
+        "object" | "rotation" | "boundary" | "size" | "warnings" | "user_space_matrix"
     ) {
         &EDITS
     } else {
@@ -1537,7 +1537,7 @@ fn inspect(family: &str, case: &Case, document: &Document) -> Result<String, Fai
     }
     if matches!(
         family,
-        "page" | "page_id" | "boundary" | "rotation" | "user_space_matrix"
+        "page" | "page_id" | "boundary" | "rotation" | "size" | "user_space_matrix"
     ) {
         return paged(family, case, document);
     }
@@ -1688,6 +1688,10 @@ fn keys(family: &str) -> Option<(Vec<&'static str>, &'static [&'static str])> {
             (&["index", "closed", "counted"], &["index"])
         }
         "boundary" => (&["index", "box", "closed", "counted"], &["index", "box"]),
+        "size" => (
+            &["index", "closed", "counted", "details", "read"],
+            &["index"],
+        ),
         "warnings" => (&["id", "closed", "decode", "details"], &[]),
         "dropped_warnings" => (&["id", "closed"], &[]),
         "info" => {
@@ -1901,7 +1905,7 @@ fn open_with(source: &Source, case: &Case, password: &str) -> Result<Document, P
 ///
 /// # Errors
 ///
-/// The failure of the first call that fails.
+/// The failure of the first call that fails, or a case failure if `size` cannot read `case`'s `read=`.
 fn paged(family: &str, case: &Case, document: &Document) -> Result<String, Failure> {
     if has(case, "counted") {
         let _: u32 = document.page_count()?;
@@ -1923,6 +1927,19 @@ fn paged(family: &str, case: &Case, document: &Document) -> Result<String, Failu
             let mut boundary = BoundaryOptions::default();
             boundary.kind = case.kind;
             Ok(rect(page.boundary(&boundary)?))
+        }
+        "size" => {
+            let listed = case.read == "warnings";
+            if !listed && (has(case, "read") || has(case, "details")) {
+                return Err(Failure::Case(String::from(
+                    "size takes read=warnings, and details only with it",
+                )));
+            }
+            let size = page.size()?;
+            if listed {
+                return warnings("warnings", case, document);
+            }
+            Ok(format!("{} {}", size.width, size.height))
         }
         "user_space_matrix" => {
             let matrix = page.user_space_matrix()?;

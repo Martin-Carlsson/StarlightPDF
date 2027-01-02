@@ -26,7 +26,7 @@ use starlightpdf::document::{Document, OpenOptions, PageOptions};
 #[cfg(feature = "rendering")]
 use starlightpdf::drawing::{DrawImageOptions, EditTextOptions};
 #[cfg(feature = "rendering")]
-use starlightpdf::extract::TextOptions;
+use starlightpdf::extract::{BlockUnit, BlocksOptions, TextOptions};
 #[cfg(feature = "rendering")]
 use starlightpdf::images::RasterFormat;
 use starlightpdf::input::{BytesSourceOptions, Source};
@@ -1115,6 +1115,52 @@ fn square() -> Result<(Document, Page), Box<dyn Error>> {
     )?;
     let first = document.page(&PageOptions::default())?;
     Ok((document, first))
+}
+
+/// Reading a page that leaves text out warns once in a call, in a document of its own: for vertical writing (ISO
+/// 32000-2:2020, 9.7.4.3) and for a Type 3 font without Widths (9.6.4).
+///
+/// # Errors
+///
+/// If a call fails or leaves other warnings.
+#[cfg(feature = "rendering")]
+#[test]
+fn text_left_out_warns_once() -> Outcome {
+    let units = [
+        BlockUnit::Character,
+        BlockUnit::Column,
+        BlockUnit::Line,
+        BlockUnit::Paragraph,
+        BlockUnit::Word,
+    ];
+    for (name, clause) in [
+        ("blocks/vertical-lost.pdf", "ISO 32000-2:2020, 9.7.4.3"),
+        ("blocks/type3-widths-lost.pdf", "ISO 32000-2:2020, 9.6.4"),
+    ] {
+        for unit in units.map(Some).into_iter().chain([None]) {
+            let call = unit.map_or_else(|| "text".to_owned(), |by| format!("blocks by {by:?}"));
+            let document = corpus(name)?;
+            let shown = document.page(&PageOptions::default())?;
+            let read = unit.map_or_else(
+                || shown.text(&TextOptions::default()).map(drop),
+                |by| {
+                    let mut options = BlocksOptions::default();
+                    options.unit = by;
+                    shown.blocks(&options).map(drop)
+                },
+            );
+            read.map_err(|error| format!("{name}, {call}: {error:?}"))?;
+            let warnings = document.warnings()?;
+            let mut clauses = Vec::new();
+            while let Some(warning) = warnings.next()? {
+                clauses.push(warning.clause);
+            }
+            if clauses != [clause] {
+                return Err(format!("{name}, {call}: {clauses:?}").into());
+            }
+        }
+    }
+    Ok(())
 }
 
 /// A valid file of 200 cross-reference stream updates, each dictionary past 600 bytes, after a first revision whose 100

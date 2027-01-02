@@ -283,17 +283,27 @@ blocks_bytes	tests/corpus/blocks/unheld-invisible.pdf	strict	index=0	unit=Paragr
 blocks_file	tests/corpus/blocks/unheld-invisible.pdf	strict	index=0	unit=Paragraph	Unsupported
 blocks_bytes	tests/corpus/blocks/unheld-invisible.pdf	strict	index=0	unit=Word	Unsupported
 blocks_file	tests/corpus/blocks/unheld-invisible.pdf	strict	index=0	unit=Word	Unsupported
-# ISO 32000-2:2020, 9.7.4.3: vertical writing is out of scope, so Identity-V text fails, though it renders.
-blocks_bytes	tests/corpus/render/text-type0-identity-vertical.pdf	index=0	unit=Character	Unsupported
-blocks_file	tests/corpus/render/text-type0-identity-vertical.pdf	index=0	unit=Character	Unsupported
-blocks_bytes	tests/corpus/render/text-type0-identity-vertical.pdf	index=0	unit=Column	Unsupported
-blocks_file	tests/corpus/render/text-type0-identity-vertical.pdf	index=0	unit=Column	Unsupported
-blocks_bytes	tests/corpus/render/text-type0-identity-vertical.pdf	index=0	unit=Line	Unsupported
-blocks_file	tests/corpus/render/text-type0-identity-vertical.pdf	index=0	unit=Line	Unsupported
-blocks_bytes	tests/corpus/render/text-type0-identity-vertical.pdf	index=0	unit=Paragraph	Unsupported
-blocks_file	tests/corpus/render/text-type0-identity-vertical.pdf	index=0	unit=Paragraph	Unsupported
-blocks_bytes	tests/corpus/render/text-type0-identity-vertical.pdf	index=0	unit=Word	Unsupported
-blocks_file	tests/corpus/render/text-type0-identity-vertical.pdf	index=0	unit=Word	Unsupported
+# ISO 32000-2:2020, 9.7.4.3: vertical writing is not read, so Identity-V text is left out, though it renders; strict fails.
+blocks_bytes	tests/corpus/render/text-type0-identity-vertical.pdf	index=0	unit=Character	none
+blocks_file	tests/corpus/render/text-type0-identity-vertical.pdf	index=0	unit=Character	none
+blocks_bytes	tests/corpus/render/text-type0-identity-vertical.pdf	strict	index=0	unit=Character	Unsupported
+blocks_file	tests/corpus/render/text-type0-identity-vertical.pdf	strict	index=0	unit=Character	Unsupported
+blocks_bytes	tests/corpus/render/text-type0-identity-vertical.pdf	index=0	unit=Column	none
+blocks_file	tests/corpus/render/text-type0-identity-vertical.pdf	index=0	unit=Column	none
+blocks_bytes	tests/corpus/render/text-type0-identity-vertical.pdf	strict	index=0	unit=Column	Unsupported
+blocks_file	tests/corpus/render/text-type0-identity-vertical.pdf	strict	index=0	unit=Column	Unsupported
+blocks_bytes	tests/corpus/render/text-type0-identity-vertical.pdf	index=0	unit=Line	none
+blocks_file	tests/corpus/render/text-type0-identity-vertical.pdf	index=0	unit=Line	none
+blocks_bytes	tests/corpus/render/text-type0-identity-vertical.pdf	strict	index=0	unit=Line	Unsupported
+blocks_file	tests/corpus/render/text-type0-identity-vertical.pdf	strict	index=0	unit=Line	Unsupported
+blocks_bytes	tests/corpus/render/text-type0-identity-vertical.pdf	index=0	unit=Paragraph	none
+blocks_file	tests/corpus/render/text-type0-identity-vertical.pdf	index=0	unit=Paragraph	none
+blocks_bytes	tests/corpus/render/text-type0-identity-vertical.pdf	strict	index=0	unit=Paragraph	Unsupported
+blocks_file	tests/corpus/render/text-type0-identity-vertical.pdf	strict	index=0	unit=Paragraph	Unsupported
+blocks_bytes	tests/corpus/render/text-type0-identity-vertical.pdf	index=0	unit=Word	none
+blocks_file	tests/corpus/render/text-type0-identity-vertical.pdf	index=0	unit=Word	none
+blocks_bytes	tests/corpus/render/text-type0-identity-vertical.pdf	strict	index=0	unit=Word	Unsupported
+blocks_file	tests/corpus/render/text-type0-identity-vertical.pdf	strict	index=0	unit=Word	Unsupported
 # Every unit groups ab.pdf's A and B: one block around both, 7.2 + 7.2 wide.
 blocks_bytes	tests/corpus/blocks/ab.pdf	index=0	unit=Column	U+0041+U+0042 72 62.4 14.4 12
 blocks_file	tests/corpus/blocks/ab.pdf	index=0	unit=Column	U+0041+U+0042 72 62.4 14.4 12

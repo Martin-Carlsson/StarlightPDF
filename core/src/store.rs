@@ -1054,7 +1054,7 @@ impl<'store> Objects<'store> {
     /// [`ErrorCode::Malformed`] for an object stream missing or damaged, [`ErrorCode::Unsupported`] for an object or cross-reference stream in a filter it cannot decode, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn container(self, number: u32) -> Result<(Box<dyn Pull + 'store>, Extent), PdfError> {
         self.container_unnumbered(number)
-            .map_err(|error| error.in_object(number))
+            .map_err(|error| error.in_container().in_object(number))
     }
 
     /// [`Self::container`], its errors without the object number.

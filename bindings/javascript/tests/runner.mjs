@@ -673,6 +673,23 @@ export const FAMILIES = new Map(
       },
     ],
     [
+      "size",
+      {
+        needs: ["index"],
+        read: async (_api, document, given, close) => {
+          const read = given.get("read");
+          if (read === undefined ? given.has("details") : read !== "warnings") {
+            throw new Error("size takes read=warnings, and details only with it");
+          }
+          const shown = await page(document, given);
+          await close();
+          const { height, width } = await shown.size();
+          return read === undefined ? `${decimal(width)} ${decimal(height)}` : warnings(document, given);
+        },
+        takes: ["closed", "counted", "details", "index", "read", ...EDITS],
+      },
+    ],
+    [
       "user_space_matrix",
       {
         needs: ["index"],
@@ -717,11 +734,7 @@ export const FAMILIES = new Map(
         read: async (api, document, given, close) => {
           await touch(api, document, given);
           await close();
-          const found = [];
-          for await (const deviation of document.warnings()) {
-            found.push(given.has("details") ? detailed(deviation) : deviation.clause);
-          }
-          return found.join(";") || "none";
+          return warnings(document, given);
         },
         takes: ["closed", "decode", "details", "id", ...EDITS],
       },
@@ -751,6 +764,15 @@ export const FAMILIES = new Map(
     ],
   ]),
 );
+
+/** The clauses of `document`'s warnings, each `detailed` with `details`, or `none`. @type {(document: Document, given: Map<string, string>) => Promise<string>} */
+async function warnings(document, given) {
+  const found = [];
+  for await (const deviation of document.warnings()) {
+    found.push(given.has("details") ? detailed(deviation) : deviation.clause);
+  }
+  return found.join(";") || "none";
+}
 
 /** `deviation`'s clause, then its ` object=N`, ` offset=O` and ` page=P`, each where known. @type {(deviation: Deviation) => string} */
 function detailed(deviation) {
