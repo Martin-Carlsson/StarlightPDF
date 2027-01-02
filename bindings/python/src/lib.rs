@@ -2489,6 +2489,21 @@ impl Page {
         py.detach(|| self.0.set_rotation(&options)).into_py_result()
     }
 
+    /// The size as displayed, in points.
+    ///
+    /// # Errors
+    ///
+    /// A `PdfError` from [`page::Page::size`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`] also for a size out of range, [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
+    #[getter]
+    fn size(&self, py: Python<'_>) -> PyResult<Size> {
+        py.detach(|| self.0.size())
+            .map(|size| Size {
+                height: size.height,
+                width: size.width,
+            })
+            .into_py_result()
+    }
+
     /// The text as spans of one font, size, color and opacity; by line with `reading_order`, else in content order.
     ///
     /// # Errors
@@ -3005,6 +3020,30 @@ enum Sinking {
     Core(output::Sink),
 }
 
+/// A page's size in points.
+#[pyclass(eq, frozen, module = "starlightpdf")]
+#[derive(PartialEq)]
+struct Size {
+    /// The height.
+    #[pyo3(get)]
+    height: f64,
+    /// The width.
+    #[pyo3(get)]
+    width: f64,
+}
+
+#[pymethods]
+impl Size {
+    /// `Size(width=W, height=H)`.
+    ///
+    /// # Errors
+    ///
+    /// When getting or showing a field raises.
+    fn __repr__(slf: &Bound<'_, Self>) -> PyResult<String> {
+        shown(slf, "Size", &["width", "height"])
+    }
+}
+
 /// Input with a size and reads at an offset.
 #[pyclass(frozen, module = "starlightpdf")]
 struct Source(input::Source, Option<Arc<Reader>>);
@@ -3369,6 +3408,7 @@ fn init(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<SignatureInfo>()?;
     module.add_class::<Signatures>()?;
     module.add_class::<Sink>()?;
+    module.add_class::<Size>()?;
     module.add_class::<Source>()?;
     module.add_class::<TextSpan>()?;
     module.add_class::<TextSpans>()?;

@@ -1543,6 +1543,17 @@ impl Page {
         self.0.set_rotation(&made).map_err(|error| to_js(&error))
     }
 
+    /// The size as displayed, in points.
+    ///
+    /// # Errors
+    ///
+    /// The core's, as details.
+    #[wasm_bindgen(unchecked_return_type = "{ height: number; width: number }")]
+    pub fn size(&self) -> Result<JsValue, JsValue> {
+        let size = self.0.size().map_err(|error| to_js(&error))?;
+        record([("height", size.height.into()), ("width", size.width.into())])
+    }
+
     /// The text spans, in reading order when `reading_order`.
     ///
     /// # Errors

@@ -395,6 +395,15 @@ A signature's properties, from [`Signature.info`](/docs/features/signatures) (IS
 
 A signature's kind (ISO 32000-2:2020, 12.8.2.2, 12.8.5): `Approval`, `Certification` (no changes allowed), `CertificationForms` (form filling allowed), `CertificationAnnotations` (form filling and annotations allowed), `DocumentTimestamp`.
 
+## Size
+
+A page's size as displayed, in points, from [`Page.size`](/docs/features/pages).
+
+| Field    | Type  | Description |
+| -------- | ----- | ----------- |
+| `width`  | float | Width.      |
+| `height` | float | Height.     |
+
 ## SplitBy
 
 Where [`Document.split`](/docs/features/arrange) starts parts: `Pages` (default, every `count` pages), `Ranges` (at each of `starts`), `Bookmarks`, `Size`. `Pages` and `Ranges` work; `Bookmarks` and `Size` fail `NotImplemented`.
