@@ -617,6 +617,9 @@ pub(crate) struct Decoders<'store> {
 /// (ISO 32000-2:2020, 7.7.3.2).
 pub(crate) type Descent = Vec<(At, At, u64, u32, u32)>;
 
+/// The embedded files' streams, once walked; boxed, so that a document not walked holds little.
+type Embedded = Option<Box<BTreeSet<u32>>>;
+
 /// Where an object stream is.
 #[derive(Clone, Copy, Debug)]
 struct Extent {
@@ -1509,7 +1512,7 @@ impl<'store> Objects<'store> {
             };
             // Given back when the store drops.
             let _kept = charge.keep(mapped::<u32, ()>(found.len()));
-            held.0 = Some(found);
+            held.0 = Some(Box::new(found));
         }
     }
 
@@ -4807,7 +4810,7 @@ pub(crate) struct Store {
     dictionary: Mutex<Option<Indexed>>,
     /// The streams [`Objects::embedded`] found, once walked, whether the walk failed past a
     /// policy limit and whether the store was rebuilt when it began; held while it walks.
-    embedded: Mutex<(Option<BTreeSet<u32>>, bool, bool)>,
+    embedded: Mutex<(Embedded, bool, bool)>,
     /// The last search for `endstream`: where it started and where it found the keyword.
     endstream: Mutex<Option<(u64, Option<u64>)>>,
     /// The offset of the newest cross-reference section, read on demand unless `rebuilt`.
@@ -5308,7 +5311,7 @@ impl Drop for Store {
             .get_mut()
             .unwrap_or_else(PoisonError::into_inner)
             .0
-            .as_ref()
+            .as_deref()
             .map_or(0, BTreeSet::len);
         self.policy.give(mapped::<u32, ()>(embedded));
     }

@@ -4,7 +4,7 @@ use alloc::sync::{Arc, Weak};
 use core::fmt::Debug;
 use core::sync::atomic::{AtomicU64, Ordering};
 use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use crate::overlay::Object;
 use crate::{ErrorCode, PdfError};
@@ -272,7 +272,9 @@ impl Policy {
             return Ok(());
         }
         // Collected first: giving up locks what keeps it.
-        let spares: Vec<_> = used.spares().iter().filter_map(Weak::upgrade).collect();
+        let spares: Vec<_> = used.spares.get().map_or_else(Vec::new, |spares| {
+            spares.kept().iter().filter_map(Weak::upgrade).collect()
+        });
         for spare in spares {
             spare.give_up();
         }
@@ -302,7 +304,11 @@ impl Policy {
         let (budget, used) = self.budget();
         budget
             .saturating_sub(used.all.load(Ordering::Relaxed))
-            .saturating_add(used.spare.load(Ordering::Relaxed))
+            .saturating_add(
+                used.spares
+                    .get()
+                    .map_or(0, |spares| spares.bytes.load(Ordering::Relaxed)),
+            )
     }
 
     /// Gives back `bytes` taken from the memory budget.
@@ -313,7 +319,10 @@ impl Policy {
     /// Gives back `bytes` taken by [`Self::take_spare`].
     #[cfg(feature = "rendering")]
     pub(crate) fn give_spare(&self, bytes: u64) {
-        let _was = self.budget().1.spare.fetch_sub(bytes, Ordering::Relaxed);
+        // Where there are none yet, none were taken.
+        if let Some(spares) = self.budget().1.spares.get() {
+            let _was = spares.bytes.fetch_sub(bytes, Ordering::Relaxed);
+        }
         self.give(bytes);
     }
 
@@ -344,9 +353,9 @@ impl Policy {
     /// Has `spare` give way where a take does not fit, while it lives.
     #[cfg(feature = "rendering")]
     pub(crate) fn spare(&self, spare: Weak<dyn Spare>) {
-        let mut spares = self.budget().1.spares();
-        spares.retain(|kept| kept.strong_count() > 0);
-        spares.push(spare);
+        let mut kept = self.budget().1.spares.get_or_init(Box::default).kept();
+        kept.retain(|one| one.strong_count() > 0);
+        kept.push(spare);
     }
 
     /// Takes `bytes` from the memory budget until given back.
@@ -370,7 +379,8 @@ impl Policy {
             })
             .is_ok();
         if taken {
-            let _was = used.spare.fetch_add(bytes, Ordering::Relaxed);
+            let spares = used.spares.get_or_init(Box::default);
+            let _was = spares.bytes.fetch_add(bytes, Ordering::Relaxed);
         }
         taken
     }
@@ -491,22 +501,29 @@ pub(crate) trait Spare: Debug + Send + Sync {
     fn give_up(&self);
 }
 
+/// What gives way where a take does not fit.
+#[derive(Debug, Default)]
+struct Spares {
+    /// The bytes they hold.
+    bytes: AtomicU64,
+    /// Each, while it lives.
+    kept: Mutex<Vec<Weak<dyn Spare>>>,
+}
+
+impl Spares {
+    /// Each, locked.
+    fn kept(&self) -> MutexGuard<'_, Vec<Weak<dyn Spare>>> {
+        self.kept.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
 /// The bytes taken from a memory budget.
 #[derive(Debug, Default)]
 struct Taken {
-    /// Those taken.
+    /// Those taken, `spares`' too.
     all: AtomicU64,
-    /// Those of them `spares` hold.
-    spare: AtomicU64,
-    /// What gives way where a take does not fit.
-    spares: Mutex<Vec<Weak<dyn Spare>>>,
-}
-
-impl Taken {
-    /// What gives way, locked.
-    fn spares(&self) -> MutexGuard<'_, Vec<Weak<dyn Spare>>> {
-        self.spares.lock().unwrap_or_else(PoisonError::into_inner)
-    }
+    /// What gives way, once there is any; boxed, so that a document without holds little.
+    spares: OnceLock<Box<Spares>>,
 }
 
 /// Bytes `count` entries of a `BTreeMap<K, V>`, or of a `BTreeSet<K>` for `V` `()`, take at most.
