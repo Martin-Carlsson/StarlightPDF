@@ -194,19 +194,19 @@ def draw_image(
 ) -> None
 ```
 
-| Option               | Type                                               | Default                    | Description                                               |
-| -------------------- | -------------------------------------------------- | -------------------------- | --------------------------------------------------------- |
-| `image`              | [source](/docs/features/sources)                   | required                   | A JPEG, PNG or TIFF file.                                 |
-| `mask`               | source                                             | none                       | Must be none.                                             |
-| `layer`              | layer                                              | none                       | Must be none.                                             |
-| `x`                  | number                                             | 0                          | Left edge.                                                |
-| `y`                  | number                                             | 0                          | Top edge.                                                 |
-| `width`              | number                                             | from `height`, else 72 DPI | Points; greater than 0.                                   |
-| `height`             | number                                             | from `width`, else 72 DPI  | Points; greater than 0.                                   |
-| `ignore_orientation` | boolean                                            | `false`                    | Draw the pixels as stored, ignoring any orientation.      |
-| `format`             | [`ImageFormat`](/docs/reference/types#imageformat) | detected                   | `Jpeg`, `Png` or `Tiff`.                                  |
-| `frame`              | integer                                            | 0                          | Which frame of a TIFF, from 0; 0 for another format.      |
-| `opacity`            | number                                             | 1                          | 0 to 1.                                                   |
+| Option               | Type                                               | Default                    | Description                                          |
+| -------------------- | -------------------------------------------------- | -------------------------- | ---------------------------------------------------- |
+| `image`              | [source](/docs/features/sources)                   | required                   | A JPEG, PNG or TIFF file.                            |
+| `mask`               | source                                             | none                       | Must be none.                                        |
+| `layer`              | layer                                              | none                       | Must be none.                                        |
+| `x`                  | number                                             | 0                          | Left edge.                                           |
+| `y`                  | number                                             | 0                          | Top edge.                                            |
+| `width`              | number                                             | from `height`, else 72 DPI | Points; greater than 0.                              |
+| `height`             | number                                             | from `width`, else 72 DPI  | Points; greater than 0.                              |
+| `ignore_orientation` | boolean                                            | `false`                    | Draw the pixels as stored, ignoring any orientation. |
+| `format`             | [`ImageFormat`](/docs/reference/types#imageformat) | detected                   | `Jpeg`, `Png` or `Tiff`.                             |
+| `frame`              | integer                                            | 0                          | Which frame of a TIFF, from 0; 0 for another format. |
+| `opacity`            | number                                             | 1                          | 0 to 1.                                              |
 
 A JPEG or PNG keeps its ICC profile, a TIFF does not. A PNG's alpha channel becomes a soft mask.
 
