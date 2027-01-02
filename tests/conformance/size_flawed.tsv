@@ -1,0 +1,30 @@
+# operation	arguments	expected
+# size is described in size.tsv. ISO 32000-2:2020, 7.7.3.3: each fault warns, in the page's object, and under strict is Malformed.
+# 7.7.3.3: MediaBox required yet missing; viewers use US Letter
+size_bytes	tests/corpus/pages/media-box-missing.pdf	index=0	612 792
+size_bytes	tests/corpus/pages/media-box-missing.pdf	index=0	read=warnings	details	ISO 32000-2:2020, 7.7.3.3 object=3
+size_bytes	tests/corpus/pages/media-box-missing.pdf	strict	index=0	Malformed
+# 7.7.3.3: Rotate 45 is no multiple of 90, so ignored: [200 300 -100 -50] is 300 by 350
+size_bytes	tests/corpus/pages/nested-tree.pdf	index=4	300 350
+size_bytes	tests/corpus/pages/nested-tree.pdf	index=4	read=warnings	details	ISO 32000-2:2020, 7.7.3.3 object=9
+size_bytes	tests/corpus/pages/nested-tree.pdf	strict	index=4	Malformed
+# 7.7.3.3: Rotate is an integer; 90.0 turns the page all the same, 45.0 does not
+size_bytes	tests/corpus/pages/rotate-real.pdf	index=0	792 612
+size_bytes	tests/corpus/pages/rotate-real.pdf	index=0	read=warnings	details	ISO 32000-2:2020, 7.7.3.3 object=3
+size_bytes	tests/corpus/pages/rotate-real.pdf	strict	index=0	Malformed
+size_bytes	tests/corpus/pages/rotate-real.pdf	index=2	612 792
+size_bytes	tests/corpus/pages/rotate-real.pdf	index=2	read=warnings	details	ISO 32000-2:2020, 7.7.3.3 object=5
+size_bytes	tests/corpus/pages/rotate-real.pdf	strict	index=2	Malformed
+# 7.7.3.3: a UserUnit of 0, of -2, not a number or of 10 to the 13 counts as 1
+size_bytes	tests/corpus/pages/size.pdf	index=11	200 100
+size_bytes	tests/corpus/pages/size.pdf	index=11	read=warnings	details	ISO 32000-2:2020, 7.7.3.3 object=14
+size_bytes	tests/corpus/pages/size.pdf	strict	index=11	Malformed
+size_bytes	tests/corpus/render/page-user-unit-negative.pdf	index=0	100 100
+size_bytes	tests/corpus/render/page-user-unit-negative.pdf	index=0	read=warnings	details	ISO 32000-2:2020, 7.7.3.3 object=3
+size_bytes	tests/corpus/render/page-user-unit-negative.pdf	strict	index=0	Malformed
+size_bytes	tests/corpus/render/page-user-unit-name.pdf	index=0	100 100
+size_bytes	tests/corpus/render/page-user-unit-name.pdf	index=0	read=warnings	details	ISO 32000-2:2020, 7.7.3.3 object=3
+size_bytes	tests/corpus/render/page-user-unit-name.pdf	strict	index=0	Malformed
+size_bytes	tests/corpus/pages/user-unit-huge.pdf	index=0	200 100
+size_bytes	tests/corpus/pages/user-unit-huge.pdf	index=0	read=warnings	details	ISO 32000-2:2020, 7.7.3.3 object=3
+size_bytes	tests/corpus/pages/user-unit-huge.pdf	strict	index=0	Malformed

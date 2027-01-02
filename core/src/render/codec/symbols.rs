@@ -1,11 +1,12 @@
-//! The guard that scans symbol dictionaries (ITU-T T.88, 6.5).
+//! The guard that scans symbol dictionaries and text regions (ITU-T T.88, 6.4, 6.5).
 //!
-//! Their sizes and counts are entropy coded, so this decodes what hayro-jbig2 0.5.0 would, with
-//! its quirks, metering each step before taking it. Where the two disagree the guard has a hole.
+//! Their sizes, counts and symbols are entropy coded, so this decodes what hayro-jbig2 0.5.0 would,
+//! with its quirks, metering each step before taking it. Where the two disagree the guard has a
+//! hole.
 
-use crate::PdfError;
 use crate::render::codec::{self, Reader};
 use crate::render::job::Job;
+use crate::{PdfError, pull};
 
 /// Table B.1.
 const B1: &[Line] = &[
@@ -386,6 +387,14 @@ impl Integer {
         }
     }
 
+    /// The next value, none when out of band.
+    fn number(&mut self, decoder: &mut Arithmetic<'_>) -> Option<i32> {
+        match self.read(decoder) {
+            Value::Number(number) => Some(number),
+            Value::OutOfBand => None,
+        }
+    }
+
     /// The next value.
     fn read(&mut self, decoder: &mut Arithmetic<'_>) -> Value {
         let mut seen = 1_usize;
@@ -442,6 +451,8 @@ pub(super) struct Meter<'job, 'doc> {
     kept: u64,
     /// The most bytes.
     most: u64,
+    /// The work more that text regions would take, were each symbol placed the largest.
+    spared: u64,
     /// The work so far.
     work: u64,
     /// The most work: the decoder cannot be interrupted.
@@ -490,14 +501,38 @@ impl<'job, 'doc> Meter<'job, 'doc> {
             job,
             kept: 0,
             most,
+            spared: 0,
             work: 0,
             work_most,
         }
     }
 
+    /// Takes `units` of the work spared.
+    ///
+    /// # Errors
+    ///
+    /// As [`Meter::spend`]: [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the
+    /// work, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) by the progress callback or
+    /// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
+    fn pay(&mut self, units: u64) -> Result<(), PdfError> {
+        self.spared = self.spared.saturating_sub(units);
+        self.spend(units)
+    }
+
     /// An [`crate::ErrorCode::LimitExceeded`] error.
     pub(super) fn refused(&self) -> PdfError {
         self.job.limit()
+    }
+
+    /// Takes the work spared, as an image that does not decode spares none.
+    ///
+    /// # Errors
+    ///
+    /// As [`Meter::pay`]: [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the
+    /// work, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) by the progress callback or
+    /// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
+    pub(super) fn settle(&mut self) -> Result<(), PdfError> {
+        self.pay(self.spared)
     }
 
     /// Takes `units` of work.
@@ -529,6 +564,83 @@ struct Node {
     children: [usize; 2],
     /// The line of a code that ends here.
     line: Option<Line>,
+}
+
+/// An arithmetically coded text region's symbols, read as the decoder places them (6.4.5).
+struct Placing<'data> {
+    /// Its data.
+    arithmetic: Arithmetic<'data>,
+    /// The S after the strip's last symbol; none before its first.
+    edge: Option<i32>,
+    /// FIRSTS.
+    first: i32,
+    /// IAFS.
+    firsts: Integer,
+    /// The flags (7.4.3.1.1).
+    flags: u16,
+    /// The contexts of IAID, 2 to the power of SBSYMCODELEN.
+    identifiers: Vec<u8>,
+    /// SBSYMS, as sizes.
+    sizes: Vec<Size>,
+    /// IADS.
+    steps: Integer,
+    /// STRIPT.
+    strip: i32,
+    /// IADT.
+    strips: Integer,
+    /// IAIT.
+    within: Integer,
+}
+
+impl Placing<'_> {
+    /// The next symbol placed; none where the decoder would stop or finds no symbol.
+    fn place(&mut self) -> Option<Size> {
+        let following = match self.edge.take() {
+            Some(edge) => match self.steps.read(&mut self.arithmetic) {
+                // SBDSOFFSET: 5 bits with a sign.
+                Value::Number(step) => {
+                    let offset = self.flags.wrapping_shl(1).cast_signed() >> 11_u32;
+                    Some(edge.checked_add(step)?.checked_add(i32::from(offset))?)
+                }
+                Value::OutOfBand => None,
+            },
+            None => None,
+        };
+        let along = if let Some(found) = following {
+            found
+        } else {
+            self.strip = self.strip.checked_add(self.stride()?)?;
+            let delta = self.firsts.number(&mut self.arithmetic)?;
+            self.first = self.first.checked_add(delta)?;
+            self.first
+        };
+        let mut across = self.strip;
+        if self.flags & 0xC != 0 {
+            across = across.checked_add(self.within.number(&mut self.arithmetic)?)?;
+        }
+        let mut seen = 1_usize;
+        while let Some(context) = self.identifiers.get_mut(seen) {
+            seen = seen.wrapping_shl(1) | usize::from(self.arithmetic.decode(context));
+        }
+        let identifier = seen.checked_sub(self.identifiers.len())?;
+        let size = self.sizes.get(identifier).copied()?;
+        let (long, deep) = if self.flags & 0x40 == 0 {
+            (size.width, size.height)
+        } else {
+            (size.height, size.width)
+        };
+        // Where its far corner overflows, the decoder may stop.
+        let _near: i32 = across.checked_sub(i32::try_from(deep).ok()?.checked_sub(1)?)?;
+        let last = i32::try_from(long).ok()?.checked_sub(1)?;
+        self.edge = Some(along.checked_add(last)?);
+        (!self.arithmetic.exhausted()).then_some(size)
+    }
+
+    /// The next delta T (6.4.6).
+    fn stride(&mut self) -> Option<i32> {
+        let delta = self.strips.number(&mut self.arithmetic)?;
+        delta.checked_mul(1_i32.wrapping_shl(u32::from((self.flags >> 2_u32) & 3)))
+    }
 }
 
 /// The contexts a dictionary retains.
@@ -724,8 +836,7 @@ impl Scan<'_, '_, '_, '_> {
                         let bytes = words(size.width, size.height);
                         kept = kept.saturating_add(bytes).saturating_add(64);
                     }
-                    let across = u64::from(size.width >> 5_u32).saturating_add(2);
-                    draw = draw.max(across.saturating_mul(u64::from(size.height)));
+                    draw = draw.max(size.draw());
                     found.push(size);
                 }
             }
@@ -801,6 +912,15 @@ struct Size {
     height: u32,
     /// Columns.
     width: u32,
+}
+
+impl Size {
+    /// The most words that drawing it touches.
+    fn draw(self) -> u64 {
+        u64::from(self.width >> 5_u32)
+            .saturating_add(2)
+            .saturating_mul(u64::from(self.height))
+    }
 }
 
 /// The standard tables a dictionary chooses from.
@@ -1191,6 +1311,41 @@ fn pixel(window: &[u8], start: Option<usize>, column: Option<usize>, width: usiz
     u32::from(window.get(base.wrapping_add(place)).copied().unwrap_or(0))
 }
 
+/// Takes the work of drawing the `instances` of `region`, each by its own symbol; all that `most`
+/// each would be where the decoder stops or the region does not end with them.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the work,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) by the progress callback or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, as
+/// [`Meter::pay`].
+fn placed(
+    meter: &mut Meter<'_, '_>,
+    mut region: Placing<'_>,
+    instances: u64,
+    most: u64,
+) -> Result<(), PdfError> {
+    let mut left = instances.saturating_mul(most);
+    // STRIPT starts at the first delta's negative.
+    let Some(start) = region.stride().and_then(i32::checked_neg) else {
+        return meter.pay(left);
+    };
+    region.strip = start;
+    for _ in 0..instances {
+        let Some(size) = region.place() else {
+            return meter.pay(left);
+        };
+        let units = size.draw().saturating_mul(4);
+        left = left.saturating_sub(units);
+        meter.pay(units)?;
+    }
+    match region.steps.read(&mut region.arithmetic) {
+        Value::Number(_) => meter.pay(left),
+        Value::OutOfBand => Ok(()),
+    }
+}
+
 /// A run of `bits` pixels in the row `up` above, the rightmost at `to`.
 const fn run(up: usize, bits: u32, to: isize) -> Run {
     Run { bits, to, up }
@@ -1243,18 +1398,19 @@ fn stepped(value: u32, delta: Option<Value>) -> Option<u32> {
 /// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for refinement,
 /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a bad header or too many symbols,
 /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the bytes or work,
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
 /// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) by the progress callback or
 /// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, as
-/// [`Meter::hold`] and [`Meter::spend`].
+/// [`Meter::hold`], [`Meter::spend`] and [`placed`].
 pub(super) fn text(
     meter: &mut Meter<'_, '_>,
     data: &[u8],
     inputs: &[&Symbols],
 ) -> Result<(), PdfError> {
     let mut reader = Reader::new(data);
-    let flags = reader
+    let (operator, flags) = reader
         .take(17)
-        .and_then(|_region| reader.short())
+        .and_then(|region| region.last().copied().zip(reader.short()))
         .ok_or_else(|| meter.malformed())?;
     if flags & 2 != 0 {
         // SBREFINE: refined sizes are coded in the region.
@@ -1273,8 +1429,9 @@ pub(super) fn text(
         return Err(meter.malformed());
     }
     let draw = inputs.iter().map(|input| input.draw).max().unwrap_or(0);
-    let each = draw.saturating_mul(4).saturating_add(512);
-    let mut work = instances.saturating_mul(each).saturating_add(count);
+    let most = draw.saturating_mul(4);
+    let largest = instances.saturating_mul(most);
+    let mut work = instances.saturating_mul(512).saturating_add(count);
     let mut bytes = count.saturating_mul(24).saturating_add(0x1_0000);
     if huffman {
         // The identifiers' lines and nodes.
@@ -1282,13 +1439,36 @@ pub(super) fn text(
             .saturating_add(count.saturating_mul(192))
             .saturating_add(0x8000);
         work = work.saturating_add(count.saturating_mul(64));
-    } else {
-        let contexts = count.max(1).next_power_of_two();
-        bytes = bytes.saturating_add(contexts.saturating_mul(2));
-        work = work.saturating_add(contexts);
+        meter.hold(bytes)?;
+        return meter.spend(work.saturating_add(largest));
     }
+    let contexts = count.max(1).next_power_of_two();
+    bytes = bytes.saturating_add(contexts.saturating_mul(2));
     meter.hold(bytes)?;
-    meter.spend(work)
+    meter.spared = meter.spared.saturating_add(largest);
+    meter.spend(work.saturating_add(contexts))?;
+    if operator & 7 > 4 {
+        // The decoder takes no such operator.
+        return meter.pay(largest);
+    }
+    // Within the bytes held for the decoder's own.
+    let counted = |number: u64| usize::try_from(number).map_err(|_error| meter.refused());
+    let mut sizes = pull::room(counted(count)?, codec::OPERATION)?;
+    sizes.extend(inputs.iter().flat_map(|input| input.sizes.iter().copied()));
+    let region = Placing {
+        arithmetic: Arithmetic::new(reader.rest()),
+        edge: None,
+        first: 0,
+        firsts: Integer::new(),
+        flags,
+        identifiers: pull::filled(counted(contexts)?, 0, codec::OPERATION)?,
+        sizes,
+        steps: Integer::new(),
+        strip: 0,
+        strips: Integer::new(),
+        within: Integer::new(),
+    };
+    placed(meter, region, instances, most)
 }
 
 /// The bytes of a bitmap in the decoder's words.
