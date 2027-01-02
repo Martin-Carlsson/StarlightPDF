@@ -12,6 +12,7 @@ import { convertTo } from "./conformance/convert.mjs";
 import { bookmarks } from "./conformance/bookmarks.mjs";
 import { addFont } from "./conformance/fonts.mjs";
 import { fields } from "./conformance/forms.mjs";
+import { form, frames } from "./conformance/images.mjs";
 import { attempt, draw, number, read as readDrawn, stamp } from "./conformance/draw.mjs";
 import { editText } from "./conformance/edit.mjs";
 import { replaceText } from "./conformance/replace.mjs";
@@ -84,7 +85,7 @@ const CIPHERS = ["Aes128", "Aes256", "Rc4", "Unencrypted"];
 /** Each `color_space=` value. */
 const COLOR_SPACES = ["Cmyk", "Gray", "Rgb"];
 /** Each `format=` value of `draw_image`. */
-const FORMATS = ["Gif", "Jpeg", "Png"];
+const FORMATS = ["Gif", "Jpeg", "Png", "Tiff"];
 /** Each `mode=` value. */
 const MODES = ["InPlace", "Incremental", "Rewrite"];
 /** Each `optimizations=` item. */
@@ -162,6 +163,8 @@ const IMAGE_READS = new Set([
   "samples_sha256",
   "size",
 ]);
+/** The CTM relative to default user space where no `cm` is in effect. */
+export const IDENTITY = [1, 0, 0, 1, 0, 0];
 /** White-space and delimiter characters (ISO 32000-2:2020, 7.2.3). */
 const [WHITE, DELIMITERS] = ["\0\t\n\f\r ", "()<>[]{}/%"];
 
@@ -1474,8 +1477,8 @@ async function icc(document, value) {
   return family === "Indexed" ? icc(document, second) : undefined;
 }
 
-/** The name the last `Do` paints and the CTM at each `Do`, `;`-separated: the product of every `cm` in effect (ISO 32000-2:2020, 8.3.4, 8.4.4). @type {(api: Api, document: Document, pageObject: Obj) => Promise<[string, string]>} */
-async function painted(api, document, pageObject) {
+/** The content of `pageObject`. @type {(api: Api, document: Document, pageObject: Obj) => Promise<string>} */
+async function contentOf(api, document, pageObject) {
   const contents = entry(pageObject, "Contents");
   const items = contents !== undefined && "array" in contents ? contents.array : [contents];
   const decoder = new TextDecoder("latin1");
@@ -1485,15 +1488,17 @@ async function painted(api, document, pageObject) {
       content += `${decoder.decode(await streamBytes(api, document, item.ref, true))}\n`;
     }
   }
+  return content;
+}
+
+/** The name each `Do` in `content` paints and the CTM at it, from `current` on: the product of every `cm` in effect (ISO 32000-2:2020, 8.3.4, 8.4.4). @type {(content: string, current: number[]) => [string, number[]][]} */
+export function painted(content, current) {
   /** @type {number[][]} */
   const states = [];
-  let current = [1, 0, 0, 1, 0, 0];
   /** @type {string[]} */
   const operands = [];
-  /** @type {string | undefined} */
-  let last;
-  /** @type {string[]} */
-  const ctms = [];
+  /** @type {[string, number[]][]} */
+  const found = [];
   for (const word of tokens(content)) {
     if (word === "q") {
       states.push(current);
@@ -1506,8 +1511,7 @@ async function painted(api, document, pageObject) {
       if (label === undefined || !label.startsWith("/")) {
         throw new Error("Do takes a name");
       }
-      last = label.slice(1);
-      ctms.push(current.map(rounded).join(" "));
+      found.push([label.slice(1), current]);
     }
     if (/^[A-Za-z'"]/u.test(word)) {
       operands.length = 0;
@@ -1515,10 +1519,15 @@ async function painted(api, document, pageObject) {
       operands.push(word);
     }
   }
-  if (last === undefined) {
-    throw new Error("no Do in the page's content");
+  if (found.length === 0) {
+    throw new Error("no Do in the content");
   }
-  return [last, ctms.join(";")];
+  return found;
+}
+
+/** `ctm` as its six numbers, each `rounded`. @type {(ctm: number[]) => string} */
+export function shownMatrix(ctm) {
+  return ctm.map(rounded).join(" ");
 }
 
 /** The `Decode` numbers space-separated, or `none` (ISO 32000-2:2020, 8.9.5.2). @type {(value: Obj | undefined) => string} */
@@ -1540,25 +1549,29 @@ export function filters(value) {
   return ("array" in value ? value.array : [value]).map(text).join(" ");
 }
 
-/** What `read` gives of the image the last `Do` paints on kid `index` of the root page tree node. @type {(api: Api, document: Document, index: number, read: string) => Promise<string>} */
+/** What `read` gives of the image the last `Do` paints on kid `index` of the root page tree node; `form_` and a read, what `form` gives of the form it paints. @type {(api: Api, document: Document, index: number, read: string) => Promise<string>} */
 export async function imageRead(api, document, index, read) {
   const pageObject = await kid(document, index);
-  const [label, ctm] = await painted(api, document, pageObject);
-  return imageValue(api, document, await xobject(document, pageObject, label), read, ctm);
+  const paints = painted(await contentOf(api, document, pageObject), IDENTITY);
+  const [label, ctm] = paints.at(-1) ?? ["", IDENTITY];
+  const id = await xobject(document, pageObject, label);
+  return read.startsWith("form_")
+    ? form(api, document, id, read.slice("form_".length), ctm)
+    : imageValue(api, document, id, read, paints.map(([, at]) => shownMatrix(at)).join(";"));
 }
 
-/** The `XObject` `label` names in `pageObject`'s resources. @type {(document: Document, pageObject: Obj, label: string) => Promise<ObjectId>} */
-async function xobject(document, pageObject, label) {
-  const resources = await resolve(document, entry(pageObject, "Resources"));
+/** The `XObject` `label` names in the resources of `holder`, a page or form. @type {(document: Document, holder: Obj, label: string) => Promise<ObjectId>} */
+export async function xobject(document, holder, label) {
+  const resources = await resolve(document, entry(holder, "Resources"));
   const found = entry(await resolve(document, entry(resources, "XObject")), label);
   if (found === undefined || !("ref" in found)) {
-    throw new Error(`no XObject /${label} on the page`);
+    throw new Error(`no XObject /${label} in the resources`);
   }
   return found.ref;
 }
 
 /** What `read` gives of the image `id`; `matrix` is `ctm`, which only a drawn image has. @type {(api: Api, document: Document, id: ObjectId, read: string, ctm: string | undefined) => Promise<string>} */
-async function imageValue(api, document, id, read, ctm) {
+export async function imageValue(api, document, id, read, ctm) {
   const image = await objectAt(document, id);
   const subtype = entry(image, "Subtype");
   if (subtype === undefined || !("name" in subtype) || subtype.name !== "Image") {
@@ -1620,7 +1633,7 @@ async function drawn(api, environment, args, expected) {
     [
       ["format", oneOf(FORMATS)],
       ["opacity", number],
-      ["read", oneOf([...IMAGE_READS, "render"])],
+      ["read", oneOf([...[...IMAGE_READS].flatMap((key) => [key, `form_${key}`]), "render"])],
     ],
   );
   const read = given.get("read") ?? "";
@@ -1862,6 +1875,7 @@ async function check(api, environment, operation, args, expected) {
       "draw_text",
       "edit_text",
       "header_version",
+      "image_frames",
       "insert_blank_page",
       "replace_text",
       "stamp",
@@ -1913,6 +1927,8 @@ async function check(api, environment, operation, args, expected) {
       actual = await editText(api, environment, args, expected);
     } else if (operation === "replace_text") {
       actual = await replaceText(api, environment, args, expected);
+    } else if (operation === "image_frames") {
+      actual = await frames(api, environment, args, expected);
     } else if (operation === "stamp") {
       actual = await stamp(api, environment, args, expected);
     } else if (args.length === 1 && args[0] !== undefined) {

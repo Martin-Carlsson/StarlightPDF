@@ -73,7 +73,7 @@ use starlightpdf::rendering::RenderOptions;
 use starlightpdf::signatures::{FinalizeSignatureOptions, PrepareSignatureOptions, VerifyOptions};
 use starlightpdf::{
     Capability, ErrorCode, Version, annotations, compliance, document, extract, fonts, forms,
-    input, limits, navigation, objects, output, page, signatures,
+    images, input, limits, navigation, objects, output, page, signatures,
 };
 
 create_exception!(
@@ -1852,6 +1852,95 @@ impl Hits {
     }
 }
 
+/// An image file's frame as `draw_image` draws it by default.
+#[pyclass(eq, frozen, module = "starlightpdf")]
+#[derive(PartialEq)]
+struct ImageFrame {
+    /// The height in pixels.
+    #[pyo3(get)]
+    height: u32,
+    /// Pixels an inch across; `None` when the file gives none.
+    #[pyo3(get)]
+    horizontal_resolution: Option<f64>,
+    /// Pixels an inch down; `None` when the file gives none.
+    #[pyo3(get)]
+    vertical_resolution: Option<f64>,
+    /// The width in pixels.
+    #[pyo3(get)]
+    width: u32,
+}
+
+#[pymethods]
+impl ImageFrame {
+    /// `ImageFrame(width=..., ...)`.
+    ///
+    /// # Errors
+    ///
+    /// When getting or showing a field raises.
+    fn __repr__(slf: &Bound<'_, Self>) -> PyResult<String> {
+        shown(
+            slf,
+            "ImageFrame",
+            &[
+                "width",
+                "height",
+                "horizontal_resolution",
+                "vertical_resolution",
+            ],
+        )
+    }
+}
+
+/// An image file's frames, iterated; `len` counts them all.
+#[pyclass(frozen, module = "starlightpdf")]
+struct ImageFrames {
+    /// The frames.
+    frames: images::ImageFrames,
+    /// Their source, kept.
+    source: Py<Source>,
+}
+
+#[pymethods]
+impl ImageFrames {
+    /// Itself.
+    const fn __iter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
+        slf
+    }
+
+    /// How many frames the file holds.
+    fn __len__(&self) -> usize {
+        usize::try_from(self.frames.count()).unwrap_or(usize::MAX)
+    }
+
+    /// The next frame.
+    ///
+    /// # Errors
+    ///
+    /// A `PdfError` from [`images::ImageFrames::next`]: [`ErrorCode::Io`], [`ErrorCode::Malformed`], [`ErrorCode::Unsupported`].
+    fn __next__(&self, py: Python<'_>) -> PyResult<Option<ImageFrame>> {
+        py.detach(|| self.frames.next())
+            .map(|found| {
+                found.map(|frame| ImageFrame {
+                    height: frame.height,
+                    horizontal_resolution: frame.horizontal_resolution,
+                    vertical_resolution: frame.vertical_resolution,
+                    width: frame.width,
+                })
+            })
+            .into_py_result()
+    }
+
+    /// Visits the source.
+    ///
+    /// # Errors
+    ///
+    /// What the visit gives.
+    #[pyo3(name = "__traverse__")]
+    fn traverse(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
+        visit.call(&self.source)
+    }
+}
+
 /// An append sink taken by one call, released when dropped.
 struct InUse<'sink>(&'sink AtomicBool);
 
@@ -3221,6 +3310,22 @@ fn header_version(data: &[u8]) -> PyResult<(u8, u8)> {
         .into_py_result()
 }
 
+/// The frames of the image file `source`, a JPEG, PNG or TIFF, read without decoding samples.
+///
+/// # Errors
+///
+/// A `PdfError` from [`images::image_frames`]: [`ErrorCode::Io`], [`ErrorCode::Malformed`], [`ErrorCode::NotSeekable`], [`ErrorCode::Unsupported`].
+#[pyfunction]
+fn image_frames(py: Python<'_>, source: &Bound<'_, Source>) -> PyResult<ImageFrames> {
+    let file = &source.get().0;
+    py.detach(|| images::image_frames(file))
+        .map(|frames| ImageFrames {
+            frames,
+            source: source.clone().unbind(),
+        })
+        .into_py_result()
+}
+
 /// The `starlightpdf` module.
 ///
 /// # Errors
@@ -3249,6 +3354,8 @@ fn init(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<FontInfo>()?;
     module.add_class::<Hit>()?;
     module.add_class::<Hits>()?;
+    module.add_class::<ImageFrame>()?;
+    module.add_class::<ImageFrames>()?;
     module.add_class::<InfoDictionary>()?;
     module.add_class::<Matrix>()?;
     module.add_class::<ObjectId>()?;
@@ -3268,6 +3375,7 @@ fn init(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<Verification>()?;
     module.add_function(wrap_pyfunction!(capabilities, module)?)?;
     module.add_function(wrap_pyfunction!(header_version, module)?)?;
+    module.add_function(wrap_pyfunction!(image_frames, module)?)?;
     module.add_function(wrap_pyfunction!(library_version, module)?)
 }
 

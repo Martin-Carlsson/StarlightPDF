@@ -226,6 +226,48 @@ names!(ImageFormat {
     Xpm
 });
 
+/// A frame of an image file as [`Page::draw_image`](crate::page::Page::draw_image) draws it by default, turned as its orientation says.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct ImageFrame {
+    /// The height in pixels.
+    pub height: u32,
+    /// Pixels an inch across; `None` when the file gives none.
+    pub horizontal_resolution: Option<f64>,
+    /// Pixels an inch down; `None` when the file gives none.
+    pub vertical_resolution: Option<f64>,
+    /// The width in pixels.
+    pub width: u32,
+}
+
+/// The frames of an image file, one at a time.
+#[derive(Clone, Debug)]
+pub struct ImageFrames {
+    /// Reference to the shared state.
+    _shared: Arc<()>,
+    /// How many there are.
+    count: u32,
+}
+
+impl ImageFrames {
+    /// How many frames the file holds.
+    #[must_use = "it has no effect but its result"]
+    pub const fn count(&self) -> u32 {
+        self.count
+    }
+
+    /// The next frame, or `None` after the last.
+    ///
+    /// Not implemented: fails with [`ErrorCode::NotImplemented`].
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotImplemented`], [`ErrorCode::Io`], [`ErrorCode::Malformed`], [`ErrorCode::Unsupported`].
+    pub fn next(&self) -> Result<Option<ImageFrame>, PdfError> {
+        Err(PdfError::new(ErrorCode::NotImplemented, "image_frames"))
+    }
+}
+
 /// An image's properties.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -314,4 +356,16 @@ pub struct WriteImageOptions {
     pub format: Option<RasterFormat>,
     /// Write the soft mask instead; nothing when there is none.
     pub mask: bool,
+}
+
+/// The frames of the image file `image`, a JPEG, PNG or TIFF, read without decoding samples.
+///
+/// Not implemented: fails with [`ErrorCode::NotImplemented`].
+///
+/// # Errors
+///
+/// [`ErrorCode::NotImplemented`], [`ErrorCode::Io`], [`ErrorCode::Malformed`], [`ErrorCode::NotSeekable`], [`ErrorCode::Unsupported`].
+pub fn image_frames(image: &Source) -> Result<ImageFrames, PdfError> {
+    let _: &Source = image;
+    Err(PdfError::new(ErrorCode::NotImplemented, "image_frames"))
 }

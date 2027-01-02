@@ -1,0 +1,18 @@
+# operation	arguments	expected
+# As draw_image.tsv says. TIFF 6.0, 2: each directory of the chain is a frame, in the chain's order, not the file's; frames.tif holds
+#   them last first: RGB 3 x 2, fax 8 x 4, marked of reduced resolution (8, NewSubfileType), and grey 2 x 3
+draw_image	tests/corpus/images/frames.tif	page_width=3	page_height=2	read=render	3x2 0,0=ff0000 1,0=00ff00 2,0=0000ff 0,1=00ffff 1,1=ff00ff 2,1=ffff00
+draw_image	tests/corpus/images/frames.tif	frame=0	page_width=3	page_height=2	read=render	3x2 0,0=ff0000 1,0=00ff00 2,0=0000ff 0,1=00ffff 1,1=ff00ff 2,1=ffff00
+draw_image	tests/corpus/images/frames.tif	frame=1	page_width=8	page_height=4	read=render	8x4 0,0=ffffff 3,0=ffffff 4,0=000000 7,0=000000 3,1=ffffff 4,1=000000 0,2=ffffff 7,2=ffffff 4,3=ffffff 5,3=000000 7,3=000000
+draw_image	tests/corpus/images/frames.tif	frame=2	page_width=2	page_height=3	read=render	2x3 0,0=000000 1,0=ffffff 0,1=ffffff 1,1=000000 0,2=000000 1,2=000000
+draw_image	tests/corpus/images/frames.tif	frame=3	read=size	InvalidArgument
+# A frame that cannot be drawn leaves the others: the second is tiled
+draw_image	tests/corpus/images/frames-tiled.tif	read=size	3 2
+draw_image	tests/corpus/images/frames-tiled.tif	frame=1	read=size	Unsupported
+# The loop after the second frame comes before a frame past the last
+draw_image	tests/corpus/images/loop-back.tif	frame=9	read=size	Malformed
+# Other files hold one frame, whatever format= says; a TIFF read as a JPEG is none (ITU-T T.81, B.2.1)
+draw_image	tests/corpus/images/baseline-rgb.jpg	frame=1	read=size	InvalidArgument
+draw_image	tests/corpus/images/c2-b8.png	format=Tiff	frame=1	read=size	InvalidArgument
+draw_image	tests/corpus/images/frames.tif	format=Tiff	frame=1	read=size	8 4
+draw_image	tests/corpus/images/frames.tif	format=Jpeg	frame=1	read=size	Malformed

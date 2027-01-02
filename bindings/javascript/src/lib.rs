@@ -67,8 +67,8 @@ use starlightpdf::progress::Progress;
 use starlightpdf::rendering::RenderOptions;
 use starlightpdf::signatures::{FinalizeSignatureOptions, PrepareSignatureOptions, VerifyOptions};
 use starlightpdf::{
-    ErrorCode, Version, annotations, compliance, document, extract, fonts, forms, input, limits,
-    navigation, output, page, signatures,
+    ErrorCode, Version, annotations, compliance, document, extract, fonts, forms, images, input,
+    limits, navigation, output, page, signatures,
 };
 use wasm_bindgen::JsCast as _;
 use wasm_bindgen::convert::TryFromJsValue as _;
@@ -1143,6 +1143,46 @@ impl Hits {
     }
 }
 
+/// A cursor over the frames of an image file.
+#[wasm_bindgen]
+#[derive(Debug)]
+pub struct ImageFrames(images::ImageFrames);
+
+#[wasm_bindgen]
+impl ImageFrames {
+    /// How many frames the file holds.
+    #[must_use = "it has no effect but its result"]
+    pub fn count(&self) -> f64 {
+        f64::from(self.0.count())
+    }
+
+    /// The next frame; `undefined` after the last.
+    ///
+    /// # Errors
+    ///
+    /// The core's, as details.
+    #[wasm_bindgen(
+        unchecked_return_type = "{ height: number; horizontalResolution: number | null; verticalResolution: number | null; width: number } | undefined"
+    )]
+    pub fn next(&self) -> Result<JsValue, JsValue> {
+        self.0
+            .next()
+            .map_err(|error| to_js(&error))?
+            .map_or(Ok(JsValue::UNDEFINED), |frame| {
+                let resolution = |value: Option<f64>| value.map_or(JsValue::NULL, JsValue::from);
+                record([
+                    ("height", frame.height.into()),
+                    (
+                        "horizontalResolution",
+                        resolution(frame.horizontal_resolution),
+                    ),
+                    ("verticalResolution", resolution(frame.vertical_resolution)),
+                    ("width", frame.width.into()),
+                ])
+            })
+    }
+}
+
 /// A `Uint8Array` or `Blob` in the JavaScript table, by id; a `JsValue` is not thread-safe.
 struct Input {
     /// Its id.
@@ -1979,6 +2019,18 @@ fn id_record(id: ObjectId) -> Result<JsValue, JsValue> {
         ("generation", id.generation.into()),
         ("number", id.number.into()),
     ])
+}
+
+/// The frames of the image file `image`.
+///
+/// # Errors
+///
+/// The core's, as details.
+#[wasm_bindgen(js_name = imageFrames)]
+pub fn image_frames(image: &Source) -> Result<ImageFrames, JsValue> {
+    images::image_frames(&image.0)
+        .map(ImageFrames)
+        .map_err(|error| to_js(&error))
 }
 
 /// `value`, `key` of JavaScript's `operation`, as an integer `T`: a `TypeError` for no integer,

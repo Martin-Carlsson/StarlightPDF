@@ -22,6 +22,15 @@ test("every operation Python has returns a promise", async () => {
   const header = api.headerVersion(await corpus("tests/corpus/header/version-1.7.pdf"));
   ok(header instanceof Promise, "headerVersion");
   deepEqual(await header, [1, 7]);
+  const framing = api.imageFrames(source);
+  ok(framing instanceof Promise, "imageFrames");
+  // `source` is no image.
+  const refused: unknown = await framing.then(
+    () => undefined,
+    (reason: unknown) => reason,
+  );
+  ok(refused instanceof api.PdfError, String(refused));
+  equal(refused.operation, "imageFrames");
   const version = api.libraryVersion();
   ok(version instanceof Promise, "libraryVersion");
   const manifest: { readonly version?: string } = JSON.parse(await readFile(join(pkg, "package.json"), "utf8"));

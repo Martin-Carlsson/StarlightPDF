@@ -1,0 +1,64 @@
+# operation	arguments	expected
+# As draw_image.tsv says. TIFF 6.0 (clauses) and Technical Note 2; ISO 32000-2:2020, 8.9.5. One pixel is one point, so a page of the
+#   image's size shows each sample in a pixel, saved and reopened.
+# pP-bB.tif: PhotometricInterpretation P, 0 and 1 bilevel and grey (3, 4), 3 palette (5), 2 RGB (6), 5 CMYK (16), of B bits. Each pair of
+#   photometric, depth, compression (none, PackBits, 9; LZW, 13; Deflate as 8 and 32946, RFC 1950) and way (byte order, 2;
+#   differencing, 14; rows a strip; SHORT, LONG or BYTE integers) occurs once. A value v of B bits shows as 255 v / (2^B - 1), a colour
+#   map's as v / 257, CMYK as 1 - min(1, C + K) (ISO 32000-2:2020, 10.4.2.4); ~1 for 16 bits, rounded on the way
+draw_image	tests/corpus/images/p0-b1.tif	page_width=5	page_height=3	read=render	5x3 0,0=000000 1,0=ffffff 2,0=ffffff 3,0=000000 4,0=000000 0,1=ffffff 1,1=000000 2,1=ffffff 3,1=ffffff 4,1=ffffff 0,2=ffffff 1,2=ffffff 2,2=ffffff 3,2=ffffff 4,2=000000
+draw_image	tests/corpus/images/p0-b2.tif	page_width=5	page_height=3	read=render	5x3 0,0=ffffff 1,0=555555 2,0=aaaaaa 3,0=aaaaaa 4,0=000000 0,1=000000 1,1=000000 2,1=000000 3,1=555555 4,1=000000 0,2=000000 1,2=000000 2,2=aaaaaa 3,2=aaaaaa 4,2=aaaaaa
+draw_image	tests/corpus/images/p0-b4.tif	page_width=5	page_height=3	read=render	5x3 0,0=777777 1,0=cccccc 2,0=aaaaaa 3,0=bbbbbb 4,0=555555 0,1=888888 1,1=dddddd 2,1=888888 3,1=444444 4,1=222222 0,2=777777 1,2=777777 2,2=888888 3,2=777777 4,2=555555
+draw_image	tests/corpus/images/p0-b8.tif	page_width=5	page_height=3	read=render	5x3 0,0=f1f1f1 1,0=434343 2,0=aeaeae 3,0=e3e3e3 4,0=878787 0,1=dcdcdc 1,1=a8a8a8 2,1=e6e6e6 3,1=212121 4,1=454545 0,2=c9c9c9 1,2=ebebeb 2,2=686868 3,2=6b6b6b 4,2=ffffff
+draw_image	tests/corpus/images/p0-b16.tif	page_width=5	page_height=3	read=render	5x3 0,0=6e6e6e~1 1,0=bdbdbd~1 2,0=acacac~1 3,0=070707~1 4,0=b0b0b0~1 0,1=353535~1 1,1=727272~1 2,1=474747~1 3,1=020202~1 4,1=676767~1 0,2=141414~1 1,2=5a5a5a~1 2,2=4e4e4e~1 3,2=595959~1 4,2=a8a8a8~1
+draw_image	tests/corpus/images/p1-b1.tif	page_width=5	page_height=3	read=render	5x3 0,0=000000 1,0=ffffff 2,0=000000 3,0=ffffff 4,0=000000 0,1=000000 1,1=ffffff 2,1=000000 3,1=000000 4,1=000000 0,2=ffffff 1,2=000000 2,2=ffffff 3,2=ffffff 4,2=ffffff
+draw_image	tests/corpus/images/p1-b2.tif	page_width=5	page_height=3	read=render	5x3 0,0=aaaaaa 1,0=555555 2,0=555555 3,0=aaaaaa 4,0=ffffff 0,1=000000 1,1=ffffff 2,1=ffffff 3,1=000000 4,1=555555 0,2=555555 1,2=ffffff 2,2=ffffff 3,2=ffffff 4,2=000000
+draw_image	tests/corpus/images/p1-b4.tif	page_width=5	page_height=3	read=render	5x3 0,0=111111 1,0=dddddd 2,0=555555 3,0=888888 4,0=dddddd 0,1=cccccc 1,1=333333 2,1=999999 3,1=555555 4,1=333333 0,2=000000 1,2=555555 2,2=000000 3,2=dddddd 4,2=555555
+draw_image	tests/corpus/images/p1-b8.tif	page_width=5	page_height=3	read=render	5x3 0,0=9f9f9f 1,0=575757 2,0=565656 3,0=696969 4,0=acacac 0,1=696969 1,1=676767 2,1=373737 3,1=7e7e7e 4,1=111111 0,2=c2c2c2 1,2=e6e6e6 2,2=1c1c1c 3,2=eeeeee 4,2=b3b3b3
+draw_image	tests/corpus/images/p1-b16.tif	page_width=5	page_height=3	read=render	5x3 0,0=232323~1 1,0=dcdcdc~1 2,0=585858~1 3,0=454545~1 4,0=838383~1 0,1=111111~1 1,1=9d9d9d~1 2,1=d7d7d7~1 3,1=9e9e9e~1 4,1=efefef~1 0,2=787878~1 1,2=777777~1 2,2=383838~1 3,2=000000~1 4,2=0b0b0b~1
+draw_image	tests/corpus/images/p3-b1.tif	page_width=5	page_height=3	read=render	5x3 0,0=16713d 1,0=0a70ba 2,0=0a70ba 3,0=0a70ba 4,0=0a70ba 0,1=16713d 1,1=16713d 2,1=0a70ba 3,1=16713d 4,1=16713d 0,2=0a70ba 1,2=0a70ba 2,2=0a70ba 3,2=0a70ba 4,2=0a70ba
+draw_image	tests/corpus/images/p3-b2.tif	page_width=5	page_height=3	read=render	5x3 0,0=8df5bb 1,0=7adc00 2,0=f248e4 3,0=7adc00 4,0=8df5bb 0,1=f248e4 1,1=8df5bb 2,1=8df5bb 3,1=7adc00 4,1=4c7c59 0,2=7adc00 1,2=4c7c59 2,2=f248e4 3,2=8df5bb 4,2=4c7c59
+draw_image	tests/corpus/images/p3-b4.tif	page_width=5	page_height=3	read=render	5x3 0,0=7ecad7 1,0=0fe263 2,0=fa3c0e 3,0=80a64d 4,0=117bbc 0,1=117bbc 1,1=589290 2,1=fcb166 3,1=4f2e6e 4,1=b0ccef 0,2=2bd756 1,2=ce208c 2,2=b0ccef 3,2=821c79 4,2=117bbc
+draw_image	tests/corpus/images/p3-b8.tif	page_width=5	page_height=3	read=render	5x3 0,0=aaf634 1,0=d81c29 2,0=cdaa3c 3,0=62b174 4,0=477162 0,1=6bbd21 1,1=dc61ea 2,1=164e64 3,1=9401bd 4,1=12c3ee 0,2=374821 1,2=27a131 2,2=ae8f03 3,2=b8bb99 4,2=fd0a23
+draw_image	tests/corpus/images/p3-b16.tif	page_width=5	page_height=3	read=render	5x3 0,0=55d3f3~1 1,0=f8af88~1 2,0=4b4855~1 3,0=3af7fd~1 4,0=76357b~1 0,1=3160bb~1 1,1=606d9f~1 2,1=da67fb~1 3,1=86cddb~1 4,1=ee5bb9~1 0,2=1885be~1 1,2=15fdb1~1 2,2=079635~1 3,2=8c7114~1 4,2=75248a~1
+draw_image	tests/corpus/images/p2-b1.tif	page_width=5	page_height=3	read=render	5x3 0,0=00ff00 1,0=00ffff 2,0=ffff00 3,0=00ffff 4,0=ff0000 0,1=ff0000 1,1=0000ff 2,1=ff0000 3,1=ffffff 4,1=ffffff 0,2=ff0000 1,2=ff00ff 2,2=00ff00 3,2=ffffff 4,2=00ffff
+draw_image	tests/corpus/images/p2-b2.tif	page_width=5	page_height=3	read=render	5x3 0,0=aaaa55 1,0=5555aa 2,0=000055 3,0=005555 4,0=ff5555 0,1=550000 1,1=aaaaff 2,1=aa55ff 3,1=0055aa 4,1=5555aa 0,2=aa5500 1,2=ffffff 2,2=55aa55 3,2=aaaa00 4,2=00ff55
+draw_image	tests/corpus/images/p2-b4.tif	page_width=5	page_height=3	read=render	5x3 0,0=330055 1,0=223344 2,0=55dd99 3,0=ee22ff 4,0=0088cc 0,1=33ff00 1,1=eeee22 2,1=774477 3,1=99eecc 4,1=225533 0,2=8855ee 1,2=ff7700 2,2=33aa77 3,2=ee4422 4,2=111133
+draw_image	tests/corpus/images/p2-b8.tif	page_width=5	page_height=3	read=render	5x3 0,0=c38b60 1,0=0115f6 2,0=8775bd 3,0=bfdb8a 4,0=28a11a 0,1=f5c4df 1,1=381f60 2,1=633615 3,1=f581db 4,1=de35d0 0,2=6a71b8 1,2=0ffc0a 2,2=1f9a84 3,2=150151 4,2=1e6104
+draw_image	tests/corpus/images/p2-b16.tif	page_width=5	page_height=3	read=render	5x3 0,0=471161~1 1,0=ddec9e~1 2,0=bd15dd~1 3,0=9e911b~1 4,0=43b371~1 0,1=b48bb7~1 1,1=855d93~1 2,1=4a23ae~1 3,1=5318ee~1 4,1=90146c~1 0,2=55878c~1 1,2=237f11~1 2,2=fe8f88~1 3,2=44b37a~1 4,2=20acd6~1
+draw_image	tests/corpus/images/p5-b1.tif	page_width=5	page_height=3	read=render	5x3 0,0=000000 1,0=000000 2,0=000000 3,0=ff0000 4,0=000000 0,1=00ffff 1,1=0000ff 2,1=000000 3,1=ffffff 4,1=000000 0,2=000000 1,2=00ff00 2,2=000000 3,2=000000 4,2=0000ff
+draw_image	tests/corpus/images/p5-b2.tif	page_width=5	page_height=3	read=render	5x3 0,0=005500 1,0=0000aa 2,0=ffaa00 3,0=aa00ff 4,0=000000 0,1=000000 1,1=000000 2,1=000055 3,1=ffaa55 4,1=000000 0,2=aa00aa 1,2=aaaa55 2,2=0000aa 3,2=5555ff 4,2=55aaff
+draw_image	tests/corpus/images/p5-b4.tif	page_width=5	page_height=3	read=render	5x3 0,0=000022 1,0=000000 2,0=000000 3,0=000000 4,0=00aa88 0,1=660000 1,1=000033 2,1=000022 3,1=dd88dd 4,1=000000 0,2=000055 1,2=bb77cc 2,2=001100 3,2=bb0088 4,2=5544bb
+draw_image	tests/corpus/images/p5-b8.tif	page_width=5	page_height=3	read=render	5x3 0,0=5c8b4c 1,0=232f00 2,0=468c3b 3,0=000000 4,0=039100 0,1=8f071a 1,1=003870 2,1=000000 3,1=006349 4,1=000000 0,2=000c01 1,2=080000 2,2=5c5d48 3,2=000004 4,2=000000
+draw_image	tests/corpus/images/p5-b16.tif	page_width=5	page_height=3	read=render	5x3 0,0=002a6f~1 1,0=ab0000~1 2,0=000000~1 3,0=00836d~1 4,0=000064~1 0,1=000000~1 1,1=ceefab~1 2,1=000000~1 3,1=2248be~1 4,1=767a35~1 0,2=aa99b4~1 1,2=005000~1 2,2=7fab98~1 3,2=002e00~1 4,2=000005~1
+# 2, 6: 16-bit samples keep all bits, high byte first as ISO 32000-2:2020, 8.9.3 has them, whatever the file's order
+draw_image	tests/corpus/images/p2-b16.tif	read=samples_sha256	1fc0d181264937e050ca37eb051449dce8404babba8f0023d866ceeb2a675458
+# 5: Indexed holds 256 colours at most (ISO 32000-2:2020, 8.6.6.3), so a 16-bit palette image becomes RGB samples of its colour map
+draw_image	tests/corpus/images/p3-b16.tif	read=samples_sha256	f4993c8e089819a54bf27805e42c6518677e885ad90ed84f0276698d00d3897c
+# 8: the defaults: 1 bit, 1 sample, uncompressed, one strip
+draw_image	tests/corpus/images/minimal.tif	page_width=9	page_height=2	read=render	9x2 0,0=ffffff 1,0=000000 2,0=ffffff 3,0=ffffff 4,0=000000 5,0=000000 6,0=ffffff 7,0=000000 8,0=ffffff 0,1=000000 1,1=ffffff 2,1=000000 3,1=ffffff 4,1=000000 5,1=ffffff 6,1=000000 7,1=ffffff 8,1=ffffff
+# 2: a field of an unknown type is skipped. An ICC profile (ICC.1:2010, B.4) is not kept
+draw_image	tests/corpus/images/profile.tif	page_width=3	page_height=2	read=render	3x2 0,0=ff0000 1,0=00ff00 2,0=0000ff 0,1=00ffff 1,1=ff00ff 2,1=ffff00
+draw_image	tests/corpus/images/profile.tif	read=icc_sha256	none
+# 9: the byte 80 does nothing; it does not end the data, as in RunLengthDecode
+draw_image	tests/corpus/images/packbits-no-op.tif	page_width=4	page_height=2	read=render	4x2 0,0=101010 1,0=101010 2,0=101010 3,0=101010 0,1=101010 1,1=202020 2,1=202020 3,1=202020
+# 13: 6000 noise bytes take codes of 9 to 12 bits and a Clear code when the table is full
+draw_image	tests/corpus/images/lzw-long.tif	read=samples_sha256	6cd416f84b355ffdde652ef5e384ec383a77d48b870c76bd8ea285787693bbaa
+# 14: differencing in a row of 70000 pixels
+draw_image	tests/corpus/images/predictor-wide.tif	read=samples_sha256	e337552eaae987e866f9e27504b5aa608b67352536e7535b0322b42882437901
+# 11, ITU-T T.6, T.4: fax rows 0F 0F 00 07, a black run black in photometric 0 and white in 1
+draw_image	tests/corpus/images/g4.tif	page_width=8	page_height=4	read=render	8x4 0,0=ffffff 3,0=ffffff 4,0=000000 7,0=000000 3,1=ffffff 4,1=000000 0,2=ffffff 7,2=ffffff 4,3=ffffff 5,3=000000 7,3=000000
+draw_image	tests/corpus/images/g4-black-is-zero.tif	page_width=8	page_height=4	read=render	8x4 0,0=000000 3,0=000000 4,0=ffffff 7,0=ffffff 3,1=000000 4,1=ffffff 0,2=000000 7,2=000000 4,3=000000 5,3=ffffff 7,3=ffffff
+draw_image	tests/corpus/images/g3-filled.tif	page_width=8	page_height=4	read=render	8x4 0,0=000000 3,0=000000 4,0=ffffff 7,0=ffffff 3,1=000000 4,1=ffffff 0,2=000000 7,2=000000 4,3=000000 5,3=ffffff 7,3=ffffff
+# Technical Note 2, ITU-T T.81, A.3.3: blocks of one DC coefficient d show 128 + d. Grey, two strips of 8 rows with their tables in
+#   JPEGTables; the same inverted in photometric 0; RGB 200 100 50, not transformed
+draw_image	tests/corpus/images/jpeg-grey.tif	page_width=16	page_height=16	read=render	16x16 0,0=323232 15,7=323232 0,8=c8c8c8 15,15=c8c8c8
+draw_image	tests/corpus/images/jpeg-white-is-zero.tif	page_width=16	page_height=8	read=render	16x8 0,0=cdcdcd 15,7=cdcdcd
+draw_image	tests/corpus/images/jpeg-rgb.tif	page_width=8	page_height=8	read=render	8x8 0,0=c86432 7,7=c86432
+# 21, ITU-T T.871, 7: Y Cb Cr 128 78 178, then 128 178 78, chroma halved each way: R = Y + 1.402 (Cr - 128),
+#   G = Y - 0.3441 (Cb - 128) - 0.7141 (Cr - 128), B = Y + 1.772 (Cb - 128)
+draw_image	tests/corpus/images/jpeg-ycbcr.tif	page_width=16	page_height=32	read=render	16x32 0,0=c66d27~1 15,15=c66d27~1 0,16=3a92d9~1 15,31=3a92d9~1
+# 16: CMYK 200 100 0 50, not inverted although it has an Adobe marker, as a JPEG file's would be: 255 - C - K and so on
+draw_image	tests/corpus/images/jpeg-cmyk.tif	page_width=8	page_height=8	read=render	8x8 0,0=0569cd~1 7,7=0569cd~1
+# stamp draws as draw_image: RGB of 8 bits, and a form of fax strips shared by pages
+stamp	-	page_width=5	page_height=3	image=tests/corpus/images/p2-b8.tif	anchor=TopLeft	margin=0	read=render	5x3 0,0=c38b60 1,0=0115f6 2,0=8775bd 3,0=bfdb8a 4,0=28a11a 0,1=f5c4df 1,1=381f60 2,1=633615 3,1=f581db 4,1=de35d0 0,2=6a71b8 1,2=0ffc0a 2,2=1f9a84 3,2=150151 4,2=1e6104
+stamp	tests/corpus/stamp/pages.pdf	image=tests/corpus/images/g4-strips.tif	anchor=TopLeft	margin=10	index=1	read=render	200x100 10,10=ffffff 13,10=ffffff 14,10=000000 17,10=000000 13,11=ffffff 14,11=000000 10,12=ffffff 17,12=ffffff 14,13=ffffff 15,13=000000 17,13=000000

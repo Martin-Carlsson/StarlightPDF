@@ -14,6 +14,7 @@ use std::sync::Mutex;
 use starlightpdf::arrange::InsertBlankPageOptions;
 use starlightpdf::document::{CreateOptions, Document, OpenOptions, PageOptions};
 use starlightpdf::drawing::DrawImageOptions;
+use starlightpdf::images::image_frames;
 use starlightpdf::input::{
     BytesSourceOptions, FileSourceOptions, ReadAt, ReadAtSourceOptions, Source,
 };
@@ -178,10 +179,7 @@ fn boxes(source: &Source) -> Result<Boxes, ErrorCode> {
 /// If the code differs.
 #[test]
 fn draw_image_from_a_forward_only_source_fails_not_seekable() {
-    let read_at: Arc<dyn ReadAt> = Arc::new(Failing);
-    let mut options = ReadAtSourceOptions::default();
-    options.forward_only = true;
-    let drawn = Source::from_read_at(&read_at, &options).and_then(|image| {
+    let drawn = forward_only().and_then(|image| {
         let document = Document::create(None, &CreateOptions::default())?;
         let page = document.insert_blank_page(&InsertBlankPageOptions::default())?;
         page.draw_image(&image, None, None, &DrawImageOptions::default())
@@ -193,6 +191,39 @@ fn draw_image_from_a_forward_only_source_fails_not_seekable() {
     );
 }
 
+/// Drawing another frame than the first from a forward-only source fails `InvalidArgument`, as it cannot be a TIFF's.
+///
+/// # Panics
+///
+/// If the code differs.
+#[test]
+fn draw_image_of_a_later_frame_from_a_forward_only_source_fails_invalid_argument() {
+    let mut options = DrawImageOptions::default();
+    options.frame = 1;
+    let drawn = forward_only().and_then(|image| {
+        let document = Document::create(None, &CreateOptions::default())?;
+        let page = document.insert_blank_page(&InsertBlankPageOptions::default())?;
+        page.draw_image(&image, None, None, &options)
+    });
+    assert_eq!(
+        drawn.map_err(|error| error.code()),
+        Err(ErrorCode::InvalidArgument),
+        "draw_image"
+    );
+}
+
+/// A forward-only source that cannot be read.
+///
+/// # Errors
+///
+/// As [`Source::from_read_at`].
+fn forward_only() -> Result<Source, PdfError> {
+    let read_at: Arc<dyn ReadAt> = Arc::new(Failing);
+    let mut options = ReadAtSourceOptions::default();
+    options.forward_only = true;
+    Source::from_read_at(&read_at, &options)
+}
+
 /// A `Header` reporting `size`, without a tail.
 const fn header(size: usize) -> Header {
     Header {
@@ -200,6 +231,22 @@ const fn header(size: usize) -> Header {
         size,
         tail: Vec::new(),
     }
+}
+
+/// Reading the frames of a forward-only source fails `NotSeekable`, naming the read.
+///
+/// # Panics
+///
+/// If the code or operation differs.
+#[test]
+fn image_frames_of_a_forward_only_source_fails_not_seekable() {
+    let read = forward_only().and_then(|image| image_frames(&image));
+    assert_eq!(
+        read.map(|frames| frames.count())
+            .map_err(|error| (error.code(), error.operation())),
+        Err((ErrorCode::NotSeekable, "image_frames")),
+        "code and operation"
+    );
 }
 
 /// Opens a made source without a policy; per step, the failure.

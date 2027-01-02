@@ -108,6 +108,7 @@ function unloaded<K extends Name>(name: K, arg: Signatures[K][0], why: string): 
     free: "free",
     hasChanges: "Document.hasChanges",
     headerVersion: "headerVersion",
+    imageFrames: "imageFrames",
     impose: "Document.impose",
     infoDictionary: "Document.infoDictionary",
     insertBlankPage: "Document.insertBlankPage",
@@ -118,6 +119,7 @@ function unloaded<K extends Name>(name: K, arg: Signatures[K][0], why: string): 
     nextBookmark: "Bookmarks.next",
     nextField: "Fields.next",
     nextHit: "Hits.next",
+    nextImageFrame: "ImageFrames.next",
     nextPart: "Documents.next",
     nextSignature: "Signatures.next",
     nextSpan: "TextSpans.next",
@@ -1043,6 +1045,24 @@ export interface Hit {
   readonly y: number;
 }
 
+/** A frame of an image file as `Page.drawImage` draws it by default, turned as its orientation says. */
+export interface ImageFrame {
+  /** In pixels. */
+  readonly height: number;
+  /** Pixels an inch across; `null` when the file gives none. */
+  readonly horizontalResolution: number | null;
+  /** Pixels an inch down; `null` when the file gives none. */
+  readonly verticalResolution: number | null;
+  /** In pixels. */
+  readonly width: number;
+}
+
+/** The frames of an image file, in file order, read one at a time. */
+export interface ImageFrames extends AsyncIterable<ImageFrame> {
+  /** How many there are. */
+  readonly count: number;
+}
+
 /** Options for `Page.addAnnotation`; points from the top-left of the displayed page. */
 export interface AddAnnotationOptions {
   readonly author?: string;
@@ -1829,6 +1849,25 @@ export async function capabilities(): Promise<Capability[]> {
 export async function headerVersion(bytes: Uint8Array): Promise<[number, number]> {
   // `%PDF-x.y` and an end-of-line marker (ISO 32000-2:2020, 7.5.2); `slice`, so a page posts no more.
   return call("headerVersion", bytes.slice(0, 9));
+}
+
+/** The frames of the image file `image`, a JPEG, PNG or TIFF, read without decoding samples. */
+export async function imageFrames(image: Source): Promise<ImageFrames> {
+  const start = async () => call("imageFrames", handles.get(image) ?? 0);
+  const { count, cursor: begun } = await start();
+  // The first iteration takes the cursor the count came from.
+  let first: number | null = begun;
+  const frames = cursor(
+    image,
+    async () => {
+      const taken = first;
+      first = null;
+      return taken ?? (await start()).cursor;
+    },
+    async (handle) => call("nextImageFrame", handle),
+    (frame) => frame,
+  );
+  return { ...frames, count };
 }
 
 /** The library's version. */

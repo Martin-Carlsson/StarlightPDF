@@ -150,6 +150,7 @@ IMPOSED = IMPOSE | {"imposed"}  # The keys reading an imposed result.
 # Page edits: `rotate_by=I@D`, `scale_by=I@S`, `set_boundary=I@Kind@x,y,w,h`,
 # `set_rotation=I@D`.
 EDITS = {"rotate_by", "scale_by", "set_boundary", "set_rotation"}
+IDENTITY = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
 WHITE = "\0\t\n\f\r "
 DELIMITERS = "()<>[]{}/%"
 
@@ -176,6 +177,16 @@ def source(kind: str, path: str) -> starlightpdf.Source:
     if kind == "bytes":
         return starlightpdf.Source.from_bytes(bytes=(ROOT / path).read_bytes())
     return starlightpdf.Source.from_file(file=ROOT / path)
+
+
+def failed(error: starlightpdf.PdfError, expected: str) -> str:
+    """`error`'s code, then its known object number and offset if `expected` has any."""
+    if not re.match(r"\S+ (?:object|offset)=", expected):
+        return error.code
+    details = (("object", error.object_number), ("offset", error.offset))
+    return error.code + "".join(
+        f" {key}={value}" for key, value in details if value is not None
+    )
 
 
 def header_version(path: str) -> str:
@@ -1511,50 +1522,93 @@ def content(document: starlightpdf.Document, page_object: Obj) -> str:
     ).decode("latin-1")
 
 
-def painted(document: starlightpdf.Document, page_object: Obj) -> tuple[str, str]:
-    """Return the name the last `Do` paints and the CTM at each `Do` (8.3.4)."""
+def painted(syntax: str, current: list[float]) -> list[tuple[str, list[float]]]:
+    """Return the name each `Do` in `syntax` paints and the CTM at it (8.3.4).
+
+    The CTM starts as `current`.
+    """
     states: list[list[float]] = []
-    current = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
     operands: list[str] = []
-    last: str | None = None
-    ctms: list[str] = []
-    for word in tokens(content(document, page_object)):
+    found: list[tuple[str, list[float]]] = []
+    for word in tokens(syntax):
         if word == "q":
             states.append(current)
         elif word == "Q" and states:
             current = states.pop()
         elif word == "cm":
-            ma, mb, mc, md, me, mf = (float(operand) for operand in operands[-6:])
-            ca, cb, cc, cd, ce, cf = current
-            current = [
-                ma * ca + mb * cc,
-                ma * cb + mb * cd,
-                mc * ca + md * cc,
-                mc * cb + md * cd,
-                me * ca + mf * cc + ce,
-                me * cb + mf * cd + cf,
-            ]
+            current = within_ctm(operands[-6:], current)
         elif word == "Do":
             if not operands or not operands[-1].startswith("/"):
                 msg = "a Do without a name"
                 raise ValueError(msg)
-            last = operands[-1].removeprefix("/")
-            ctms.append(" ".join(rounded(value) for value in current))
+            found.append((operands[-1].removeprefix("/"), current))
         if word[:1].isalpha() or word[:1] in {"'", '"'}:
             operands.clear()
         else:
             operands.append(word)
-    if last is None:
-        msg = "no Do in the page's content"
+    if not found:
+        msg = "no Do in the content"
         raise ValueError(msg)
-    return last, ";".join(ctms)
+    return found
+
+
+def within_ctm(operands: list[str], ctm: list[float]) -> list[float]:
+    """Return the matrix `operands` are, concatenated to `ctm` (8.3.4)."""
+    ma, mb, mc, md, me, mf = (float(operand) for operand in operands)
+    ca, cb, cc, cd, ce, cf = ctm
+    return [
+        ma * ca + mb * cc,
+        ma * cb + mb * cd,
+        mc * ca + md * cc,
+        mc * cb + md * cd,
+        me * ca + mf * cc + ce,
+        me * cb + mf * cd + cf,
+    ]
+
+
+def shown(ctm: list[float]) -> str:
+    """`ctm` as its six numbers, rounded."""
+    return " ".join(rounded(value) for value in ctm)
 
 
 def image_read(document: starlightpdf.Document, index: int, read: str) -> str:
-    """Return what `read` gives of the image the last `Do` paints on kid `index`."""
+    """Return what `read` gives of the image the last `Do` paints on kid `index`.
+
+    `form_` and a read: what `form` gives of the form it paints.
+    """
     page_object = kid(document, index)
-    label, ctm = painted(document, page_object)
-    return image_value(document, xobject(document, page_object, label), read, ctm)
+    paints = painted(content(document, page_object), IDENTITY)
+    label, ctm = paints[-1]
+    found = xobject(document, page_object, label)
+    if read.startswith("form_"):
+        return form(document, found, read.removeprefix("form_"), ctm)
+    ctms = ";".join(shown(at) for _, at in paints)
+    return image_value(document, found, read, ctms)
+
+
+def form(
+    document: starlightpdf.Document, found: Ref, read: str, ctm: list[float]
+) -> str:
+    """Return what `read` gives of each image the form `found` paints, `;`-separated.
+
+    `ctm` is in effect at the form's `Do`; its `Matrix` counts into `matrix` (8.10.1).
+    """
+    dictionary = object_at(document, found)
+    if entry(dictionary, "Subtype") != Name("Form"):
+        msg = f"{found.number} {found.generation} is not a form XObject"
+        raise TypeError(msg)
+    given = entry(dictionary, "Matrix")
+    if given is not None:
+        matrix = resolve(document, given)
+        if not isinstance(matrix, list):
+            msg = "Matrix is not an array"
+            raise TypeError(msg)
+        ctm = within_ctm([text(item) for item in matrix], ctm)
+    syntax = stream_bytes(document, as_id(found), decode=True).decode("latin-1")
+    return ";".join(
+        image_value(document, xobject(document, dictionary, label), read, shown(at))
+        for label, at in painted(syntax, ctm)
+    )
 
 
 def xobject(document: starlightpdf.Document, page_object: Obj, label: str) -> Ref:
